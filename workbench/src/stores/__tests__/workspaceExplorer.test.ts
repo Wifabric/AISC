@@ -3,16 +3,24 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { isConversationTranscriptPath, useWorkspaceExplorerStore } from "../workspaceExplorer";
+import { useWorkspaceExplorerStore } from "../workspaceExplorer";
 import { useSettingsStore } from "../settings";
 import { artifactRefresh, workspaceList } from "../../lib/ipc";
 
-const { notifySpy } = vi.hoisted(() => ({ notifySpy: vi.fn() }));
+const { notifySpy, eventListeners } = vi.hoisted(() => ({
+  notifySpy: vi.fn(),
+  eventListeners: new Map<string, (ev: { payload: unknown }) => void>(),
+}));
 vi.mock("../workRecords", () => ({
   useWorkRecordsStore: () => ({ notifySessionActivity: notifySpy }),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn().mockResolvedValue(() => {}),
+  listen: vi.fn(async (name: string, cb: (ev: { payload: unknown }) => void) => {
+    eventListeners.set(name, cb);
+    return () => {
+      eventListeners.delete(name);
+    };
+  }),
 }));
 vi.mock("../../lib/ipc", () => ({
   logUiEvent: vi.fn().mockResolvedValue(undefined),
@@ -106,6 +114,7 @@ vi.mock("../../lib/ipc", () => ({
 beforeEach(() => {
   setActivePinia(createPinia());
   notifySpy.mockReset();
+  eventListeners.clear();
 });
 
 describe("workspaceExplorer store", () => {
@@ -516,39 +525,39 @@ describe("workspaceExplorer record path verification", () => {
 });
 
 
-describe("workspaceExplorer b19 conversation-transcript push", () => {
-  it("isConversationTranscriptPath picks out data-root JSONL only", () => {
-    expect(isConversationTranscriptPath("claude/projects/abc.jsonl")).toBe(true);
-    expect(isConversationTranscriptPath("codex/sessions/rollout-1.jsonl")).toBe(true);
-    expect(isConversationTranscriptPath("claude/projects/x.jsonl.tmp")).toBe(false);
-    expect(isConversationTranscriptPath("src/foo.ts")).toBe(false);
-    expect(isConversationTranscriptPath(".claude/settings.json")).toBe(false);
+describe("workspaceExplorer b19 data-root conversation push", () => {
+  async function startWatching(workspace = "/ws") {
+    const s = useWorkspaceExplorerStore();
+    s.setWorkspace(workspace);
+    // setWorkspace fires startWatching without awaiting it.
+    await new Promise((r) => setTimeout(r, 0));
+    await s.startWatching(workspace);
+    return s;
+  }
+
+  it("notifies Work Records when the Rust data-root watcher reports a transcript", async () => {
+    await startWatching("/ws");
+    const listener = eventListeners.get("conversation://activity");
+    expect(listener).toBeTruthy();
+
+    listener!({ payload: { workspace: "/ws" } });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(notifySpy).toHaveBeenCalledTimes(1);
+    expect(notifySpy).toHaveBeenCalledWith("/ws");
   });
 
-  it("notifies Work Records on a conversation JSONL write, throttled", async () => {
+  it("drops activity reported for a different workspace", async () => {
+    await startWatching("/ws");
+    eventListeners.get("conversation://activity")!({ payload: { workspace: "/other" } });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(notifySpy).not.toHaveBeenCalled();
+  });
+
+  it("no longer treats workspace-relative claude/projects paths as transcripts", async () => {
     const s = useWorkspaceExplorerStore();
     s.setWorkspace("/ws");
-
     s.handleWorkspaceChanges([
       { relative_path: "claude/projects/abc.jsonl", change_type: "created", kind: "file", revision: 1 },
-    ]);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(notifySpy).toHaveBeenCalledTimes(1);
-
-    // Second write inside the 5s throttle window is dropped.
-    s.handleWorkspaceChanges([
-      { relative_path: "claude/projects/def.jsonl", change_type: "modified", kind: "file", revision: 2 },
-    ]);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(notifySpy).toHaveBeenCalledTimes(1);
-  });
-
-  it("ignores non-transcript watcher changes", async () => {
-    const s = useWorkspaceExplorerStore();
-    s.setWorkspace("/ws");
-
-    s.handleWorkspaceChanges([
-      { relative_path: "src/main.ts", change_type: "modified", kind: "file", revision: 1 },
     ]);
     await new Promise((r) => setTimeout(r, 0));
     expect(notifySpy).not.toHaveBeenCalled();
