@@ -94,6 +94,20 @@
 
 D-21（full fidelity，内容+渲染都一致）要求导出→导入后保留 turn 结构，故导出 md 里写入**不可见 HTML 注释 turn 标记**（`<!--aisc:entry ...-->`，普通编辑器/渲染器不显示）。这**部分覆盖** b24 Q3 的「导出 md 不含 AISC 内部记录」——仅限该隐藏机器标记；可见正文仍用户面向（含可见附件行，无内部注解）。此为 Q12 主开发裁定的直接后果。
 
+## 复测发现（preview.5）
+
+| 项 | 现象 | 处理 |
+|---|---|---|
+| T1 | 删除保护判据仍漏：`/new` 后直接对话生成的会话，右键工作记录删除时若标签正是该新生成记录应拦截，但当前不拦 | 待裁定 |
+| T2 | 节点可选，但「当前生效的策略组」无法点击选中 | 待裁定 |
+| T5b | round-trip 内容+渲染一致 | 关闭（PASS） |
+| T6 | MD 视图已删除 | 关闭（PASS） |
+| b32 | CC-Switch 刷新清登录 + 重登引导 | 关闭（PASS） |
+| b31 | 安装包 383.08 MB（-12.5%） | 关闭（PASS） |
+| 代理 | preview.5 构建镜像无法使用代理（MCP/插件/技能下载 + 构建镜像），从「代理可用」退回「仅代理兼容」 | 待裁定 |
+| 镜像/版本 | 备用镜像需多备；发布 preview/release 前需检查 cc-switch/codex/claude 离线版本更新最新 + 备用镜像联通测试 | 待裁定 |
+| codex-official | 重装后切 codex-official 报错：Codex 第三方供应商缺 config.toml，无法写 bearer token | 待裁定 |
+
 ## 状态
 
-阶段 4（预览验证）· preview.5 已发布（v2.2.0-preview.5）：b26–b32 全部完成（b29 round-trip full fidelity、b30 删 MD 视图、b31 砍 bun + 去重 cache/marketplaces、b32 刷新清登录）。待真机复测 6 项。
+阶段 4（预览验证）· preview.5 复测完成（4 PASS / 2 FAIL + 3 新项），待分流裁定。
