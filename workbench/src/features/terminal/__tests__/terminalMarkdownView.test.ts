@@ -1,9 +1,10 @@
 /**
- * D-9 review fix: the Markdown render pipeline is wired into the LIVE terminal
- * pane, not only tests. The pane gains an opt-in "MD" view that reads the same
- * buffered text stream (paneStreams) and renders it through
- * renderTerminalMarkdown/toggleCodeFold/pathLinks. The raw xterm byte stream
- * underneath stays byte-identical (TUI/ANSI passthrough).
+ * b25 (T6) + fold parity (C): the Markdown render pipeline is wired into the
+ * LIVE terminal pane. The pane gains an opt-in "MD" view that reads the same
+ * buffered text stream (paneStreams) and renders it through the Work Records
+ * preview pipeline (`RecordContent` / `recordMarkdown.ts`), including its
+ * code-block folding. The raw xterm byte stream underneath stays
+ * byte-identical (TUI/ANSI passthrough).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
@@ -220,6 +221,23 @@ describe("Terminal Markdown view (b25 preview parity)", () => {
 
     // live xterm bytes are still the untouched raw stream (ANSI preserved)
     expect(writtenRaw()).toContain(ANSI_HEAD);
+    wrapper.unmount();
+  });
+
+  it("folds a code block in the MD view through the shared preview fold header", async () => {
+    const { wrapper } = await mountWithStream();
+    await wrapper.get('[data-testid="markdown-toggle"]').trigger("click");
+    await flushPromises();
+
+    const header = wrapper.get('[data-testid="markdown-overlay"] button.record-code-fold');
+    expect(header.text()).toContain("ts");
+    expect(header.attributes("aria-expanded")).toBe("true");
+    const block = wrapper.get('[data-testid="markdown-overlay"] .record-code-block');
+    expect(block.classes()).not.toContain("record-code-folded");
+
+    await header.trigger("click");
+    expect(block.classes()).toContain("record-code-folded");
+    expect(header.attributes("aria-expanded")).toBe("false");
     wrapper.unmount();
   });
 
