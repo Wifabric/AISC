@@ -20,10 +20,12 @@
 | D-14 | T2 复测（preview.4） | 一次性自动选：开系统代理/TUN 开关、或开 mihomo 进程时测延迟自动选最低；手动点节点 = 固定不再自动跳 | `proxy_nodes` IPC + 网络前端 |
 | D-15 | T2 复测（preview.4） | GLOBAL 代理组仅在出站模式=global 时显示，rule/direct 下隐藏 | 网络前端 + 出站模式 |
 | D-16 | T2 复测（preview.4） | 网络面板打开即加载显示当前组/选中节点，不点刷新 | 网络前端 |
-| D-17 | T5b 复测（preview.4） | 导入 markdown 预览对齐唯一基准 `RecordContent`+`recordMarkdown`，渲染与工作记录预览一致 | 工作记录导入/预览 |
-| D-18 | T6 复测（preview.4） | 终端 MD 视图对齐同一基准、复用渲染管线；可选中复制、切换 MD/原视图不跳位 | 终端渲染管线 |
+| D-17 | T5b 复测（preview.4） | 导入 markdown 预览对齐唯一基准 `RecordContent`+`recordMarkdown`，渲染与工作记录预览一致（**被 D-21 取代**：round-trip 强化为内容+渲染都一致） | 工作记录导入/预览 |
+| D-18 | T6 复测（preview.4） | 终端 MD 视图对齐同一基准、复用渲染管线；可选中复制、切换 MD/原视图不跳位（**被 D-22 取代**：MD 视图删除，不做对齐） | 终端渲染管线 |
 | D-19 | 安装包体积（preview.4 新反馈） | 安装包减重：先审计 `aisc-bundle` + Tauri 资源构成、砍明显冗余，不设硬数字；保留 sidecar/mihomo/node/cc-switch manifest | 安装器 CI/打包 |
 | D-20 | CC-Switch（preview.4 新反馈） | 切官方直连后点刷新 → 清登录 + 触发已有重登引导（当前 bug：刷新后登录仍保留、不引导） | cc-switch Provider 前端 + CLI |
+| D-21 | T5b round-trip 强化（preview.5 追加） | 导出→导入的工作记录与导出前**内容和渲染都一致**（full fidelity：保留 turn 结构，非「渲染一致非字节一致」） | 工作记录导出/导入/预览 |
+| D-22 | T6 MD 视图删除（preview.5 追加） | 不再需要 MD 视图，直接全部清除（终端 MD 视图及其渲染分支删除，不回退到 PTY 自绘） | 终端 MD 视图 |
 
 ## U-N 裁定
 
@@ -79,6 +81,14 @@
 | Q9 打开代理触发点 | 开系统代理/TUN 开关 + 开 mihomo 进程（非面板打开） | D-14 |
 | Q10 安装包目标 | 先审计构成 + 砍明显冗余，不设硬数字 | D-19 |
 
+## 修复批次裁定（preview.5 · 追加，2026-11-29 主开发现场裁）
+
+| Q | 裁定 | 落点 |
+|---|---|---|
+| Q11 T6 MD 视图 | **中断，不再需要 MD 视图**：直接全部清除，不做对齐 | D-22（取代 D-18） |
+| Q12 T5b round-trip | **导出→导入后与导出前一模一样（内容和渲染都一致）**，非「渲染一致非字节一致」 | D-21（取代 D-17） |
+| Q13 推进顺序 | 先触发 b31 CI（安装包审计），再子代理运行 b29/b30/b32 | — |
+
 ## 状态
 
-无待裁 U-N；deferred 清空。preview.4 复测 T3 PASS、T1/T2/T5b/T6 FAIL + 2 新反馈（安装包体积 / CC-Switch 登录），修复批次裁定 D-12…D-20 已落，进入 /to-tickets（b26+）。
+preview.5 进行中：b26–b28 已完成；b29 强化为 round-trip full fidelity（D-21）、b30 改为删除 MD 视图（D-22）；b31 CI 审计已触发（run 46266110281），b32 待实施。

@@ -1,6 +1,6 @@
 # Workbench 2.2.0 阶段计划
 
-- **状态**：阶段 4（预览验证）· preview.5 修复批次进行中（b26–b28 已完成，b29–b32 待实施）
+- **状态**：阶段 4（预览验证）· preview.5 修复批次进行中（b26–b28 已完成；b29 full-fidelity / b30 删 MD 视图 / b31 CI 审计中 / b32 待实施）
 
 ## 目标
 
@@ -51,8 +51,8 @@
 | b26 | C | T1 删除保护判据扩到活跃/未归档 | — | 已完成 |
 | b27 | C | T2 面板交互收尾（折叠/所有代理/GLOBAL 隐藏/打开即显） | — | 已完成 |
 | b28 | C | T2 一次性自动选（测延迟→选最低→固定） | b27 | 已完成 |
-| b29 | C | T5b 导入预览对齐唯一基准 | — | 待实施 |
-| b30 | D | T6 MD 视图对齐唯一基准 | — | 待实施 |
+| b29 | C | T5b 导出→导入 full fidelity（内容+渲染都一致） | — | 待实施 |
+| b30 | D | T6 删除 MD 视图（不再需要） | — | 待实施 |
 | b31 | A | 安装包减重（审计 + 砍冗余） | — | 待实施 |
 | b32 | B | CC-Switch 刷新清登录 + 重登引导 | — | 待实施 |
 
@@ -67,7 +67,8 @@
 | `workbench/src/features/usage/ProxyNodes.vue` + `stores/usage.ts` | b21 / b22 | 串行（b22 blocked by b21） |
 | `proxy_nodes` IPC（network.py / aisc-proxy-nodes / runtime.rs / ipc.ts） | b21（读） / b22（写） | 串行（b22 扩展 IPC，b21 只读现有） |
 | `workbench/src/features/usage/ProxyNodes.vue` + `stores/usage.ts` | b27 / b28 | 串行（b28 blocked by b27） |
-| 预览渲染管线 `recordMarkdown.ts` / `RecordContent.vue` | b29 / b30 | 共享读（基准）；如需改基准先归主开发 |
+| 预览渲染管线 `recordMarkdown.ts` / `RecordContent.vue` | b29 | 共享读（基准）；b29 如需改基准先归主开发 |
+| 终端 MD 视图 `markdownOutput.ts` / `MarkdownOutputView.vue` / `Terminal.vue` | b30 | 删除（独占）；无他人并行改 |
 | 版本事实源（`tauri.conf.json` / `VERSION`） | 无（阶段 5 才 bump） | 主开发独占 |
 
 ## 链接
