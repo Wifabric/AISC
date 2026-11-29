@@ -964,6 +964,12 @@ def _entry_marker(entry: Dict[str, Any]) -> str:
     return f"<!--aisc:entry {payload}-->"
 
 
+def _attachment_line(attachment: Dict[str, Any]) -> str:
+    """The user-visible ``label: url`` row b24 showed for each attachment."""
+    label = attachment.get("name") or attachment.get("kind") or "Attachment"
+    return f"{label}: {attachment.get('url') or ''}"
+
+
 def _markdown_line(raw: bytes, agent: str) -> str:
     if not raw.strip():
         return ""
@@ -976,8 +982,16 @@ def _markdown_line(raw: bytes, agent: str) -> str:
     parts = []
     for entry in _READ_EXTRACTORS[agent](obj):
         # b24 (Q3) keeps the body user-facing; b29 adds an invisible turn
-        # marker so the round-trip can restore role and kind.
-        parts.append(f"{_entry_marker(entry)}\n{entry.get('text') or ''}\n\n")
+        # marker so the round-trip can restore role and kind. Attachments
+        # stay visible as ``label: url`` rows too (b24), while the marker
+        # also carries them for machine fidelity.
+        body_parts = []
+        text = entry.get("text") or ""
+        if text:
+            body_parts.append(text)
+        body_parts.extend(_attachment_line(a) for a in entry.get("attachments") or [])
+        body = "\n\n".join(body_parts)
+        parts.append(f"{_entry_marker(entry)}\n{body}\n\n")
     return "".join(parts)
 
 
@@ -985,8 +999,10 @@ def conversation_markdown(workspace: str, conversation_id: str, agent: str,
                           cursor: Optional[str] = None) -> Dict[str, Any]:
     """Page from a fixed end-of-file using raw byte and rendered line offsets.
 
-    b24: the rendered Markdown is user-facing content only — no source-id
-    header and no per-message annotations (Q3).
+    The visible Markdown is the user-facing record: message bodies plus
+    ``label: url`` attachment rows, with no source-id header or
+    role/name/timestamp annotations. Each turn also carries an invisible
+    ``<!--aisc:entry ...-->`` marker so b29 import can rebuild the stream.
     """
     path = _conversation_path(workspace, conversation_id, agent)
     with path.open("rb") as stream:
@@ -1060,9 +1076,14 @@ def _claude_entry_line(entry: Dict[str, Any]) -> Dict[str, Any]:
     elif kind == "tool_result":
         line["type"] = line["message"]["role"] = "user"
         attachments = entry.get("attachments") or []
-        body: Any = ([{"type": "text", "text": text}]
-                     + [_attachment_block(a) for a in attachments]) \
-            if attachments else text
+        raw = entry.get("text")
+        if attachments:
+            # None means "no text blocks", not an empty string; omitting the
+            # block keeps the reader's None/'' split stable across a round-trip.
+            body: Any = [] if raw is None else [{"type": "text", "text": raw}]
+            body = body + [_attachment_block(a) for a in attachments]
+        else:
+            body = raw
         content.append({"type": "tool_result",
                         "tool_use_id": entry.get("call_id") or "", "content": body})
     elif kind == "command":
@@ -1092,9 +1113,14 @@ def _codex_entry_line(entry: Dict[str, Any]) -> Dict[str, Any]:
                 "arguments": text}}
     elif kind == "tool_result":
         attachments = entry.get("attachments") or []
-        output: Any = ([{"type": "text", "text": text}]
-                       + [_attachment_block(a) for a in attachments]) \
-            if attachments else text
+        raw = entry.get("text")
+        if attachments:
+            # Same None-vs-'' rule as the Claude builder: a missing text
+            # payload must not be rewritten as an empty string block.
+            output: Any = [] if raw is None else [{"type": "text", "text": raw}]
+            output = output + [_attachment_block(a) for a in attachments]
+        else:
+            output = raw
         line = {"type": "response_item", "payload": {"type": "function_call_output",
                 "call_id": entry.get("call_id") or "", "output": output}}
     else:  # message (Claude-only command/skill degrade to plain text here)
@@ -1111,9 +1137,19 @@ def _codex_entry_line(entry: Dict[str, Any]) -> Dict[str, Any]:
 
 def _parse_exported_entries(markdown: str) -> Optional[List[Dict[str, Any]]]:
     """Turn-marker stream → normalized entries, or None for a plain Markdown
-    file (b17 external import keeps its single-user-turn fallback)."""
+    file (b17 external import keeps its single-user-turn fallback).
+
+    A present ``aisc:entry`` marker that cannot be parsed is corruption, not
+    plain Markdown: raise instead of silently flattening the comment into a
+    user turn (b29 round-trip must never lose the stream that way)."""
     matches = list(_ENTRY_MARKER_RE.finditer(markdown))
     if not matches:
+        if "<!--aisc:entry" in markdown:
+            raise CliError(
+                message="Corrupted AISC turn marker in Markdown",
+                exit_code=2,
+                error_code=ERROR_INVALID_AGENT,
+            )
         return None
     entries: List[Dict[str, Any]] = []
     for index, match in enumerate(matches):
@@ -1123,10 +1159,28 @@ def _parse_exported_entries(markdown: str) -> Optional[List[Dict[str, Any]]]:
             body = body[:-2]
         try:
             meta = json.loads(match.group(1))
-        except ValueError:
-            return None
+        except (ValueError, TypeError):
+            raise CliError(
+                message="Corrupted AISC turn marker in Markdown",
+                exit_code=2,
+                error_code=ERROR_INVALID_AGENT,
+            )
         if not isinstance(meta, dict):
-            return None
+            raise CliError(
+                message="Corrupted AISC turn marker in Markdown",
+                exit_code=2,
+                error_code=ERROR_INVALID_AGENT,
+            )
+        # Drop the visible attachment rows emitted after the text; the marker
+        # already carries the same attachments, so text stays body-only.
+        visible = "\n\n".join(
+            _attachment_line(a) for a in meta.get("attachments") or []
+            if isinstance(a, dict))
+        if visible:
+            if body == visible:
+                body = ""
+            elif body.endswith("\n\n" + visible):
+                body = body[:-(len(visible) + 2)]
         meta["text"] = body
         entries.append(meta)
     return entries
