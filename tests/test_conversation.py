@@ -720,6 +720,37 @@ class TestConversationImport:
         with pytest.raises(CliError):
             import_conversation_markdown(str(ws), "   \n ")
 
+    def test_corrupted_turn_marker_is_rejected(self, ws_env):
+        """A marker whose JSON does not parse must fail loud, not silently
+        degrade to the b17 single-user-turn fallback (which would export the
+        raw comment as visible body text)."""
+        ws, ws_dir = ws_env
+        markdown = '<!--aisc:entry {"role": "user", "kind": "message",}-->\nhello\n'
+        with pytest.raises(CliError) as excinfo:
+            import_conversation_markdown(str(ws), markdown)
+        assert excinfo.value.exit_code == 2
+        assert not list((ws_dir / "claude" / "projects").rglob("*.jsonl"))
+
+    def test_marker_without_parsable_payload_is_rejected(self, ws_env):
+        """Detecting the ``aisc:entry`` prefix is not enough: a mangled marker
+        (no JSON object) is still corruption, not plain Markdown."""
+        ws, ws_dir = ws_env
+        with pytest.raises(CliError):
+            import_conversation_markdown(
+                str(ws), "<!--aisc:entry broken-marker-->\nhello\n")
+        assert not list((ws_dir / "claude" / "projects").rglob("*.jsonl"))
+
+    def test_plain_markdown_without_markers_keeps_single_turn_fallback(self, ws_env):
+        """No marker at all remains the legitimate b17 external-import path."""
+        from aisc.application.conversation import read_conversation
+        ws, _ = ws_env
+        imported = import_conversation_markdown(str(ws), "# Notes\n\nbody")
+        messages = read_conversation(
+            str(ws), imported["conversation_id"], "claude")["messages"]
+        assert len(messages) == 1
+        assert messages[0]["role"] == "user"
+        assert messages[0]["text"] == "# Notes\n\nbody"
+
 
 # ---------------------------------------------------------------------------
 # b24 (D-7 补): export → import round-trip. The exported Markdown is the
@@ -825,6 +856,29 @@ class TestMarkdownRoundTrip:
         again = conversation_markdown(
             str(ws), imported["conversation_id"], "claude")["markdown"]
         assert again.strip() == exported.strip()
+
+    def test_export_keeps_attachments_visible_and_marker_roundtrips(self, ws_env):
+        """b24 visible body plus b29 hidden marker: an ordinary Markdown reader
+        sees ``label: url``; the marker still drives machine round-trip."""
+        from aisc.application.conversation import (
+            conversation_markdown,
+            read_conversation,
+        )
+        ws, ws_dir = ws_env
+        self._install_roundtrip(ws_dir)
+
+        exported = conversation_markdown(str(ws), CLAUDE_ID, "claude")["markdown"]
+        visible = self._strip_markers(exported)
+        assert "image: data:image/png;base64,aGVsbG8=" in visible
+
+        before = read_conversation(str(ws), CLAUDE_ID, "claude")["messages"]
+        imported = import_conversation_markdown(str(ws), exported)
+        after = read_conversation(
+            str(ws), imported["conversation_id"], "claude")["messages"]
+        # The visible attachment line is presentation only: it must not leak
+        # into the rebuilt text, and the marker keeps the attachment.
+        assert self._stream_shape(after) == self._stream_shape(before)
+        assert after[-1]["attachments"] == before[-1]["attachments"]
 
     def test_roundtrip_preserves_multi_turn_user_assistant_boundaries(self, ws_env):
         from aisc.application.conversation import (
@@ -955,3 +1009,59 @@ class TestMarkdownRoundTrip:
         after = read_conversation(str(ws), imported["conversation_id"], "claude")["messages"]
         assert self._stream_shape(after) == self._stream_shape(before)
         assert [m["text"] for m in after if m["role"] == "user"] == ["问一", "问二"]
+
+
+# ---------------------------------------------------------------------------
+# b29 round-trip: normalized entry → provider line → normalized entry. The
+# builder docstrings promise the line "reads back identically", so a missing
+# text payload (None) must not silently become "".
+# ---------------------------------------------------------------------------
+
+class TestEntryLineRoundTrip:
+    def test_claude_tool_result_none_text_stays_none(self):
+        from aisc.application.conversation import (
+            _claude_entry_line,
+            _read_entries_claude,
+        )
+        entry = {"role": "tool", "kind": "tool_result", "text": None,
+                 "attachments": [], "call_id": "tool-1", "ts": None}
+        assert _read_entries_claude(_claude_entry_line(entry)) == [entry]
+
+    def test_codex_tool_result_none_text_stays_none(self):
+        from aisc.application.conversation import (
+            _codex_entry_line,
+            _read_entries_codex,
+        )
+        entry = {"role": "tool", "kind": "tool_result", "text": None,
+                 "attachments": [], "call_id": "call-1", "ts": None}
+        assert _read_entries_codex(_codex_entry_line(entry)) == [entry]
+
+    def test_tool_result_empty_text_is_not_conflated_with_none(self):
+        from aisc.application.conversation import (
+            _claude_entry_line,
+            _codex_entry_line,
+            _read_entries_claude,
+            _read_entries_codex,
+        )
+        claude = {"role": "tool", "kind": "tool_result", "text": "",
+                  "attachments": [], "call_id": "tool-1", "ts": None}
+        codex = {"role": "tool", "kind": "tool_result", "text": "",
+                 "attachments": [], "call_id": "call-1", "ts": None}
+        assert _read_entries_claude(_claude_entry_line(claude)) == [claude]
+        assert _read_entries_codex(_codex_entry_line(codex)) == [codex]
+
+    def test_tool_result_attachment_only_entry_roundtrips(self):
+        from aisc.application.conversation import (
+            _claude_entry_line,
+            _codex_entry_line,
+            _read_entries_claude,
+            _read_entries_codex,
+        )
+        image = {"kind": "image", "name": "image",
+                 "url": "data:image/png;base64,aGVsbG8="}
+        claude = {"role": "tool", "kind": "tool_result", "text": None,
+                  "attachments": [image], "call_id": "tool-1", "ts": None}
+        codex = {"role": "tool", "kind": "tool_result", "text": None,
+                 "attachments": [image], "call_id": "call-1", "ts": None}
+        assert _read_entries_claude(_claude_entry_line(claude)) == [claude]
+        assert _read_entries_codex(_codex_entry_line(codex)) == [codex]
