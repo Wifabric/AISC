@@ -11,8 +11,8 @@
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-# worktree 默认在 <main>/.claude/worktrees/agent-*/ 下，主 checkout 即上两级。
-main="${AISC_MAIN_CHECKOUT:-$(cd "$root/../.." && pwd)}"
+# worktree 默认在 <main>/.claude/worktrees/agent-*/ 下，主 checkout 即上三级（<main>/.claude/worktrees/agent-* → 上三级回 <main>）。
+main="${AISC_MAIN_CHECKOUT:-$(cd "$root/../../.." && pwd)}"
 integration="${1:-develop}"
 
 echo "[setup] worktree      = $root"
