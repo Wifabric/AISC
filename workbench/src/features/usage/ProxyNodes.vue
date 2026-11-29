@@ -250,7 +250,7 @@ function setSystemProxy(enabled: boolean): void {
 .mode-option { border: 0; background: transparent; color: inherit; cursor: pointer;
   padding: var(--space-1) var(--space-3); font: inherit; }
 .mode-option + .mode-option { border-left: var(--border-w) solid var(--border); }
-.mode-option.active { background: var(--accent); color: var(--accent-contrast, #fff); }
+.mode-option.active { background: var(--accent); color: var(--accent-fg); }
 .mode-option:disabled { cursor: default; opacity: 0.6; }
 .tun-switch { display: inline-flex; align-items: center; gap: 8px; border: 0;
   background: transparent; color: inherit; font: inherit; cursor: pointer; padding: 0; }
@@ -270,7 +270,7 @@ function setSystemProxy(enabled: boolean): void {
 .group-head h4 { margin: 0; font-size: var(--font-sm); color: var(--text-muted);
   text-transform: uppercase; letter-spacing: 0.5px; }
 .effective-tag { padding: 1px 6px; border-radius: var(--radius-sm);
-  background: var(--accent); color: var(--accent-contrast, #fff); font-size: var(--font-sm); }
+  background: var(--accent); color: var(--accent-fg); font-size: var(--font-sm); }
 .current-node { margin-left: auto; font-weight: 600; }
 .group-note { margin: 0; }
 .node-grid { list-style: none; margin: 0; padding: 0;
