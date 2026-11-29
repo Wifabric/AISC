@@ -254,3 +254,73 @@ describe("ProxyNodes (b22a outbound mode + TUN)", () => {
     tab.unmount();
   });
 });
+
+describe("ProxyNodes (b22c 测全部组内延迟)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
+      if (action === "list") return { groups: structuredClone(GROUPS) };
+      if (action === "select") return { selected: "x" };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") return { tun: value ? value === "true" : true };
+      if (action === "delay-all") {
+        return { group: "Selector", delays: { "HK-01": 88, "JP-02": 156 } };
+      }
+      return { delay: 123 };
+    });
+  });
+
+  function delayAllButton(tab: Awaited<ReturnType<typeof mountLoaded>>, group: string) {
+    const button = card(tab, group).findAll("button").find((b) => b.text() === "测全部");
+    expect(button, `测全部 button in ${group}`).toBeTruthy();
+    return button!;
+  }
+
+  it("gives every group card its own 测全部 button", async () => {
+    const tab = await mountLoaded();
+
+    for (const name of ["GLOBAL", "Auto", "Selector"]) {
+      expect(delayAllButton(tab, name)).toBeTruthy();
+    }
+    tab.unmount();
+  });
+
+  it("tests the whole group once and merges every node delay into the labels", async () => {
+    const tab = await mountLoaded();
+
+    await delayAllButton(tab, "Selector").trigger("click");
+    await flushPromises();
+
+    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith(
+      "/ws",
+      "rid",
+      "delay-all",
+      "Selector",
+      "",
+      "",
+    );
+    const labels = card(tab, "Selector").findAll(".node-delay").map((e) => e.text());
+    expect(labels).toEqual(["88 ms", "156 ms"]);
+    tab.unmount();
+  });
+
+  it("shows the timeout label for nodes the batch could not measure", async () => {
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
+      if (action === "list") return { groups: structuredClone(GROUPS) };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") return { tun: value ? value === "true" : true };
+      if (action === "delay-all") {
+        return { group: "Selector", delays: { "HK-01": 88, "JP-02": null } };
+      }
+      return { delay: 123 };
+    });
+    const tab = await mountLoaded();
+
+    await delayAllButton(tab, "Selector").trigger("click");
+    await flushPromises();
+
+    const labels = card(tab, "Selector").findAll(".node-delay").map((e) => e.text());
+    expect(labels).toEqual(["88 ms", "连接超时"]);
+    tab.unmount();
+  });
+});

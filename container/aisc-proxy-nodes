@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 
 OUTBOUND_MODES = ("rule", "global", "direct")
+DELAY_QUERY = "/delay?timeout=5000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"
 
 
 def request(path, payload=None, method="PUT"):
@@ -18,6 +19,10 @@ def request(path, payload=None, method="PUT"):
                  "--data-binary", json.dumps(payload)]
     response = subprocess.check_output(argv + ["http://localhost" + path])
     return json.loads(response) if response.strip() else {}
+
+
+def _node_delay(node):
+    return request("/proxies/" + quote(node, safe="") + DELAY_QUERY)
 
 
 def _tun_flag(value):
@@ -62,6 +67,17 @@ def main(action, group="", node="", value=""):
               for name, info in proxies.items() if isinstance(info.get("all"), list) and info["all"]}
     if action == "list":
         return {"groups": groups}
+    if action == "delay-all":
+        group_nodes = groups.get(group, {}).get("nodes")
+        if group_nodes is None:
+            raise ValueError("Proxy group is no longer available")
+        delays = {}
+        for name in group_nodes:
+            try:
+                delays[name] = _node_delay(name).get("delay")
+            except (KeyError, ValueError, OSError, subprocess.SubprocessError):
+                delays[name] = None
+        return {"group": group, "delays": delays}
     if node not in groups.get(group, {}).get("nodes", []):
         raise ValueError("Proxy group or node is no longer available")
     if action == "select":
@@ -70,8 +86,7 @@ def main(action, group="", node="", value=""):
         request("/proxies/" + quote(group, safe=""), {"name": node})
         return {"selected": node}
     if action == "delay":
-        return request("/proxies/" + quote(node, safe="") +
-                       "/delay?timeout=5000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204")
+        return _node_delay(node)
     raise ValueError("Unknown proxy operation")
 
 

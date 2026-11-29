@@ -457,6 +457,7 @@ export const enUS: Record<string, string> = {
   "usage.nodes.list": "Load proxy nodes",
   "usage.nodes.empty": "The running proxy has not returned any groups. Refresh after startup and check that the active subscription contains nodes.",
   "usage.nodes.delay": "Test latency",
+  "usage.nodes.delayAll": "Test all",
   "usage.nodes.timeout": "Timed out",
   "usage.nodes.untested": "Not tested",
   "usage.nodes.mode": "Outbound mode",
