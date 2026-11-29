@@ -1705,6 +1705,29 @@ def _manage_codex_auth_placeholder(*, remove: bool) -> None:
             pass  # best-effort: the wizard stays, but the switch itself holds
 
 
+def _clear_local_login(agent: str) -> None:
+    """D-20 (2.2.0 #45 refresh): drop the agent's LOCAL login credentials so
+    the CLI (and the Workbench guide gate reading auth_status) asks for a
+    fresh login. Only called when the user refreshes the ALREADY-current
+    official-direct row. Best-effort: absent files are fine, and unlink
+    errors never fail the switch itself."""
+    paths: list[Path] = []
+    if agent == "claude":
+        root = os.environ.get("CLAUDE_CONFIG_DIR")
+        if root:
+            paths.append(Path(root) / ".credentials.json")
+    else:
+        try:
+            paths.append(_codex_auth_path())
+        except AdapterError:
+            pass  # no codex config dir — nothing to clear
+    for path in paths:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
 def _normalize_codex_row_auth(agent: str, row: dict[str, Any]) -> None:
     """手测 r6#1 (2026-09-12, live-probed): non-current codex rows accumulate
     the CURRENT provider's key in their ``auth.OPENAI_API_KEY`` (official CLI
@@ -2408,6 +2431,12 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
         _apply_codex_model_catalog(None if to_official else row, live=False,
                                    override_foreign=True)
         _spawn_catalog_refresh(agent)
+    # D-20 (2.2.0 #45 refresh): refreshing the ALREADY-current official row
+    # is the "reset official config" action — drop the local login so the
+    # CLI's re-login guide takes over. A plain switch TO official from a
+    # third-party row (row not current yet) keeps a real login intact.
+    if refresh_official and row["is_current"]:
+        _clear_local_login(agent)
     return op_list(agent)
 
 
