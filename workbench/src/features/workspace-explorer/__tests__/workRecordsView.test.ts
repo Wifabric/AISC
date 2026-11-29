@@ -562,6 +562,33 @@ describe("WorkRecordsView", () => {
     expect(workRecordList).toHaveBeenCalledTimes(2); // initial load + joined refresh after member removal
   });
 
+  it("closes live resume sessions before deleting a conversation (b20)", async () => {
+    const explorer = useWorkspaceExplorerStore();
+    explorer.workspace = "/ws";
+    explorer.conversations = [provider];
+    const order: string[] = [];
+    runtimeMock.closeLiveConversationSessions.mockImplementation(async () => { order.push("close"); });
+    vi.mocked(conversationDelete).mockImplementation(async () => {
+      order.push("delete");
+      return { deleted: true, conversation_id: conversationId, agent: "codex" };
+    });
+    const wrapper = mount(WorkRecordsView, {
+      props: { workspace: "/ws" },
+      global: { plugins: [i18n], stubs: { Teleport: { template: '<div><slot /></div>' } } },
+    });
+    await flushPromises();
+    await wrapper.find(`[data-testid="member-${member.member_key}"]`).trigger("contextmenu", { clientX: 10, clientY: 10 });
+    await flushPromises();
+    const menu = wrapper.find("[data-testid=work-record-context-menu]");
+    const del = menu.findAll("button").find((b) => b.text() === "删除")!;
+    await del.trigger("click");
+    await flushPromises();
+    await wrapper.find("[data-testid=quiet-delete-confirm]").trigger("click");
+    await flushPromises();
+    expect(order).toEqual(["close", "delete"]);
+    expect(runtimeMock.closeLiveConversationSessions).toHaveBeenCalledWith([{ agent: "codex", conversation_id: conversationId }]);
+  });
+
   it("keeps long member rows bounded by the work record card", async () => {
     const source = componentSource;
     expect(source).toContain(".work-record {");

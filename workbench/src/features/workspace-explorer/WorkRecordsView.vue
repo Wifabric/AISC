@@ -237,6 +237,11 @@ function requestConversationDelete(item: ConversationSummary, collectionId?: str
 }
 
 async function performConversationDelete(conversations: ConversationSummary[]) {
+  // b20 (T1 复测新 bug): close any tab still running a deleted conversation
+  // before removing it — matching collection delete (closeLiveConversationSessions).
+  await runtime.closeLiveConversationSessions(
+    conversations.map((c) => ({ agent: c.agent, conversation_id: c.conversation_id })),
+  );
   for (const item of conversations) {
     await explorer.deleteConversation(item);
     const id = item.conversation_id.toLowerCase();
@@ -258,7 +263,9 @@ async function confirmQuietDelete() {
     try { await performCollectionDelete(pending.collectionId); }
     catch (e) { sessionLaunchError.value = (e as Error)?.message || String(e); }
   } else if (pending.conversation) {
-    await performConversationDelete(pending.conversations ?? [pending.conversation]);
+    sessionLaunchError.value = null;
+    try { await performConversationDelete(pending.conversations ?? [pending.conversation]); }
+    catch (e) { sessionLaunchError.value = (e as Error)?.message || String(e); }
   }
 }
 
