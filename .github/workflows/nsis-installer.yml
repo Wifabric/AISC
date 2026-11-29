@@ -42,6 +42,7 @@ on:
 jobs:
   nsis:
     name: NSIS installer (windows x86_64)
+    if: startsWith(github.ref, 'refs/heads/')
     runs-on: windows-2022
 
     steps:
@@ -324,7 +325,6 @@ jobs:
   # assets are published here — pip is the CLI channel.
   release:
     name: Publish Workbench release
-    needs: nsis
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -332,10 +332,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: aisc-workbench-windows-nsis
-          path: nsis
+      - name: Wait for + reuse develop NSIS artifact (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 40); do
+            RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --status success --workflow "NSIS installer build" --json databaseId,headBranch --jq '[.[] | select(.headBranch == "develop")][0].databaseId' 2>/dev/null)
+            if [ -n "$RUN_ID" ]; then
+              gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name aisc-workbench-windows-nsis --dir nsis
+              echo "reused develop build run $RUN_ID for $GITHUB_SHA"
+              break
+            fi
+            echo "waiting for develop NSIS build of $GITHUB_SHA ($i/40)"
+            sleep 60
+          done
+          test -n "$(find nsis -name '*-setup.exe' -print -quit 2>/dev/null)" || { echo "ERROR: no setup.exe artifact from develop build"; exit 1; }
 
       - name: Rename + checksum (AISC-Workbench-<tag>-setup.exe)
         run: |
