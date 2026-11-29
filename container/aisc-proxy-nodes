@@ -98,12 +98,16 @@ def main(action, group="", node="", value=""):
         group_nodes = groups.get(group, {}).get("nodes")
         if group_nodes is None:
             raise ValueError("Proxy group is no longer available")
-        delays = {}
-        for name in group_nodes:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def one(name):
             try:
-                delays[name] = _node_delay(name).get("delay")
+                return name, _node_delay(name).get("delay")
             except (KeyError, ValueError, OSError, subprocess.SubprocessError):
-                delays[name] = None
+                return name, None
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            delays = dict(ex.map(one, group_nodes))
         return {"group": group, "delays": delays}
     if node not in groups.get(group, {}).get("nodes", []):
         raise ValueError("Proxy group or node is no longer available")
