@@ -12,6 +12,7 @@
 # 用法：
 #   bash scripts/local-gates.sh            # 全量（CI / 发布前）
 #   bash scripts/local-gates.sh --scoped   # 只跑本次改动面相关的步骤
+#   bash scripts/local-gates.sh --release  # 全量 + 发布前依赖检查（D-28，联网）
 #
 # 本机环境差异修复（仅 Linux 开发机需要，CI 不受影响）：
 #   - zh locale：CLI help_i18n 会把 argparse help 译成中文，而契约测试断言
@@ -29,9 +30,11 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 SCOPED=false
+RELEASE=false
 for arg in "$@"; do
   case "$arg" in
     --scoped) SCOPED=true ;;
+    --release) RELEASE=true ;;
     *) printf 'ERROR: unknown arg: %s\n' "$arg" >&2; exit 2 ;;
   esac
 done
@@ -172,5 +175,10 @@ fi
 
 # 计划一致性守卫（retro 落实）：已完成批次有证据 + HANDTEST 产物来源同步版本
 step "check-plan-consistency" bash -c 'cd "$1" && bash scripts/check-plan-consistency.sh' _ "$root"
+
+# 发布前门禁（D-28）：3 件离线依赖版本差 + 备用镜像联通探活（需要网络）
+if [ "$RELEASE" = true ]; then
+    step "check-release-deps (发布前)" bash -c 'cd "$1" && bash scripts/check-release-deps.sh' _ "$root"
+fi
 
 printf '\n\033[32mLOCAL GATES: ALL GREEN\033[0m\n'
