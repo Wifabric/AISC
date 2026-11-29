@@ -90,6 +90,10 @@
 | Q13 推进顺序 | 先触发 b31 CI（安装包审计），再子代理运行 b29/b30/b32 | — |
 | Q14 b31 砍范围 | 砍 `bun`（52MB，无运行时消费者）+ 去重 `plugins/cache` 与 `marketplaces` 双份 | D-19 |
 
+### 补记（b29 D-N 例外：D-21 覆盖 b24 Q3）
+
+D-21（full fidelity，内容+渲染都一致）要求导出→导入后保留 turn 结构，故导出 md 里写入**不可见 HTML 注释 turn 标记**（`<!--aisc:entry ...-->`，普通编辑器/渲染器不显示）。这**部分覆盖** b24 Q3 的「导出 md 不含 AISC 内部记录」——仅限该隐藏机器标记；可见正文仍用户面向（含可见附件行，无内部注解）。此为 Q12 主开发裁定的直接后果。
+
 ## 状态
 
 preview.5 进行中：b26–b30/b32 已完成（b29 round-trip full fidelity、b30 删 MD 视图、b32 刷新清登录）；b31 CI 审计完成（447.8MB，96% 为 downloads，砍 bun + 去重 cache/marketplaces 已裁 Q14），待实施。

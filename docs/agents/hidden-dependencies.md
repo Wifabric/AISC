@@ -31,5 +31,5 @@
 - 唯一渲染基准 = `recordMarkdown.ts`（`renderRecordMarkdown`）+ `RecordContent.vue`；工作记录预览复用这一条管线（终端 MD 视图已按 D-22 删除）。
 - 但两处喂给它的**来源不同**，这是「渲染不一致」的根：
   - **预览**：transcript markdown（`readConversationPage` 读回的 `message.text`）。
-  - **markdown 导入**（`import_conversation_markdown`）：把整段 md 写成**单条 user turn**，round-trip 丢多轮结构。
-- 改「渲染一致」先确认来源是 transcript markdown，不是单条 user turn。
+  - **markdown 导入**（`import_conversation_markdown`）：识别导出时写入的隐藏 turn 标记后，按 turn 边界重建 provider-native 记录（b29 / D-21）；**无标记的外部 md** 才走 b17 单条 user turn 兜底。
+- 改「渲染一致」先确认来源是 transcript markdown；有标记的导入按 turn 重建，不是单条 user turn。
