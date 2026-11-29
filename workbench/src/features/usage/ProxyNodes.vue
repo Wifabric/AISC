@@ -20,6 +20,8 @@ const groups = ref<ProxyGroups>({});
 const MODES: OutboundMode[] = ["rule", "global", "direct"];
 const mode = ref<OutboundMode>("rule");
 const tun = ref(false);
+/** b22b: container http_proxy for NEW CLI sessions (not TUN). */
+const systemProxy = ref(false);
 const busy = ref(false);
 const loaded = ref(false);
 const error = ref("");
@@ -77,6 +79,7 @@ watch(
     latency.value = {};
     mode.value = "rule";
     tun.value = false;
+    systemProxy.value = false;
     error.value = "";
   },
 );
@@ -107,6 +110,9 @@ async function run(action: ProxyAction, group = "", node = "", value = "") {
     }
     if (action === "mode" && result.mode) mode.value = result.mode;
     if (action === "tun" && typeof result.tun === "boolean") tun.value = result.tun;
+    if (action === "system-proxy" && typeof result.system_proxy === "boolean") {
+      systemProxy.value = result.system_proxy;
+    }
   } catch (e) {
     if (epoch === generation) {
       error.value = (e as { message?: string })?.message || String(e);
@@ -120,11 +126,12 @@ async function run(action: ProxyAction, group = "", node = "", value = "") {
   }
 }
 
-/** Refresh button: groups plus the outbound-mode / TUN state shown above them. */
+/** Refresh button: groups plus the outbound-mode / TUN / system-proxy state. */
 async function load(): Promise<void> {
   await run("list");
   await run("mode");
   await run("tun");
+  await run("system-proxy");
 }
 
 function setMode(next: OutboundMode): void {
@@ -135,6 +142,12 @@ function setMode(next: OutboundMode): void {
 function setTun(enabled: boolean): void {
   if (enabled === tun.value) return;
   void run("tun", "", "", enabled ? "true" : "false");
+}
+
+/** b22b: toggles container http_proxy for NEW sessions (running ones keep their env). */
+function setSystemProxy(enabled: boolean): void {
+  if (enabled === systemProxy.value) return;
+  void run("system-proxy", "", "", enabled ? "true" : "false");
 }
 </script>
 <template>
@@ -172,6 +185,18 @@ function setTun(enabled: boolean): void {
       >
         <span class="switch-track" aria-hidden="true"><span class="switch-thumb" /></span>
         <span>{{ t("usage.nodes.tun") }}</span>
+      </button>
+      <button
+        type="button"
+        class="tun-switch system-proxy-switch"
+        role="switch"
+        :aria-checked="systemProxy ? 'true' : 'false'"
+        :title="t('usage.nodes.systemProxyHint')"
+        :disabled="busy"
+        @click="setSystemProxy(!systemProxy)"
+      >
+        <span class="switch-track" aria-hidden="true"><span class="switch-thumb" /></span>
+        <span>{{ t("usage.nodes.systemProxy") }}</span>
       </button>
     </div>
 

@@ -466,6 +466,8 @@ export const enUS: Record<string, string> = {
   "usage.nodes.mode.direct": "Direct",
   "usage.nodes.modeHint": "Outbound mode chooses rule-based routing or one fixed egress; this “Global” is not the GLOBAL proxy group.",
   "usage.nodes.tun": "TUN",
+  "usage.nodes.systemProxy": "System proxy",
+  "usage.nodes.systemProxyHint": "Container http_proxy for new claude/codex sessions only; not TUN transparent proxying.",
   "tabbar.ccSwitchUi": "Providers",
   "tabbar.closeVirtual": "Close tab",
   "tabbar.closeSettings": "Close settings tab (unsaved edits revert)",

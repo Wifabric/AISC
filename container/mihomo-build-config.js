@@ -4,7 +4,8 @@
 //   1) 格式识别：clash-yaml / base64订阅 / URI直链 / JSON(SIP008)。
 //      非 yaml 自动转最小 Clash 配置（proxies + url-test自动选最快 + select + MATCH,PROXY）。
 //      支持 ss / vmess / trojan / vless / hysteria2(hy2)。
-//   2) 强制注入 TUN：剥离已有 tun:/dns: 顶层块 → 追加规范 tun:（+ 缺失时补 dns:）。
+//   2) 强制注入 mixed-port + TUN：剥离已有 mixed-port:/tun:/dns: 顶层块 →
+//      追加规范 mixed-port:（容器 http_proxy 指向它）与 tun:（+ 缺失时补 dns:）。
 //   退出码：0=成功产出配置；1=硬失败（空 / 识别为订阅但 0 节点 / 读取失败）。
 //   用法：node mihomo-build-config.js [src] [dst]
 //     默认 src=/etc/mihomo/config.yaml  dst=/tmp/aisc-mihomo/config.yaml
@@ -238,6 +239,9 @@ function ensureLoopbackRules(text) {
 // is the only resolver that knows host.docker.internal; fake-ip then handed
 // out a bogus 198.18.x.x and the host channel died. Public-DNS-only hijack
 // keeps fake-ip working for hardcoded resolvers while local names resolve.
+// b22b (D-11/Q1=A): the container-level http_proxy points at this mixed-port.
+// Force it (like TUN) so the env value and the listener can never drift apart.
+const MIXED_PORT = ['# === AISC forced HTTP mixed-port (auto-patched) ===','mixed-port: 7890'].join('\n');
 const TUN = ['# === AISC forced TUN (auto-patched) ===','tun:','  enable: true','  stack: system','  dns-hijack:','    - 8.8.8.8:53','    - 1.1.1.1:53','  auto-route: true','  auto-detect-interface: true'].join('\n');
 const DNS = ['# === AISC fallback DNS (auto-patched, only if absent) ===','dns:','  enable: true','  listen: 0.0.0.0:1053','  enhanced-mode: fake-ip','  nameserver:','    - 223.5.5.5','    - 119.29.29.29','  fallback:','    - 8.8.8.8','    - 1.1.1.1'].join('\n');
 
@@ -262,12 +266,13 @@ if (r.nodes !== null) {
   console.log('📦 订阅格式: 未识别（按 yaml 原样尝试，若失败请改用 yaml 直链）');
 }
 
-// TUN/DNS 注入（在转换后的文本上）
+// mixed-port/TUN/DNS 注入（在转换后的文本上）
 let p = stripTopBlock(r.text.split('\n'), 'tun');
+p = stripTopBlock(p.split('\n'), 'mixed-port');
 p = ensureLoopbackRules(p);
-p = p.replace(/\s+$/, '\n') + '\n' + TUN + '\n';
+p = p.replace(/\s+$/, '\n') + '\n' + MIXED_PORT + '\n' + TUN + '\n';
 if (!/^dns:/m.test(p)) p += '\n' + DNS + '\n';
 
 fs.mkdirSync(require('path').dirname(DST), { recursive: true });
 fs.writeFileSync(DST, p, 'utf8');
-console.log('✅ TUN 配置已注入: ' + DST);
+console.log('✅ mixed-port + TUN 配置已注入: ' + DST);

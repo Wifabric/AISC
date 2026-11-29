@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Operate the running workspace proxy through its private control socket."""
 import json
+import os
 import subprocess
 import sys
 import time
@@ -9,6 +10,10 @@ from urllib.parse import quote
 
 OUTBOUND_MODES = ("rule", "global", "direct")
 DELAY_QUERY = "/delay?timeout=5000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"
+# b22b (D-11/Q1=A): container-internal http_proxy toggle. The session wrapper
+# reads this file when it builds env for NEW agent sessions; it is intentionally
+# NOT a mihomo /configs field (the mixed-port listener lives in the config).
+SYSTEM_PROXY_STATE = "/run/aisc-mihomo/system-proxy"
 
 
 def request(path, payload=None, method="PUT"):
@@ -25,16 +30,38 @@ def _node_delay(node):
     return request("/proxies/" + quote(node, safe="") + DELAY_QUERY)
 
 
-def _tun_flag(value):
+def _bool_flag(value):
     flag = value.strip().lower()
     if flag in ("true", "1", "on"):
         return True
     if flag in ("false", "0", "off"):
         return False
-    raise ValueError("TUN value must be true or false")
+    raise ValueError("Proxy switch value must be true or false")
+
+
+def _read_system_proxy():
+    try:
+        with open(SYSTEM_PROXY_STATE, encoding="utf-8") as stream:
+            return stream.read().strip().lower() == "on"
+    except OSError:
+        return False
+
+
+def _write_system_proxy(enabled):
+    os.makedirs(os.path.dirname(SYSTEM_PROXY_STATE), exist_ok=True)
+    with open(SYSTEM_PROXY_STATE, "w", encoding="utf-8") as stream:
+        stream.write("on\n" if enabled else "off\n")
 
 
 def main(action, group="", node="", value=""):
+    # System proxy is pure container env state: read/write the toggle file and
+    # never touch mihomo (the mixed-port it points at is config-level).
+    if action == "system-proxy":
+        if value:
+            enabled = _bool_flag(value)
+            _write_system_proxy(enabled)
+            return {"system_proxy": enabled}
+        return {"system_proxy": _read_system_proxy()}
     # Outbound mode + TUN live on mihomo's /configs endpoint: GET reads the
     # current state, PATCH updates the given field in place. Both are valid
     # for mihomo's REST-ish control API (same unix socket as /proxies).
@@ -47,7 +74,7 @@ def main(action, group="", node="", value=""):
         return {"mode": request("/configs").get("mode", "")}
     if action == "tun":
         if value:
-            enabled = _tun_flag(value)
+            enabled = _bool_flag(value)
             request("/configs", {"tun": {"enable": enabled}}, "PATCH")
             return {"tun": enabled}
         tun = request("/configs").get("tun")

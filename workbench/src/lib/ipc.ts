@@ -1083,7 +1083,7 @@ export const workspaceMove = (workspace: string, relativePath: string, destinati
   invoke<import("../types").WorkspaceMutationResult>("workspace_move", { workspace, relativePath, destinationDir });
 
 export type ProxyGroups = Record<string, { current: string; nodes: string[]; selectable?: boolean }>;
-export type ProxyAction = "list" | "select" | "delay" | "delay-all" | "mode" | "tun";
+export type ProxyAction = "list" | "select" | "delay" | "delay-all" | "mode" | "tun" | "system-proxy";
 export type OutboundMode = "rule" | "global" | "direct";
 export type ProxyNodesResult = {
   groups?: ProxyGroups;
@@ -1092,6 +1092,7 @@ export type ProxyNodesResult = {
   delays?: Record<string, number | null>;
   mode?: OutboundMode;
   tun?: boolean;
+  system_proxy?: boolean;
 };
 export const proxyNodes = (
   workspace: string,

@@ -324,3 +324,54 @@ describe("ProxyNodes (b22c 测全部组内延迟)", () => {
     tab.unmount();
   });
 });
+
+describe("ProxyNodes (b22b 系统代理)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
+      if (action === "list") return { groups: structuredClone(GROUPS) };
+      if (action === "select") return { selected: "x" };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") return { tun: value ? value === "true" : true };
+      if (action === "system-proxy") return { system_proxy: value ? value === "true" : true };
+      return { delay: 123 };
+    });
+  });
+
+  function systemSwitch(tab: Awaited<ReturnType<typeof mountLoaded>>) {
+    const button = tab.find(".system-proxy-switch");
+    expect(button.exists(), "system proxy switch").toBe(true);
+    return button;
+  }
+
+  it("reads the container system-proxy state when the list loads", async () => {
+    const tab = await mountLoaded();
+
+    expect(mockIpc.proxyNodes).toHaveBeenCalledWith("/ws", "rid", "system-proxy", "", "", "");
+    expect(systemSwitch(tab).attributes("aria-checked")).toBe("true");
+
+    // A distinct control from TUN: container http_proxy for new CLI sessions.
+    expect(tab.findAll('[role="switch"]')).toHaveLength(2);
+    expect(systemSwitch(tab).text()).toContain("系统代理");
+    expect(systemSwitch(tab).attributes("title")).toContain("TUN");
+    tab.unmount();
+  });
+
+  it("toggles the system proxy off and sends false", async () => {
+    const tab = await mountLoaded();
+
+    await systemSwitch(tab).trigger("click");
+    await flushPromises();
+
+    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith(
+      "/ws",
+      "rid",
+      "system-proxy",
+      "",
+      "",
+      "false",
+    );
+    expect(systemSwitch(tab).attributes("aria-checked")).toBe("false");
+    tab.unmount();
+  });
+});
