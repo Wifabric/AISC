@@ -130,4 +130,4 @@ D-21（full fidelity，内容+渲染都一致）要求导出→导入后保留 t
 
 ## 状态
 
-阶段 4（预览验证）· preview.6 裁定已定（D-23…D-30），待 /to-spec → /to-tickets。
+阶段 4（预览验证）· preview.6 待实施（b33–b39 已发布）。
