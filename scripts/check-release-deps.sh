@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# check-release-deps.sh — 发布前离线软件版本检查（D-28 / b37）
+#
+# 检查 3 件随镜像出厂的离线依赖：
+#   cc-switch（GitHub release）/ codex（npm）/ claude（npm）
+# 当前版：config/versions.env（并与 container/Dockerfile ARG 交叉校验）
+# 最新版：GitHub releases/latest + npm registry latest（镜像兜底）
+# 并逐个探活 container/Dockerfile 的 GH_MIRRORS 备用镜像链 + 直连。
+#
+# 用法：
+#   bash scripts/check-release-deps.sh
+#
+# 退出码：
+#   0 = 3 件均为最新（versions.env 与 Dockerfile ARG 一致）+ 至少 1 个镜像源可达
+#   1 = 存在版本差 或 版本事实源不一致 或 所有镜像源不可达（阻断发布）
+#   2 = 网络不可用，无法取得最新版（NOT RUN；不对版本下结论）
+#
+# 环境旋钮（与仓库既有解析器同源）：
+#   AISC_GH_API_BASE / AISC_GH_API_TOKEN   GitHub API 基址/令牌
+#   AISC_NPM_REGISTRY                      npm registry（默认 registry.npmjs.org）
+#   GH_MIRRORS                             覆盖 Dockerfile 的镜像链（空格分隔）
+#   MIRROR_PROBE_TIMEOUT                   单源探活超时秒数（默认 10）
+set -uo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+if [ $# -gt 0 ]; then
+    printf 'ERROR: unknown arg: %s\n用法: bash scripts/check-release-deps.sh\n' "$1" >&2
+    exit 2
+fi
+
+red()    { printf '\033[31m%s\033[0m\n' "$*"; }
+green()  { printf '\033[32m%s\033[0m\n' "$*"; }
+yellow() { printf '\033[33m%s\033[0m\n' "$*"; }
+
+for bin in curl python3; do
+    command -v "$bin" >/dev/null 2>&1 || { red "缺少依赖：$bin"; exit 2; }
+done
+
+env_val() {
+    grep -E "^$1=" config/versions.env 2>/dev/null | head -n1 | cut -d= -f2-
+}
+docker_arg() {
+    sed -n "s/^ARG $1=//p" container/Dockerfile 2>/dev/null | head -n1
+}
+norm() { printf '%s' "${1#v}"; }
+
+# current latest -> UP-TO-DATE | DRIFT（最新版更新） | AHEAD（当前版更新）
+ver_state() {
+    local c l cmp
+    c="$(norm "$1")"
+    l="$(norm "$2")"
+    if [ "$c" = "$l" ]; then
+        printf 'UP-TO-DATE'
+        return
+    fi
+    cmp="$(python3 - "$c" "$l" <<'PY'
+import re, sys
+def key(v):
+    m = re.match(r'^(\d+(?:\.\d+)*)', v)
+    return tuple(int(x) for x in m.group(1).split('.')) if m else ()
+a, b = key(sys.argv[1]), key(sys.argv[2])
+print('lt' if a < b else ('gt' if a > b else 'ne'))
+PY
+)"
+    case "$cmp" in
+        lt) printf 'DRIFT' ;;
+        gt) printf 'AHEAD' ;;
+        *)  printf 'DRIFT' ;;
+    esac
+}
+
+json_field() {
+    python3 -c 'import sys,json
+try:
+    d = json.load(sys.stdin)
+    print(d.get(sys.argv[1], ""))
+except Exception:
+    pass' "$1"
+}
+
+resolve_cc_switch_latest() {
+    local api_base="${AISC_GH_API_BASE:-https://api.github.com}" token="${AISC_GH_API_TOKEN:-}"
+    local bases=("$api_base") base url body tag auth=()
+    if [ "$api_base" = "https://api.github.com" ]; then
+        # 同 CcSwitchResolver：直连 API 被限流时走已验证可代理 JSON API 的镜像。
+        bases+=("https://gh-proxy.com/https://api.github.com")
+    fi
+    [ -n "$token" ] && auth=(-H "Authorization: Bearer $token")
+    for base in "${bases[@]}"; do
+        url="${base}/repos/SaladDay/cc-switch-cli/releases/latest"
+        body="$(curl -fsSL --connect-timeout 8 --max-time 25 \
+            -H 'User-Agent: aisc-release-check' "${auth[@]}" "$url" 2>/dev/null)" || continue
+        tag="$(printf '%s' "$body" | json_field tag_name)"
+        [ -n "$tag" ] && { printf '%s' "$tag"; return 0; }
+    done
+    return 1
+}
+
+resolve_npm_latest() {
+    local pkg="$1" registry="${AISC_NPM_REGISTRY:-https://registry.npmjs.org}"
+    local registries=("$registry") reg body ver
+    # 主 registry 不可达时用国内镜像兜底（与构建期 npmmirror 同源）。
+    [ "$registry" = "https://registry.npmjs.org" ] && registries+=(https://registry.npmmirror.com)
+    for reg in "${registries[@]}"; do
+        body="$(curl -fsSL --connect-timeout 8 --max-time 20 \
+            -H 'Accept: application/json' "$reg/$pkg/latest" 2>/dev/null)" || continue
+        ver="$(printf '%s' "$body" | json_field version)"
+        [ -n "$ver" ] && { printf '%s' "$ver"; return 0; }
+    done
+    return 1
+}
+
+# 镜像链单一事实源：Dockerfile 的 ARG GH_MIRRORS（可用环境变量覆盖）。
+mirrors_raw="${GH_MIRRORS:-$(sed -n 's/^ARG GH_MIRRORS="\(.*\)"/\1/p' container/Dockerfile | head -n1)}"
+read -r -a mirrors <<<"$mirrors_raw"
+probe_timeout="${MIRROR_PROBE_TIMEOUT:-10}"
+probe_url="https://raw.githubusercontent.com/octocat/Hello-World/master/README"
+
+drift=0
+network_fail=0
+mirror_ok=0
+
+printf '\n=== 离线件版本检查（当前版 = config/versions.env / Dockerfile ARG） ===\n'
+printf '%-12s %-14s %-14s %-11s %s\n' "ITEM" "CURRENT" "LATEST" "STATUS" "SOURCE"
+printf '%-12s %-14s %-14s %-11s %s\n' "------------" "--------------" "--------------" "-----------" "------"
+
+check_item() {
+    local item="$1" env_key="$2" docker_key="$3"
+    shift 3
+    local cur dfv latest state source
+    cur="$(env_val "$env_key")"
+    dfv="$(docker_arg "$docker_key")"
+    if [ -z "$cur" ]; then
+        red "[$item] config/versions.env 缺 $env_key"
+        drift=1
+        return
+    fi
+    if [ "$dfv" != "$cur" ]; then
+        red "[$item] 版本事实源不一致：versions.env=$cur Dockerfile=$dfv"
+        drift=1
+    fi
+    if latest="$("$@")" && [ -n "$latest" ]; then
+        state="$(ver_state "$cur" "$latest")"
+        source="live"
+        [ "$state" = "DRIFT" ] && drift=1
+    else
+        latest="NOT RUN"
+        state="NOT RUN"
+        source="network"
+        network_fail=1
+    fi
+    printf '%-12s %-14s %-14s %-11s %s\n' "$item" "$cur" "$latest" "$state" "$source"
+}
+
+check_item "cc-switch" "CC_SWITCH_VERSION" "CC_SWITCH_VERSION" resolve_cc_switch_latest
+check_item "codex"     "CODEX_VERSION"      "CODEX_VERSION"      resolve_npm_latest "@openai/codex"
+check_item "claude"    "CLAUDE_CODE_VERSION" "CLAUDE_CODE_VERSION" resolve_npm_latest "@anthropic-ai/claude-code"
+
+printf '\n=== 备用镜像联通探活（GH_MIRRORS + 直连） ===\n'
+probe() {
+    local label="$1" prefix="$2" code
+    # --http1.1 与 Dockerfile 下载路径一致（绕开 GitHub CDN 的 HTTP/2 流异常）
+    code="$(curl -sSL --http1.1 -o /dev/null -w '%{http_code}' \
+        --connect-timeout 6 --max-time "$probe_timeout" "${prefix}${probe_url}" 2>/dev/null)"
+    if [ "$code" = "200" ]; then
+        green "[mirror] $label OK (HTTP 200)"
+        mirror_ok=$((mirror_ok + 1))
+    else
+        red "[mirror] $label FAIL (${code:-no-response})"
+    fi
+}
+for m in "${mirrors[@]}"; do
+    [ -n "$m" ] || continue
+    label="${m#https://}"; label="${label#http://}"; label="${label%/}"
+    probe "$label" "$m"
+done
+probe "direct" ""
+
+printf '\n'
+if [ "$network_fail" = 1 ]; then
+    yellow "RELEASE DEPS: NOT RUN（网络不可用，无法取得最新版；镜像结果见上）"
+    exit 2
+fi
+if [ "$drift" = 1 ]; then
+    red "RELEASE DEPS: DRIFT（存在版本差或版本事实源不一致，发布前先刷新 pin）"
+    exit 1
+fi
+if [ "$mirror_ok" = 0 ]; then
+    red "RELEASE DEPS: ALL MIRRORS DOWN（USE_CN_MIRROR=1 构建会失败）"
+    exit 1
+fi
+green "RELEASE DEPS: OK（3 件均为最新；可达镜像源 $mirror_ok 个）"
