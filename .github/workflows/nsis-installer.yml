@@ -337,7 +337,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for i in $(seq 1 40); do
-            RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --status success --workflow "NSIS installer build" --json databaseId,headBranch --jq '[.[] | select(.headBranch == "develop")][0].databaseId' 2>/dev/null)
+            RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --branch develop --workflow "NSIS installer build" --json databaseId,headSha,status,conclusion --jq '[.[] | select(.headSha == "'"$GITHUB_SHA"'" and .status == "completed" and .conclusion == "success")][0].databaseId' 2>/dev/null)
             if [ -n "$RUN_ID" ]; then
               gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name aisc-workbench-windows-nsis --dir nsis
               echo "reused develop build run $RUN_ID for $GITHUB_SHA"
