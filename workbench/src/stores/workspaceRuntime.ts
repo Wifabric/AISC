@@ -1836,24 +1836,52 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     return resolved;
   }
 
-  /** b20 (T1): report which of `members` are currently open in a live
-   *  pane — without closing anything. Used to block deletion until the
-   *  user closes the corresponding tab. */
-  function liveConversationMembers(members: {agent: string; conversation_id: string}[]) {
+  /** b20 (T1) / b33 (D-23): report which of `members` are currently open in
+   *  a live pane — without closing anything. Used to block deletion until the
+   *  user closes the corresponding tab. Besides the id a pane was opened on,
+   *  ask the backend which conversation each live PTY is on now: a `/new`
+   *  session mints a new conversation without a new tab, so the pane's resume
+   *  id alone would miss it. */
+  async function liveConversationMembers(members: {agent: string; conversation_id: string}[]) {
     if (!members.length) return [];
     const targets = new Set(members.map(m => m.agent + ":" + m.conversation_id.toLowerCase()));
     const byTarget = new Map(members.map(m => [m.agent + ":" + m.conversation_id.toLowerCase(), m]));
     const live = new Map<string, {agent: string; conversation_id: string}>();
+    const livePanes: {agent: LaunchAgent | undefined; pane: PaneRuntime}[] = [];
     for (const tab of tabs.value) {
       const panes = Object.entries(tab.panes);
       for (const [paneId, pane] of panes) {
         if (!pane.sessionId || !["starting", "running", "closing"].includes(pane.sessionState)) continue;
         const agent = findLeaf(tab.tree, paneId)?.sessionType;
         const native = pane.resumeConversationId || (panes.length === 1 ? tab.resumeConversationId : null);
-        if (!native) continue;
-        const key = agent + ":" + native.toLowerCase();
-        const member = targets.has(key) ? byTarget.get(key) : undefined;
-        if (member) live.set(key, member);
+        if (native) {
+          const key = agent + ":" + native.toLowerCase();
+          const member = targets.has(key) ? byTarget.get(key) : undefined;
+          if (member) live.set(key, member);
+        }
+        if (agent === "claude" || agent === "codex") livePanes.push({agent, pane});
+      }
+    }
+    // D-23: the live session record is the current-conversation source of
+    // truth for provider CLIs that can switch conversations in place.
+    if (livePanes.length && live.size < targets.size && workspace.value.trim() && runtimeId.value) {
+      try {
+        const response = await ipc.liveSessionConversations(workspace.value.trim(), runtimeId.value);
+        const current = new Map<string, string>();
+        for (const session of response.sessions) {
+          if (session.conversation_id) {
+            current.set(session.agent + ":" + session.session_id, session.conversation_id.toLowerCase());
+          }
+        }
+        for (const { agent, pane } of livePanes) {
+          const conversationId = current.get(agent + ":" + pane.sessionId);
+          if (!conversationId) continue;
+          const key = agent + ":" + conversationId;
+          const member = targets.has(key) ? byTarget.get(key) : undefined;
+          if (member) live.set(key, member);
+        }
+      } catch {
+        /* best-effort: fall back to the resume-id check */
       }
     }
     return [...live.values()];

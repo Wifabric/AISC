@@ -462,7 +462,7 @@ describe("liveConversationMembers (b20 delete guard)", () => {
     matched.resumeConversationId = "Conversation-1";
     other.resumeConversationId = "conversation-2";
 
-    const live = s.liveConversationMembers([
+    const live = await s.liveConversationMembers([
       { agent: "codex", conversation_id: "conversation-1" },
       { agent: "codex", conversation_id: "conversation-3" },
     ]);
@@ -470,6 +470,38 @@ describe("liveConversationMembers (b20 delete guard)", () => {
     expect(live).toEqual([{ agent: "codex", conversation_id: "conversation-1" }]);
     expect(mockIpc.closeSession).not.toHaveBeenCalled();
     expect(s.tabs.map((tab) => tab.tabId)).toEqual([matchedId, otherId]);
+  });
+
+  it("catches a `/new` conversation minted inside an open tab (b33 D-23)", async () => {
+    mockIpc.getProviderStatus.mockResolvedValue({
+      provider_name: "official",
+      route_mode: "official-direct",
+      auth_status: "configured",
+      observed_at: "x",
+    });
+    const s = useRuntimeStore();
+    s.runtimeState = "running";
+    s.runtimeId = "rid";
+    s.workspace = "/ws";
+    const tabId = s.createTab("codex")!;
+    await tick();
+    await tick();
+    const tab = s.tabs.find((candidate) => candidate.tabId === tabId)!;
+    // The tab was resumed on an older conversation; `/new` mints a new one
+    // without changing the pane's resume id.
+    tab.resumeConversationId = "conversation-old";
+    const pane = tab.panes[tab.activePaneId]!;
+    mockIpc.liveSessionConversations.mockResolvedValueOnce({sessions: [
+      {session_id: pane.sessionId, agent: "codex", conversation_id: "conversation-new"},
+    ]});
+
+    const live = await s.liveConversationMembers([
+      { agent: "codex", conversation_id: "conversation-new" },
+    ]);
+
+    expect(live).toEqual([{ agent: "codex", conversation_id: "conversation-new" }]);
+    expect(mockIpc.liveSessionConversations).toHaveBeenCalledWith("/ws", "rid");
+    expect(mockIpc.closeSession).not.toHaveBeenCalled();
   });
 });
 
