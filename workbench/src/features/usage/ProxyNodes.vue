@@ -9,7 +9,7 @@
  */
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import type { OutboundMode, ProxyAction, ProxyGroups } from "../../lib/ipc";
+import type { OutboundMode, ProxyAction, ProxyGroups, ProxyNodesResult } from "../../lib/ipc";
 import { useRuntimeStore } from "../../stores/runtime";
 import { useUsageStore } from "../../stores/usage";
 const { t } = useI18n();
@@ -29,6 +29,8 @@ const error = ref("");
 const latency = ref<Record<string, string>>({});
 /** b27 (D-13): groups are collapsed by default; this set holds the expanded ones. */
 const expanded = ref(new Set<string>());
+/** b28 (D-14): groups the user manually pinned — auto-select skips them. */
+const pinned = ref(new Set<string>());
 let generation = 0;
 
 /** b27 (D-15): GLOBAL is only meaningful in global outbound mode — hide it
@@ -72,6 +74,9 @@ function delayLabel(group: string, node: string): string {
 function pickNode(group: string, node: string): void {
   const data = groups.value[group];
   if (!data || data.selectable === false || node === data.current) return;
+  const next = new Set(pinned.value);
+  next.add(group);
+  pinned.value = next;
   void run("select", group, node);
 }
 
@@ -101,6 +106,7 @@ watch(
     groups.value = {};
     latency.value = {};
     expanded.value = new Set();
+    pinned.value = new Set();
     mode.value = "rule";
     tun.value = false;
     systemProxy.value = false;
@@ -109,14 +115,14 @@ watch(
   },
 );
 
-async function run(action: ProxyAction, group = "", node = "", value = "") {
-  if (!runtime.workspace || !runtime.runtimeId || busy.value) return;
+async function run(action: ProxyAction, group = "", node = "", value = ""): Promise<ProxyNodesResult | undefined> {
+  if (!runtime.workspace || !runtime.runtimeId || busy.value) return undefined;
   const epoch = generation;
   busy.value = true;
   error.value = "";
   try {
     const result = await usage.proxyNodes(runtime.workspace, runtime.runtimeId, action, group, node, value);
-    if (epoch !== generation) return;
+    if (epoch !== generation) return undefined;
     if (result.groups) {
       loaded.value = true;
       groups.value = result.groups;
@@ -138,6 +144,7 @@ async function run(action: ProxyAction, group = "", node = "", value = "") {
     if (action === "system-proxy" && typeof result.system_proxy === "boolean") {
       systemProxy.value = result.system_proxy;
     }
+    return result;
   } catch (e) {
     if (epoch === generation) {
       error.value = (e as { message?: string })?.message || String(e);
@@ -146,6 +153,7 @@ async function run(action: ProxyAction, group = "", node = "", value = "") {
         loaded.value = false;
       }
     }
+    return undefined;
   } finally {
     if (epoch === generation) busy.value = false;
   }
@@ -164,15 +172,38 @@ function setMode(next: OutboundMode): void {
   void run("mode", "", "", next);
 }
 
-function setTun(enabled: boolean): void {
+/** b28 (D-14): one-shot auto-select — when the proxy is enabled, test the
+ *  effective group and switch to its lowest-latency node, unless the user has
+ *  manually pinned that group. */
+async function autoSelectLowest(): Promise<void> {
+  const group = effectiveGroup.value;
+  if (!group || pinned.value.has(group)) return;
+  const data = groups.value[group];
+  if (!data || data.selectable === false) return;
+  const result = await run("delay-all", group);
+  if (!result?.delays) return;
+  let best: string | null = null;
+  let bestMs = Infinity;
+  for (const [node, ms] of Object.entries(result.delays)) {
+    if (typeof ms === "number" && ms < bestMs) {
+      bestMs = ms;
+      best = node;
+    }
+  }
+  if (best && best !== data.current) await run("select", group, best);
+}
+
+async function setTun(enabled: boolean): Promise<void> {
   if (enabled === tun.value) return;
-  void run("tun", "", "", enabled ? "true" : "false");
+  await run("tun", "", "", enabled ? "true" : "false");
+  if (enabled) await autoSelectLowest();
 }
 
 /** b22b: toggles container http_proxy for NEW sessions (running ones keep their env). */
-function setSystemProxy(enabled: boolean): void {
+async function setSystemProxy(enabled: boolean): Promise<void> {
   if (enabled === systemProxy.value) return;
-  void run("system-proxy", "", "", enabled ? "true" : "false");
+  await run("system-proxy", "", "", enabled ? "true" : "false");
+  if (enabled) await autoSelectLowest();
 }
 
 /** b27 (D-16): load the panel on open so the current group/selected node is

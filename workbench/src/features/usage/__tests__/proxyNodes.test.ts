@@ -446,3 +446,52 @@ describe("ProxyNodes (b27 collapse + auto-load + GLOBAL hide)", () => {
     tab.unmount();
   });
 });
+
+describe("ProxyNodes (b28 one-shot auto-select)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
+      if (action === "list") return { groups: structuredClone(GROUPS) };
+      if (action === "select") return { selected: "x" };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") return { tun: value ? value === "true" : true };
+      if (action === "system-proxy") return { system_proxy: value ? value === "true" : true };
+      if (action === "delay-all") {
+        return { group: "Selector", delays: { "HK-01": 156, "JP-02": 88 } };
+      }
+      return { delay: 123 };
+    });
+  });
+
+  it("auto-selects the lowest-latency node when TUN is enabled", async () => {
+    const tab = await mountLoaded();
+
+    // TUN starts on; turn it off, then back on to trigger auto-select.
+    const tun = tab.find('[role="switch"]');
+    await tun.trigger("click");
+    await flushPromises();
+    await tun.trigger("click");
+    await flushPromises();
+
+    expect(mockIpc.proxyNodes).toHaveBeenCalledWith("/ws", "rid", "delay-all", "Selector", "", "");
+    expect(mockIpc.proxyNodes).toHaveBeenCalledWith("/ws", "rid", "select", "Selector", "JP-02", "");
+    tab.unmount();
+  });
+
+  it("does not auto-select a group the user manually pinned", async () => {
+    const tab = await mountLoaded();
+
+    await expandGroup(tab, "Selector");
+    await clickNode(tab, "Selector", "JP-02");
+    mockIpc.proxyNodes.mockClear();
+
+    const tun = tab.find('[role="switch"]');
+    await tun.trigger("click");
+    await flushPromises();
+    await tun.trigger("click");
+    await flushPromises();
+
+    expect(mockIpc.proxyNodes).not.toHaveBeenCalledWith("/ws", "rid", "delay-all", "Selector", "", "");
+    tab.unmount();
+  });
+});
