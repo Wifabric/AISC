@@ -100,6 +100,12 @@ if [ "$run_python" = yes ]; then
     if "$py" -m pytest tests/ -q --ignore=tests/integration --tb=no >"$py_log" 2>&1; then
         tail -n 1 "$py_log"
     else
+        if grep -qE 'ModuleNotFoundError|ImportError|ERROR collecting|no tests ran|collected 0 items' "$py_log"; then
+            tail -n 25 "$py_log" >&2
+            printf '\n\033[31mLOCAL GATES: FAILED at [python full tests]（收集/导入错误，测试未完整运行）\033[0m\n' >&2
+            rm -f "$py_log"
+            exit 1
+        fi
         failed="$(grep '^FAILED ' "$py_log" | sed 's/^FAILED //' | sort)"
         unexpected=""
         while IFS= read -r f; do

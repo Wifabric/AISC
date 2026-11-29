@@ -32,6 +32,8 @@
 ## 子代理 worktree
 
 - 派 implementer 子代理前，worktree 需 symlink 三处 gitignored 构建产物：`workbench/node_modules`、`workbench/src-tauri/binaries/aisc-x86_64-unknown-linux-gnu`、`workbench/src-tauri/nsis/bundle/aisc-bundle`；否则子代理跑不了 cargo check / 全量 vitest。
+- worktree 基点可能陈旧（不一定是集成分支 tip）。子代理开工前先 `git rev-parse HEAD` 与集成分支 tip 比对，不一致先 `git fetch origin <integration> && git reset --hard origin/<integration>` 再开始。
+- 上述 symlink + 基点校验一次性执行：`bash scripts/setup-subagent-worktree.sh [<integration-branch>]`。
 
 ## 禁区
 

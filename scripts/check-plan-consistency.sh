@@ -38,6 +38,14 @@ elif [ -n "$handtest" ] && ! grep -qF "$tauri_ver" "$handtest"; then
   bad=$((bad + 1))
 fi
 
+# 3. 残留/locked worktree 告警（不判红，仅提示 implement-spec 收尾清理）
+wt_dir="$root/.claude/worktrees"
+if [ -d "$wt_dir" ] && [ -n "$(find "$wt_dir" -mindepth 1 -maxdepth 1 2>/dev/null | head -1)" ]; then
+  wt_n="$(find "$wt_dir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+  locked_n="$(git -C "$root" worktree list --porcelain 2>/dev/null | grep -c '^locked$' || true)"
+  echo "WARN: .claude/worktrees/ 残留 $wt_n 个 worktree（locked: $locked_n）——implement-spec 收尾应清理"
+fi
+
 if [ "$bad" -eq 0 ]; then
   echo 'check-plan-consistency: OK'
   exit 0
