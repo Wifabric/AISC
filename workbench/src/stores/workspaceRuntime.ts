@@ -1836,6 +1836,29 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     return resolved;
   }
 
+  /** b20 (T1): report which of `members` are currently open in a live
+   *  pane — without closing anything. Used to block deletion until the
+   *  user closes the corresponding tab. */
+  function liveConversationMembers(members: {agent: string; conversation_id: string}[]) {
+    if (!members.length) return [];
+    const targets = new Set(members.map(m => m.agent + ":" + m.conversation_id.toLowerCase()));
+    const byTarget = new Map(members.map(m => [m.agent + ":" + m.conversation_id.toLowerCase(), m]));
+    const live = new Map<string, {agent: string; conversation_id: string}>();
+    for (const tab of tabs.value) {
+      const panes = Object.entries(tab.panes);
+      for (const [paneId, pane] of panes) {
+        if (!pane.sessionId || !["starting", "running", "closing"].includes(pane.sessionState)) continue;
+        const agent = findLeaf(tab.tree, paneId)?.sessionType;
+        const native = pane.resumeConversationId || (panes.length === 1 ? tab.resumeConversationId : null);
+        if (!native) continue;
+        const key = agent + ":" + native.toLowerCase();
+        const member = targets.has(key) ? byTarget.get(key) : undefined;
+        if (member) live.set(key, member);
+      }
+    }
+    return [...live.values()];
+  }
+
   async function closeLiveConversationSessions(members: {agent: string; conversation_id: string}[]) {
     if (!members.length) return;
     const targets = new Set(members.map(m => m.agent + ":" + m.conversation_id.toLowerCase()));
@@ -2495,6 +2518,7 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     findRecoverableResumePane,
     prepareConversationResume,
     resolvePendingConversationAssociations,
+    liveConversationMembers,
     closeLiveConversationSessions,
     removeTab,
     openCcSwitch,

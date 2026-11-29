@@ -34,7 +34,7 @@ const sessionMenu = ref<{ anchor: HTMLElement; collectionId: string } | null>(nu
 watch(() => props.workspace, () => { sessionMenu.value = null; });
 const deleteDialog = ref<HTMLDialogElement | null>(null);
 const pendingDelete = ref<{
-  kind: "collection" | "conversation";
+  kind: "collection" | "conversation" | "blocked";
   message: string;
   collectionId?: string;
   conversation?: ConversationSummary;
@@ -227,6 +227,21 @@ function requestConversationDelete(item: ConversationSummary, collectionId?: str
       }
     }
   }
+  // b20 (T1): a conversation open in a live tab must be blocked — tell the
+  // user to close that tab first instead of silently closing/deleting it.
+  const live = runtime.liveConversationMembers(
+    conversations.map((c) => ({ agent: c.agent, conversation_id: c.conversation_id })),
+  );
+  if (live.length) {
+    pendingDelete.value = {
+      kind: "blocked",
+      collectionId: collectionId ?? undefined,
+      conversation: item,
+      conversations,
+      message: t("workRecords.deleteBlockedLive", { title: item.title }),
+    };
+    return;
+  }
   pendingDelete.value = {
     kind: "conversation",
     collectionId: collectionId ?? undefined,
@@ -237,11 +252,8 @@ function requestConversationDelete(item: ConversationSummary, collectionId?: str
 }
 
 async function performConversationDelete(conversations: ConversationSummary[]) {
-  // b20 (T1 复测新 bug): close any tab still running a deleted conversation
-  // before removing it — matching collection delete (closeLiveConversationSessions).
-  await runtime.closeLiveConversationSessions(
-    conversations.map((c) => ({ agent: c.agent, conversation_id: c.conversation_id })),
-  );
+  // b20 (T1): live-tab protection happens in requestConversationDelete, which
+  // blocks the delete and prompts the user to close the tab first.
   for (const item of conversations) {
     await explorer.deleteConversation(item);
     const id = item.conversation_id.toLowerCase();
@@ -258,6 +270,7 @@ async function confirmQuietDelete() {
   const pending = pendingDelete.value;
   pendingDelete.value = null;
   if (!pending) return;
+  if (pending.kind === "blocked") return;
   if (pending.kind === "collection" && pending.collectionId) {
     sessionLaunchError.value = null;
     try { await performCollectionDelete(pending.collectionId); }
@@ -913,7 +926,7 @@ watch(() => props.workspace, async (workspace) => {
         <p>{{ pendingDelete.message }}</p>
         <div class="quiet-delete-actions">
           <button autofocus type="button" data-testid="quiet-delete-cancel" @click="pendingDelete = null">{{ t("workRecords.cancel") }}</button>
-          <button type="button" class="danger" data-testid="quiet-delete-confirm" @click="confirmQuietDelete">{{ t("workRecords.delete") }}</button>
+          <button v-if="pendingDelete.kind !== 'blocked'" type="button" class="danger" data-testid="quiet-delete-confirm" @click="confirmQuietDelete">{{ t("workRecords.delete") }}</button>
         </div>
     </dialog>
     <SessionLaunchMenu v-if="sessionMenu" :key="sessionMenu.collectionId" :anchor="sessionMenu.anchor" @close="sessionMenu = null" @choose="createSessionInRecord" />

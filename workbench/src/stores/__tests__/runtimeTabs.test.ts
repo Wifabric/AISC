@@ -441,6 +441,38 @@ describe("closeLiveConversationSessions (b6 delete)", () => {
   });
 });
 
+describe("liveConversationMembers (b20 delete guard)", () => {
+  it("reports matching open conversations without closing them", async () => {
+    mockIpc.getProviderStatus.mockResolvedValue({
+      provider_name: "official",
+      route_mode: "official-direct",
+      auth_status: "configured",
+      observed_at: "x",
+    });
+    const s = useRuntimeStore();
+    s.runtimeState = "running";
+    s.runtimeId = "rid";
+    s.workspace = "/ws";
+    const matchedId = s.createTab("codex")!;
+    const otherId = s.createTab("codex")!;
+    await tick();
+    await tick();
+    const matched = s.tabs.find((tab) => tab.tabId === matchedId)!;
+    const other = s.tabs.find((tab) => tab.tabId === otherId)!;
+    matched.resumeConversationId = "Conversation-1";
+    other.resumeConversationId = "conversation-2";
+
+    const live = s.liveConversationMembers([
+      { agent: "codex", conversation_id: "conversation-1" },
+      { agent: "codex", conversation_id: "conversation-3" },
+    ]);
+
+    expect(live).toEqual([{ agent: "codex", conversation_id: "conversation-1" }]);
+    expect(mockIpc.closeSession).not.toHaveBeenCalled();
+    expect(s.tabs.map((tab) => tab.tabId)).toEqual([matchedId, otherId]);
+  });
+});
+
 describe("history memory stays in sync with disk (G-07 last-layout fallback)", () => {
   it("doSave reloads history.value, so a runtime stop preserves the multi-tab layout", async () => {
     // Disk starts with a stale single-codex layout (e.g. from a prior session).
