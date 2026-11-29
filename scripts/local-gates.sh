@@ -164,4 +164,7 @@ if grep -q '^src/aisc/' <<<"$changed"; then
     printf '\033[33m  到 workbench/src-tauri/binaries/（真 sidecar；占位空文件仅够编译）。\033[0m\n' >&2
 fi
 
+# 计划一致性守卫（retro 落实）：已完成批次有证据 + HANDTEST 产物来源同步版本
+step "check-plan-consistency" bash -c 'cd "$1" && bash scripts/check-plan-consistency.sh' _ "$root"
+
 printf '\n\033[32mLOCAL GATES: ALL GREEN\033[0m\n'

@@ -84,6 +84,8 @@ CLI（src/aisc/）→ Docker SDK（exec pty）→ 容器
 | 改终端渲染/可观测 | `workbench/src/features/terminal/Terminal.vue`、`workbench/src/features/terminal/MarkdownOutputView.vue`、`workbench/src/features/terminal/markdownOutput.ts`、`workbench/src/features/terminal/markdownRender.ts` | `workbench/src/stores/workspaceRuntime.ts`（paneStreams / 探针）、`workbench/src/features/terminal/stuckProbe.ts` | `npx vitest run` |
 | 改 CLI 行为 | `src/aisc/` | `src/aisc/schemas/` | `python3 -m pytest tests/` |
 | 改容器/引擎适配 | `container/` | `container/Dockerfile` | 重建镜像 + 对应集成测试 |
+| 改技能安装 / 整组 preflight / sibling 源解析 | `container/aisc-extensions-adapter`（不在 `src/`，是容器侧脚本；`skill-install-group` 的 preflight/staging 在此） | `workbench/src/stores/extensions.ts`（spec 构造）、`src/aisc/application/extensions.py` | 容器内 `aisc-extensions-adapter skill-install-group …` |
+| 改 proxy 节点 / selectable / 延迟 | `container/aisc-proxy-nodes`（不在 `src/`，是容器侧脚本） | `workbench/src/features/usage/ProxyNodes.vue`、`src/aisc/cli/commands/network.py` | 容器内 `aisc-proxy-nodes list` |
 
 ## 9. 契约与状态
 
