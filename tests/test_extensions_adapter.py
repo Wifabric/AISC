@@ -1663,3 +1663,70 @@ class SkillDescriptionTests(unittest.TestCase):
         with mock.patch.object(A,'_read_skill_url',side_effect=OSError('404')), mock.patch.object(A,'_skill_tree',return_value=tree), mock.patch.object(A,'_skill_api') as api:
             with self.assertRaises(A.AdapterError): A.skill_describe('owner/repo:audit')
         api.assert_not_called()
+
+
+class ContainerProxyEnvTests(unittest.TestCase):
+    """D-26 (b36): container system proxy reaches adapter downloads."""
+
+    def test_proxy_env_only_when_state_file_says_on(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root) / "system-proxy"
+            with mock.patch.object(A, "SYSTEM_PROXY_STATE", str(state)):
+                self.assertEqual(A._container_proxy_env(), {})
+                state.write_text("on\n", encoding="utf-8")
+                self.assertEqual(A._container_proxy_env(), {
+                    "http_proxy": "http://127.0.0.1:7890",
+                    "https_proxy": "http://127.0.0.1:7890",
+                    "all_proxy": "http://127.0.0.1:7890",
+                })
+                state.write_text("off\n", encoding="utf-8")
+                self.assertEqual(A._container_proxy_env(), {})
+
+    def test_run_cli_injects_proxy_without_overriding_explicit_env(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root) / "system-proxy"
+            state.write_text("on", encoding="utf-8")
+            proc = subprocess.CompletedProcess(["git"], 0, "ok", "")
+            with mock.patch.object(A, "SYSTEM_PROXY_STATE", str(state)), \
+                 mock.patch.dict(A.os.environ, {"http_proxy": "http://explicit:1"}, clear=True), \
+                 mock.patch.object(A.subprocess, "run", return_value=proc) as run:
+                A._run_cli(["git", "ls-remote", "https://github.com/o/r"])
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["http_proxy"], "http://explicit:1")
+            self.assertEqual(env["https_proxy"], "http://127.0.0.1:7890")
+            self.assertEqual(env["all_proxy"], "http://127.0.0.1:7890")
+
+    def test_http_json_uses_proxy_opener_only_when_enabled(self):
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return b'{"ok": true}'
+
+        class FakeOpener:
+            def __init__(self):
+                self.requests = []
+
+            def open(self, req, timeout=None):
+                self.requests.append(req.full_url)
+                return FakeResp()
+
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root) / "system-proxy"
+            state.write_text("on", encoding="utf-8")
+            opener = FakeOpener()
+            with mock.patch.object(A, "SYSTEM_PROXY_STATE", str(state)), \
+                 mock.patch("urllib.request.build_opener", return_value=opener) as build:
+                self.assertEqual(A._http_json(["https://example.test/x"]), {"ok": True})
+            build.assert_called_once()
+            self.assertEqual(opener.requests, ["https://example.test/x"])
+
+        with mock.patch.object(A, "_container_proxy_env", return_value={}), \
+             mock.patch("urllib.request.build_opener") as build, \
+             mock.patch("urllib.request.urlopen", return_value=FakeResp()):
+            self.assertEqual(A._http_json(["https://example.test/x"]), {"ok": True})
+        build.assert_not_called()

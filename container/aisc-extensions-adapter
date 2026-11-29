@@ -468,6 +468,8 @@ def _run_cli(argv: list[str], *, timeout: float = CLI_TIMEOUT_S,
     env = os.environ.copy()
     if not env.get("CLAUDE_CONFIG_DIR"):
         env["CLAUDE_CONFIG_DIR"] = "/root/app/.claude"
+    for name, value in _container_proxy_env().items():
+        env.setdefault(name, value)
     if env_overrides:
         env.update(env_overrides)
     try:
@@ -487,7 +489,46 @@ def _run_cli(argv: list[str], *, timeout: float = CLI_TIMEOUT_S,
 
 
 
-_GIT_MIRRORS = ("https://ghfast.top/", "https://gh-proxy.com/")
+# D-27 (b36): expanded backup pool, probed per attempt by the direct/mirror
+# preflight below. Keep this list in lockstep with container/Dockerfile
+# ARG GH_MIRRORS (tests/test_build_network_contracts.py enforces it).
+_GIT_MIRRORS = (
+    "https://ghfast.top/",
+    "https://gh-proxy.com/",
+    "https://github.moeyy.xyz/",
+    "https://ghproxy.net/",
+    "https://mirror.ghproxy.com/",
+    "https://ghproxy.cfd/",
+    "https://gh.llkk.cc/",
+    "https://ghproxy.cc/",
+    "https://ghp.ci/",
+    "https://gh-proxy.top/",
+)
+
+# D-26 (b36): the container system proxy is written by aisc-proxy-nodes and
+# injected into AGENT sessions by aisc-session-wrapper. `docker exec` into the
+# adapter only reuses a whitelist of config dirs, so without this the MCP /
+# plugin / skill download chain silently falls back to direct/mirror instead of
+# going through the running proxy. Mirror the session-wrapper contract here.
+SYSTEM_PROXY_STATE = "/run/aisc-mihomo/system-proxy"
+CONTAINER_PROXY_URL = "http://127.0.0.1:7890"
+_PROXY_VARIABLES = ("http_proxy", "https_proxy", "all_proxy")
+
+
+def _container_proxy_env() -> dict[str, str]:
+    """Return proxy env for download subprocesses when the container proxy is on.
+
+    OFF (or missing state file) returns {} so TUN (the default) and direct
+    remain in effect. The state file is read per call: the UI toggle can flip
+    it between operations without restarting the container.
+    """
+    try:
+        enabled = Path(SYSTEM_PROXY_STATE).read_text(encoding="utf-8").strip().lower() == "on"
+    except OSError:
+        enabled = False
+    if not enabled:
+        return {}
+    return {name: CONTAINER_PROXY_URL for name in _PROXY_VARIABLES}
 
 
 def _git_mirror_env(mirror: str) -> dict[str, str]:
@@ -689,13 +730,25 @@ def _run_cli_git_fallback(argv: list[str], *, timeout: float,
 def _http_json(urls: list[str], *, timeout: float = 15.0) -> dict[str, Any]:
     import urllib.request
     last: Exception | None = None
+    # D-26 (b36): market search/metadata hits GitHub/Smithery; route it through
+    # the container system proxy when enabled, same as the subprocess chain.
+    proxy = _container_proxy_env()
+    opener = None
+    if proxy:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({
+                "http": CONTAINER_PROXY_URL,
+                "https": CONTAINER_PROXY_URL,
+            })
+        )
     for url in urls:
         try:
             req = urllib.request.Request(
                 url,
                 headers={"Accept": "application/json", "User-Agent": "AISC/2.1.16"},
             )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            open_request = opener.open if opener else urllib.request.urlopen
+            with open_request(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             if isinstance(data, dict):
                 return data

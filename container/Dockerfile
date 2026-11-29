@@ -17,13 +17,16 @@ ARG USE_CN_MIRROR=1
 # ==========================================
 # 容器内建 Mihomo (Clash Meta) TUN 透明代理核心
 #   - MIHOMO_VERSION: pin 版本（可 --build-arg 覆盖）；asset = mihomo-linux-<arch>-<ver>.gz
-#   - GH_PROXY: GitHub release 加速前缀。留空=直连；USE_CN_MIRROR=1 时自动用 ghproxy（可显式覆盖）
+#   - GH_PROXY: GitHub release 加速前缀。留空=直连；USE_CN_MIRROR=1 时自动用 GH_MIRRORS（可显式覆盖）
 # ==========================================
 ARG MIHOMO_VERSION=v1.19.33
 ARG GH_PROXY=
 # b6 (F5): single source for the GitHub mirror chain — the four download
 # segments used to drift (5/4/3 sites; yazi had none at all).
-ARG GH_MIRRORS="https://ghfast.top/ https://gh-proxy.com/ https://github.moeyy.xyz/ https://ghproxy.net/ https://mirror.ghproxy.com/"
+# b36 (D-27): expanded backup pool + every source is probed at build time
+# (see the gh-mirror-probe stage below). Order is preference only; the
+# probe filters unreachable sources so one dead relay cannot mask the chain.
+ARG GH_MIRRORS="https://ghfast.top/ https://gh-proxy.com/ https://github.moeyy.xyz/ https://ghproxy.net/ https://mirror.ghproxy.com/ https://ghproxy.cfd/ https://gh.llkk.cc/ https://ghproxy.cc/ https://ghp.ci/ https://gh-proxy.top/"
 
 # cc-switch-cli 版本（Claude/Codex provider 与 skills 的统一管理工具）
 # Stage 8b (CS-01/CS-02): `aisc build` resolves the release on the HOST and
@@ -96,10 +99,45 @@ ENV IS_SANDBOX=1
 USER root
 
 # ==========================================
+# D-27 (b36): GitHub proxy-chain health probe.
+#   Probe every configured proxy prefix, record the reachable ones, and let
+#   every download segment below use that healthy set. This is the difference
+#   between "proxy-compatible" (fall back to direct) and "proxy-usable"
+#   (proxy is the transport path; an unreachable chain fails closed):
+#     GH_PROXY set      -> explicit proxy prefix, proxy-only
+#     USE_CN_MIRROR=1   -> GH_MIRRORS backup chain, proxy-only
+#     USE_CN_MIRROR=0   -> official/direct
+#   Local container/downloads presets are still checked first in each segment,
+#   so a fully offline build needs no reachable proxy at all.
+# ==========================================
+RUN set -eu; \
+    mkdir -p /opt/aisc; \
+    : > /opt/aisc/gh-mirrors.healthy; \
+    probe_url="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-amd64-${MIHOMO_VERSION}.gz"; \
+    if [ -n "${GH_PROXY:-}" ]; then candidates="$GH_PROXY"; proxy_mode=1; \
+    elif [ "$USE_CN_MIRROR" = "1" ]; then candidates="$GH_MIRRORS"; proxy_mode=1; \
+    else candidates=""; proxy_mode=0; fi; \
+    printf '%s\n' "$proxy_mode" > /opt/aisc/gh-mirrors.proxy; \
+    echo "[gh-mirror-probe] proxy_mode=$proxy_mode probe_url=$probe_url"; \
+    for m in $candidates; do \
+        if curl -fsSLI --http1.1 --connect-timeout 5 --max-time 12 -A "AISC-build-probe" "$m$probe_url" -o /dev/null 2>/dev/null \
+           || curl -fsSL --http1.1 --connect-timeout 5 --max-time 12 -A "AISC-build-probe" -r 0-0 "$m$probe_url" -o /dev/null 2>/dev/null; then \
+            echo "[gh-mirror-probe] OK   $m"; printf '%s\n' "$m" >> /opt/aisc/gh-mirrors.healthy; \
+        else \
+            echo "[gh-mirror-probe] FAIL $m"; \
+        fi; \
+    done; \
+    echo "[gh-mirror-probe] healthy=$(wc -l < /opt/aisc/gh-mirrors.healthy)"; \
+    sed 's/^/[gh-mirror-probe]   /' /opt/aisc/gh-mirrors.healthy; \
+    if [ "$proxy_mode" = "1" ] && [ ! -s /opt/aisc/gh-mirrors.healthy ]; then \
+        echo "[gh-mirror-probe] WARNING: no configured GitHub proxy reachable; online downloads will fail closed (presets may still allow an offline build)"; \
+    fi
+
+# ==========================================
 # 1b/1c. Mihomo + geodata —— 容器内建 TUN 透明代理核心
 #   优先用构建上下文 downloads/ 里预放的本地文件（离线/网络差时，由 stage-mihomo.sh 下载）；
 #   否则多镜像轮询下载（ghfast.top 实测稳）+ 强制 --http1.1（绕开 curl/GitHub CDN 的 HTTP/2 流异常）
-#   + 短 connect-timeout 快失败 + 直连兜底。
+#   + 短 connect-timeout 快失败；代理模式下只走上表探活的镜像，断代理即失败（D-26）。
 #   mihomo → /usr/local/bin/mihomo（root:root 755），geodata → /opt/aisc/mihomo。
 #   注意：mihomo 是 ELF 二进制，绝不能 sed 处理（同 claude-real 教训）。
 # ==========================================
@@ -114,11 +152,13 @@ RUN set -eux; \
         rm -f "/tmp/dl/mihomo-linux-${mih_arch}-${MIHOMO_VERSION}.gz"; \
     else \
         base="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-${mih_arch}-${MIHOMO_VERSION}.gz"; \
-        if [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; \
-        elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; \
-        else mirrors=""; fi; \
+        if [ -f /opt/aisc/gh-mirrors.proxy ] && [ "$(cat /opt/aisc/gh-mirrors.proxy)" = "1" ]; then mirrors="$(tr '\n' ' ' < /opt/aisc/gh-mirrors.healthy 2>/dev/null || true)"; allow_direct=0; \
+        elif [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; allow_direct=0; \
+        elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; allow_direct=0; \
+        else mirrors=""; allow_direct=1; fi; \
+        if [ "$allow_direct" = "1" ]; then set -- ""; else set -- $mirrors; fi; \
         ok=0; \
-        for m in $mirrors ""; do \
+        for m in "$@"; do \
             u="${m}${base}"; echo "⬇️  mihomo try: $u"; \
             if curl -fSL --http1.1 --retry 2 --retry-delay 1 --retry-all-errors \
                     --connect-timeout 8 --max-time 300 "$u" -o /tmp/mihomo.gz; then ok=1; break; fi; \
@@ -136,9 +176,10 @@ RUN set -eux; \
     test -f "$checksums"; \
     [ "${#GEODATA_COMMIT}" = 40 ]; \
     case "$GEODATA_COMMIT" in *[!0-9a-fA-F]*) echo "invalid geodata commit"; exit 1;; esac; \
-    if [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; \
-    elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; \
-    else mirrors=""; fi; \
+    if [ -f /opt/aisc/gh-mirrors.proxy ] && [ "$(cat /opt/aisc/gh-mirrors.proxy)" = "1" ]; then mirrors="$(tr '\n' ' ' < /opt/aisc/gh-mirrors.healthy 2>/dev/null || true)"; allow_direct=0; \
+    elif [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; allow_direct=0; \
+    elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; allow_direct=0; \
+    else mirrors=""; allow_direct=1; fi; \
     for f in geoip.metadb geosite.dat country.mmdb; do \
         expected="$(awk -v file="$f" '$2 == file { n++; digest=$1 } END { if (n != 1 || length(digest) != 64) exit 1; print digest }' "$checksums")"; \
         case "$expected" in *[!0-9a-fA-F]*) echo "invalid geodata checksum"; exit 1;; esac; \
@@ -146,8 +187,9 @@ RUN set -eux; \
             echo "📦 使用本地预置 geodata: $f"; cp "/tmp/dl/$f" "/opt/aisc/mihomo/$f"; \
         else \
             url="https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/${GEODATA_COMMIT}/$f"; \
+            if [ "$allow_direct" = "1" ]; then set -- ""; else set -- $mirrors; fi; \
             ok=0; \
-            for m in $mirrors ""; do \
+            for m in "$@"; do \
                 u="${m}${url}"; \
                 if curl -fSL --http1.1 --retry 2 --retry-delay 1 --retry-all-errors \
                         --connect-timeout 8 --max-time 120 "$u" -o "/opt/aisc/mihomo/$f"; then ok=1; break; fi; \
@@ -514,11 +556,13 @@ RUN set -eux; \
             *-linux-${cs_arch}-musl.tar.gz) ;; \
             *) echo "❌ cc-switch asset ${CC_SWITCH_ASSET_NAME} does not match build arch ${cs_arch}"; exit 1 ;; \
         esac; \
-        if [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; \
-        elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; \
-        else mirrors=""; fi; \
+        if [ -f /opt/aisc/gh-mirrors.proxy ] && [ "$(cat /opt/aisc/gh-mirrors.proxy)" = "1" ]; then mirrors="$(tr '\n' ' ' < /opt/aisc/gh-mirrors.healthy 2>/dev/null || true)"; allow_direct=0; \
+        elif [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; allow_direct=0; \
+        elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; allow_direct=0; \
+        else mirrors=""; allow_direct=1; fi; \
+        if [ "$allow_direct" = "1" ]; then set -- ""; else set -- $mirrors; fi; \
         ok=0; \
-        for m in $mirrors ""; do \
+        for m in "$@"; do \
             u="${m}${base}"; echo "⬇️  cc-switch try: $u"; \
             if curl -fSL --http1.1 --retry 2 --retry-delay 1 --retry-all-errors \
                     --connect-timeout 8 --max-time 300 "$u" -o /tmp/ccs.tar.gz; then ok=1; break; fi; \
@@ -528,11 +572,13 @@ RUN set -eux; \
     else \
         echo "⚠️  手动构建回退：无 resolver 校验（aisc build 才有 sha256 pin）"; \
         base="https://github.com/SaladDay/cc-switch-cli/releases/download/${CC_SWITCH_VERSION}/cc-switch-cli-${CC_SWITCH_VERSION}-linux-${cs_arch}-musl.tar.gz"; \
-        if [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; \
-        elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; \
-        else mirrors=""; fi; \
+        if [ -f /opt/aisc/gh-mirrors.proxy ] && [ "$(cat /opt/aisc/gh-mirrors.proxy)" = "1" ]; then mirrors="$(tr '\n' ' ' < /opt/aisc/gh-mirrors.healthy 2>/dev/null || true)"; allow_direct=0; \
+        elif [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; allow_direct=0; \
+        elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; allow_direct=0; \
+        else mirrors=""; allow_direct=1; fi; \
+        if [ "$allow_direct" = "1" ]; then set -- ""; else set -- $mirrors; fi; \
         ok=0; \
-        for m in $mirrors ""; do \
+        for m in "$@"; do \
             u="${m}${base}"; echo "⬇️  cc-switch try: $u"; \
             if curl -fSL --http1.1 --retry 2 --retry-delay 1 --retry-all-errors \
                     --connect-timeout 8 --max-time 300 "$u" -o /tmp/ccs.tar.gz; then ok=1; break; fi; \
@@ -561,10 +607,13 @@ RUN set -eux; \
         rm -f "$yazi_preset"; \
     else \
         yazi_base="https://github.com/sxyazi/yazi/releases/download/v${YAZI_VERSION}/yazi-${yazi_arch}.zip"; \
-        if [ -n "${GH_PROXY:-}" ]; then yazi_mirrors="${GH_PROXY}"; \
-        elif [ "$USE_CN_MIRROR" = "1" ]; then yazi_mirrors="${GH_MIRRORS}"; else yazi_mirrors=""; fi; \
+        if [ -f /opt/aisc/gh-mirrors.proxy ] && [ "$(cat /opt/aisc/gh-mirrors.proxy)" = "1" ]; then yazi_mirrors="$(tr '\n' ' ' < /opt/aisc/gh-mirrors.healthy 2>/dev/null || true)"; allow_direct=0; \
+        elif [ -n "${GH_PROXY:-}" ]; then yazi_mirrors="${GH_PROXY}"; allow_direct=0; \
+        elif [ "$USE_CN_MIRROR" = "1" ]; then yazi_mirrors="${GH_MIRRORS}"; allow_direct=0; \
+        else yazi_mirrors=""; allow_direct=1; fi; \
+        if [ "$allow_direct" = "1" ]; then set -- ""; else set -- $yazi_mirrors; fi; \
         ok=0; \
-        for m in $yazi_mirrors ""; do \
+        for m in "$@"; do \
             u="${m}${yazi_base}"; echo "⬇️  yazi try: $u"; \
             if curl -fSL --http1.1 --retry 2 --retry-delay 1 --retry-all-errors \
                     --connect-timeout 8 --max-time 300 "$u" -o /tmp/yazi.zip; then ok=1; break; fi; \
