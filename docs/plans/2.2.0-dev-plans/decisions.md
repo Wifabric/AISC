@@ -26,6 +26,14 @@
 | D-20 | CC-Switch（preview.4 新反馈） | 切官方直连后点刷新 → 清登录 + 触发已有重登引导（当前 bug：刷新后登录仍保留、不引导） | cc-switch Provider 前端 + CLI |
 | D-21 | T5b round-trip 强化（preview.5 追加） | 导出→导入的工作记录与导出前**内容和渲染都一致**（full fidelity：保留 turn 结构，非「渲染一致非字节一致」） | 工作记录导出/导入/预览 |
 | D-22 | T6 MD 视图删除（preview.5 追加） | 不再需要 MD 视图，直接全部清除（终端 MD 视图及其渲染分支删除，不回退到 PTY 自绘） | 终端 MD 视图 |
+| D-23 | T1 复测（preview.5） | 右键删除工作记录时，若该记录有打开标签（含 `/new` 新生成会话）应拦截，不拦则继续 | 工作记录删除路径 |
+| D-24 | T2 复测（preview.5） | 「当前生效的策略组」可点击选中，不只节点级点选 | 网络与用量前端 |
+| D-25 | T2 复测（preview.5） | 打开代理默认 TUN 打开；启动后测代理联通，未联通在启动容器后提示 | proxy_nodes + 网络前端 + 容器启动 |
+| D-26 | 代理可用（preview.5 复测） | 构建镜像 + MCP/插件/技能下载全部经代理走通（代理可用，非代理兼容）；修 preview.5 构建镜像无代理回归 | Dockerfile + entrypoint + 下载链 |
+| D-27 | 备用镜像（preview.5 复测） | GH_MIRRORS 扩充 + 构建时逐个探活 | Dockerfile + 构建脚本 |
+| D-28 | 发布前版本检查（preview.5 复测） | 新增 release 检查脚本：cc-switch/codex/claude 当前版 vs 最新版 + 备用镜像联通探活，挂发布前门禁 | scripts + 发布流程 |
+| D-29 | codex-official（preview.5 复测） | 重装后切官方直连报缺 config.toml；codex-official 行始终带最小有效 config / config.toml 缺失时补种 | container/aisc-cc-provider |
+| D-30 | provider tabs 守卫（preview.5 复测追加） | 切换/刷新到官方直连前，若有打开标签则阻止并弹窗提示先关闭所有标签 | cc-switch Provider 前端 + 切换路径 |
 
 ## U-N 裁定
 
@@ -98,16 +106,28 @@ D-21（full fidelity，内容+渲染都一致）要求导出→导入后保留 t
 
 | 项 | 现象 | 处理 |
 |---|---|---|
-| T1 | 删除保护判据仍漏：`/new` 后直接对话生成的会话，右键工作记录删除时若标签正是该新生成记录应拦截，但当前不拦 | 待裁定 |
-| T2 | 节点可选，但「当前生效的策略组」无法点击选中 | 待裁定 |
+| T1 | 删除保护判据仍漏：`/new` 后直接对话生成的会话，右键工作记录删除时若标签正是该新生成记录应拦截，但当前不拦 | D-23（preview.6） |
+| T2 | 节点可选，但「当前生效的策略组」无法点击选中；默认 TUN 打开需确保代理联通（启动后测，未联通要在启动容器后提示） | D-24 / D-25（preview.6） |
 | T5b | round-trip 内容+渲染一致 | 关闭（PASS） |
 | T6 | MD 视图已删除 | 关闭（PASS） |
 | b32 | CC-Switch 刷新清登录 + 重登引导 | 关闭（PASS） |
 | b31 | 安装包 383.08 MB（-12.5%） | 关闭（PASS） |
-| 代理 | preview.5 构建镜像无法使用代理（MCP/插件/技能下载 + 构建镜像），从「代理可用」退回「仅代理兼容」 | 待裁定 |
-| 镜像/版本 | 备用镜像需多备；发布 preview/release 前需检查 cc-switch/codex/claude 离线版本更新最新 + 备用镜像联通测试 | 待裁定 |
-| codex-official | 重装后切 codex-official 报错：Codex 第三方供应商缺 config.toml，无法写 bearer token | 待裁定 |
+| 代理 | preview.5 构建镜像无法使用代理（MCP/插件/技能下载 + 构建镜像），从「代理可用」退回「仅代理兼容」 | D-26（preview.6） |
+| 镜像/版本 | 备用镜像需多备；发布 preview/release 前需检查 cc-switch/codex/claude 离线版本更新最新 + 备用镜像联通测试 | D-27 / D-28（preview.6） |
+| codex-official | 重装后切 codex-official 报错：Codex 第三方供应商缺 config.toml，无法写 bearer token | D-29（preview.6） |
+| provider-tabs | 切换/刷新官方直连前未退出所有标签；应阻止 + 弹窗提示先关闭所有标签 | D-30（preview.6） |
+
+## 修复批次裁定（preview.6，2026-11-29 主开发现场裁）
+
+| Q | 裁定 | 落点 |
+|---|---|---|
+| Q1 代理可用回归 | 当期 preview.6（恶性 bug 例外：构建镜像 + 下载必须经代理走通） | D-26 |
+| Q2 T1+T2 | 当期 preview.6（验收线 sharpen：删除保护判据 + 生效组可点选 + 默认 TUN/联通检测） | D-23 / D-24 / D-25 |
+| Q3 codex-official | 当期 preview.6（config.toml 补种） | D-29 |
+| Q4 备用镜像 | 并入当期镜像链（GH_MIRRORS 扩充 + 构建探活） | D-27 |
+| Q5 发布前版本检查 | 当期加 release 检查脚本（离线件版本 + 备用镜像联通） | D-28 |
+| Q6 provider tabs 守卫 | 当期 preview.6（切换/刷新官方直连前退出所有标签，未退出弹窗） | D-30 |
 
 ## 状态
 
-阶段 4（预览验证）· preview.5 复测完成（4 PASS / 2 FAIL + 3 新项），待分流裁定。
+阶段 4（预览验证）· preview.6 进行中：b33–b39 待实施。
