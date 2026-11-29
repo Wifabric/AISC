@@ -96,4 +96,4 @@ D-21（full fidelity，内容+渲染都一致）要求导出→导入后保留 t
 
 ## 状态
 
-preview.5 进行中：b26–b30/b32 已完成（b29 round-trip full fidelity、b30 删 MD 视图、b32 刷新清登录）；b31 CI 审计完成（447.8MB，96% 为 downloads，砍 bun + 去重 cache/marketplaces 已裁 Q14），待实施。
+阶段 4（预览验证）· preview.5 已发布（v2.2.0-preview.5）：b26–b32 全部完成（b29 round-trip full fidelity、b30 删 MD 视图、b31 砍 bun + 去重 cache/marketplaces、b32 刷新清登录）。待真机复测 6 项。
