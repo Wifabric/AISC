@@ -25,3 +25,12 @@
 - **skills.sh 索引可陈旧**：列出的 skill 可能已在上游仓库删除/改名，安装时某 child 的 SKILL.md 不存在是上游数据漂移，**不是代码 bug**。
 - 链路：前端 `workbench/src/stores/extensions.ts` + `workbench/src/features/workspace-explorer/skillGroups.ts`（`skillUpdateSpec` 组 spec）→ 容器 `container/aisc-extensions-adapter`（`skill_install_group` / `_skill_group_operation` / `_stage_skills_from_git_source` / `_skill_spec_parts`）→ `cc-switch skills install`。
 - 组安装逐 child 独立（de-block，b23）：某 child missing 只标该 child `missing`，**不阻断**同 repo 健康兄弟。
+
+## 5. 渲染管线来源（预览 / 终端 MD 视图 / 导入）
+
+- 唯一渲染基准 = `recordMarkdown.ts`（`renderRecordMarkdown`）+ `RecordContent.vue`；工作记录预览与终端 MD 视图都复用这一条管线。
+- 但三处喂给它的**来源不同**，这是「渲染不一致」的根：
+  - **预览**：transcript markdown（`readConversationPage` 读回的 `message.text`）。
+  - **终端 MD 视图**（`MarkdownOutputView.vue`）：**PTY 字节流**（`decodeStreamChunks` + `stripTerminalAnsi`），不是 transcript——终端折行/ANSI 剥离后的脏文本，与预览天然不一致。
+  - **markdown 导入**（`import_conversation_markdown`）：把整段 md 写成**单条 user turn**，round-trip 丢多轮结构。
+- 改「渲染一致」先确认来源是 transcript markdown，不是 PTY 流、也不是单条 user turn。
