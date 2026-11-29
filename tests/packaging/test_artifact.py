@@ -503,7 +503,14 @@ class TestStaging(unittest.TestCase):
             fp=r/f; cs.append(f"{hh.sha256(fp.read_bytes()).hexdigest()}  {f}")
         (v/"checksums.txt").write_text("\n".join(cs)+"\n")
     def test_basic(self): self._cr(self.td); b=_art.stage_bundle(self.td,self.td/"out"); self.assertTrue(b.is_dir()); self.assertTrue((b/"manifest.json").is_file()); self.assertTrue((b/"VERSION").is_file())
-    def test_cache_preserved(self): self._cr(self.td); b=_art.stage_bundle(self.td,self.td/"out"); self.assertTrue((b/"container"/"_bundle"/"plugins"/"cache").is_dir())
+    def test_plugin_cache_never_staged(self):
+        # b31: cache/ is a materialized copy of marketplaces/; only the source
+        # ships so NSIS does not carry both copies.
+        self._cr(self.td); b=_art.stage_bundle(self.td,self.td/"out")
+        self.assertFalse((b/"container"/"_bundle"/"plugins"/"cache").exists())
+    def test_plugin_cache_excluded_but_marketplace_kept(self):
+        self.assertTrue(_art._should_exclude("container/_bundle/plugins/cache/data.json"))
+        self.assertFalse(_art._should_exclude("container/_bundle/plugins/marketplaces/tp/README.md"))
     def test_marketplace_metadata_preserved(self): self._cr(self.td); b=_art.stage_bundle(self.td,self.td/"out"); self.assertTrue((b/"container"/"_bundle"/"plugins"/"marketplaces"/"tp"/".github"/"ci.yml").is_file())
     def test_pycache_excluded(self):
         self._cr(self.td); (self.td/"apps"/"ai-brief"/"__pycache__").mkdir(parents=True); (self.td/"apps"/"ai-brief"/"__pycache__"/"x.pyc").write_bytes(b"x"); b=_art.stage_bundle(self.td,self.td/"out")
