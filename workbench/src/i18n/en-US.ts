@@ -458,6 +458,7 @@ export const enUS: Record<string, string> = {
   "usage.nodes.expandAll": "Expand all",
   "usage.nodes.collapseAll": "Collapse all",
   "usage.nodes.toggle": "Expand / collapse",
+  "usage.nodes.selectGroup": "Select this proxy group",
   "usage.nodes.empty": "The running proxy has not returned any groups. Refresh after startup and check that the active subscription contains nodes.",
   "usage.nodes.delay": "Test latency",
   "usage.nodes.delayAll": "Test all",
