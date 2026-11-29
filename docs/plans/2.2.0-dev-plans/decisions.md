@@ -88,7 +88,8 @@
 | Q11 T6 MD 视图 | **中断，不再需要 MD 视图**：直接全部清除，不做对齐 | D-22（取代 D-18） |
 | Q12 T5b round-trip | **导出→导入后与导出前一模一样（内容和渲染都一致）**，非「渲染一致非字节一致」 | D-21（取代 D-17） |
 | Q13 推进顺序 | 先触发 b31 CI（安装包审计），再子代理运行 b29/b30/b32 | — |
+| Q14 b31 砍范围 | 砍 `bun`（52MB，无运行时消费者）+ 去重 `plugins/cache` 与 `marketplaces` 双份 | D-19 |
 
 ## 状态
 
-preview.5 进行中：b26–b28 已完成；b29 强化为 round-trip full fidelity（D-21）、b30 改为删除 MD 视图（D-22）；b31 CI 审计已触发（run 46266110281），b32 待实施。
+preview.5 进行中：b26–b30/b32 已完成（b29 round-trip full fidelity、b30 删 MD 视图、b32 刷新清登录）；b31 CI 审计完成（447.8MB，96% 为 downloads，砍 bun + 去重 cache/marketplaces 已裁 Q14），待实施。
