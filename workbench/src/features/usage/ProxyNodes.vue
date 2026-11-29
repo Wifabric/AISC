@@ -7,7 +7,7 @@
  * /proxies `now` semantics (GLOBAL.now), never the alphabetically-first GLOBAL.
  * All ipc still goes through the usage store (F-A01 layer contract).
  */
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { OutboundMode, ProxyAction, ProxyGroups } from "../../lib/ipc";
 import { useRuntimeStore } from "../../stores/runtime";
@@ -27,9 +27,15 @@ const loaded = ref(false);
 const error = ref("");
 /** Latency per group+node, tested on demand. */
 const latency = ref<Record<string, string>>({});
+/** b27 (D-13): groups are collapsed by default; this set holds the expanded ones. */
+const expanded = ref(new Set<string>());
 let generation = 0;
 
-const groupNames = computed(() => Object.keys(groups.value));
+/** b27 (D-15): GLOBAL is only meaningful in global outbound mode — hide it
+ *  in rule/direct so it is not confused with the outbound "全局". */
+const groupNames = computed(() =>
+  Object.keys(groups.value).filter((name) => name !== "GLOBAL" || mode.value === "global"),
+);
 
 /**
  * The group currently in effect, per mihomo /proxies `now` semantics:
@@ -69,6 +75,23 @@ function pickNode(group: string, node: string): void {
   void run("select", group, node);
 }
 
+/** b27 (D-13): expand/collapse state per group. */
+function isExpanded(name: string): boolean {
+  return expanded.value.has(name);
+}
+function toggleGroup(name: string): void {
+  const next = new Set(expanded.value);
+  if (!next.delete(name)) next.add(name);
+  expanded.value = next;
+}
+function allExpanded(): boolean {
+  return groupNames.value.length > 0 && groupNames.value.every((n) => expanded.value.has(n));
+}
+/** b27 (D-13): "所有代理" toggles every group between expanded and collapsed. */
+function toggleAllGroups(): void {
+  expanded.value = allExpanded() ? new Set() : new Set(groupNames.value);
+}
+
 watch(
   () => [runtime.workspace, runtime.runtimeId],
   () => {
@@ -77,10 +100,12 @@ watch(
     loaded.value = false;
     groups.value = {};
     latency.value = {};
+    expanded.value = new Set();
     mode.value = "rule";
     tun.value = false;
     systemProxy.value = false;
     error.value = "";
+    if (runtime.runtimeId && runtime.workspace) void load();
   },
 );
 
@@ -149,12 +174,19 @@ function setSystemProxy(enabled: boolean): void {
   if (enabled === systemProxy.value) return;
   void run("system-proxy", "", "", enabled ? "true" : "false");
 }
+
+/** b27 (D-16): load the panel on open so the current group/selected node is
+ *  visible without a manual refresh. */
+onMounted(() => {
+  if (runtime.runtimeId && runtime.workspace) void load();
+});
 </script>
 <template>
   <section v-if="runtime.runtimeId && runtime.workspace" class="proxy-nodes">
     <div class="nodes-head">
       <h3>{{ t("usage.nodes.title") }}</h3>
       <button class="ui-button" :disabled="busy" @click="load">{{ t(busy ? "usage.nodes.loading" : "usage.nodes.list") }}</button>
+      <button v-if="loaded && groupNames.length" class="ui-button" :aria-expanded="allExpanded() ? 'true' : 'false'" @click="toggleAllGroups">{{ t(allExpanded() ? "usage.nodes.collapseAll" : "usage.nodes.expandAll") }}</button>
     </div>
     <p v-if="loaded && !groupNames.length">{{ t("usage.nodes.empty") }}</p>
 
@@ -210,6 +242,9 @@ function setSystemProxy(enabled: boolean): void {
         :aria-current="name === effectiveGroup ? 'true' : undefined"
       >
         <header class="group-head">
+          <button class="group-toggle" type="button" :aria-expanded="isExpanded(name) ? 'true' : 'false'" :aria-label="t('usage.nodes.toggle')" @click="toggleGroup(name)">
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path :d="isExpanded(name) ? 'M3 4.5 6 8l3-3.5' : 'M4.5 2.5 8 6l-3.5 3.5'" /></svg>
+          </button>
           <h4>{{ name }}</h4>
           <span v-if="name === effectiveGroup" class="effective-tag">{{ t("usage.nodes.effective") }}</span>
           <span v-if="groups[name].current" class="current-node node-name">{{ groups[name].current }}</span>
@@ -218,7 +253,7 @@ function setSystemProxy(enabled: boolean): void {
         <p v-if="groups[name].selectable === false" class="dim group-note">{{ t("usage.nodes.automatic") }}</p>
 
         <!-- Nodes in two columns; click a row to switch immediately. -->
-        <ul class="node-grid">
+        <ul v-if="isExpanded(name)" class="node-grid">
           <li
             v-for="node in groups[name].nodes"
             :key="node"
@@ -266,6 +301,8 @@ function setSystemProxy(enabled: boolean): void {
   border: var(--border-w) solid var(--border); border-radius: var(--radius-md);
   background: var(--surface); }
 .group-card.is-effective { border-color: var(--accent); background: var(--accent-soft); }
+.group-toggle { border: 0; background: transparent; color: inherit; cursor: pointer;
+  padding: 0; display: inline-flex; align-items: center; flex: 0 0 auto; }
 .group-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .group-head h4 { margin: 0; font-size: var(--font-sm); color: var(--text-muted);
   text-transform: uppercase; letter-spacing: 0.5px; }

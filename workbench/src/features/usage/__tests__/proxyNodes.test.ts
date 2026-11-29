@@ -55,14 +55,23 @@ async function mountLoaded() {
   runtime.workspace = "/ws";
   runtime.runtimeId = "rid";
   const tab = mount(ProxyNodes, { global: { plugins: [i18n] } });
-  const load = tab.findAll("button").find((b) => b.text().includes("刷新代理节点"));
-  await load!.trigger("click");
+  // b27 (D-16): the panel auto-loads on mount; flush so the groups populate.
   await flushPromises();
   return tab;
 }
 
 function card(tab: Awaited<ReturnType<typeof mountLoaded>>, group: string) {
   return tab.find(`.group-card[data-group="${group}"]`);
+}
+
+async function expandGroup(
+  tab: Awaited<ReturnType<typeof mountLoaded>>,
+  group: string,
+) {
+  const head = card(tab, group).find(".group-head");
+  expect(head.exists(), `group card ${group}`).toBe(true);
+  await head.find(".group-toggle").trigger("click");
+  await flushPromises();
 }
 
 async function clickNode(
@@ -91,12 +100,11 @@ describe("ProxyNodes (b21 clash-verge panel)", () => {
     });
   });
 
-  it("renders every group as its own card and highlights the effective group from GLOBAL's now", async () => {
+  it("renders every group as its own card and hides GLOBAL in rule mode", async () => {
     const tab = await mountLoaded();
 
-    // One card per returned group.
+    // GLOBAL is hidden in rule mode; every other group gets its own card.
     expect(tab.findAll(".group-card").map((c) => c.attributes("data-group"))).toEqual([
-      "GLOBAL",
       "Auto",
       "Selector",
     ]);
@@ -106,16 +114,16 @@ describe("ProxyNodes (b21 clash-verge panel)", () => {
     expect(effective).toHaveLength(1);
     expect(effective[0].attributes("data-group")).toBe("Selector");
     expect(effective[0].attributes("aria-current")).toBe("true");
-    expect(card(tab, "GLOBAL").classes()).not.toContain("is-effective");
     tab.unmount();
   });
 
   it("highlights the current node inside each group card", async () => {
     const tab = await mountLoaded();
 
+    await expandGroup(tab, "Selector");
+    await expandGroup(tab, "Auto");
     expect(card(tab, "Selector").find(".node-row.current").text()).toContain("HK-01");
     expect(card(tab, "Auto").find(".node-row.current").text()).toContain("US-03");
-    expect(card(tab, "GLOBAL").find(".node-row.current").text()).toContain("Selector");
     tab.unmount();
   });
 
@@ -128,6 +136,7 @@ describe("ProxyNodes (b21 clash-verge panel)", () => {
     expect(tab.findAll("button").some((b) => b.text() === "使用节点")).toBe(false);
 
     // A plain node click performs the PUT through the usage store.
+    await expandGroup(tab, "Selector");
     await clickNode(tab, "Selector", "JP-02");
     expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith(
       "/ws",
@@ -146,6 +155,7 @@ describe("ProxyNodes (b21 clash-verge panel)", () => {
   it("does not switch nodes in an automatic (non-selectable) group", async () => {
     const tab = await mountLoaded();
 
+    await expandGroup(tab, "Auto");
     await clickNode(tab, "Auto", "SG-04");
     expect(mockIpc.proxyNodes).not.toHaveBeenCalledWith(
       "/ws",
@@ -160,6 +170,7 @@ describe("ProxyNodes (b21 clash-verge panel)", () => {
   it("keeps per-node latency testing, which never triggers a switch", async () => {
     const tab = await mountLoaded();
 
+    await expandGroup(tab, "Selector");
     const row = card(tab, "Selector")
       .findAll(".node-row")
       .find((li) => li.text().includes("JP-02"))!;
@@ -279,7 +290,7 @@ describe("ProxyNodes (b22c 测全部组内延迟)", () => {
   it("gives every group card its own 测全部 button", async () => {
     const tab = await mountLoaded();
 
-    for (const name of ["GLOBAL", "Auto", "Selector"]) {
+    for (const name of ["Auto", "Selector"]) {
       expect(delayAllButton(tab, name)).toBeTruthy();
     }
     tab.unmount();
@@ -288,6 +299,7 @@ describe("ProxyNodes (b22c 测全部组内延迟)", () => {
   it("tests the whole group once and merges every node delay into the labels", async () => {
     const tab = await mountLoaded();
 
+    await expandGroup(tab, "Selector");
     await delayAllButton(tab, "Selector").trigger("click");
     await flushPromises();
 
@@ -316,6 +328,7 @@ describe("ProxyNodes (b22c 测全部组内延迟)", () => {
     });
     const tab = await mountLoaded();
 
+    await expandGroup(tab, "Selector");
     await delayAllButton(tab, "Selector").trigger("click");
     await flushPromises();
 
@@ -372,6 +385,64 @@ describe("ProxyNodes (b22b 系统代理)", () => {
       "false",
     );
     expect(systemSwitch(tab).attributes("aria-checked")).toBe("false");
+    tab.unmount();
+  });
+});
+
+describe("ProxyNodes (b27 collapse + auto-load + GLOBAL hide)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
+      if (action === "list") return { groups: structuredClone(GROUPS) };
+      if (action === "select") return { selected: "x" };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") return { tun: value ? value === "true" : true };
+      if (action === "system-proxy") return { system_proxy: value ? value === "true" : true };
+      return { delay: 123 };
+    });
+  });
+
+  it("auto-loads groups on mount without a manual refresh", async () => {
+    const tab = await mountLoaded();
+    expect(mockIpc.proxyNodes).toHaveBeenCalledWith("/ws", "rid", "list", "", "", "");
+    expect(tab.findAll(".group-card")).toHaveLength(2); // Auto + Selector (GLOBAL hidden)
+    tab.unmount();
+  });
+
+  it("collapses every group by default and expands them via 所有代理", async () => {
+    const tab = await mountLoaded();
+
+    // Collapsed: no node rows rendered, only the current node in each header.
+    expect(tab.findAll(".node-row")).toHaveLength(0);
+    expect(card(tab, "Selector").find(".group-head .current-node").text()).toContain("HK-01");
+
+    // 所有代理 expands every group.
+    const expandAll = tab.findAll("button").find((b) => b.text() === "所有代理")!;
+    expect(expandAll).toBeTruthy();
+    await expandAll.trigger("click");
+    await flushPromises();
+    expect(tab.findAll(".node-row").length).toBeGreaterThan(0);
+
+    // Clicking again (now 折叠全部) collapses all.
+    const collapseAll = tab.findAll("button").find((b) => b.text() === "折叠全部")!;
+    expect(collapseAll).toBeTruthy();
+    await collapseAll.trigger("click");
+    await flushPromises();
+    expect(tab.findAll(".node-row")).toHaveLength(0);
+    tab.unmount();
+  });
+
+  it("shows GLOBAL only when outbound mode is global", async () => {
+    const tab = await mountLoaded();
+
+    // rule mode (default): GLOBAL hidden.
+    expect(card(tab, "GLOBAL").exists()).toBe(false);
+
+    const globalMode = tab.findAll(".mode-option").find((b) => b.text() === "全局")!;
+    await globalMode.trigger("click");
+    await flushPromises();
+
+    expect(card(tab, "GLOBAL").exists()).toBe(true);
     tab.unmount();
   });
 });
