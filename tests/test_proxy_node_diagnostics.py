@@ -14,7 +14,7 @@ from aisc.domain.models import CliError, ProcessResult
     (0, "AISC_ERR_NETWORK_PROXY_CONTROL"),
 ])
 def test_failed_node_query_reports_the_running_containers_state(tmp_path, probe_exit, expected):
-    args = SimpleNamespace(workspace=tmp_path, runtime_id="test", action="list", group="", node="")
+    args = SimpleNamespace(workspace=tmp_path, runtime_id="test", action="list", group="", node="", value="")
     with patch("aisc.adapters.docker_.RealDockerExecutor") as docker, \
          patch("aisc.application.runtime.resolve_running_container", return_value="test-runtime"), \
          patch("aisc.application.data_root.workspace_state_dir", return_value=tmp_path):
