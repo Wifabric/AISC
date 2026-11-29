@@ -99,6 +99,12 @@ async function run(action: ProxyAction, group = "", node = "", value = "") {
       latency.value[nodeKey(group, node)] =
         typeof result.delay === "number" ? `${result.delay} ms` : t("usage.nodes.timeout");
     }
+    if (action === "delay-all" && result.delays) {
+      for (const [nodeName, ms] of Object.entries(result.delays)) {
+        latency.value[nodeKey(group, nodeName)] =
+          typeof ms === "number" ? `${ms} ms` : t("usage.nodes.timeout");
+      }
+    }
     if (action === "mode" && result.mode) mode.value = result.mode;
     if (action === "tun" && typeof result.tun === "boolean") tun.value = result.tun;
   } catch (e) {
@@ -182,6 +188,7 @@ function setTun(enabled: boolean): void {
           <h4>{{ name }}</h4>
           <span v-if="name === effectiveGroup" class="effective-tag">{{ t("usage.nodes.effective") }}</span>
           <span v-if="groups[name].current" class="current-node node-name">{{ groups[name].current }}</span>
+          <button class="ui-button sm" :disabled="busy" @click.stop="run('delay-all', name)">{{ t("usage.nodes.delayAll") }}</button>
         </header>
         <p v-if="groups[name].selectable === false" class="dim group-note">{{ t("usage.nodes.automatic") }}</p>
 
