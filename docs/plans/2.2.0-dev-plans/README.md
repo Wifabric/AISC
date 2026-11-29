@@ -1,6 +1,6 @@
 # Workbench 2.2.0 阶段计划
 
-- **状态**：阶段 4（预览验证）· b13–b18 已合入 develop、门禁全绿；preview.3 已发 tag（待 CI 构建 NSIS + 挂 Release 后复测）
+- **状态**：阶段 4（预览验证）· preview.3 复测 5 项全 FAIL + 2 新 bug → 修复批次 b19–b25 已拆工单（待实施，D-11 已裁 T2 后端本期做）
 
 ## 目标
 
@@ -41,6 +41,13 @@
 | b16 | A | T3 子技能树形 UI | — | 已完成 |
 | b17 | C | T5 markdown 导入 | — | 已完成 |
 | b18 | D | T6 终端 MD 视图补齐 | — | 已完成 |
+| b19 | C | T1 实时 push 接线（会话创建事件源） | — | 待实施 |
+| b20 | C | T1 工作记录删除保护 | — | 待实施 |
+| b21 | C | T2 代理组面板 clash-verge 简化（选组即切 + 两列） | — | 待实施 |
+| b22 | C | T2 出站模式 + 系统代理 + TUN + 测全部延迟 | b21 | 待实施 |
+| b23 | A | T3 整组安装 root-cause（skills.sh 短 skillId） | — | 待实施 |
+| b24 | C | T5 markdown round-trip fidelity（剥内部记录） | — | 待实施 |
+| b25 | D | T6 MD 视图对齐预览（重做 b18） | — | 待实施 |
 
 ## 共享写冲突检查
 
@@ -50,6 +57,8 @@
 | `workbench/src/features/workspace-explorer/WorkRecordsView.vue` | b7 / b8（b5 可能） | 串行，归主开发 |
 | 终端渲染管线 | b10 / b11 / b12 | 串行（b11/b12 blocked by b10） |
 | `workbench/src/features/terminal/`（b9 探针 vs b10 渲染） | b9 / b10 | 建议串行或主开发协调，切片落定时复查 |
+| `workbench/src/features/usage/ProxyNodes.vue` + `stores/usage.ts` | b21 / b22 | 串行（b22 blocked by b21） |
+| `proxy_nodes` IPC（network.py / aisc-proxy-nodes / runtime.rs / ipc.ts） | b21（读） / b22（写） | 串行（b22 扩展 IPC，b21 只读现有） |
 | 版本事实源（`tauri.conf.json` / `VERSION`） | 无（阶段 5 才 bump） | 主开发独占 |
 
 ## 链接
