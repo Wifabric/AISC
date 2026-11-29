@@ -7,17 +7,48 @@ import time
 from urllib.parse import quote
 
 
-def request(path, payload=None):
+OUTBOUND_MODES = ("rule", "global", "direct")
+
+
+def request(path, payload=None, method="PUT"):
     argv = ["curl", "--silent", "--show-error", "--fail", "--max-time", "8",
             "--unix-socket", "/run/aisc-mihomo/control.sock", "--noproxy", "*"]
     if payload is not None:
-        argv += ["--request", "PUT", "--header", "Content-Type: application/json",
+        argv += ["--request", method, "--header", "Content-Type: application/json",
                  "--data-binary", json.dumps(payload)]
     response = subprocess.check_output(argv + ["http://localhost" + path])
     return json.loads(response) if response.strip() else {}
 
 
-def main(action, group="", node=""):
+def _tun_flag(value):
+    flag = value.strip().lower()
+    if flag in ("true", "1", "on"):
+        return True
+    if flag in ("false", "0", "off"):
+        return False
+    raise ValueError("TUN value must be true or false")
+
+
+def main(action, group="", node="", value=""):
+    # Outbound mode + TUN live on mihomo's /configs endpoint: GET reads the
+    # current state, PATCH updates the given field in place. Both are valid
+    # for mihomo's REST-ish control API (same unix socket as /proxies).
+    if action == "mode":
+        if value:
+            if value not in OUTBOUND_MODES:
+                raise ValueError("Outbound mode must be rule, global or direct")
+            request("/configs", {"mode": value}, "PATCH")
+            return {"mode": value}
+        return {"mode": request("/configs").get("mode", "")}
+    if action == "tun":
+        if value:
+            enabled = _tun_flag(value)
+            request("/configs", {"tun": {"enable": enabled}}, "PATCH")
+            return {"tun": enabled}
+        tun = request("/configs").get("tun")
+        enabled = bool(tun.get("enable")) if isinstance(tun, dict) else bool(tun)
+        return {"tun": enabled}
+
     proxies = request("/proxies")["proxies"]
     # Mihomo can answer /proxies before loading any configured provider.
     if action == "list":

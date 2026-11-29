@@ -9,13 +9,17 @@
  */
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import type { ProxyGroups } from "../../lib/ipc";
+import type { OutboundMode, ProxyAction, ProxyGroups } from "../../lib/ipc";
 import { useRuntimeStore } from "../../stores/runtime";
 import { useUsageStore } from "../../stores/usage";
 const { t } = useI18n();
 const runtime = useRuntimeStore();
 const usage = useUsageStore();
 const groups = ref<ProxyGroups>({});
+/** Outbound mode (`mihomo mode`) — not the same thing as the GLOBAL group. */
+const MODES: OutboundMode[] = ["rule", "global", "direct"];
+const mode = ref<OutboundMode>("rule");
+const tun = ref(false);
 const busy = ref(false);
 const loaded = ref(false);
 const error = ref("");
@@ -71,17 +75,19 @@ watch(
     loaded.value = false;
     groups.value = {};
     latency.value = {};
+    mode.value = "rule";
+    tun.value = false;
     error.value = "";
   },
 );
 
-async function run(action: "list" | "select" | "delay", group = "", node = "") {
+async function run(action: ProxyAction, group = "", node = "", value = "") {
   if (!runtime.workspace || !runtime.runtimeId || busy.value) return;
   const epoch = generation;
   busy.value = true;
   error.value = "";
   try {
-    const result = await usage.proxyNodes(runtime.workspace, runtime.runtimeId, action, group, node);
+    const result = await usage.proxyNodes(runtime.workspace, runtime.runtimeId, action, group, node, value);
     if (epoch !== generation) return;
     if (result.groups) {
       loaded.value = true;
@@ -93,6 +99,8 @@ async function run(action: "list" | "select" | "delay", group = "", node = "") {
       latency.value[nodeKey(group, node)] =
         typeof result.delay === "number" ? `${result.delay} ms` : t("usage.nodes.timeout");
     }
+    if (action === "mode" && result.mode) mode.value = result.mode;
+    if (action === "tun" && typeof result.tun === "boolean") tun.value = result.tun;
   } catch (e) {
     if (epoch === generation) {
       error.value = (e as { message?: string })?.message || String(e);
@@ -105,14 +113,61 @@ async function run(action: "list" | "select" | "delay", group = "", node = "") {
     if (epoch === generation) busy.value = false;
   }
 }
+
+/** Refresh button: groups plus the outbound-mode / TUN state shown above them. */
+async function load(): Promise<void> {
+  await run("list");
+  await run("mode");
+  await run("tun");
+}
+
+function setMode(next: OutboundMode): void {
+  if (next === mode.value) return;
+  void run("mode", "", "", next);
+}
+
+function setTun(enabled: boolean): void {
+  if (enabled === tun.value) return;
+  void run("tun", "", "", enabled ? "true" : "false");
+}
 </script>
 <template>
   <section v-if="runtime.runtimeId && runtime.workspace" class="proxy-nodes">
     <div class="nodes-head">
       <h3>{{ t("usage.nodes.title") }}</h3>
-      <button class="ui-button" :disabled="busy" @click="run('list')">{{ t(busy ? "usage.nodes.loading" : "usage.nodes.list") }}</button>
+      <button class="ui-button" :disabled="busy" @click="load">{{ t(busy ? "usage.nodes.loading" : "usage.nodes.list") }}</button>
     </div>
     <p v-if="loaded && !groupNames.length">{{ t("usage.nodes.empty") }}</p>
+
+    <div v-if="loaded" class="proxy-controls">
+      <div class="control">
+        <span class="control-label">{{ t("usage.nodes.mode") }}</span>
+        <div class="mode-control" role="group" :aria-label="t('usage.nodes.mode')"
+          :title="t('usage.nodes.modeHint')">
+          <button
+            v-for="m in MODES"
+            :key="m"
+            type="button"
+            class="mode-option"
+            :class="{ active: mode === m }"
+            :aria-pressed="mode === m ? 'true' : 'false'"
+            :disabled="busy"
+            @click="setMode(m)"
+          >{{ t(`usage.nodes.mode.${m}`) }}</button>
+        </div>
+      </div>
+      <button
+        type="button"
+        class="tun-switch"
+        role="switch"
+        :aria-checked="tun ? 'true' : 'false'"
+        :disabled="busy"
+        @click="setTun(!tun)"
+      >
+        <span class="switch-track" aria-hidden="true"><span class="switch-thumb" /></span>
+        <span>{{ t("usage.nodes.tun") }}</span>
+      </button>
+    </div>
 
     <div v-if="groupNames.length" class="group-cards">
       <section
@@ -155,6 +210,25 @@ async function run(action: "list" | "select" | "delay", group = "", node = "") {
 .proxy-nodes { display: grid; gap: 12px; min-width: 0; }
 .nodes-head { display: flex; align-items: center; gap: 12px; }
 .nodes-head h3 { margin: 0; }
+.proxy-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
+.control { display: flex; align-items: center; gap: 8px; }
+.control-label { color: var(--text-muted); font-size: var(--font-sm); }
+.mode-control { display: inline-flex; border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-sm); overflow: hidden; }
+.mode-option { border: 0; background: transparent; color: inherit; cursor: pointer;
+  padding: var(--space-1) var(--space-3); font: inherit; }
+.mode-option + .mode-option { border-left: var(--border-w) solid var(--border); }
+.mode-option.active { background: var(--accent); color: var(--accent-contrast, #fff); }
+.mode-option:disabled { cursor: default; opacity: 0.6; }
+.tun-switch { display: inline-flex; align-items: center; gap: 8px; border: 0;
+  background: transparent; color: inherit; font: inherit; cursor: pointer; padding: 0; }
+.tun-switch:disabled { cursor: default; opacity: 0.6; }
+.switch-track { width: 34px; height: 18px; border-radius: 9px; background: var(--border);
+  display: inline-flex; align-items: center; padding: 2px; transition: background 0.15s; }
+.tun-switch[aria-checked="true"] .switch-track { background: var(--accent); }
+.switch-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--surface);
+  transition: transform 0.15s; }
+.tun-switch[aria-checked="true"] .switch-thumb { transform: translateX(16px); }
 .group-cards { display: grid; gap: 10px; }
 .group-card { display: grid; gap: 8px; padding: var(--space-3);
   border: var(--border-w) solid var(--border); border-radius: var(--radius-md);

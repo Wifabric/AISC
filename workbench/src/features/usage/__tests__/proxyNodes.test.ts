@@ -82,9 +82,11 @@ async function clickNode(
 describe("ProxyNodes (b21 clash-verge panel)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action) => {
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
       if (action === "list") return { groups: structuredClone(GROUPS) };
       if (action === "select") return { selected: "x" };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") return { tun: value ? value === "true" : true };
       return { delay: 123 };
     });
   });
@@ -133,6 +135,7 @@ describe("ProxyNodes (b21 clash-verge panel)", () => {
       "select",
       "Selector",
       "JP-02",
+      "",
     );
 
     // The highlight follows the real switch.
@@ -169,6 +172,7 @@ describe("ProxyNodes (b21 clash-verge panel)", () => {
       "delay",
       "Selector",
       "JP-02",
+      "",
     );
     expect(mockIpc.proxyNodes).not.toHaveBeenCalledWith(
       "/ws",
@@ -176,8 +180,77 @@ describe("ProxyNodes (b21 clash-verge panel)", () => {
       "select",
       "Selector",
       "JP-02",
+      "",
     );
     expect(row.text()).toContain("123 ms");
+    tab.unmount();
+  });
+});
+
+describe("ProxyNodes (b22a outbound mode + TUN)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
+      if (action === "list") return { groups: structuredClone(GROUPS) };
+      if (action === "select") return { selected: "x" };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") return { tun: value ? value === "true" : true };
+      return { delay: 123 };
+    });
+  });
+
+  function modeButton(tab: Awaited<ReturnType<typeof mountLoaded>>, label: string) {
+    const button = tab.findAll(".mode-option").find((b) => b.text() === label);
+    expect(button, `mode option ${label}`).toBeTruthy();
+    return button!;
+  }
+
+  it("reads the current outbound mode and TUN state when the list loads", async () => {
+    const tab = await mountLoaded();
+
+    // 出站模式 default visible label is the rule option; TUN comes from /configs.
+    expect(tab.find(".mode-option.active").text()).toBe("规则");
+    expect(tab.find('[role="switch"]').attributes("aria-checked")).toBe("true");
+    expect(mockIpc.proxyNodes).toHaveBeenCalledWith("/ws", "rid", "mode", "", "", "");
+    expect(mockIpc.proxyNodes).toHaveBeenCalledWith("/ws", "rid", "tun", "", "", "");
+    tab.unmount();
+  });
+
+  it("switches outbound mode and sends the chosen value", async () => {
+    const tab = await mountLoaded();
+
+    await modeButton(tab, "全局").trigger("click");
+    await flushPromises();
+
+    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith(
+      "/ws",
+      "rid",
+      "mode",
+      "",
+      "",
+      "global",
+    );
+    expect(tab.find(".mode-option.active").text()).toBe("全局");
+    tab.unmount();
+  });
+
+  it("toggles TUN off and sends the boolean value", async () => {
+    const tab = await mountLoaded();
+
+    const toggle = tab.find('[role="switch"]');
+    expect(toggle.attributes("aria-checked")).toBe("true");
+    await toggle.trigger("click");
+    await flushPromises();
+
+    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith(
+      "/ws",
+      "rid",
+      "tun",
+      "",
+      "",
+      "false",
+    );
+    expect(tab.find('[role="switch"]').attributes("aria-checked")).toBe("false");
     tab.unmount();
   });
 });
