@@ -940,9 +940,9 @@ def _stage_skills_from_git_source(specs: list[str], repo: str,
     """Stage a repository's requested skills through one selected Git source.
 
     cc-switch builds GitHub archive URLs itself and ignores Git mirror config.
-    A group must clone its repository once, resolve every requested child, and
-    only then copy sources; a missing child is therefore found before any skill
-    is staged or installed.
+    A group clones its repository once and resolves each requested child; the
+    resolved children are staged, so a missing child fails only itself and never
+    blocks its healthy siblings.
     """
     import shutil
     import tempfile
@@ -988,9 +988,6 @@ def _stage_skills_from_git_source(specs: list[str], repo: str,
                 missing.append(spec)
             else:
                 sources.append((source, relative))
-        if missing:
-            return missing
-
         for source, _ in sources:
             root = source.resolve()
             if not root.is_relative_to(clone.resolve()):
@@ -1035,7 +1032,7 @@ def _stage_skills_from_git_source(specs: list[str], repo: str,
                     if backup.exists():
                         backup.rename(destination)
                     raise
-    return []
+    return missing
 
 
 def _stage_skill_from_git_source_one(spec: str, repo: str,
@@ -1112,7 +1109,6 @@ class _GroupOperationCancelled(Exception):
 class StageErrorStatus(str, Enum):
     SOURCE_FAILED = "source_failed"
     MISSING = "missing"
-    BLOCKED = "blocked"
 
 
 class StageError(NamedTuple):
@@ -1372,16 +1368,6 @@ def _skill_group_operation(specs: list[str], *, update: bool) -> dict[str, Any]:
                         StageErrorStatus.MISSING,
                         f"SKILL.md not found for {spec} in selected repository source",
                     )
-                if missing:
-                    # One unresolved child blocks this repository's staged set, but the
-                    # other repositories in the group still install.
-                    for spec in group_specs:
-                        if spec not in staged_errors:
-                            staged_errors[spec] = StageError(
-                                StageErrorStatus.BLOCKED,
-                                f"repo {repo}: sibling source preflight failed; "
-                                "resolve the missing child before installing this set",
-                            )
         except _GroupOperationCancelled:
             return _group_cancel_result(items)
 

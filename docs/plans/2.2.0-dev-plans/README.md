@@ -1,6 +1,6 @@
 # Workbench 2.2.0 阶段计划
 
-- **状态**：阶段 4（预览验证）· 修复批次 b19–b22c 已实施 + code-review 修复合入集成分支、门禁全绿；b23 待容器复现；待 preview.4 发布 + 真机复测
+- **状态**：阶段 4（预览验证）· 修复批次 b19–b25 全部实施 + code-review 修复合入集成分支、门禁全绿；待 preview.4 发布 + 真机复测
 
 ## 目标
 
@@ -45,7 +45,7 @@
 | b20 | C | T1 工作记录删除保护 | — | 已完成 |
 | b21 | C | T2 代理组面板 clash-verge 简化（选组即切 + 两列） | — | 已完成 |
 | b22 | C | T2 出站模式 + 系统代理 + TUN + 测全部延迟 | b21 | 已完成 |
-| b23 | A | T3 整组安装 root-cause（skills.sh 短 skillId） | — | 待实施 |
+| b23 | A | T3 整组安装 root-cause（de-block 兄弟阻断） | — | 已完成 |
 | b24 | C | T5 markdown round-trip fidelity（剥内部记录） | — | 已完成 |
 | b25 | D | T6 MD 视图对齐预览（重做 b18） | — | 已完成 |
 
