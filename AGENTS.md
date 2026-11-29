@@ -12,6 +12,10 @@
 - 从 develop 切分支；命名 `<version>-bN-<topic>` 或 `<version>-<owner>-integration`。
 - 只有主开发可以合入 main。
 
+## 环境前置
+
+- Docker 是运行时硬前置（Workbench 靠 `docker exec` 跑工作区）。本开发容器无 Docker（嵌套容器、无 `cap_sys_admin`）时，`PROJECT_MAP.md` §3 已标「必装」并如实记 `NOT RUN`；容器复现类批次（如 b22/b23）须在真机 Docker 环境验证，不得在本容器假跑。
+
 ## 门禁
 
 - 提交前：`bash scripts/local-gates.sh`
