@@ -97,8 +97,10 @@ BUNDLE_EXCLUDE_PATTERNS = [
     ".deploy", "node_modules", ".env", ".env.*", "api-keys", ".git-credentials",
     ".claude", ".claude_keys", "secrets", "cache",
 ]
+# b31 (Q14): plugin cache/ is a materialized copy of marketplaces/ with no
+# image/entrypoint reader, so the generic "cache" exclusion drops it. Only the
+# vendored marketplace sources ship.
 BUNDLE_ALLOWLIST_PREFIXES = [
-    "container/_bundle/plugins/cache/",
     "container/_bundle/plugins/marketplaces/",
 ]
 BUNDLE_FORBIDDEN_TOP = [

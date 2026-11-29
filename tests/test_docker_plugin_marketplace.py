@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import unittest
 
@@ -25,6 +26,18 @@ class FactoryPluginMarketTests(unittest.TestCase):
         marketplace = (ROOT / "container" / "_bundle" / "plugins" / "marketplaces"
                        / "claude-plugins-official" / ".claude-plugin" / "marketplace.json")
         self.assertTrue(marketplace.is_file())
+
+    def test_materialized_cache_is_not_bundled(self):
+        # b31 (Q14): cache/ duplicated the same skill trees that already live
+        # under marketplaces/; nothing in the image or entrypoint reads it.
+        self.assertFalse(
+            (ROOT / "container" / "_bundle" / "plugins" / "cache").exists()
+        )
+        registry = json.loads(
+            (ROOT / "container" / "_bundle" / "plugins" / "installed_plugins.json")
+            .read_text(encoding="utf-8")
+        )
+        self.assertEqual(registry, {"version": 2, "plugins": {}})
 
 
 if __name__ == "__main__":
