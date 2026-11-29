@@ -495,3 +495,80 @@ describe("ProxyNodes (b28 one-shot auto-select)", () => {
     tab.unmount();
   });
 });
+
+describe("ProxyNodes (b34 生效策略组可点选)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
+      if (action === "list") return { groups: structuredClone(GROUPS) };
+      if (action === "select") return { selected: "x" };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") return { tun: value ? value === "true" : true };
+      if (action === "system-proxy") return { system_proxy: value ? value === "true" : true };
+      return { delay: 123 };
+    });
+  });
+
+  it("selects a group in its parent when the group card itself is clicked, without expanding it", async () => {
+    const tab = await mountLoaded();
+
+    // Auto is not the active group (GLOBAL.now = Selector) and stays collapsed.
+    expect(tab.findAll(".node-row")).toHaveLength(0);
+    await card(tab, "Auto").find(".group-head").trigger("click");
+    await flushPromises();
+
+    // Group-level pick goes one level up (GLOBAL lists every group as a node).
+    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith(
+      "/ws",
+      "rid",
+      "select",
+      "GLOBAL",
+      "Auto",
+      "",
+    );
+    // The effective highlight follows the switch.
+    expect(tab.findAll(".group-card.is-effective")[0].attributes("data-group")).toBe("Auto");
+    tab.unmount();
+  });
+
+  it("does not re-select the already-effective group", async () => {
+    const tab = await mountLoaded();
+
+    // Selector is already GLOBAL.now, so clicking its card is a no-op.
+    await card(tab, "Selector").find(".group-head").trigger("click");
+    await flushPromises();
+
+    expect(mockIpc.proxyNodes).not.toHaveBeenCalledWith(
+      "/ws",
+      "rid",
+      "select",
+      "GLOBAL",
+      "Selector",
+      "",
+    );
+    tab.unmount();
+  });
+
+  it("keeps the expand toggle and 测全部 from selecting the group", async () => {
+    const tab = await mountLoaded();
+
+    await card(tab, "Auto").find(".group-toggle").trigger("click");
+    await flushPromises();
+    await card(tab, "Auto")
+      .findAll("button")
+      .find((b) => b.text() === "测全部")!
+      .trigger("click");
+    await flushPromises();
+
+    expect(mockIpc.proxyNodes).not.toHaveBeenCalledWith(
+      "/ws",
+      "rid",
+      "select",
+      "GLOBAL",
+      "Auto",
+      "",
+    );
+    expect(mockIpc.proxyNodes).toHaveBeenCalledWith("/ws", "rid", "delay-all", "Auto", "", "");
+    tab.unmount();
+  });
+});

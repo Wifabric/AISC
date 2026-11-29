@@ -80,6 +80,45 @@ function pickNode(group: string, node: string): void {
   void run("select", group, node);
 }
 
+/** b34 (D-24): a group is itself a selectable node inside its parent group
+ *  (GLOBAL lists every group). Walk the active chain from GLOBAL so a card
+ *  click switches the group in the parent that actually holds it, then fall
+ *  back to GLOBAL / the first selectable container. */
+function groupParent(name: string): string {
+  const data = groups.value;
+  let parent = "GLOBAL";
+  const seen = new Set<string>();
+  while (data[parent] && !seen.has(parent)) {
+    seen.add(parent);
+    const current = data[parent].current;
+    if (current === name) return parent;
+    if (!current || !data[current]) break;
+    parent = current;
+  }
+  if (data.GLOBAL && data.GLOBAL.selectable !== false && data.GLOBAL.nodes.includes(name)) {
+    return "GLOBAL";
+  }
+  return (
+    Object.keys(data).find(
+      (candidate) =>
+        candidate !== name &&
+        data[candidate].selectable !== false &&
+        data[candidate].nodes.includes(name),
+    ) ?? ""
+  );
+}
+/** b34 (D-24): clicking a group card selects that group one level up — the
+ *  same immediate switch as a node click, without expanding the parent first. */
+function pickGroup(name: string): void {
+  const parent = groupParent(name);
+  const data = parent ? groups.value[parent] : undefined;
+  if (!parent || !data || data.current === name) return;
+  const next = new Set(pinned.value);
+  next.add(name);
+  pinned.value = next;
+  void run("select", parent, name);
+}
+
 /** b27 (D-13): expand/collapse state per group. */
 function isExpanded(name: string): boolean {
   return expanded.value.has(name);
@@ -272,8 +311,13 @@ onMounted(() => {
         :data-group="name"
         :aria-current="name === effectiveGroup ? 'true' : undefined"
       >
-        <header class="group-head">
-          <button class="group-toggle" type="button" :aria-expanded="isExpanded(name) ? 'true' : 'false'" :aria-label="t('usage.nodes.toggle')" @click="toggleGroup(name)">
+        <header
+          class="group-head"
+          :class="{ 'can-pick': groupParent(name) }"
+          :title="groupParent(name) ? t('usage.nodes.selectGroup') : undefined"
+          @click="pickGroup(name)"
+        >
+          <button class="group-toggle" type="button" :aria-expanded="isExpanded(name) ? 'true' : 'false'" :aria-label="t('usage.nodes.toggle')" @click.stop="toggleGroup(name)">
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path :d="isExpanded(name) ? 'M3 4.5 6 8l3-3.5' : 'M4.5 2.5 8 6l-3.5 3.5'" /></svg>
           </button>
           <h4>{{ name }}</h4>
@@ -335,6 +379,7 @@ onMounted(() => {
 .group-toggle { border: 0; background: transparent; color: inherit; cursor: pointer;
   padding: 0; display: inline-flex; align-items: center; flex: 0 0 auto; }
 .group-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.group-head.can-pick { cursor: pointer; }
 .group-head h4 { margin: 0; font-size: var(--font-sm); color: var(--text-muted);
   text-transform: uppercase; letter-spacing: 0.5px; }
 .effective-tag { padding: 1px 6px; border-radius: var(--radius-sm);
