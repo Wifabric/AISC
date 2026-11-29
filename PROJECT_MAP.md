@@ -81,7 +81,7 @@ CLI（src/aisc/）→ Docker SDK（exec pty）→ 容器
 |---|---|---|---|
 | 改前端交互 | `workbench/src/` | `workbench/src-tauri/`（IPC） | `npx vitest run` + `npm run build` |
 | 改工作记录预览 | `workbench/src/features/history/RecordContent.vue`、`workbench/src/features/history/ConversationViewer.vue`、`workbench/src/features/history/conversationReading.ts` | `workbench/src/stores/workspaceExplorer.ts`（missingRecordPaths / WORKSPACE_ERRORS）、`src/aisc/application/conversation.py`（kind 归一） | `npx vitest run` + `python3 -m pytest tests/test_conversation.py` |
-| 改终端渲染/可观测 | `workbench/src/features/terminal/Terminal.vue`、`workbench/src/features/terminal/MarkdownOutputView.vue`、`workbench/src/features/terminal/markdownOutput.ts`、`workbench/src/features/terminal/markdownRender.ts` | `workbench/src/stores/workspaceRuntime.ts`（paneStreams / 探针）、`workbench/src/features/terminal/stuckProbe.ts` | `npx vitest run` |
+| 改终端渲染/可观测 | `workbench/src/features/terminal/Terminal.vue` | `workbench/src/stores/workspaceRuntime.ts`（paneStreams / 探针）、`workbench/src/features/terminal/stuckProbe.ts` | `npx vitest run` |
 | 改 CLI 行为 | `src/aisc/` | `src/aisc/schemas/` | `python3 -m pytest tests/` |
 | 改容器/引擎适配 | `container/` | `container/Dockerfile` | 重建镜像 + 对应集成测试 |
 | 改技能安装 / 整组 preflight / sibling 源解析 | `container/aisc-extensions-adapter`（不在 `src/`，是容器侧脚本；`skill-install-group` 的 preflight/staging 在此） | `workbench/src/stores/extensions.ts`（spec 构造）、`src/aisc/application/extensions.py` | 容器内 `aisc-extensions-adapter skill-install-group …` |

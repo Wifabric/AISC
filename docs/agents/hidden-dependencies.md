@@ -14,10 +14,10 @@
 - 前端 `usage.proxyNodes` → `ipc.ts` → Rust `proxy_nodes`（`runtime.rs`）→ CLI `aisc network nodes`（`network.py`）→ docker exec `aisc-proxy-nodes` → mihomo `/proxies` + `/configs` 控制 socket。
 - 加一个 action（`mode`/`tun`/`system-proxy`/`delay-all`）要**四层一起改**，别只改一层。
 
-## 3. 预览渲染管线（终端 MD 视图复用预览）
+## 3. 预览渲染管线
 
 - 预览 = `workbench/src/features/history/RecordContent.vue` + `recordMarkdown.ts`。
-- 终端 MD 视图挂载同一个 `RecordContent`；改渲染一致性只改 `recordMarkdown.ts`，不改终端 SGR 管线（已删）。
+- 终端已无 MD 视图（D-22），渲染一致性只需改 `recordMarkdown.ts`，不改终端 SGR 管线（已删）。
 
 ## 4. 扩展市场 skill 安装组链路（skills.sh 语义）
 
@@ -26,11 +26,10 @@
 - 链路：前端 `workbench/src/stores/extensions.ts` + `workbench/src/features/workspace-explorer/skillGroups.ts`（`skillUpdateSpec` 组 spec）→ 容器 `container/aisc-extensions-adapter`（`skill_install_group` / `_skill_group_operation` / `_stage_skills_from_git_source` / `_skill_spec_parts`）→ `cc-switch skills install`。
 - 组安装逐 child 独立（de-block，b23）：某 child missing 只标该 child `missing`，**不阻断**同 repo 健康兄弟。
 
-## 5. 渲染管线来源（预览 / 终端 MD 视图 / 导入）
+## 5. 渲染管线来源（预览 / 导入）
 
-- 唯一渲染基准 = `recordMarkdown.ts`（`renderRecordMarkdown`）+ `RecordContent.vue`；工作记录预览与终端 MD 视图都复用这一条管线。
-- 但三处喂给它的**来源不同**，这是「渲染不一致」的根：
+- 唯一渲染基准 = `recordMarkdown.ts`（`renderRecordMarkdown`）+ `RecordContent.vue`；工作记录预览复用这一条管线（终端 MD 视图已按 D-22 删除）。
+- 但两处喂给它的**来源不同**，这是「渲染不一致」的根：
   - **预览**：transcript markdown（`readConversationPage` 读回的 `message.text`）。
-  - **终端 MD 视图**（`MarkdownOutputView.vue`）：**PTY 字节流**（`decodeStreamChunks` + `stripTerminalAnsi`），不是 transcript——终端折行/ANSI 剥离后的脏文本，与预览天然不一致。
   - **markdown 导入**（`import_conversation_markdown`）：把整段 md 写成**单条 user turn**，round-trip 丢多轮结构。
-- 改「渲染一致」先确认来源是 transcript markdown，不是 PTY 流、也不是单条 user turn。
+- 改「渲染一致」先确认来源是 transcript markdown，不是单条 user turn。
