@@ -1,6 +1,6 @@
 # Workbench 2.2.0 阶段计划
 
-- **状态**：阶段 4（预览验证）· b19–b25 全部合入 develop、版本 bump `2.2.0-preview.4`；CI 构建完成（Release `v2.2.0-preview.4` 已挂安装包 + sha256）；待真机复测
+- **状态**：阶段 4（预览验证）· preview.4 复测完成（T3 PASS，T1/T2/T5b/T6 FAIL + 2 新反馈）；进入 preview.5 修复批次（D-12…D-20 已裁，b26–b32 已拆工单，待实施）
 
 ## 目标
 
@@ -48,6 +48,13 @@
 | b23 | A | T3 整组安装 root-cause（de-block 兄弟阻断） | — | 已完成 |
 | b24 | C | T5 markdown round-trip fidelity（剥内部记录） | — | 已完成 |
 | b25 | D | T6 MD 视图对齐预览（重做 b18） | — | 已完成 |
+| b26 | C | T1 删除保护判据扩到活跃/未归档 | — | 待实施 |
+| b27 | C | T2 面板交互收尾（折叠/所有代理/GLOBAL 隐藏/打开即显） | — | 待实施 |
+| b28 | C | T2 一次性自动选（测延迟→选最低→固定） | b27 | 待实施 |
+| b29 | C | T5b 导入预览对齐唯一基准 | — | 待实施 |
+| b30 | D | T6 MD 视图对齐唯一基准 | — | 待实施 |
+| b31 | A | 安装包减重（审计 + 砍冗余） | — | 待实施 |
+| b32 | B | CC-Switch 刷新清登录 + 重登引导 | — | 待实施 |
 
 ## 共享写冲突检查
 
@@ -59,6 +66,8 @@
 | `workbench/src/features/terminal/`（b9 探针 vs b10 渲染） | b9 / b10 | 建议串行或主开发协调，切片落定时复查 |
 | `workbench/src/features/usage/ProxyNodes.vue` + `stores/usage.ts` | b21 / b22 | 串行（b22 blocked by b21） |
 | `proxy_nodes` IPC（network.py / aisc-proxy-nodes / runtime.rs / ipc.ts） | b21（读） / b22（写） | 串行（b22 扩展 IPC，b21 只读现有） |
+| `workbench/src/features/usage/ProxyNodes.vue` + `stores/usage.ts` | b27 / b28 | 串行（b28 blocked by b27） |
+| 预览渲染管线 `recordMarkdown.ts` / `RecordContent.vue` | b29 / b30 | 共享读（基准）；如需改基准先归主开发 |
 | 版本事实源（`tauri.conf.json` / `VERSION`） | 无（阶段 5 才 bump） | 主开发独占 |
 
 ## 链接
