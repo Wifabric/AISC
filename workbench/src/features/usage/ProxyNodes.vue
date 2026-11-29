@@ -1,8 +1,10 @@
 <script setup lang="ts">
 /**
- * b6: proxy-node pane restructured as「当前节点 → 代理组 → 组内节点」.
- * The current node of the active group is highlighted first; the group is
- * pickable; the nodes under it are pickable and carry their own latency.
+ * b21: clash-verge-style simplified proxy panel.
+ * Every proxy group is its own card; clicking a node switches that group
+ * immediately (PUT through the usage store) — no「作用组下拉 + 使用节点」step.
+ * On open, the group that is actually in effect is highlighted using mihomo
+ * /proxies `now` semantics (GLOBAL.now), never the alphabetically-first GLOBAL.
  * All ipc still goes through the usage store (F-A01 layer contract).
  */
 import { computed, ref, watch } from "vue";
@@ -14,10 +16,6 @@ const { t } = useI18n();
 const runtime = useRuntimeStore();
 const usage = useUsageStore();
 const groups = ref<ProxyGroups>({});
-/** The proxy group whose current node and nodes are shown. */
-const activeGroup = ref("");
-/** Pending node selection inside the active group (applied via 使用节点). */
-const picked = ref("");
 const busy = ref(false);
 const loaded = ref(false);
 const error = ref("");
@@ -26,8 +24,31 @@ const latency = ref<Record<string, string>>({});
 let generation = 0;
 
 const groupNames = computed(() => Object.keys(groups.value));
-const active = computed(() => groups.value[activeGroup.value]);
-const activeNodes = computed(() => active.value?.nodes ?? []);
+
+/**
+ * The group currently in effect, per mihomo /proxies `now` semantics:
+ * GLOBAL's `now` names the effective outbound — either a chained Selector
+ * group, or the node that some group currently selects. Fall back to the
+ * first real (non-GLOBAL, selectable) group. Never the alphabetical GLOBAL.
+ */
+function effectiveGroupOf(data: ProxyGroups): string {
+  const names = Object.keys(data);
+  if (!names.length) return "";
+  const global = data.GLOBAL;
+  if (global) {
+    if (global.current && data[global.current]) return global.current;
+    const holder = names.find(
+      (name) => name !== "GLOBAL" && global.current && data[name].current === global.current,
+    );
+    if (holder) return holder;
+  }
+  return (
+    names.find((name) => name !== "GLOBAL" && data[name].selectable !== false && data[name].current) ??
+    names.find((name) => name !== "GLOBAL") ??
+    names[0]
+  );
+}
+const effectiveGroup = computed(() => effectiveGroupOf(groups.value));
 
 function nodeKey(group: string, node: string): string {
   return `${group}\u0000${node}`;
@@ -35,12 +56,11 @@ function nodeKey(group: string, node: string): string {
 function delayLabel(group: string, node: string): string {
   return latency.value[nodeKey(group, node)] ?? t("usage.nodes.untested");
 }
-/** Keep the pending pick pointing at a node that exists in the group. */
-function syncPick(group: string): void {
+/** Clicking a node switches its group right away — one step, no pending pick. */
+function pickNode(group: string, node: string): void {
   const data = groups.value[group];
-  picked.value = data
-    ? (data.nodes.includes(data.current) ? data.current : data.nodes[0] ?? "")
-    : "";
+  if (!data || data.selectable === false || node === data.current) return;
+  void run("select", group, node);
 }
 
 watch(
@@ -50,15 +70,10 @@ watch(
     busy.value = false;
     loaded.value = false;
     groups.value = {};
-    activeGroup.value = "";
-    picked.value = "";
     latency.value = {};
     error.value = "";
   },
 );
-watch(activeGroup, (name) => {
-  if (name) syncPick(name);
-});
 
 async function run(action: "list" | "select" | "delay", group = "", node = "") {
   if (!runtime.workspace || !runtime.runtimeId || busy.value) return;
@@ -71,9 +86,6 @@ async function run(action: "list" | "select" | "delay", group = "", node = "") {
     if (result.groups) {
       loaded.value = true;
       groups.value = result.groups;
-      const names = Object.keys(result.groups);
-      activeGroup.value = names.includes(activeGroup.value) ? activeGroup.value : names[0] ?? "";
-      if (activeGroup.value) syncPick(activeGroup.value);
       latency.value = {};
     }
     if (action === "select" && groups.value[group]) groups.value[group].current = node;
@@ -86,7 +98,6 @@ async function run(action: "list" | "select" | "delay", group = "", node = "") {
       error.value = (e as { message?: string })?.message || String(e);
       if (action === "list") {
         groups.value = {};
-        activeGroup.value = "";
         loaded.value = false;
       }
     }
@@ -103,51 +114,39 @@ async function run(action: "list" | "select" | "delay", group = "", node = "") {
     </div>
     <p v-if="loaded && !groupNames.length">{{ t("usage.nodes.empty") }}</p>
 
-    <template v-if="active">
-      <!-- 1. 当前节点：所属代理组 / 节点名 / 延迟 -->
-      <section class="current-node" :aria-label="t('usage.nodes.current')">
-        <h4>{{ t("usage.nodes.current") }}</h4>
-        <dl class="current-facts">
-          <div><dt>{{ t("usage.nodes.group") }}</dt><dd>{{ activeGroup }}</dd></div>
-          <div><dt>{{ t("usage.nodes.node") }}</dt><dd class="node-name">{{ active.current || "—" }}</dd></div>
-          <div><dt>{{ t("usage.nodes.latency") }}</dt>
-            <dd>{{ delayLabel(activeGroup, active.current) }}</dd></div>
-        </dl>
-        <span v-if="active.selectable === false" class="dim">{{ t("usage.nodes.automatic") }}</span>
-      </section>
+    <div v-if="groupNames.length" class="group-cards">
+      <section
+        v-for="name in groupNames"
+        :key="name"
+        class="group-card"
+        :class="{ 'is-effective': name === effectiveGroup }"
+        :data-group="name"
+        :aria-current="name === effectiveGroup ? 'true' : undefined"
+      >
+        <header class="group-head">
+          <h4>{{ name }}</h4>
+          <span v-if="name === effectiveGroup" class="effective-tag">{{ t("usage.nodes.effective") }}</span>
+          <span v-if="groups[name].current" class="current-node node-name">{{ groups[name].current }}</span>
+        </header>
+        <p v-if="groups[name].selectable === false" class="dim group-note">{{ t("usage.nodes.automatic") }}</p>
 
-      <!-- 2. 代理组可选 -->
-      <!-- 2+3. 代理组与节点选择（独立面板，与当前节点信息分开） -->
-      <section class="node-control" :aria-label="t('usage.nodes.groupLabel')">
-      <label class="group-pick">
-        <span>{{ t("usage.nodes.groupLabel") }}</span>
-        <select v-model="activeGroup" :disabled="busy">
-          <option v-for="name in groupNames" :key="name" :value="name">{{ name }}</option>
-        </select>
-      </label>
-
-      <!-- 3. 组内节点：可选、各自带延迟 -->
-      <div class="node-list">
-        <h4>{{ t("usage.nodes.nodes") }}</h4>
-        <ul>
-          <li v-for="node in activeNodes" :key="node" :class="{ current: node === active.current }">
-            <label>
-              <input v-model="picked" type="radio" :value="node" :disabled="busy" />
-              <span class="node-name">{{ node }}</span>
-              <span class="node-delay">{{ delayLabel(activeGroup, node) }}</span>
-            </label>
-            <button class="ui-button sm" :disabled="busy" @click="run('delay', activeGroup, node)">{{ t("usage.nodes.delay") }}</button>
+        <!-- Nodes in two columns; click a row to switch immediately. -->
+        <ul class="node-grid">
+          <li
+            v-for="node in groups[name].nodes"
+            :key="node"
+            class="node-row"
+            :class="{ current: node === groups[name].current, locked: groups[name].selectable === false }"
+            :aria-disabled="groups[name].selectable === false ? 'true' : undefined"
+            @click="pickNode(name, node)"
+          >
+            <span class="node-name">{{ node }}</span>
+            <span class="node-delay">{{ delayLabel(name, node) }}</span>
+            <button class="ui-button sm" :disabled="busy" @click.stop="run('delay', name, node)">{{ t("usage.nodes.delay") }}</button>
           </li>
         </ul>
-        <button
-          class="ui-button"
-          :disabled="busy || active.selectable === false"
-          @click="run('select', activeGroup, picked)"
-        >{{ t("usage.nodes.select") }}</button>
-        <span v-if="picked === active.current" class="dim">{{ t("usage.nodes.alreadyCurrent") }}</span>
-      </div>
       </section>
-    </template>
+    </div>
     <p v-if="error" role="alert">{{ error }}</p>
   </section>
 </template>
@@ -156,27 +155,25 @@ async function run(action: "list" | "select" | "delay", group = "", node = "") {
 .proxy-nodes { display: grid; gap: 12px; min-width: 0; }
 .nodes-head { display: flex; align-items: center; gap: 12px; }
 .nodes-head h3 { margin: 0; }
-.current-node { display: grid; gap: 6px; padding: var(--space-3);
-  border: var(--border-w) solid var(--accent); border-radius: var(--radius-md);
-  background: var(--accent-soft); }
-.node-control { display: grid; gap: 10px; padding: var(--space-3);
+.group-cards { display: grid; gap: 10px; }
+.group-card { display: grid; gap: 8px; padding: var(--space-3);
   border: var(--border-w) solid var(--border); border-radius: var(--radius-md);
   background: var(--surface); }
-.current-node h4, .node-list h4 { margin: 0; font-size: var(--font-sm);
-  color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
-.current-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
-.current-facts div { display: contents; }
-.current-facts dt { color: var(--text-muted); font-size: var(--font-sm); }
-.current-facts dd { margin: 0; font-size: var(--font-md); }
-.current-facts dd.node-name { font-weight: 600; }
-.group-pick { display: grid; gap: 3px; font-size: var(--font-sm); color: var(--text-muted); max-width: 360px; }
-.node-list { display: grid; gap: 8px; }
-.node-list ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-width: 520px; }
-.node-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+.group-card.is-effective { border-color: var(--accent); background: var(--accent-soft); }
+.group-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.group-head h4 { margin: 0; font-size: var(--font-sm); color: var(--text-muted);
+  text-transform: uppercase; letter-spacing: 0.5px; }
+.effective-tag { padding: 1px 6px; border-radius: var(--radius-sm);
+  background: var(--accent); color: var(--accent-contrast, #fff); font-size: var(--font-sm); }
+.current-node { margin-left: auto; font-weight: 600; }
+.group-note { margin: 0; }
+.node-grid { list-style: none; margin: 0; padding: 0;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; }
+.node-row { display: flex; align-items: center; gap: 8px; min-width: 0;
   padding: var(--space-1) var(--space-2); border: var(--border-w) solid var(--border);
-  border-radius: var(--radius-sm); }
-.node-list li.current { border-color: var(--accent); background: var(--surface-2); }
-.node-list li label { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+  border-radius: var(--radius-sm); cursor: pointer; }
+.node-row.locked { cursor: default; }
+.node-row.current { border-color: var(--accent); background: var(--surface-2); }
 .node-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node-delay { margin-left: auto; color: var(--text-muted); font-size: var(--font-sm);
   font-variant-numeric: tabular-nums; }
