@@ -50,6 +50,18 @@ import type {
   WorkspaceNode,
 } from "../types";
 
+/** b19 (T1): a provider CLI mints a new conversation by writing a JSONL
+ * under the AISC data root (`claude/projects/**` / `codex/sessions/**`) with
+ * no Workbench openSession. The workspace watcher already surfaces those
+ * writes; this predicate picks them out so Work Records can refresh off the
+ * true session-creation event instead of proxying it through PTY output. */
+export function isConversationTranscriptPath(relativePath: string): boolean {
+  return (
+    /^claude\/projects\/.+\.jsonl$/.test(relativePath) ||
+    /^codex\/sessions\/.+\.jsonl$/.test(relativePath)
+  );
+}
+
 interface WorkspaceChangeBatch {
   /** The WATCHED workspace path (IDEA-3 3e): lets the frontend drop batches
    * from a just-replaced watcher during rapid workspace switches. Absent in
@@ -263,6 +275,7 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
     gitDiff: null as { path: string; unified: string; binary: boolean; truncated: boolean } | null,
     gitDiffLoading: false,
     lastGitProbe: 0,
+    lastWorkRecordsNotifyAt: 0,
   }),
 
   getters: {
@@ -443,6 +456,20 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
       // itself comes from `git status` (throttled), nothing accumulates.
       if (this.changesSource === "git") {
         void this.refreshChangesSource();
+      }
+      // b19 (T1): a provider CLI mints a new conversation without a Workbench
+      // openSession. Throttle a Work Records push off the watcher's data-root
+      // JSONL writes (the true session-creation event), not off PTY output.
+      if (changes.some((c) => isConversationTranscriptPath(c.relative_path))) {
+        const now = Date.now();
+        if (now - this.lastWorkRecordsNotifyAt >= 5000) {
+          this.lastWorkRecordsNotifyAt = now;
+          void import("./workRecords").then(({ useWorkRecordsStore }) => {
+            if (this.workspace) {
+              useWorkRecordsStore().notifySessionActivity(this.workspace);
+            }
+          });
+        }
       }
       const parents = new Set<string>();
       for (const c of changes) {

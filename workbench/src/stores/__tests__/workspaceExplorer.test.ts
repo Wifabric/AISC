@@ -3,10 +3,14 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { useWorkspaceExplorerStore } from "../workspaceExplorer";
+import { isConversationTranscriptPath, useWorkspaceExplorerStore } from "../workspaceExplorer";
 import { useSettingsStore } from "../settings";
 import { artifactRefresh, workspaceList } from "../../lib/ipc";
 
+const { notifySpy } = vi.hoisted(() => ({ notifySpy: vi.fn() }));
+vi.mock("../workRecords", () => ({
+  useWorkRecordsStore: () => ({ notifySessionActivity: notifySpy }),
+}));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
 }));
@@ -101,6 +105,7 @@ vi.mock("../../lib/ipc", () => ({
 
 beforeEach(() => {
   setActivePinia(createPinia());
+  notifySpy.mockReset();
 });
 
 describe("workspaceExplorer store", () => {
@@ -507,5 +512,45 @@ describe("workspaceExplorer record path verification", () => {
     const s = useWorkspaceExplorerStore();
     const missing = await s.missingRecordPaths("/ws", ["moved/gone.md"]);
     expect(missing.has("moved/gone.md")).toBe(true);
+  });
+});
+
+
+describe("workspaceExplorer b19 conversation-transcript push", () => {
+  it("isConversationTranscriptPath picks out data-root JSONL only", () => {
+    expect(isConversationTranscriptPath("claude/projects/abc.jsonl")).toBe(true);
+    expect(isConversationTranscriptPath("codex/sessions/rollout-1.jsonl")).toBe(true);
+    expect(isConversationTranscriptPath("claude/projects/x.jsonl.tmp")).toBe(false);
+    expect(isConversationTranscriptPath("src/foo.ts")).toBe(false);
+    expect(isConversationTranscriptPath(".claude/settings.json")).toBe(false);
+  });
+
+  it("notifies Work Records on a conversation JSONL write, throttled", async () => {
+    const s = useWorkspaceExplorerStore();
+    s.setWorkspace("/ws");
+
+    s.handleWorkspaceChanges([
+      { relative_path: "claude/projects/abc.jsonl", change_type: "created", kind: "file", revision: 1 },
+    ]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(notifySpy).toHaveBeenCalledTimes(1);
+
+    // Second write inside the 5s throttle window is dropped.
+    s.handleWorkspaceChanges([
+      { relative_path: "claude/projects/def.jsonl", change_type: "modified", kind: "file", revision: 2 },
+    ]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(notifySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores non-transcript watcher changes", async () => {
+    const s = useWorkspaceExplorerStore();
+    s.setWorkspace("/ws");
+
+    s.handleWorkspaceChanges([
+      { relative_path: "src/main.ts", change_type: "modified", kind: "file", revision: 1 },
+    ]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(notifySpy).not.toHaveBeenCalled();
   });
 });
