@@ -946,6 +946,24 @@ def _conversation_entries(path: Path, agent: str) -> Iterator[Optional[Dict[str,
             yield from extract(obj)
 
 
+# b29 (D-21 full fidelity): exported Markdown carries the turn boundaries the
+# preview renders — one invisible HTML-comment marker per normalized entry,
+# then the entry's user-facing body. Ordinary Markdown viewers hide the
+# comments; ``import_conversation_markdown`` consumes them to rebuild the same
+# role/kind/turn stream instead of flattening everything into one user turn.
+_ENTRY_MARKER_RE = re.compile(r"<!--aisc:entry (\{.*\})-->\n")
+_ENTRY_MARKER_KEYS = ("name", "call_id", "phase", "ts", "attachments")
+
+
+def _entry_marker(entry: Dict[str, Any]) -> str:
+    meta: Dict[str, Any] = {"role": entry.get("role"), "kind": entry.get("kind")}
+    for key in _ENTRY_MARKER_KEYS:
+        if entry.get(key) is not None:
+            meta[key] = entry[key]
+    payload = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+    return f"<!--aisc:entry {payload}-->"
+
+
 def _markdown_line(raw: bytes, agent: str) -> str:
     if not raw.strip():
         return ""
@@ -953,18 +971,14 @@ def _markdown_line(raw: bytes, agent: str) -> str:
         obj = json.loads(raw.decode("utf-8", errors="replace"))
     except ValueError:
         return ""
+    if not isinstance(obj, dict):
+        return ""
     parts = []
-    for entry in _READ_EXTRACTORS[agent](obj) if isinstance(obj, dict) else []:
-        # b24 (Q3): the export is the user-facing record only. Role/name/ts
-        # headings and tool fences are AISC-internal — keep the body text and
-        # attachments, drop the annotations the reader does not show.
-        body = entry.get("text") or ""
-        if body.strip():
-            parts.append(body)
-        for attachment in entry.get("attachments", []):
-            label = attachment.get("name") or attachment.get("kind") or "Attachment"
-            parts.append(f"{label}: {attachment.get('url') or ''}")
-    return "\n\n".join(parts) + "\n\n" if parts else ""
+    for entry in _READ_EXTRACTORS[agent](obj):
+        # b24 (Q3) keeps the body user-facing; b29 adds an invisible turn
+        # marker so the round-trip can restore role and kind.
+        parts.append(f"{_entry_marker(entry)}\n{entry.get('text') or ''}\n\n")
+    return "".join(parts)
 
 
 def conversation_markdown(workspace: str, conversation_id: str, agent: str,
@@ -1008,12 +1022,138 @@ def conversation_markdown(workspace: str, conversation_id: str, agent: str,
 
 
 
+def _attachment_block(attachment: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalized attachment → a provider block readable by ``_read_attachment``."""
+    kind = str(attachment.get("kind") or "file")
+    block: Dict[str, Any] = {"type": "image" if kind == "image" else kind,
+                             "name": attachment.get("name") or kind}
+    if isinstance(attachment.get("url"), str):
+        block["url"] = attachment["url"]
+    return block
+
+
+def _rebuilt_content(entry: Dict[str, Any], text: str, block_type: str) -> List[Dict[str, Any]]:
+    content = [{"type": block_type, "text": text}]
+    content.extend(_attachment_block(a) for a in entry.get("attachments") or [])
+    return content
+
+
+def _claude_entry_line(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalized entry → one Claude JSONL line that reads back identically."""
+    role = "user" if entry.get("role") == "user" else "assistant"
+    kind = entry.get("kind") or "message"
+    text = entry.get("text") or ""
+    line: Dict[str, Any] = {"type": role, "message": {"role": role, "content": []}}
+    if entry.get("ts"):
+        line["timestamp"] = entry["ts"]
+    content = line["message"]["content"]
+    if kind == "compact":
+        line["isCompactSummary"] = True
+        content.append({"type": "text", "text": text})
+    elif kind == "reasoning":
+        content.append({"type": "thinking", "thinking": text})
+    elif kind == "tool_use":
+        content.append({"type": "tool_use",
+                        "id": entry.get("call_id") or f"tool-{uuid.uuid4()}",
+                        "name": entry.get("name") or "tool",
+                        "input": text})
+    elif kind == "tool_result":
+        line["type"] = line["message"]["role"] = "user"
+        attachments = entry.get("attachments") or []
+        body: Any = ([{"type": "text", "text": text}]
+                     + [_attachment_block(a) for a in attachments]) \
+            if attachments else text
+        content.append({"type": "tool_result",
+                        "tool_use_id": entry.get("call_id") or "", "content": body})
+    elif kind == "command":
+        line["type"] = line["message"]["role"] = "user"
+        name, _, args = text.partition("\n")
+        content.append({"type": "text", "text":
+                        f"<command-name>{name}</command-name><command-args>{args}</command-args>"})
+    else:  # message / skill — skill text is recognized again by the reader
+        content.extend(_rebuilt_content(entry, text, "text"))
+    return line
+
+
+def _codex_entry_line(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalized entry → one Codex rollout line that reads back identically."""
+    role = "user" if entry.get("role") == "user" else "assistant"
+    kind = entry.get("kind") or "message"
+    text = entry.get("text") or ""
+    if kind == "compact":
+        line: Dict[str, Any] = {"type": "compacted", "payload": {"message": text}}
+    elif kind == "reasoning":
+        line = {"type": "response_item", "payload": {"type": "reasoning",
+                "summary": [{"type": "summary_text", "text": text}]}}
+    elif kind == "tool_use":
+        line = {"type": "response_item", "payload": {"type": "function_call",
+                "name": entry.get("name") or "tool",
+                "call_id": entry.get("call_id") or f"call-{uuid.uuid4()}",
+                "arguments": text}}
+    elif kind == "tool_result":
+        attachments = entry.get("attachments") or []
+        output: Any = ([{"type": "text", "text": text}]
+                       + [_attachment_block(a) for a in attachments]) \
+            if attachments else text
+        line = {"type": "response_item", "payload": {"type": "function_call_output",
+                "call_id": entry.get("call_id") or "", "output": output}}
+    else:  # message (Claude-only command/skill degrade to plain text here)
+        block_type = "input_text" if role == "user" else "output_text"
+        payload: Dict[str, Any] = {"type": "message", "role": role,
+                                   "content": _rebuilt_content(entry, text, block_type)}
+        if entry.get("phase"):
+            payload["phase"] = entry["phase"]
+        line = {"type": "response_item", "payload": payload}
+    if entry.get("ts"):
+        line["timestamp"] = entry["ts"]
+    return line
+
+
+def _parse_exported_entries(markdown: str) -> Optional[List[Dict[str, Any]]]:
+    """Turn-marker stream → normalized entries, or None for a plain Markdown
+    file (b17 external import keeps its single-user-turn fallback)."""
+    matches = list(_ENTRY_MARKER_RE.finditer(markdown))
+    if not matches:
+        return None
+    entries: List[Dict[str, Any]] = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(markdown)
+        body = markdown[match.end():end]
+        if body.endswith("\n\n"):
+            body = body[:-2]
+        try:
+            meta = json.loads(match.group(1))
+        except ValueError:
+            return None
+        if not isinstance(meta, dict):
+            return None
+        meta["text"] = body
+        entries.append(meta)
+    return entries
+
+
+def _import_title(entries: Optional[List[Dict[str, Any]]], markdown: str) -> str:
+    if entries:
+        for entry in entries:
+            if entry.get("role") == "user" and (entry.get("text") or "").strip():
+                return sanitize_title(entry["text"])
+        for entry in entries:
+            if (entry.get("text") or "").strip():
+                return sanitize_title(entry["text"])
+    return sanitize_title(markdown)
+
+
 def import_conversation_markdown(workspace: str, markdown: str, *,
                             agent: str = "claude", title: str = "") -> Dict[str, Any]:
     """b17 (T5): import an external Markdown work record as a new unfiled
-    conversation. Writes a minimal provider-native user turn so the existing
-    reader surfaces it; the provider never owns this file, so it is display +
-    list compatible only (no live resume)."""
+    conversation.
+
+    b29 (D-21 full fidelity): AISC-exported Markdown carries invisible turn
+    markers; they are rebuilt into the same normalized turn stream so the
+    preview (``RecordContent`` + ``recordMarkdown`` over the transcript)
+    renders identically. A plain external Markdown file keeps the b17
+    single-user-turn fallback. The provider never owns this file, so it is
+    display + list compatible only (no live resume)."""
     if agent not in _AGENTS:
         raise CliError(
             message=f"Unsupported agent: {agent}",
@@ -1030,16 +1170,31 @@ def import_conversation_markdown(workspace: str, markdown: str, *,
     base = ws_dir / agent / ("projects" if agent == "claude" else "sessions")
     base.mkdir(parents=True, exist_ok=True)
     conversation_id = str(uuid.uuid4())
-    ts = datetime.now(timezone.utc).isoformat()
-    line = {
-        "type": "user",
-        "message": {"role": "user", "content": [{"type": "text", "text": markdown}]},
-        "timestamp": ts,
-    }
-    (base / f"{conversation_id}.jsonl").write_text(
-        json.dumps(line, ensure_ascii=False) + "\n", encoding="utf-8"
+    now = datetime.now(timezone.utc)
+    ts = now.isoformat()
+    entries = _parse_exported_entries(markdown)
+    if entries is None:
+        lines = [{
+            "type": "user",
+            "message": {"role": "user", "content": [{"type": "text", "text": markdown}]},
+            "timestamp": ts,
+        }]
+    else:
+        build = _claude_entry_line if agent == "claude" else _codex_entry_line
+        lines = [build(entry) for entry in entries]
+        for line in lines:
+            line.setdefault("timestamp", ts)
+    if agent == "codex":
+        # Codex ids are derived from the rollout filename, so an imported
+        # record must use the native shape to be listable/resumable-checkable.
+        filename = f"rollout-{now.strftime('%Y-%m-%dT%H-%M-%S')}-{conversation_id}.jsonl"
+    else:
+        filename = f"{conversation_id}.jsonl"
+    (base / filename).write_text(
+        "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines),
+        encoding="utf-8",
     )
-    display_title = sanitize_title(title) if title.strip() else sanitize_title(markdown)
+    display_title = sanitize_title(title) if title.strip() else _import_title(entries, markdown)
     return {"conversation_id": conversation_id, "agent": agent, "title": display_title}
 
 

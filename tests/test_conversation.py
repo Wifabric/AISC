@@ -760,7 +760,19 @@ class TestMarkdownRoundTrip:
             encoding="utf-8",
         )
 
-    def test_export_strips_internal_records_and_import_reproduces_content(self, ws_env):
+    @staticmethod
+    def _strip_markers(text: str) -> str:
+        """D-21 turn markers are invisible HTML comments; drop them to inspect
+        what an ordinary Markdown viewer would show."""
+        import re
+        return re.sub(r"<!--aisc:entry \{.*\}-->\n", "", text)
+
+    @staticmethod
+    def _stream_shape(messages: list) -> list:
+        return [(m["role"], m["kind"], m["text"], m.get("name"),
+                 m.get("call_id"), m.get("result")) for m in messages]
+
+    def test_export_strips_visible_internal_records_and_import_reproduces_stream(self, ws_env):
         from aisc.application.conversation import (
             conversation_markdown,
             read_conversation,
@@ -769,17 +781,18 @@ class TestMarkdownRoundTrip:
         self._install_roundtrip(ws_dir)
 
         exported = conversation_markdown(str(ws), CLAUDE_ID, "claude")["markdown"]
+        visible = self._strip_markers(exported)
 
-        # No AISC-internal annotations leak into the user-facing export.
-        assert CLAUDE_ID not in exported
-        assert not exported.lstrip().startswith("# claude")
-        assert "2026-08-29T08:37:" not in exported
-        assert "```" not in exported
-        assert [line for line in exported.splitlines()
+        # No AISC-internal annotations leak into the visible Markdown.
+        assert CLAUDE_ID not in visible
+        assert not visible.lstrip().startswith("# claude")
+        assert "2026-08-29T08:37:" not in visible
+        assert "```" not in visible
+        assert [line for line in visible.splitlines()
                 if line.startswith(("## user ·", "## assistant ·", "## tool ·"))] == []
 
         # Every user-visible body survives, in transcript order.
-        visible = [
+        bodies = [
             "请帮我修复导出",
             "开始处理",
             "a.py",
@@ -787,23 +800,158 @@ class TestMarkdownRoundTrip:
             "## 结论",
             "导出已修复。",
             "谢谢",
-            "data:image/png;base64,aGVsbG8=",
         ]
         positions = []
-        for text in visible:
-            assert text in exported, f"missing user-visible content: {text!r}"
-            positions.append(exported.index(text))
+        for text in bodies:
+            assert text in visible, f"missing user-visible content: {text!r}"
+            positions.append(visible.index(text))
         assert positions == sorted(positions)
 
-        # Re-import: the existing preview path must read the same Markdown back.
-        imported = import_conversation_markdown(str(ws), exported)
-        read_back = read_conversation(str(ws), imported["conversation_id"], "claude")
-        assert read_back["total"] == 1
-        assert read_back["messages"][0]["role"] == "user"
-        assert read_back["messages"][0]["text"] == exported
+        before = read_conversation(str(ws), CLAUDE_ID, "claude")["messages"]
 
-        # Exporting the imported record again is render-identical (not byte-
-        # identical: whitespace between blocks is insignificant to Markdown).
+        # Re-import: rebuild the normalized stream (turns + kinds), not one
+        # flattened user turn (D-21 full fidelity).
+        imported = import_conversation_markdown(str(ws), exported)
+        after = read_conversation(str(ws), imported["conversation_id"], "claude")["messages"]
+        assert self._stream_shape(after) == self._stream_shape(before)
+        assert before[-1]["attachments"] == after[-1]["attachments"]
+
+        # Multi-turn user boundaries survive the round-trip.
+        assert [m["text"] for m in after if m["role"] == "user" and m["kind"] == "message"] == [
+            "请帮我修复导出", "谢谢",
+        ]
+
+        # Re-exporting the imported record is stable.
         again = conversation_markdown(
             str(ws), imported["conversation_id"], "claude")["markdown"]
         assert again.strip() == exported.strip()
+
+    def test_roundtrip_preserves_multi_turn_user_assistant_boundaries(self, ws_env):
+        from aisc.application.conversation import (
+            conversation_markdown,
+            read_conversation,
+        )
+        ws, ws_dir = ws_env
+        turns = [
+            ("第一问", "第一答"),
+            ("第二问", "第二答"),
+            ("第三问", "第三答"),
+        ]
+        rows = []
+        for user_text, assistant_text in turns:
+            rows.append({"type": "user", "timestamp": "2026-08-29T09:00:00.000Z",
+                         "message": {"role": "user", "content": [
+                             {"type": "text", "text": user_text}]}})
+            rows.append({"type": "assistant", "timestamp": "2026-08-29T09:00:01.000Z",
+                         "message": {"role": "assistant", "content": [
+                             {"type": "text", "text": assistant_text}]}})
+        dest = ws_dir / "claude" / "projects" / "-"
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / f"{CLAUDE_ID}.jsonl").write_text(
+            "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+            encoding="utf-8",
+        )
+
+        before = read_conversation(str(ws), CLAUDE_ID, "claude")["messages"]
+        exported = conversation_markdown(str(ws), CLAUDE_ID, "claude")["markdown"]
+        imported = import_conversation_markdown(str(ws), exported)
+        after = read_conversation(str(ws), imported["conversation_id"], "claude")["messages"]
+
+        assert self._stream_shape(after) == self._stream_shape(before)
+        assert [(m["role"], m["text"]) for m in after] == [
+            ("user", "第一问"), ("assistant", "第一答"),
+            ("user", "第二问"), ("assistant", "第二答"),
+            ("user", "第三问"), ("assistant", "第三答"),
+        ]
+        # The imported record is a normal listable conversation; its title
+        # comes from the rebuilt first user turn, not the marker stream.
+        listed = [c for c in list_conversations(str(ws))["conversations"]
+                  if c["conversation_id"] == imported["conversation_id"]]
+        assert len(listed) == 1
+        assert listed[0]["title"] == "第一问"
+
+    def test_roundtrip_codex_preserves_kinds_and_turns(self, ws_env):
+        from aisc.application.conversation import (
+            conversation_markdown,
+            read_conversation,
+        )
+        ws, ws_dir = ws_env
+        rows = [
+            {"type": "response_item", "timestamp": "2026-08-29T10:00:00.000Z",
+             "payload": {"type": "message", "role": "user", "content": [
+                 {"type": "input_text", "text": "跑一下"}]}},
+            {"type": "response_item", "timestamp": "2026-08-29T10:00:01.000Z",
+             "payload": {"type": "reasoning", "summary": [
+                 {"type": "summary_text", "text": "先看目录"}]}},
+            {"type": "response_item", "timestamp": "2026-08-29T10:00:02.000Z",
+             "payload": {"type": "function_call", "name": "shell",
+                         "call_id": "call-1", "arguments": "{\"cmd\":\"ls\"}"}},
+            {"type": "response_item", "timestamp": "2026-08-29T10:00:03.000Z",
+             "payload": {"type": "function_call_output", "call_id": "call-1",
+                         "output": "a.py"}},
+            {"type": "response_item", "timestamp": "2026-08-29T10:00:04.000Z",
+             "payload": {"type": "message", "role": "assistant",
+                         "phase": "final_answer", "content": [
+                             {"type": "output_text", "text": "完成了"}]}},
+        ]
+        dest = ws_dir / "codex" / "sessions" / "2026" / "08" / "29"
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / f"rollout-2026-08-29T10-00-00-{CODEX_ID}.jsonl").write_text(
+            "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+            encoding="utf-8",
+        )
+
+        before = read_conversation(str(ws), CODEX_ID, "codex")["messages"]
+        exported = conversation_markdown(str(ws), CODEX_ID, "codex")["markdown"]
+        imported = import_conversation_markdown(str(ws), exported, agent="codex")
+        after = read_conversation(str(ws), imported["conversation_id"], "codex")["messages"]
+
+        assert self._stream_shape(after) == self._stream_shape(before)
+        assert after[-1]["phase"] == "final_answer"
+        # Codex ids come from the rollout filename; a rebuilt import must stay
+        # listable like a native session.
+        listed = [c for c in list_conversations(str(ws))["conversations"]
+                  if c["conversation_id"] == imported["conversation_id"]]
+        assert len(listed) == 1
+        assert listed[0]["title"] == "跑一下"
+
+    def test_roundtrip_through_paginated_export(self, ws_env):
+        """The production export reads pages with ``--markdown-cursor``; the
+        turn markers must survive being split across page boundaries."""
+        from aisc.application.conversation import (
+            conversation_markdown,
+            read_conversation,
+        )
+        ws, ws_dir = ws_env
+        big = "开头" + "测" * 300_000 + "结尾"
+        rows = [
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "text", "text": "问一"}]}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": big}]}},
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "text", "text": "问二"}]}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "答二"}]}},
+        ]
+        dest = ws_dir / "claude" / "projects" / "-"
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / f"{CLAUDE_ID}.jsonl").write_text(
+            "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+            encoding="utf-8",
+        )
+
+        pages, cursor = [], "start"
+        while cursor is not None:
+            page = conversation_markdown(str(ws), CLAUDE_ID, "claude", cursor)
+            pages.append(page["markdown"])
+            cursor = page["next"]
+        exported = "".join(pages)
+        assert len(pages) > 1
+        assert exported == conversation_markdown(str(ws), CLAUDE_ID, "claude")["markdown"]
+
+        before = read_conversation(str(ws), CLAUDE_ID, "claude")["messages"]
+        imported = import_conversation_markdown(str(ws), exported)
+        after = read_conversation(str(ws), imported["conversation_id"], "claude")["messages"]
+        assert self._stream_shape(after) == self._stream_shape(before)
+        assert [m["text"] for m in after if m["role"] == "user"] == ["问一", "问二"]
