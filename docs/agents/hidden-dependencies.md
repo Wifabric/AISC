@@ -18,3 +18,10 @@
 
 - 预览 = `workbench/src/features/history/RecordContent.vue` + `recordMarkdown.ts`。
 - 终端 MD 视图挂载同一个 `RecordContent`；改渲染一致性只改 `recordMarkdown.ts`，不改终端 SGR 管线（已删）。
+
+## 4. 扩展市场 skill 安装组链路（skills.sh 语义）
+
+- **skills.sh 的 `skillId` 是 SKILL.md 的 `name:` frontmatter 值，不是仓库目录名**（如 `gstack-ship` 实为 `ship/` 目录，`name:` 与目录名可不同）。
+- **skills.sh 索引可陈旧**：列出的 skill 可能已在上游仓库删除/改名，安装时某 child 的 SKILL.md 不存在是上游数据漂移，**不是代码 bug**。
+- 链路：前端 `workbench/src/stores/extensions.ts` + `workbench/src/features/workspace-explorer/skillGroups.ts`（`skillUpdateSpec` 组 spec）→ 容器 `container/aisc-extensions-adapter`（`skill_install_group` / `_skill_group_operation` / `_stage_skills_from_git_source` / `_skill_spec_parts`）→ `cc-switch skills install`。
+- 组安装逐 child 独立（de-block，b23）：某 child missing 只标该 child `missing`，**不阻断**同 repo 健康兄弟。
