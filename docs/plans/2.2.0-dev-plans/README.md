@@ -1,6 +1,6 @@
 # Workbench 2.2.0 阶段计划
 
-- **状态**：阶段 4（预览验证）· b19–b25 全部合入 develop、版本 bump `2.2.0-preview.4`；待 CI 构建 preview.4 + 真机复测
+- **状态**：阶段 4（预览验证）· b19–b25 全部合入 develop、版本 bump `2.2.0-preview.4`；CI 构建完成（Release `v2.2.0-preview.4` 已挂安装包 + sha256）；待真机复测
 
 ## 目标
 
