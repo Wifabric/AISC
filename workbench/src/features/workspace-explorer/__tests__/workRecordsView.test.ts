@@ -67,6 +67,7 @@ const runtimeMock = vi.hoisted(() => ({
   activateTab: vi.fn(),
   createTab: vi.fn(() => ({ id: "tab-1" })),
   closeLiveConversationSessions: vi.fn(async () => {}),
+  liveConversationMembers: vi.fn(() => [] as { agent: string; conversation_id: string }[]),
   resolvePendingConversationAssociations: vi.fn(async () => 0),
   createTrackedTab: vi.fn(async () => ({ tabId: "tab-1" })),
   waitForTabSession: vi.fn(),
@@ -131,6 +132,7 @@ beforeEach(() => {
   vi.mocked(workRecordList).mockResolvedValue(listResult());
   vi.mocked(conversationList).mockResolvedValue({ schema_version: 1, conversations: [provider] });
   vi.mocked(confirm).mockResolvedValue(true);
+  runtimeMock.liveConversationMembers.mockReturnValue([]);
   runtimeMock.waitForTabSession.mockResolvedValue({ tabId: "tab-1" });
 });
 
@@ -562,16 +564,13 @@ describe("WorkRecordsView", () => {
     expect(workRecordList).toHaveBeenCalledTimes(2); // initial load + joined refresh after member removal
   });
 
-  it("closes live resume sessions before deleting a conversation (b20)", async () => {
+  it("blocks deleting a conversation that is open in a live tab (b20)", async () => {
     const explorer = useWorkspaceExplorerStore();
     explorer.workspace = "/ws";
     explorer.conversations = [provider];
-    const order: string[] = [];
-    runtimeMock.closeLiveConversationSessions.mockImplementation(async () => { order.push("close"); });
-    vi.mocked(conversationDelete).mockImplementation(async () => {
-      order.push("delete");
-      return { deleted: true, conversation_id: conversationId, agent: "codex" };
-    });
+    runtimeMock.liveConversationMembers.mockReturnValue([
+      { agent: "codex", conversation_id: conversationId },
+    ]);
     const wrapper = mount(WorkRecordsView, {
       props: { workspace: "/ws" },
       global: { plugins: [i18n], stubs: { Teleport: { template: '<div><slot /></div>' } } },
@@ -583,10 +582,40 @@ describe("WorkRecordsView", () => {
     const del = menu.findAll("button").find((b) => b.text() === "删除")!;
     await del.trigger("click");
     await flushPromises();
-    await wrapper.find("[data-testid=quiet-delete-confirm]").trigger("click");
+
+    const dialog = wrapper.find("[data-testid=quiet-delete-dialog]");
+    expect(dialog.exists()).toBe(true);
+    expect(dialog.text()).toContain("先关闭对应标签");
+    expect(dialog.find("[data-testid=quiet-delete-confirm]").exists()).toBe(false);
+    expect(runtimeMock.liveConversationMembers).toHaveBeenCalledWith([
+      { agent: "codex", conversation_id: conversationId },
+    ]);
+    expect(runtimeMock.closeLiveConversationSessions).not.toHaveBeenCalled();
+    expect(conversationDelete).not.toHaveBeenCalled();
+  });
+
+  it("deletes a conversation when no tab has it open (b20)", async () => {
+    const explorer = useWorkspaceExplorerStore();
+    explorer.workspace = "/ws";
+    explorer.conversations = [provider];
+    vi.mocked(conversationDelete).mockResolvedValue({ deleted: true, conversation_id: conversationId, agent: "codex" });
+    const wrapper = mount(WorkRecordsView, {
+      props: { workspace: "/ws" },
+      global: { plugins: [i18n], stubs: { Teleport: { template: '<div><slot /></div>' } } },
+    });
     await flushPromises();
-    expect(order).toEqual(["close", "delete"]);
-    expect(runtimeMock.closeLiveConversationSessions).toHaveBeenCalledWith([{ agent: "codex", conversation_id: conversationId }]);
+    await wrapper.find(`[data-testid="member-${member.member_key}"]`).trigger("contextmenu", { clientX: 10, clientY: 10 });
+    await flushPromises();
+    const menu = wrapper.find("[data-testid=work-record-context-menu]");
+    const del = menu.findAll("button").find((b) => b.text() === "删除")!;
+    await del.trigger("click");
+    await flushPromises();
+    const dialog = wrapper.find("[data-testid=quiet-delete-dialog]");
+    expect(dialog.find("[data-testid=quiet-delete-confirm]").exists()).toBe(true);
+    await dialog.find("[data-testid=quiet-delete-confirm]").trigger("click");
+    await flushPromises();
+    expect(conversationDelete).toHaveBeenCalledWith("/ws", conversationId, "codex");
+    expect(runtimeMock.closeLiveConversationSessions).not.toHaveBeenCalled();
   });
 
   it("keeps long member rows bounded by the work record card", async () => {

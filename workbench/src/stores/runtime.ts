@@ -234,6 +234,7 @@ export const useRuntimeStore = defineStore("runtime", () => {
     createTrackedTab: fwdFn("createTrackedTab"),
     waitForTabSession: fwdFn("waitForTabSession"),
     lastCreatedTabId: fwdRef("lastCreatedTabId"),
+    liveConversationMembers: fwdFn("liveConversationMembers"),
     closeLiveConversationSessions: fwdFn("closeLiveConversationSessions"),
     removeTab: fwdFn("removeTab"),
     openCcSwitch: fwdFn("openCcSwitch"),
