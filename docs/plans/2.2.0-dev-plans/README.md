@@ -1,6 +1,6 @@
 # Workbench 2.2.0 阶段计划
 
-- **状态**：阶段 4（预览验证）· preview.6 进行中（b33–b39 待实施）
+- **状态**：阶段 4（预览验证）· preview.6 裁定已定（D-23…D-30），待 /to-spec → /to-tickets
 
 ## 目标
 
@@ -55,13 +55,6 @@
 | b30 | D | T6 删除 MD 视图（不再需要） | — | 已完成 |
 | b31 | A | 安装包减重（审计 + 砍冗余） | — | 已完成 |
 | b32 | B | CC-Switch 刷新清登录 + 重登引导 | — | 已完成 |
-| b33 | C | T1 删除保护判据修正（右键删除 + 打开标签拦截） | — | 待实施 |
-| b34 | C | T2 生效策略组可点选 | — | 待实施 |
-| b35 | C | T2 默认 TUN + 启动后联通检测/未联通提示 | b34 | 待实施 |
-| b36 | A | 镜像构建代理链（经代理走通 + 备用镜像多备探活） | — | 待实施 |
-| b37 | A | 发布前离线软件版本检查脚本 | — | 待实施 |
-| b38 | B | codex-official 切换 config.toml 补种 | — | 待实施 |
-| b39 | B | provider 切换/刷新官方直连退出标签守卫 | — | 待实施 |
 
 ## 共享写冲突检查
 
@@ -77,9 +70,6 @@
 | 预览渲染管线 `recordMarkdown.ts` / `RecordContent.vue` | b29 | 共享读（基准）；b29 如需改基准先归主开发 |
 | 终端 MD 视图 `markdownOutput.ts` / `MarkdownOutputView.vue` / `Terminal.vue` | b30 | 删除（独占）；无他人并行改 |
 | 版本事实源（`tauri.conf.json` / `VERSION`） | 无（阶段 5 才 bump） | 主开发独占 |
-| `ProxyNodes.vue` + `stores/usage.ts` | b34 / b35 | 串行（b35 blocked by b34） |
-| `container/Dockerfile` + `entrypoint.sh`（镜像/下载代理链） | b36 / b37 | 串行或协调（b37 读版本事实，b36 改构建链） |
-| cc-switch Provider（`aisc-cc-provider` vs ccswitch 前端守卫） | b38 / b39 | 分属容器/前端两层，独立 |
 
 ## 链接
 
