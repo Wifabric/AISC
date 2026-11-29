@@ -1022,6 +1022,48 @@ class SwitchTests(AdapterTestCase):
         argvs = [" ".join(c.args) for c in self.cli.calls]
         self.assertTrue(any("provider switch claude-official" in a for a in argvs))
 
+    def test_switch_to_official_keeps_a_real_login(self):
+        # D-20 scope guard: switching TO official from a third-party row is
+        # the cancel-proxy path and must NOT wipe a real local login — only
+        # the refresh of an ALREADY-current official row clears it.
+        import os as _os
+        _os.environ["CLAUDE_CONFIG_DIR"] = str(self.dir)
+        cred = self.dir / ".credentials.json"
+        cred.write_text('{"accessToken":"real"}', encoding="utf-8")
+        seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)
+        seed_provider(self.dir, "claude-official", {})
+        A.op_switch("claude", "official")
+        self.assertTrue(cred.exists())
+
+        auth = self.dir / "auth.json"
+        auth.write_text('{"tokens":{"id_token":"real"}}', encoding="utf-8")
+        seed_provider(self.dir, "codex-official", {}, agent="codex",
+                      settings={"auth": {}, "config": ""})
+        seed_provider(self.dir, "deepseek", {}, agent="codex", is_current=True,
+                      settings={"auth": {}, "config": 'model_provider = "d"\n'})
+        A.op_switch("codex", "official")
+        self.assertTrue(auth.exists())
+
+    def test_refresh_current_official_clears_local_login(self):
+        # D-20 (2.2.0 #45 refresh): once the official-direct row IS current,
+        # refreshing it drops the local CLI login so the CLI asks the user to
+        # log in again (the existing Workbench guide then routes the tab to
+        # its re-login guide).
+        import os as _os
+        _os.environ["CLAUDE_CONFIG_DIR"] = str(self.dir)
+        cred = self.dir / ".credentials.json"
+        cred.write_text('{"accessToken":"real"}', encoding="utf-8")
+        seed_provider(self.dir, "claude-official", {}, is_current=True)
+        A.op_switch("claude", "official")
+        self.assertFalse(cred.exists())
+
+        auth = self.dir / "auth.json"
+        auth.write_text('{"tokens":{"id_token":"real"}}', encoding="utf-8")
+        seed_provider(self.dir, "codex-official", {}, agent="codex",
+                      is_current=True, settings={"auth": {}, "config": ""})
+        A.op_switch("codex", "official")
+        self.assertFalse(auth.exists())
+
     def test_switch_injection_guard_rejects_bad_ids(self):
         seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)
         seed_provider(self.dir, "bad; rm -rf /", {})

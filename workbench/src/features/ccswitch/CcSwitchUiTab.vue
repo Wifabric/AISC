@@ -87,9 +87,23 @@ onBeforeUnmount(() => {
   if (progressToastId !== null) toast.dismiss(progressToastId);
 });
 
-async function refresh(): Promise<void> {
+async function reload(): Promise<void> {
   if (!store.runtimeId || !store.workspace) return;
   await ui.list(store.workspace, store.runtimeId);
+}
+
+/** D-20 (2.2.0 #45): 刷新 on the official-direct route re-applies that row —
+ * the adapter drops the local CLI login in place. The existing activate path
+ * then reloads the provider status, whose login_required value drives the
+ * EXISTING re-login guide (GuidePane reads providerStatuses[agent]). On a
+ * third-party route 刷新 stays a plain, non-destructive list reload. */
+async function refresh(): Promise<void> {
+  if (!store.runtimeId || !store.workspace) return;
+  if (officialCard.value?.is_current) {
+    await activate(officialCard.value);
+    return;
+  }
+  await reload();
 }
 
 // KI-7②: the pane is kept alive (v-show) so mounts never re-run; refetch
@@ -99,7 +113,7 @@ async function refresh(): Promise<void> {
 watch(
   () => props.visible,
   (now, was) => {
-    if (now && was === false && !loading.value) void refresh();
+    if (now && was === false && !loading.value) void reload();
   },
 );
 
@@ -193,7 +207,7 @@ const displayProviders = computed(() => {
 
 onMounted(() => {
   if (hasRuntime.value) {
-    void refresh();
+    void reload();
     void ui.loadTemplates(store.workspace, store.runtimeId);
     // b9 (#3 round 3): one retry on runtimeId change wasn't enough — the
     // container can still be mid-boot at that instant. While settled on the
@@ -266,7 +280,7 @@ onBeforeUnmount(() => {
       <button class="primary" :disabled="!hasRuntime || mutating" @click="openAdd">
         {{ t("ccswitch.add") }}
       </button>
-      <button :disabled="!hasRuntime || loading" @click="refresh">
+      <button :disabled="!hasRuntime || loading || mutating" @click="refresh">
         {{ loading ? t("ccswitch.loading") : t("ccswitch.refresh") }}
       </button>
     </header>
