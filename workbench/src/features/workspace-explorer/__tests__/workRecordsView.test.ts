@@ -544,6 +544,7 @@ describe("WorkRecordsView", () => {
     const explorer = useWorkspaceExplorerStore();
     explorer.workspace = "/ws";
     explorer.conversations = [provider];
+    vi.mocked(workRecordList).mockResolvedValue({ ...listResult(), unfiled: [] });
     const wrapper = mount(WorkRecordsView, {
       props: { workspace: "/ws" },
       global: { plugins: [i18n], stubs: { Teleport: { template: '<div><slot /></div>' } } },
@@ -598,6 +599,7 @@ describe("WorkRecordsView", () => {
     const explorer = useWorkspaceExplorerStore();
     explorer.workspace = "/ws";
     explorer.conversations = [provider];
+    vi.mocked(workRecordList).mockResolvedValue({ ...listResult(), unfiled: [] });
     vi.mocked(conversationDelete).mockResolvedValue({ deleted: true, conversation_id: conversationId, agent: "codex" });
     const wrapper = mount(WorkRecordsView, {
       props: { workspace: "/ws" },
@@ -616,6 +618,29 @@ describe("WorkRecordsView", () => {
     await flushPromises();
     expect(conversationDelete).toHaveBeenCalledWith("/ws", conversationId, "codex");
     expect(runtimeMock.closeLiveConversationSessions).not.toHaveBeenCalled();
+  });
+
+  it("blocks deleting an unfiled conversation (b26)", async () => {
+    const explorer = useWorkspaceExplorerStore();
+    explorer.workspace = "/ws";
+    explorer.conversations = [provider];
+    const wrapper = mount(WorkRecordsView, {
+      props: { workspace: "/ws" },
+      global: { plugins: [i18n], stubs: { Teleport: { template: '<div><slot /></div>' } } },
+    });
+    await flushPromises();
+    await wrapper.find(`[data-testid="unfiled-${provider.agent}:${provider.conversation_id}"]`).trigger("contextmenu", { clientX: 10, clientY: 10 });
+    await flushPromises();
+    const menu = wrapper.find("[data-testid=work-record-context-menu]");
+    const del = menu.findAll("button").find((b) => b.text() === "删除")!;
+    await del.trigger("click");
+    await flushPromises();
+
+    const dialog = wrapper.find("[data-testid=quiet-delete-dialog]");
+    expect(dialog.exists()).toBe(true);
+    expect(dialog.text()).toContain("未归档的活跃会话");
+    expect(dialog.find("[data-testid=quiet-delete-confirm]").exists()).toBe(false);
+    expect(conversationDelete).not.toHaveBeenCalled();
   });
 
   it("keeps long member rows bounded by the work record card", async () => {
@@ -808,14 +833,14 @@ describe("WorkRecordsView", () => {
     });
     vi.mocked(workRecordList).mockResolvedValue({
       ...listResult(),
-      unfiled: [provider, twin],
+      unfiled: [],
     });
     const wrapper = mount(WorkRecordsView, {
       props: { workspace: "/ws" },
       global: { plugins: [i18n] },
     });
     await flushPromises();
-    await wrapper.find(`[data-testid="unfiled-codex:${conversationId}"]`).trigger("contextmenu");
+    await wrapper.find(`[data-testid="member-${member.member_key}"]`).trigger("contextmenu");
     await flushPromises();
     const menuNode = document.querySelector<HTMLElement>("[data-testid=work-record-context-menu]");
     const deleteButton = Array.from(menuNode!.querySelectorAll("button")).find((b) => b.textContent?.trim() === "删除");

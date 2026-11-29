@@ -1144,6 +1144,7 @@ export const zhCN = {
   "workRecords.providerNotConfigured": "该引擎尚未登录或未配置，请先完成 Provider 配置。",
   "workRecords.forkSession": "分支会话",
   "workRecords.deleteBlockedLive": "「{title}」已在打开的标签中运行，请先关闭对应标签后再删除。",
+  "workRecords.deleteBlockedActive": "「{title}」是未归档的活跃会话，请先归档后再删除。",
   "workRecords.deleteConversationConfirm": "确定删除「{title}」？共将永久删除 {count} 个会话，范围包括相关子会话及同名历史记录。",
   "workRecords.resume": "恢复",
   "workRecords.remove": "移出",

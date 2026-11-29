@@ -1144,6 +1144,7 @@ export const enUS: Record<string, string> = {
   "workRecords.providerNotConfigured": "This engine is not signed in or configured. Configure the Provider first.",
   "workRecords.forkSession": "Fork session",
   "workRecords.deleteBlockedLive": "\"{title}\" is open in a tab. Close the corresponding tab before deleting.",
+  "workRecords.deleteBlockedActive": "\"{title}\" is an unarchived active session — archive it before deleting.",
   "workRecords.deleteConversationConfirm": "Delete \"{title}\"? A total of {count} conversations will be permanently deleted, including related descendants and matching historical conversations.",
   "workRecords.resume": "Resume",
   "workRecords.remove": "Remove",
