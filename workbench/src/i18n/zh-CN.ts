@@ -466,6 +466,8 @@ export const zhCN = {
   "usage.nodes.mode.direct": "直连",
   "usage.nodes.modeHint": "出站模式决定按规则路由还是全走单一出口；此「全局」不是代理组 GLOBAL。",
   "usage.nodes.tun": "TUN",
+  "usage.nodes.systemProxy": "系统代理",
+  "usage.nodes.systemProxyHint": "容器内 http_proxy：仅对新建的 claude/codex 会话生效，不是 TUN 透明代理。",
   "tabbar.ccSwitchUi": "Provider 管理",
   "tabbar.closeVirtual": "关闭标签",
   "tabbar.closeSettings": "关闭设置标签（未保存更改将回退）",

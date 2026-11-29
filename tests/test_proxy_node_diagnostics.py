@@ -201,3 +201,109 @@ def test_parser_accepts_delay_all():
         "--group", "Selector"])
     assert parsed.action == "delay-all"
     assert parsed.group == "Selector"
+
+
+# --- b22b: system proxy (container http_proxy toggle) ----------------------
+# The toggle is container state only (Q1=A): a small state file read by the
+# session wrapper when it builds env for NEW claude/codex sessions. It must not
+# call mihomo's control API — the mixed-port listener is a config concern.
+
+def test_container_system_proxy_defaults_off_when_state_is_missing(tmp_path):
+    state = tmp_path / "system-proxy"
+    with patch.object(helper, "SYSTEM_PROXY_STATE", str(state)), \
+         patch.object(helper.subprocess, "check_output") as run:
+        assert helper.main("system-proxy") == {"system_proxy": False}
+    run.assert_not_called()
+    assert not state.exists()
+
+
+@pytest.mark.parametrize(("content", "expected"), [
+    ("on\n", True),
+    ("off\n", False),
+    ("garbage\n", False),
+])
+def test_container_system_proxy_get_reads_state_file(tmp_path, content, expected):
+    state = tmp_path / "system-proxy"
+    state.write_text(content)
+    with patch.object(helper, "SYSTEM_PROXY_STATE", str(state)), \
+         patch.object(helper.subprocess, "check_output") as run:
+        assert helper.main("system-proxy") == {"system_proxy": expected}
+    run.assert_not_called()
+
+
+def test_container_system_proxy_set_writes_state_without_touching_mihomo(tmp_path):
+    state = tmp_path / "nested" / "system-proxy"
+    with patch.object(helper, "SYSTEM_PROXY_STATE", str(state)), \
+         patch.object(helper.subprocess, "check_output") as run:
+        assert helper.main("system-proxy", "", "", "true") == {"system_proxy": True}
+        assert state.read_text() == "on\n"
+        assert helper.main("system-proxy", "", "", "off") == {"system_proxy": False}
+        assert state.read_text() == "off\n"
+    run.assert_not_called()
+
+
+def test_container_system_proxy_rejects_unknown_value(tmp_path):
+    state = tmp_path / "system-proxy"
+    with patch.object(helper, "SYSTEM_PROXY_STATE", str(state)), \
+         patch.object(helper.subprocess, "check_output") as run:
+        with pytest.raises(ValueError):
+            helper.main("system-proxy", "", "", "maybe")
+    run.assert_not_called()
+    assert not state.exists()
+
+
+def test_system_proxy_action_reaches_the_container_helper(tmp_path):
+    args = SimpleNamespace(workspace=tmp_path, runtime_id="test", action="system-proxy",
+                           group="", node="", value="true")
+    with patch("aisc.adapters.docker_.RealDockerExecutor") as docker, \
+         patch("aisc.application.runtime.resolve_running_container", return_value="test-runtime"), \
+         patch("aisc.application.data_root.workspace_state_dir", return_value=tmp_path):
+        executor = docker.return_value
+        executor.run_captured.return_value = ProcessResult(
+            exit_code=0, stdout='{"system_proxy": true}')
+        assert cmd_proxy_nodes(args) == {"system_proxy": True}
+        assert executor.run_captured.call_args.args[0] == [
+            "exec", "test-runtime", "aisc-proxy-nodes", "system-proxy", "", "", "true"]
+
+
+def test_parser_accepts_system_proxy():
+    from aisc.cli.main import _build_parser
+
+    parsed = _build_parser().parse_args([
+        "network", "nodes", "system-proxy", "--workspace", "/ws",
+        "--runtime-id", "r", "--value", "true"])
+    assert parsed.action == "system-proxy"
+    assert parsed.value == "true"
+
+
+def test_mihomo_config_forces_http_mixed_port(tmp_path):
+    """mihomo must listen on an HTTP proxy port for the injected http_proxy."""
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is required to build the mihomo config")
+
+    src = tmp_path / "in.yaml"
+    # A user-supplied mixed-port must be replaced by the canonical one the
+    # container env points at; no duplicate top-level key may remain.
+    src.write_text(
+        "mixed-port: 9999\n"
+        "proxies:\n"
+        "  - name: node-a\n"
+        "    type: ss\n"
+        "    server: 192.0.2.1\n"
+        "    port: 443\n"
+        "    cipher: aes-128-gcm\n"
+        "    password: secret\n"
+    )
+    dst = tmp_path / "out.yaml"
+    subprocess.run(
+        [node, str(ROOT / "container" / "mihomo-build-config.js"), str(src), str(dst)],
+        check=True, capture_output=True, text=True,
+    )
+    text = dst.read_text()
+    assert text.count("mixed-port:") == 1
+    assert "mixed-port: 7890" in text
+    assert "tun:" in text
