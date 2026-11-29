@@ -316,5 +316,40 @@ class TestCodexResumeOverrides(unittest.TestCase):
             wrapper._agent_argv("codex", SID, True)
 
 
+class TestSystemProxyEnv(unittest.TestCase):
+    """b22b: new sessions get http_proxy from the container system-proxy toggle.
+
+    The state file is read at env-rebuild time (per new session), so turning
+    the toggle off never leaks into a session that is already running and a
+    later ON takes effect for the next session only.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="aisc-wrap-proxy-")
+        self.state = os.path.join(self.tmp, "system-proxy")
+        patcher = patch.object(wrapper, "SYSTEM_PROXY_STATE", self.state)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_on_injects_all_proxy_variables(self):
+        Path(self.state).write_text("on\n")
+        env = wrapper._rebuild_env({})
+        assert env["http_proxy"] == "http://127.0.0.1:7890"
+        assert env["https_proxy"] == "http://127.0.0.1:7890"
+        assert env["all_proxy"] == "http://127.0.0.1:7890"
+
+    def test_off_strips_inherited_proxy_variables(self):
+        Path(self.state).write_text("off\n")
+        inherited = {k: "http://stale:1" for k in ("http_proxy", "https_proxy", "all_proxy")}
+        with patch.dict(os.environ, inherited):
+            env = wrapper._rebuild_env({})
+        for key in ("http_proxy", "https_proxy", "all_proxy"):
+            assert key not in env
+
+    def test_missing_state_file_means_off(self):
+        env = wrapper._rebuild_env({})
+        assert "http_proxy" not in env
+
+
 if __name__ == "__main__":
     unittest.main()

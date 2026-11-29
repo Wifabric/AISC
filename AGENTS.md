@@ -12,12 +12,25 @@
 - 从 develop 切分支；命名 `<version>-bN-<topic>` 或 `<version>-<owner>-integration`。
 - 只有主开发可以合入 main。
 
+## 环境前置
+
+- Docker 是运行时硬前置（Workbench 靠 `docker exec` 跑工作区）。本开发容器无 Docker（嵌套容器、无 `cap_sys_admin`）时，`PROJECT_MAP.md` §3 已标「必装」并如实记 `NOT RUN`；容器复现类批次（如 b22/b23）须在真机 Docker 环境验证，不得在本容器假跑。
+
+## 隐藏依赖（导航指针）
+
+- 会话 transcript 的权威位置是**数据根**（Python `src/aisc/application/data_root.py` / Rust 镜像 `workbench/src-tauri/src/data_root.rs`），**不是工作区**。凡监听会话/工作记录文件，先读 `docs/agents/hidden-dependencies.md`。
+
 ## 门禁
 
 - 提交前：`bash scripts/local-gates.sh`
 - 全量：`bash scripts/local-gates.sh`
 - 任一红即停。
 - 改 `container/`/`vendor/` 时，pre-commit 钩子自动跑 `tools/vendor-verify.sh`，checksum 漂移拦提交（`scripts/install-hooks.sh` 安装）。
+- 改 `.vue`/`.css` 必跑 `npx vitest run src/lib/__tests__/tokens.test.ts`（token 契约）；改 `src/aisc/`/`container/` 必跑对应 pytest 模块——这是子代理完成判据，不止靠全量门禁兜底。
+
+## 子代理 worktree
+
+- 派 implementer 子代理前，worktree 需 symlink 三处 gitignored 构建产物：`workbench/node_modules`、`workbench/src-tauri/binaries/aisc-x86_64-unknown-linux-gnu`、`workbench/src-tauri/nsis/bundle/aisc-bundle`；否则子代理跑不了 cargo check / 全量 vitest。
 
 ## 禁区
 

@@ -63,8 +63,6 @@ import { useSettingsStore } from "../../stores/settings";
 
 import { useToastStore } from "../../stores/toast";
 
-import { useWorkspaceExplorerStore } from "../../stores/workspaceExplorer";
-
 import { AGENTS } from "../../stores/tabLayout";
 
 import {
@@ -90,12 +88,9 @@ import { resolveRenderer, terminalTheme, webglGpuSummary } from "./renderer";
 import { alignSpoolPage, linearizeSpoolPage } from "./spoolReplay";
 import MarkdownOutputView from "./MarkdownOutputView.vue";
 import {
-  buildMarkdownLines,
   decodeStreamChunks,
   stripTerminalAnsi,
-  type MarkdownRenderedLine,
 } from "./markdownOutput";
-import { toggleCodeFold, type TerminalPathTarget } from "./markdownRender";
 import {
   createAltScreenDetector,
   createScrollOwnership,
@@ -120,8 +115,6 @@ const props = defineProps<{ tabId: string; paneId: string }>();
 const store = useRuntimeStore();
 
 const settingsStore = useSettingsStore();
-
-const explorerStore = useWorkspaceExplorerStore();
 
 const container = ref<HTMLDivElement | null>(null);
 
@@ -273,21 +266,16 @@ const canCopy = computed(() => hasSelection.value || lastSelectionText.value.len
 
 // D-9 (review fix): opt-in Markdown view over the pane's buffered TEXT stream.
 // The live xterm path stays byte passthrough (TUI/ANSI untouched); this view
-// only reads paneStreams and renders it through the b10/b11/b12 pipeline.
+// only decodes paneStreams and hands the text to the preview renderer.
 const markdownOpen = ref(false);
-const markdownFolded = ref<ReadonlySet<number>>(new Set<number>());
-const markdownLines = ref<MarkdownRenderedLine[]>([]);
+const markdownText = ref("");
 let markdownRefreshTimer: number | null = null;
 const markdownViewRef = ref<{ scrollToBottom: () => void } | null>(null);
 const MARKDOWN_VIEW_MAX_BYTES = 512 * 1024;
 
 function refreshMarkdownView(): void {
   const chunks = store.paneStreams[props.paneId] ?? [];
-  const text = stripTerminalAnsi(decodeStreamChunks(chunks, MARKDOWN_VIEW_MAX_BYTES));
-  markdownLines.value = buildMarkdownLines(text, {
-    folded: markdownFolded.value,
-    pathLinks: true,
-  });
+  markdownText.value = stripTerminalAnsi(decodeStreamChunks(chunks, MARKDOWN_VIEW_MAX_BYTES));
 }
 
 function scheduleMarkdownView(): void {
@@ -301,32 +289,13 @@ function scheduleMarkdownView(): void {
 function toggleMarkdownView(): void {
   markdownOpen.value = !markdownOpen.value;
   if (markdownOpen.value) {
-    markdownFolded.value = new Set<number>();
     refreshMarkdownView();
-    // b18 (T6): open at the live tail so toggling MD↔raw does not jump to the
-    // top of a different "pile" of output.
+    // b25 (T6 redo): open at the live tail so toggling MD↔raw does not jump to
+    // the top of a different "pile" of output.
     void nextTick(() => markdownViewRef.value?.scrollToBottom());
   } else if (markdownRefreshTimer !== null) {
     window.clearTimeout(markdownRefreshTimer);
     markdownRefreshTimer = null;
-  }
-}
-
-function toggleMarkdownFold(codeIndex: number): void {
-  markdownFolded.value = toggleCodeFold(markdownFolded.value, codeIndex);
-  refreshMarkdownView();
-}
-
-/** Resolve a clicked path against the workspace and open it. Absolute paths
- * inside the workspace become relative; others are passed through. */
-async function openMarkdownPath(target: TerminalPathTarget): Promise<void> {
-  const ws = store.workspace ?? "";
-  let rel = target.path;
-  if (ws && rel.startsWith(`${ws}/`)) rel = rel.slice(ws.length + 1);
-  try {
-    await explorerStore.openFile(rel);
-  } catch (err) {
-    console.warn("[markdown-view] open path failed:", err);
   }
 }
 
@@ -2700,9 +2669,8 @@ defineExpose({
     <div v-if="markdownOpen" class="md-overlay" data-testid="markdown-overlay">
       <MarkdownOutputView
         ref="markdownViewRef"
-        :lines="markdownLines"
-        @toggle-fold="toggleMarkdownFold"
-        @open-path="openMarkdownPath"
+        :text="markdownText"
+        :workspace="store.workspace ?? ''"
       />
     </div>
 

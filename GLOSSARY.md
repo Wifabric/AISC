@@ -34,3 +34,18 @@ _Avoid_: 反馈、issue、工单
 
 **统一 Preview**：把多来源输入合并到一个预览版本做验收。
 _Avoid_: 预览、候选版
+
+## 网络与代理
+
+**出站模式（outbound mode）**：mihomo `mode`，规则（rule）/全局（global）/直连（direct）三选一，决定流量按规则路由还是全走单一出口。默认 rule。
+_Avoid_: 模式、代理模式（与「系统代理」混淆）
+
+**代理组（proxy group）**：mihomo 的 Selector 组（如 GLOBAL / SELECT / PROXY），一组可切换的节点；在组内选节点即切换该组的当前出口。
+_Avoid_: 分组（与「集合 collection」混淆）、节点组
+
+**系统代理（system proxy）**：容器内 `http_proxy`/`https_proxy` 开关，让 claude/codex CLI 显式走 mihomo 的 mixed-port。区别于 TUN。
+_Avoid_: 宿主代理、Windows 代理
+
+**TUN**：mihomo 设备级透明代理（`tun.enable`），不要求应用显式设代理。区别于「系统代理」。
+
+**出站模式·全局 ≠ 代理组 GLOBAL**：前者是 `mode=global` 的「全局」；后者是 mihomo 内置代理组名 GLOBAL。二者不是一回事，UI 与文档不得混用。

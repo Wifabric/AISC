@@ -1,7 +1,8 @@
 /**
- * b6: proxy-node pane —「当前节点 → 代理组 → 组内节点」hierarchy.
- * The current node is shown first (group / node / latency), the proxy group
- * is pickable, and the nodes under it are pickable with per-node latency.
+ * b21: clash-verge-style proxy panel — every Selector group is its own card,
+ * clicking a node switches that group immediately (PUT), and the panel opens
+ * highlighting the group that is actually in effect (mihomo /proxies `now`
+ * semantics) instead of the alphabetically-first built-in GLOBAL.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
@@ -11,9 +12,16 @@ import { useRuntimeStore } from "../../../stores/runtime";
 import type { ProxyGroups } from "../../../lib/ipc";
 import ProxyNodes from "../ProxyNodes.vue";
 
+// GLOBAL is inserted first and sorts first alphabetically. Its `now` points at
+// the chained Selector group, so that group is the effective one.
 const GROUPS: ProxyGroups = {
-  Selector: { current: "HK-01", nodes: ["HK-01", "JP-02"], selectable: true },
+  GLOBAL: {
+    current: "Selector",
+    nodes: ["Selector", "Auto", "HK-01", "JP-02", "US-03", "SG-04"],
+    selectable: true,
+  },
   Auto: { current: "US-03", nodes: ["US-03", "SG-04"], selectable: false },
+  Selector: { current: "HK-01", nodes: ["HK-01", "JP-02"], selectable: true },
 };
 
 const mockIpc = vi.hoisted(() => ({
@@ -53,94 +61,317 @@ async function mountLoaded() {
   return tab;
 }
 
-describe("ProxyNodes (b6 hierarchy)", () => {
+function card(tab: Awaited<ReturnType<typeof mountLoaded>>, group: string) {
+  return tab.find(`.group-card[data-group="${group}"]`);
+}
+
+async function clickNode(
+  tab: Awaited<ReturnType<typeof mountLoaded>>,
+  group: string,
+  node: string,
+) {
+  const row = card(tab, group)
+    .findAll(".node-row")
+    .find((li) => li.text().includes(node));
+  expect(row, `node row ${group}/${node}`).toBeTruthy();
+  await row!.trigger("click");
+  await flushPromises();
+  return row!;
+}
+
+describe("ProxyNodes (b21 clash-verge panel)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action) => {
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
       if (action === "list") return { groups: structuredClone(GROUPS) };
       if (action === "select") return { selected: "x" };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") return { tun: value ? value === "true" : true };
       return { delay: 123 };
     });
   });
 
-  it("orders 当前节点 → 代理组 → 组内节点 and shows the active group's current node", async () => {
+  it("renders every group as its own card and highlights the effective group from GLOBAL's now", async () => {
     const tab = await mountLoaded();
 
-    // Hierarchy order in the rendered markup.
-    const html = tab.html();
-    expect(html.indexOf("当前节点")).toBeGreaterThanOrEqual(0);
-    expect(html.indexOf("当前节点")).toBeLessThan(html.indexOf("选择代理组"));
-    expect(html.indexOf("选择代理组")).toBeLessThan(html.indexOf("组内节点"));
+    // One card per returned group.
+    expect(tab.findAll(".group-card").map((c) => c.attributes("data-group"))).toEqual([
+      "GLOBAL",
+      "Auto",
+      "Selector",
+    ]);
 
-    // Current node = first group's `now`, with its group and untested latency.
-    const current = tab.find(".current-node");
-    expect(current.text()).toContain("Selector");
-    expect(current.text()).toContain("HK-01");
-    expect(current.text()).toContain("未测");
-
-    // Group picker lists every group; only the active group's nodes render.
-    const options = tab.find(".group-pick select").findAll("option");
-    expect(options.map((o) => o.text())).toEqual(["Selector", "Auto"]);
-    expect(tab.find(".node-list").text()).toContain("HK-01");
-    expect(tab.find(".node-list").text()).toContain("JP-02");
-    expect(tab.find(".node-list").text()).not.toContain("US-03");
+    // Effective group follows GLOBAL.now (= Selector), not the alphabetical GLOBAL.
+    const effective = tab.findAll(".group-card.is-effective");
+    expect(effective).toHaveLength(1);
+    expect(effective[0].attributes("data-group")).toBe("Selector");
+    expect(effective[0].attributes("aria-current")).toBe("true");
+    expect(card(tab, "GLOBAL").classes()).not.toContain("is-effective");
     tab.unmount();
   });
 
-  it("switching the proxy group swaps the current node and the node list", async () => {
+  it("highlights the current node inside each group card", async () => {
     const tab = await mountLoaded();
-    await tab.find(".group-pick select").setValue("Auto");
+
+    expect(card(tab, "Selector").find(".node-row.current").text()).toContain("HK-01");
+    expect(card(tab, "Auto").find(".node-row.current").text()).toContain("US-03");
+    expect(card(tab, "GLOBAL").find(".node-row.current").text()).toContain("Selector");
+    tab.unmount();
+  });
+
+  it("switches immediately when a node is clicked, with no 使用节点 button or group dropdown", async () => {
+    const tab = await mountLoaded();
+
+    // The two-step control is gone entirely.
+    expect(tab.find("select").exists()).toBe(false);
+    expect(tab.findAll("input[type=radio]")).toHaveLength(0);
+    expect(tab.findAll("button").some((b) => b.text() === "使用节点")).toBe(false);
+
+    // A plain node click performs the PUT through the usage store.
+    await clickNode(tab, "Selector", "JP-02");
+    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith(
+      "/ws",
+      "rid",
+      "select",
+      "Selector",
+      "JP-02",
+      "",
+    );
+
+    // The highlight follows the real switch.
+    expect(card(tab, "Selector").find(".node-row.current").text()).toContain("JP-02");
+    tab.unmount();
+  });
+
+  it("does not switch nodes in an automatic (non-selectable) group", async () => {
+    const tab = await mountLoaded();
+
+    await clickNode(tab, "Auto", "SG-04");
+    expect(mockIpc.proxyNodes).not.toHaveBeenCalledWith(
+      "/ws",
+      "rid",
+      "select",
+      "Auto",
+      "SG-04",
+    );
+    tab.unmount();
+  });
+
+  it("keeps per-node latency testing, which never triggers a switch", async () => {
+    const tab = await mountLoaded();
+
+    const row = card(tab, "Selector")
+      .findAll(".node-row")
+      .find((li) => li.text().includes("JP-02"))!;
+    await row.find("button").trigger("click");
     await flushPromises();
 
-    expect(tab.find(".current-node").text()).toContain("Auto");
-    expect(tab.find(".current-node").text()).toContain("US-03");
-    expect(tab.find(".node-list").text()).toContain("SG-04");
-    expect(tab.find(".node-list").text()).not.toContain("HK-01");
-    // Automatic group cannot be manually selected.
-    const selectBtn = tab.findAll("button").find((b) => b.text() === "使用节点");
-    expect(selectBtn!.attributes("disabled")).toBeDefined();
+    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith(
+      "/ws",
+      "rid",
+      "delay",
+      "Selector",
+      "JP-02",
+      "",
+    );
+    expect(mockIpc.proxyNodes).not.toHaveBeenCalledWith(
+      "/ws",
+      "rid",
+      "select",
+      "Selector",
+      "JP-02",
+      "",
+    );
+    expect(row.text()).toContain("123 ms");
+    tab.unmount();
+  });
+});
+
+describe("ProxyNodes (b22a outbound mode + TUN)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
+      if (action === "list") return { groups: structuredClone(GROUPS) };
+      if (action === "select") return { selected: "x" };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") return { tun: value ? value === "true" : true };
+      return { delay: 123 };
+    });
+  });
+
+  function modeButton(tab: Awaited<ReturnType<typeof mountLoaded>>, label: string) {
+    const button = tab.findAll(".mode-option").find((b) => b.text() === label);
+    expect(button, `mode option ${label}`).toBeTruthy();
+    return button!;
+  }
+
+  it("reads the current outbound mode and TUN state when the list loads", async () => {
+    const tab = await mountLoaded();
+
+    // 出站模式 default visible label is the rule option; TUN comes from /configs.
+    expect(tab.find(".mode-option.active").text()).toBe("规则");
+    expect(tab.find('[role="switch"]').attributes("aria-checked")).toBe("true");
+    expect(mockIpc.proxyNodes).toHaveBeenCalledWith("/ws", "rid", "mode", "", "", "");
+    expect(mockIpc.proxyNodes).toHaveBeenCalledWith("/ws", "rid", "tun", "", "", "");
     tab.unmount();
   });
 
-  it("splits current-node info from the group/node control card (b14)", async () => {
-    const tab = await mountLoaded();
-    // Two distinct cards: current node info + node control.
-    expect(tab.find(".current-node").exists()).toBe(true);
-    expect(tab.find(".node-control").exists()).toBe(true);
-    // The control card owns the group picker and node list, not the info card.
-    expect(tab.find(".node-control .group-pick").exists()).toBe(true);
-    expect(tab.find(".node-control .node-list").exists()).toBe(true);
-    tab.unmount();
-  });
-
-  it("keeps 使用节点 clickable for a selectable group on the current node (b14)", async () => {
-    const tab = await mountLoaded();
-    // Selector group, current HK-01; picked defaults to current, but the button
-    // must stay enabled (only busy / auto-managed group grey it).
-    const useBtn = tab.findAll("button").find((b) => b.text() === "使用节点");
-    expect(useBtn!.attributes("disabled")).toBeUndefined();
-    expect(tab.find(".node-control").text()).toContain("已是当前节点");
-    tab.unmount();
-  });
-
-  it("selecting a node applies it to the group and its latency shows on the current node", async () => {
+  it("switches outbound mode and sends the chosen value", async () => {
     const tab = await mountLoaded();
 
-    const jpRow = tab.findAll(".node-list li").find((li) => li.text().includes("JP-02"));
-    await jpRow!.find("input[type=radio]").setValue(true);
-    const useBtn = tab.findAll("button").find((b) => b.text() === "使用节点");
-    await useBtn!.trigger("click");
+    await modeButton(tab, "全局").trigger("click");
     await flushPromises();
 
-    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith("/ws", "rid", "select", "Selector", "JP-02");
-    expect(tab.find(".current-node").text()).toContain("JP-02");
+    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith(
+      "/ws",
+      "rid",
+      "mode",
+      "",
+      "",
+      "global",
+    );
+    expect(tab.find(".mode-option.active").text()).toBe("全局");
+    tab.unmount();
+  });
 
-    // Per-node latency test lands on that node's row and the current node.
-    await jpRow!.find("button").trigger("click");
+  it("toggles TUN off and sends the boolean value", async () => {
+    const tab = await mountLoaded();
+
+    const toggle = tab.find('[role="switch"]');
+    expect(toggle.attributes("aria-checked")).toBe("true");
+    await toggle.trigger("click");
     await flushPromises();
-    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith("/ws", "rid", "delay", "Selector", "JP-02");
-    expect(tab.find(".current-node").text()).toContain("123 ms");
-    expect(jpRow!.text()).toContain("123 ms");
+
+    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith(
+      "/ws",
+      "rid",
+      "tun",
+      "",
+      "",
+      "false",
+    );
+    expect(tab.find('[role="switch"]').attributes("aria-checked")).toBe("false");
+    tab.unmount();
+  });
+});
+
+describe("ProxyNodes (b22c 测全部组内延迟)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
+      if (action === "list") return { groups: structuredClone(GROUPS) };
+      if (action === "select") return { selected: "x" };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") return { tun: value ? value === "true" : true };
+      if (action === "delay-all") {
+        return { group: "Selector", delays: { "HK-01": 88, "JP-02": 156 } };
+      }
+      return { delay: 123 };
+    });
+  });
+
+  function delayAllButton(tab: Awaited<ReturnType<typeof mountLoaded>>, group: string) {
+    const button = card(tab, group).findAll("button").find((b) => b.text() === "测全部");
+    expect(button, `测全部 button in ${group}`).toBeTruthy();
+    return button!;
+  }
+
+  it("gives every group card its own 测全部 button", async () => {
+    const tab = await mountLoaded();
+
+    for (const name of ["GLOBAL", "Auto", "Selector"]) {
+      expect(delayAllButton(tab, name)).toBeTruthy();
+    }
+    tab.unmount();
+  });
+
+  it("tests the whole group once and merges every node delay into the labels", async () => {
+    const tab = await mountLoaded();
+
+    await delayAllButton(tab, "Selector").trigger("click");
+    await flushPromises();
+
+    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith(
+      "/ws",
+      "rid",
+      "delay-all",
+      "Selector",
+      "",
+      "",
+    );
+    const labels = card(tab, "Selector").findAll(".node-delay").map((e) => e.text());
+    expect(labels).toEqual(["88 ms", "156 ms"]);
+    tab.unmount();
+  });
+
+  it("shows the timeout label for nodes the batch could not measure", async () => {
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
+      if (action === "list") return { groups: structuredClone(GROUPS) };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") return { tun: value ? value === "true" : true };
+      if (action === "delay-all") {
+        return { group: "Selector", delays: { "HK-01": 88, "JP-02": null } };
+      }
+      return { delay: 123 };
+    });
+    const tab = await mountLoaded();
+
+    await delayAllButton(tab, "Selector").trigger("click");
+    await flushPromises();
+
+    const labels = card(tab, "Selector").findAll(".node-delay").map((e) => e.text());
+    expect(labels).toEqual(["88 ms", "连接超时"]);
+    tab.unmount();
+  });
+});
+
+describe("ProxyNodes (b22b 系统代理)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
+      if (action === "list") return { groups: structuredClone(GROUPS) };
+      if (action === "select") return { selected: "x" };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") return { tun: value ? value === "true" : true };
+      if (action === "system-proxy") return { system_proxy: value ? value === "true" : true };
+      return { delay: 123 };
+    });
+  });
+
+  function systemSwitch(tab: Awaited<ReturnType<typeof mountLoaded>>) {
+    const button = tab.find(".system-proxy-switch");
+    expect(button.exists(), "system proxy switch").toBe(true);
+    return button;
+  }
+
+  it("reads the container system-proxy state when the list loads", async () => {
+    const tab = await mountLoaded();
+
+    expect(mockIpc.proxyNodes).toHaveBeenCalledWith("/ws", "rid", "system-proxy", "", "", "");
+    expect(systemSwitch(tab).attributes("aria-checked")).toBe("true");
+
+    // A distinct control from TUN: container http_proxy for new CLI sessions.
+    expect(tab.findAll('[role="switch"]')).toHaveLength(2);
+    expect(systemSwitch(tab).text()).toContain("系统代理");
+    expect(systemSwitch(tab).attributes("title")).toContain("TUN");
+    tab.unmount();
+  });
+
+  it("toggles the system proxy off and sends false", async () => {
+    const tab = await mountLoaded();
+
+    await systemSwitch(tab).trigger("click");
+    await flushPromises();
+
+    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith(
+      "/ws",
+      "rid",
+      "system-proxy",
+      "",
+      "",
+      "false",
+    );
+    expect(systemSwitch(tab).attributes("aria-checked")).toBe("false");
     tab.unmount();
   });
 });

@@ -1,23 +1,86 @@
 #!/usr/bin/env python3
 """Operate the running workspace proxy through its private control socket."""
 import json
+import os
 import subprocess
 import sys
 import time
 from urllib.parse import quote
 
 
-def request(path, payload=None):
+OUTBOUND_MODES = ("rule", "global", "direct")
+DELAY_QUERY = "/delay?timeout=5000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"
+# b22b (D-11/Q1=A): container-internal http_proxy toggle. The session wrapper
+# reads this file when it builds env for NEW agent sessions; it is intentionally
+# NOT a mihomo /configs field (the mixed-port listener lives in the config).
+SYSTEM_PROXY_STATE = "/run/aisc-mihomo/system-proxy"
+
+
+def request(path, payload=None, method="PUT"):
     argv = ["curl", "--silent", "--show-error", "--fail", "--max-time", "8",
             "--unix-socket", "/run/aisc-mihomo/control.sock", "--noproxy", "*"]
     if payload is not None:
-        argv += ["--request", "PUT", "--header", "Content-Type: application/json",
+        argv += ["--request", method, "--header", "Content-Type: application/json",
                  "--data-binary", json.dumps(payload)]
     response = subprocess.check_output(argv + ["http://localhost" + path])
     return json.loads(response) if response.strip() else {}
 
 
-def main(action, group="", node=""):
+def _node_delay(node):
+    return request("/proxies/" + quote(node, safe="") + DELAY_QUERY)
+
+
+def _bool_flag(value):
+    flag = value.strip().lower()
+    if flag in ("true", "1", "on"):
+        return True
+    if flag in ("false", "0", "off"):
+        return False
+    raise ValueError("Proxy switch value must be true or false")
+
+
+def _read_system_proxy():
+    try:
+        with open(SYSTEM_PROXY_STATE, encoding="utf-8") as stream:
+            return stream.read().strip().lower() == "on"
+    except OSError:
+        return False
+
+
+def _write_system_proxy(enabled):
+    os.makedirs(os.path.dirname(SYSTEM_PROXY_STATE), exist_ok=True)
+    with open(SYSTEM_PROXY_STATE, "w", encoding="utf-8") as stream:
+        stream.write("on\n" if enabled else "off\n")
+
+
+def main(action, group="", node="", value=""):
+    # System proxy is pure container env state: read/write the toggle file and
+    # never touch mihomo (the mixed-port it points at is config-level).
+    if action == "system-proxy":
+        if value:
+            enabled = _bool_flag(value)
+            _write_system_proxy(enabled)
+            return {"system_proxy": enabled}
+        return {"system_proxy": _read_system_proxy()}
+    # Outbound mode + TUN live on mihomo's /configs endpoint: GET reads the
+    # current state, PATCH updates the given field in place. Both are valid
+    # for mihomo's REST-ish control API (same unix socket as /proxies).
+    if action == "mode":
+        if value:
+            if value not in OUTBOUND_MODES:
+                raise ValueError("Outbound mode must be rule, global or direct")
+            request("/configs", {"mode": value}, "PATCH")
+            return {"mode": value}
+        return {"mode": request("/configs").get("mode", "")}
+    if action == "tun":
+        if value:
+            enabled = _bool_flag(value)
+            request("/configs", {"tun": {"enable": enabled}}, "PATCH")
+            return {"tun": enabled}
+        tun = request("/configs").get("tun")
+        enabled = bool(tun.get("enable")) if isinstance(tun, dict) else bool(tun)
+        return {"tun": enabled}
+
     proxies = request("/proxies")["proxies"]
     # Mihomo can answer /proxies before loading any configured provider.
     if action == "list":
@@ -31,6 +94,21 @@ def main(action, group="", node=""):
               for name, info in proxies.items() if isinstance(info.get("all"), list) and info["all"]}
     if action == "list":
         return {"groups": groups}
+    if action == "delay-all":
+        group_nodes = groups.get(group, {}).get("nodes")
+        if group_nodes is None:
+            raise ValueError("Proxy group is no longer available")
+        from concurrent.futures import ThreadPoolExecutor
+
+        def one(name):
+            try:
+                return name, _node_delay(name).get("delay")
+            except (KeyError, ValueError, OSError, subprocess.SubprocessError):
+                return name, None
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            delays = dict(ex.map(one, group_nodes))
+        return {"group": group, "delays": delays}
     if node not in groups.get(group, {}).get("nodes", []):
         raise ValueError("Proxy group or node is no longer available")
     if action == "select":
@@ -39,8 +117,7 @@ def main(action, group="", node=""):
         request("/proxies/" + quote(group, safe=""), {"name": node})
         return {"selected": node}
     if action == "delay":
-        return request("/proxies/" + quote(node, safe="") +
-                       "/delay?timeout=5000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204")
+        return _node_delay(node)
     raise ValueError("Unknown proxy operation")
 
 

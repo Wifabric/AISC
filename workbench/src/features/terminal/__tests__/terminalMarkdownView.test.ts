@@ -1,9 +1,10 @@
 /**
- * D-9 review fix: the Markdown render pipeline is wired into the LIVE terminal
- * pane, not only tests. The pane gains an opt-in "MD" view that reads the same
- * buffered text stream (paneStreams) and renders it through
- * renderTerminalMarkdown/toggleCodeFold/pathLinks. The raw xterm byte stream
- * underneath stays byte-identical (TUI/ANSI passthrough).
+ * b25 (T6) + fold parity (C): the Markdown render pipeline is wired into the
+ * LIVE terminal pane. The pane gains an opt-in "MD" view that reads the same
+ * buffered text stream (paneStreams) and renders it through the Work Records
+ * preview pipeline (`RecordContent` / `recordMarkdown.ts`), including its
+ * code-block folding. The raw xterm byte stream underneath stays
+ * byte-identical (TUI/ANSI passthrough).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
@@ -134,7 +135,7 @@ const RAW = [
   "```ts",
   "const x = 1;",
   "```",
-  "- opened /root/project/src/file.ts:42",
+  "- opened /root/app/src/file.ts:42",
   "",
 ].join("\n");
 
@@ -192,7 +193,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("Terminal Markdown view (D-9 wiring)", () => {
+describe("Terminal Markdown view (b25 preview parity)", () => {
   it("keeps the raw PTY bytes as passthrough before the view is opened", async () => {
     const { wrapper } = await mountWithStream();
     const raw = writtenRaw();
@@ -201,49 +202,81 @@ describe("Terminal Markdown view (D-9 wiring)", () => {
     wrapper.unmount();
   });
 
-  it("opens an MD view that renders code blocks, lists and clickable paths", async () => {
+  it("renders the MD view through the Work Records preview pipeline", async () => {
     const { wrapper } = await mountWithStream();
-    const toggle = wrapper.get('[data-testid="markdown-toggle"]');
-    await toggle.trigger("click");
+    await wrapper.get('[data-testid="markdown-toggle"]').trigger("click");
     await flushPromises();
 
     const overlay = wrapper.get('[data-testid="markdown-overlay"]');
+    // Same renderer/DOM shape as the preview: real markdown elements, not the
+    // terminal's `── ts ──` SGR header lines.
+    expect(overlay.find(".record-markdown").exists()).toBe(true);
     expect(overlay.text()).toContain("Here is the plan");
-    expect(overlay.text()).toContain("── ts ──");
+    expect(overlay.find("pre code").exists()).toBe(true);
     expect(overlay.text()).toContain("const x = 1;");
-    expect(overlay.text()).toContain("• opened /root/project/src/file.ts:42");
-    expect(wrapper.find('[data-testid="md-path-link"]').exists()).toBe(true);
+    expect(overlay.find("li").exists()).toBe(true);
+    expect(overlay.text()).not.toContain("── ts ──");
+    expect(overlay.text()).toContain("opened /root/app/src/file.ts:42");
+    expect(wrapper.find('[data-testid="markdown-output"]').exists()).toBe(true);
 
     // live xterm bytes are still the untouched raw stream (ANSI preserved)
     expect(writtenRaw()).toContain(ANSI_HEAD);
     wrapper.unmount();
   });
 
-  it("folds a code block via its header and restores it on a second click", async () => {
+  it("folds a code block in the MD view through the shared preview fold header", async () => {
     const { wrapper } = await mountWithStream();
     await wrapper.get('[data-testid="markdown-toggle"]').trigger("click");
     await flushPromises();
 
-    const header = wrapper.get('[data-testid="md-code-header"]');
-    await header.trigger("click");
-    await flushPromises();
-    expect(wrapper.get('[data-testid="markdown-overlay"]').text()).not.toContain("const x = 1;");
-    expect(wrapper.get('[data-testid="md-code-header"]').text()).toContain("folded");
+    const header = wrapper.get('[data-testid="markdown-overlay"] button.record-code-fold');
+    expect(header.text()).toContain("ts");
+    expect(header.attributes("aria-expanded")).toBe("true");
+    const block = wrapper.get('[data-testid="markdown-overlay"] .record-code-block');
+    expect(block.classes()).not.toContain("record-code-folded");
 
-    await wrapper.get('[data-testid="md-code-header"]').trigger("click");
-    await flushPromises();
-    expect(wrapper.get('[data-testid="markdown-overlay"]').text()).toContain("const x = 1;");
+    await header.trigger("click");
+    expect(block.classes()).toContain("record-code-folded");
+    expect(header.attributes("aria-expanded")).toBe("false");
     wrapper.unmount();
   });
 
-  it("opens the clicked path through workspace_open", async () => {
+  it("opens a clicked MD path through the same record link path as the preview", async () => {
     const { wrapper } = await mountWithStream();
     await wrapper.get('[data-testid="markdown-toggle"]').trigger("click");
     await flushPromises();
 
-    await wrapper.get('[data-testid="md-path-link"]').trigger("click");
+    const link = wrapper.get('[data-testid="markdown-overlay"] a[data-record-href]');
+    await link.trigger("click");
     await flushPromises();
-    expect(h.workspaceOpen).toHaveBeenCalledWith("C:/ws", "/root/project/src/file.ts");
+    expect(h.workspaceOpen).toHaveBeenCalledWith("C:/ws", "src/file.ts");
     wrapper.unmount();
+  });
+
+  it("opens at the live tail and returns there on every reopen", async () => {
+    const scrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get: () => 640 });
+    try {
+      const { wrapper } = await mountWithStream();
+      const toggle = wrapper.get('[data-testid="markdown-toggle"]');
+
+      await toggle.trigger("click");
+      await flushPromises();
+      const first = wrapper.get('[data-testid="markdown-output"]').element as HTMLElement;
+      expect(first.scrollTop).toBe(640);
+
+      // Back to raw, then open MD again: same (bottom) position, no jump.
+      await toggle.trigger("click");
+      await flushPromises();
+      expect(wrapper.find('[data-testid="markdown-output"]').exists()).toBe(false);
+      await toggle.trigger("click");
+      await flushPromises();
+      const reopened = wrapper.get('[data-testid="markdown-output"]').element as HTMLElement;
+      expect(reopened.scrollTop).toBe(640);
+      wrapper.unmount();
+    } finally {
+      if (scrollHeight) Object.defineProperty(HTMLElement.prototype, "scrollHeight", scrollHeight);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
+    }
   });
 });

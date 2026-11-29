@@ -719,3 +719,91 @@ class TestConversationImport:
         ws, _ = ws_env
         with pytest.raises(CliError):
             import_conversation_markdown(str(ws), "   \n ")
+
+
+# ---------------------------------------------------------------------------
+# b24 (D-7 补): export → import round-trip. The exported Markdown is the
+# user-facing record only — AISC-internal annotations (source id header,
+# per-message role/name/timestamp headings, machine-only tool fences) are
+# stripped. Re-importing must reproduce the same visible content.
+# ---------------------------------------------------------------------------
+
+class TestMarkdownRoundTrip:
+    @staticmethod
+    def _install_roundtrip(ws_dir: Path) -> None:
+        rows = [
+            {"type": "user", "timestamp": "2026-08-29T08:37:50.572Z",
+             "message": {"role": "user", "content": [
+                 {"type": "text", "text": "请帮我修复导出"}]}},
+            {"type": "assistant", "timestamp": "2026-08-29T08:37:51.000Z",
+             "message": {"role": "assistant", "content": [
+                 {"type": "text", "text": "开始处理"},
+                 {"type": "tool_use", "id": "tool-1", "name": "Read",
+                  "input": {"path": "a.py"}}]}},
+            {"type": "user", "timestamp": "2026-08-29T08:37:52.000Z",
+             "message": {"role": "user", "content": [
+                 {"type": "tool_result", "tool_use_id": "tool-1",
+                  "content": "print('hi')"}]}},
+            {"type": "assistant", "timestamp": "2026-08-29T08:37:53.000Z",
+             "message": {"role": "assistant", "content": [
+                 {"type": "text", "text": "## 结论\n\n导出已修复。"}]}},
+            {"type": "user", "timestamp": "2026-08-29T08:37:54.000Z",
+             "message": {"role": "user", "content": [
+                 {"type": "text", "text": "谢谢"},
+                 {"type": "image", "source": {"type": "base64",
+                  "media_type": "image/png", "data": "aGVsbG8="}}]}},
+        ]
+        dest = ws_dir / "claude" / "projects" / "-"
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / f"{CLAUDE_ID}.jsonl").write_text(
+            "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+            encoding="utf-8",
+        )
+
+    def test_export_strips_internal_records_and_import_reproduces_content(self, ws_env):
+        from aisc.application.conversation import (
+            conversation_markdown,
+            read_conversation,
+        )
+        ws, ws_dir = ws_env
+        self._install_roundtrip(ws_dir)
+
+        exported = conversation_markdown(str(ws), CLAUDE_ID, "claude")["markdown"]
+
+        # No AISC-internal annotations leak into the user-facing export.
+        assert CLAUDE_ID not in exported
+        assert not exported.lstrip().startswith("# claude")
+        assert "2026-08-29T08:37:" not in exported
+        assert "```" not in exported
+        assert [line for line in exported.splitlines()
+                if line.startswith(("## user ·", "## assistant ·", "## tool ·"))] == []
+
+        # Every user-visible body survives, in transcript order.
+        visible = [
+            "请帮我修复导出",
+            "开始处理",
+            "a.py",
+            "print('hi')",
+            "## 结论",
+            "导出已修复。",
+            "谢谢",
+            "data:image/png;base64,aGVsbG8=",
+        ]
+        positions = []
+        for text in visible:
+            assert text in exported, f"missing user-visible content: {text!r}"
+            positions.append(exported.index(text))
+        assert positions == sorted(positions)
+
+        # Re-import: the existing preview path must read the same Markdown back.
+        imported = import_conversation_markdown(str(ws), exported)
+        read_back = read_conversation(str(ws), imported["conversation_id"], "claude")
+        assert read_back["total"] == 1
+        assert read_back["messages"][0]["role"] == "user"
+        assert read_back["messages"][0]["text"] == exported
+
+        # Exporting the imported record again is render-identical (not byte-
+        # identical: whitespace between blocks is insignificant to Markdown).
+        again = conversation_markdown(
+            str(ws), imported["conversation_id"], "claude")["markdown"]
+        assert again.strip() == exported.strip()

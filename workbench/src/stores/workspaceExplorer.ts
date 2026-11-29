@@ -419,6 +419,20 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
         });
       });
       unlisteners.push(unlistenStale);
+      const unlistenConversation = await listen<{ workspace?: string }>(
+        "conversation://activity",
+        (ev) => {
+          // b19 fix: provider transcripts live under the DATA ROOT, watched by
+          // a dedicated Rust watcher (the workspace watcher cannot see them).
+          // Scope by the watched path so a just-replaced watcher can't push
+          // another workspace's Work Records. The backend already debounces.
+          if (ev.payload.workspace && ev.payload.workspace !== workspace) return;
+          void import("./workRecords").then(({ useWorkRecordsStore }) => {
+            useWorkRecordsStore().notifySessionActivity(workspace);
+          });
+        },
+      );
+      unlisteners.push(unlistenConversation);
       watcherUnlisteners = unlisteners;
     },
 

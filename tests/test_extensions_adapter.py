@@ -799,7 +799,7 @@ class MarketTests(TempEnv):
         self.assertEqual(result["completed"], 2)
         self.assertEqual([item["spec"] for item in result["items"]], specs)
         self.assertTrue(all(item["status"] == "installed" for item in result["items"]))
-    def test_skill_install_group_stops_before_install_when_child_is_missing(self):
+    def test_skill_install_group_installs_healthy_child_when_sibling_missing(self):
         calls = []
 
         def run(argv, **kwargs):
@@ -830,15 +830,15 @@ class MarketTests(TempEnv):
             result = A.skill_install_group(specs)
 
         self.assertEqual(result["total"], 2)
-        self.assertEqual(result["completed"], 0)
-        self.assertFalse(any(
-            call["argv"][:3] == ["cc-switch", "skills", "install"]
-            for call in calls
-        ))
-        self.assertEqual(result["items"][0]["status"], "blocked")
+        self.assertEqual(result["completed"], 1)
+        self.assertIn(
+            ["cc-switch", "skills", "install", "JuliusBrussee/caveman:cavecrew"],
+            [call["argv"] for call in calls],
+        )
+        self.assertEqual(result["items"][0]["status"], "installed")
         self.assertEqual(result["items"][1]["status"], "missing")
         self.assertIn("SKILL.md not found", result["items"][1]["error"])
-    def test_skill_install_group_preflights_direct_source_before_install(self):
+    def test_skill_install_group_installs_valid_child_and_marks_missing_sibling(self):
         calls = []
 
         def run(argv, **kwargs):
@@ -860,12 +860,12 @@ class MarketTests(TempEnv):
         with mock.patch.object(A.subprocess, "run", run):
             result = A.skill_install_group(specs)
 
-        self.assertEqual(result["completed"], 0)
-        self.assertFalse(any(
-            call["argv"][:3] == ["cc-switch", "skills", "install"]
-            for call in calls
-        ))
-        self.assertEqual(result["items"][0]["status"], "blocked")
+        self.assertEqual(result["completed"], 1)
+        self.assertIn(
+            ["cc-switch", "skills", "install", "owner/repo:valid"],
+            [call["argv"] for call in calls],
+        )
+        self.assertEqual(result["items"][0]["status"], "installed")
         self.assertEqual(result["items"][1]["status"], "missing")
 
     def test_skill_install_group_itemizes_unreachable_direct_and_mirror_sources(self):

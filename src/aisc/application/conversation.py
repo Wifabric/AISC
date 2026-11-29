@@ -952,18 +952,15 @@ def _markdown_line(raw: bytes, agent: str) -> str:
     try:
         obj = json.loads(raw.decode("utf-8", errors="replace"))
     except ValueError:
-        return "> Unreadable transcript line\n\n"
+        return ""
     parts = []
     for entry in _READ_EXTRACTORS[agent](obj) if isinstance(obj, dict) else []:
-        label = entry.get("name") or entry["kind"]
-        heading = " · ".join(str(value).splitlines()[0] for value in
-                             (entry["role"], label, entry.get("ts")) if value)
-        parts.append(f"## {heading}")
+        # b24 (Q3): the export is the user-facing record only. Role/name/ts
+        # headings and tool fences are AISC-internal — keep the body text and
+        # attachments, drop the annotations the reader does not show.
         body = entry.get("text") or ""
-        if entry["kind"] in {"tool_use", "tool_result"}:
-            fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", body)), default=0))
-            body = f"{fence}\n{body}\n{fence}"
-        parts.append(body)
+        if body.strip():
+            parts.append(body)
         for attachment in entry.get("attachments", []):
             label = attachment.get("name") or attachment.get("kind") or "Attachment"
             parts.append(f"{label}: {attachment.get('url') or ''}")
@@ -972,16 +969,19 @@ def _markdown_line(raw: bytes, agent: str) -> str:
 
 def conversation_markdown(workspace: str, conversation_id: str, agent: str,
                           cursor: Optional[str] = None) -> Dict[str, Any]:
-    """Page from a fixed end-of-file using raw byte and rendered line offsets."""
+    """Page from a fixed end-of-file using raw byte and rendered line offsets.
+
+    b24: the rendered Markdown is user-facing content only — no source-id
+    header and no per-message annotations (Q3).
+    """
     path = _conversation_path(workspace, conversation_id, agent)
-    header = f"# {agent} · {conversation_id}\n\n"
     with path.open("rb") as stream:
         size = os.fstat(stream.fileno()).st_size
         if cursor is None:
-            return {"markdown": header + "".join(_markdown_line(line, agent) for line in stream)}
+            return {"markdown": "".join(_markdown_line(line, agent) for line in stream)}
         if cursor == "start":
             offset, skip, end = 0, 0, size
-            parts = [header]
+            parts = []
         else:
             if not re.fullmatch(r"\d{1,20}:\d{1,20}:\d{1,20}", cursor):
                 raise CliError("Invalid Markdown cursor", 2, ERROR_INVALID_ID)

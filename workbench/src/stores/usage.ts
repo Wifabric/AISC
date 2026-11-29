@@ -23,8 +23,15 @@ export const useUsageStore = defineStore("usage", () => {
 
   const subscription = ref<SubscriptionStatus | null>(null);
   const subBusy = ref(false);
-  async function proxyNodes(workspace: string, runtimeId: string, action: "list" | "select" | "delay", group = "", node = "") {
-    return ipc.proxyNodes(workspace, runtimeId, action, group, node);
+  async function proxyNodes(
+    workspace: string,
+    runtimeId: string,
+    action: ipc.ProxyAction,
+    group = "",
+    node = "",
+    value = "",
+  ) {
+    return ipc.proxyNodes(workspace, runtimeId, action, group, node, value);
   }
   const subError = ref<WorkbenchError | null>(null);
   /** Surfaced after a successful refresh/import (D1: next-start effect). */
