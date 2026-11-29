@@ -1083,8 +1083,18 @@ export const workspaceMove = (workspace: string, relativePath: string, destinati
   invoke<import("../types").WorkspaceMutationResult>("workspace_move", { workspace, relativePath, destinationDir });
 
 export type ProxyGroups = Record<string, { current: string; nodes: string[]; selectable?: boolean }>;
-export const proxyNodes = (workspace: string, runtimeId: string, action: "list" | "select" | "delay", group = "", node = "") =>
-  invoke<{ groups?: ProxyGroups; delay?: number }>("proxy_nodes", { workspace, runtimeId, action, group, node });
+export type ProxyAction = "list" | "select" | "delay" | "mode" | "tun";
+export type OutboundMode = "rule" | "global" | "direct";
+export type ProxyNodesResult = { groups?: ProxyGroups; delay?: number; mode?: OutboundMode; tun?: boolean };
+export const proxyNodes = (
+  workspace: string,
+  runtimeId: string,
+  action: ProxyAction,
+  group = "",
+  node = "",
+  value = "",
+) =>
+  invoke<ProxyNodesResult>("proxy_nodes", { workspace, runtimeId, action, group, node, value });
 
 // --- Stage 3 (3d): workspace watcher ---
 

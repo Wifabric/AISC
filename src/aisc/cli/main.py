@@ -573,11 +573,12 @@ def _build_parser() -> _AiscArgumentParser:
 
     nodes = nwsub.add_parser("nodes", help="List, select or measure live proxy nodes")
     _add_global_args(nodes, is_subparser=True)
-    nodes.add_argument("action", choices=("list", "select", "delay"))
+    nodes.add_argument("action", choices=("list", "select", "delay", "mode", "tun"))
     nodes.add_argument("--workspace", required=True)
     nodes.add_argument("--runtime-id", required=True)
     nodes.add_argument("--group", default="")
     nodes.add_argument("--node", default="")
+    nodes.add_argument("--value", default="")
     nws = nwsub.add_parser(
         "subscription", help="Manage the proxy subscription (IDEA-2)",
         allow_abbrev=False,
