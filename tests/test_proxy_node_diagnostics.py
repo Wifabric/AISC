@@ -306,4 +306,54 @@ def test_mihomo_config_forces_http_mixed_port(tmp_path):
     text = dst.read_text()
     assert text.count("mixed-port:") == 1
     assert "mixed-port: 7890" in text
-    assert "tun:" in text
+    # D-25 (b35): opening the proxy defaults TUN on — the build config forces
+    # enable: true even when the user's subscription supplied another value.
+    assert "tun:\n  enable: true" in text
+
+
+# --- b35 (D-25): mixed-port connectivity probe -----------------------------
+
+def test_container_probe_hits_the_mixed_port_through_the_proxy():
+    with patch.object(helper.subprocess, "check_output", return_value="204") as run:
+        assert helper.main("probe") == {
+            "connected": True, "status": 204, "target": helper.PROBE_URL}
+    argv = run.call_args.args[0]
+    assert "http://127.0.0.1:7890" in argv
+    assert argv[argv.index("--proxy") + 1] == "http://127.0.0.1:7890"
+    assert argv[-1] == helper.PROBE_URL
+
+
+def test_container_probe_reports_disconnected_when_the_mixed_port_is_dead():
+    with patch.object(
+        helper.subprocess, "check_output",
+        side_effect=helper.subprocess.CalledProcessError(28, ["curl"]),
+    ):
+        assert helper.main("probe") == {
+            "connected": False, "target": helper.PROBE_URL}
+
+
+def test_container_probe_reports_disconnected_when_curl_is_missing():
+    with patch.object(helper.subprocess, "check_output", side_effect=FileNotFoundError):
+        assert helper.main("probe")["connected"] is False
+
+
+def test_probe_action_reaches_the_container_helper(tmp_path):
+    args = SimpleNamespace(workspace=tmp_path, runtime_id="test", action="probe",
+                           group="", node="", value="")
+    with patch("aisc.adapters.docker_.RealDockerExecutor") as docker, \
+         patch("aisc.application.runtime.resolve_running_container", return_value="test-runtime"), \
+         patch("aisc.application.data_root.workspace_state_dir", return_value=tmp_path):
+        executor = docker.return_value
+        executor.run_captured.return_value = ProcessResult(
+            exit_code=0, stdout='{"connected": false, "target": "x"}')
+        assert cmd_proxy_nodes(args) == {"connected": False, "target": "x"}
+        assert executor.run_captured.call_args.args[0] == [
+            "exec", "test-runtime", "aisc-proxy-nodes", "probe", "", "", ""]
+
+
+def test_parser_accepts_probe():
+    from aisc.cli.main import _build_parser
+
+    parsed = _build_parser().parse_args(
+        ["network", "nodes", "probe", "--workspace", "/ws", "--runtime-id", "r"])
+    assert parsed.action == "probe"

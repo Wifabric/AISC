@@ -896,6 +896,7 @@ export const zhCN = {
   "runtime.dockerTimeout": "Docker 引擎启动超时，请手动打开 Docker Desktop",
   "runtime.pickCli": "选择 AISC CLI 可执行文件",
   "runtime.pickWorkspace": "选择工作区目录",
+  "runtime.proxyNotConnected": "代理已启动，但暂未联通；请打开「网络与用量」检查订阅或节点。",
 
   // --- workspace explorer (Stage 3, 3c) ---
   "explorer.tab.files": "文件",

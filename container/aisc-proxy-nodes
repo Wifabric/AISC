@@ -14,6 +14,11 @@ DELAY_QUERY = "/delay?timeout=5000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_
 # reads this file when it builds env for NEW agent sessions; it is intentionally
 # NOT a mihomo /configs field (the mixed-port listener lives in the config).
 SYSTEM_PROXY_STATE = "/run/aisc-mihomo/system-proxy"
+# D-25: connectivity probe through the forced mixed-port (same listener the
+# container http_proxy env points at). Testing the listener, not /proxies:
+# a group can list nodes while every outbound is still dead.
+MIXED_PORT = 7890
+PROBE_URL = "https://www.gstatic.com/generate_204"
 
 
 def request(path, payload=None, method="PUT"):
@@ -28,6 +33,20 @@ def request(path, payload=None, method="PUT"):
 
 def _node_delay(node):
     return request("/proxies/" + quote(node, safe="") + DELAY_QUERY)
+
+
+def _probe_connectivity():
+    """GET a 204 endpoint THROUGH the mixed-port; false when it does not answer."""
+    argv = ["curl", "--silent", "--show-error", "--fail", "--max-time", "8",
+            "--noproxy", "", "--proxy", f"http://127.0.0.1:{MIXED_PORT}",
+            "--output", "/dev/null", "--write-out", "%{http_code}", PROBE_URL]
+    try:
+        code = subprocess.check_output(argv, text=True).strip()
+    except (OSError, subprocess.SubprocessError):
+        return {"connected": False, "target": PROBE_URL}
+    status = int(code) if code.isdigit() else None
+    return {"connected": status is not None and 200 <= status < 400,
+            "status": status, "target": PROBE_URL}
 
 
 def _bool_flag(value):
@@ -62,6 +81,10 @@ def main(action, group="", node="", value=""):
             _write_system_proxy(enabled)
             return {"system_proxy": enabled}
         return {"system_proxy": _read_system_proxy()}
+    # D-25: connectivity probe. Runs before /proxies so a dead outbound is
+    # reported as a result, not as a control-API failure.
+    if action == "probe":
+        return _probe_connectivity()
     # Outbound mode + TUN live on mihomo's /configs endpoint: GET reads the
     # current state, PATCH updates the given field in place. Both are valid
     # for mihomo's REST-ish control API (same unix socket as /proxies).
