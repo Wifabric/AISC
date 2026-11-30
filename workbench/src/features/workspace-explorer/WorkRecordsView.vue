@@ -199,7 +199,7 @@ async function commitConversationRename(item: ConversationSummary) {
   await records.reload();
 }
 
-function requestConversationDelete(item: ConversationSummary, collectionId?: string | null) {
+async function requestConversationDelete(item: ConversationSummary, collectionId?: string | null) {
   // b2 (反馈 #11): deleting a session deletes every same-titled session of the
   // same agent — including rows currently folded away or filtered out. A
   // cross-agent title collision must NOT be cascaded.
@@ -229,7 +229,7 @@ function requestConversationDelete(item: ConversationSummary, collectionId?: str
   }
   // b20 (T1): a conversation open in a live tab must be blocked — tell the
   // user to close that tab first instead of silently closing/deleting it.
-  const live = runtime.liveConversationMembers(
+  const live = await runtime.liveConversationMembers(
     conversations.map((c) => ({ agent: c.agent, conversation_id: c.conversation_id })),
   );
   if (live.length) {

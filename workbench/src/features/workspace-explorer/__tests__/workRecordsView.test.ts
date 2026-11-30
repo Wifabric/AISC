@@ -620,6 +620,35 @@ describe("WorkRecordsView", () => {
     expect(runtimeMock.closeLiveConversationSessions).not.toHaveBeenCalled();
   });
 
+  it("blocks deleting a /new conversation whose tab is live (b33 D-23)", async () => {
+    const explorer = useWorkspaceExplorerStore();
+    explorer.workspace = "/ws";
+    explorer.conversations = [provider];
+    // The record is filed (not unfiled), so only the open-tab criterion can
+    // block it — exactly the `/new`-minted conversation D-23 reports.
+    vi.mocked(workRecordList).mockResolvedValue({ ...listResult(), unfiled: [] });
+    runtimeMock.liveConversationMembers.mockResolvedValue([
+      { agent: "codex", conversation_id: conversationId },
+    ]);
+    const wrapper = mount(WorkRecordsView, {
+      props: { workspace: "/ws" },
+      global: { plugins: [i18n], stubs: { Teleport: { template: '<div><slot /></div>' } } },
+    });
+    await flushPromises();
+    await wrapper.find(`[data-testid="member-${member.member_key}"]`).trigger("contextmenu", { clientX: 10, clientY: 10 });
+    await flushPromises();
+    const menu = wrapper.find("[data-testid=work-record-context-menu]");
+    const del = menu.findAll("button").find((b) => b.text() === "删除")!;
+    await del.trigger("click");
+    await flushPromises();
+
+    const dialog = wrapper.find("[data-testid=quiet-delete-dialog]");
+    expect(dialog.exists()).toBe(true);
+    expect(dialog.text()).toContain("先关闭对应标签");
+    expect(dialog.find("[data-testid=quiet-delete-confirm]").exists()).toBe(false);
+    expect(conversationDelete).not.toHaveBeenCalled();
+  });
+
   it("blocks deleting an unfiled conversation (b26)", async () => {
     const explorer = useWorkspaceExplorerStore();
     explorer.workspace = "/ws";
