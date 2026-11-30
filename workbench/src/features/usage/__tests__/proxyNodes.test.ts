@@ -509,8 +509,13 @@ describe("ProxyNodes (b34 生效策略组可点选)", () => {
     });
   });
 
-  it("selects a group in its parent when the group card itself is clicked, without expanding it", async () => {
+  it("selects a group in its parent in global mode, without expanding it", async () => {
     const tab = await mountLoaded();
+
+    // GLOBAL is the parent container only in global outbound mode (D-15).
+    const globalMode = tab.findAll(".mode-option").find((b) => b.text() === "全局")!;
+    await globalMode.trigger("click");
+    await flushPromises();
 
     // Auto is not the active group (GLOBAL.now = Selector) and stays collapsed.
     expect(tab.findAll(".node-row")).toHaveLength(0);
@@ -531,8 +536,27 @@ describe("ProxyNodes (b34 生效策略组可点选)", () => {
     tab.unmount();
   });
 
+  it("does not fall back to the hidden GLOBAL group in rule mode", async () => {
+    const tab = await mountLoaded();
+    mockIpc.proxyNodes.mockClear();
+
+    // Auto's only container is GLOBAL, which rule mode hides — clicking the
+    // card must not issue an ineffective select into that hidden group.
+    await card(tab, "Auto").find(".group-head").trigger("click");
+    await flushPromises();
+
+    expect(
+      mockIpc.proxyNodes.mock.calls.filter((call) => call[2] === "select"),
+    ).toHaveLength(0);
+    tab.unmount();
+  });
+
   it("does not re-select the already-effective group", async () => {
     const tab = await mountLoaded();
+
+    const globalMode = tab.findAll(".mode-option").find((b) => b.text() === "全局")!;
+    await globalMode.trigger("click");
+    await flushPromises();
 
     // Selector is already GLOBAL.now, so clicking its card is a no-op.
     await card(tab, "Selector").find(".group-head").trigger("click");
@@ -593,6 +617,37 @@ describe("ProxyNodes (b35 D-25 default TUN on)", () => {
 
     expect(mockIpc.proxyNodes).toHaveBeenCalledWith("/ws", "rid", "tun", "", "", "true");
     expect(tab.find('[role="switch"]').attributes("aria-checked")).toBe("true");
+    tab.unmount();
+  });
+
+  it("does not override a user's explicit TUN off on refresh", async () => {
+    let tunOn = true;
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
+      if (action === "list") return { groups: structuredClone(GROUPS) };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") {
+        if (value) tunOn = value === "true";
+        return { tun: tunOn };
+      }
+      if (action === "system-proxy") return { system_proxy: false };
+      return { delay: 123 };
+    });
+
+    const tab = await mountLoaded();
+    // The user explicitly turns TUN off...
+    await tab.find('[role="switch"]').trigger("click");
+    await flushPromises();
+    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith(
+      "/ws", "rid", "tun", "", "", "false",
+    );
+
+    // ...and a later refresh must not force the default back on.
+    mockIpc.proxyNodes.mockClear();
+    await tab.findAll("button").find((b) => b.text() === "刷新代理节点")!.trigger("click");
+    await flushPromises();
+
+    expect(mockIpc.proxyNodes).not.toHaveBeenCalledWith("/ws", "rid", "tun", "", "", "true");
+    expect(tab.find('[role="switch"]').attributes("aria-checked")).toBe("false");
     tab.unmount();
   });
 

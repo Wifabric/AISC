@@ -1690,11 +1690,27 @@ class ContainerProxyEnvTests(unittest.TestCase):
             with mock.patch.object(A, "SYSTEM_PROXY_STATE", str(state)), \
                  mock.patch.dict(A.os.environ, {"http_proxy": "http://explicit:1"}, clear=True), \
                  mock.patch.object(A.subprocess, "run", return_value=proc) as run:
-                A._run_cli(["git", "ls-remote", "https://github.com/o/r"])
+                A._run_cli(["git", "ls-remote", "https://github.com/o/r"], download=True)
             env = run.call_args.kwargs["env"]
             self.assertEqual(env["http_proxy"], "http://explicit:1")
             self.assertEqual(env["https_proxy"], "http://127.0.0.1:7890")
             self.assertEqual(env["all_proxy"], "http://127.0.0.1:7890")
+
+    def test_local_control_commands_never_ride_the_proxy(self):
+        """D-26: narrowing the injection keeps local control commands off the
+        proxy they manage."""
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root) / "system-proxy"
+            state.write_text("on", encoding="utf-8")
+            proc = subprocess.CompletedProcess(["cc-switch"], 0, "", "")
+            with mock.patch.object(A, "SYSTEM_PROXY_STATE", str(state)), \
+                 mock.patch.dict(A.os.environ, {}, clear=True), \
+                 mock.patch.object(A.subprocess, "run", return_value=proc) as run:
+                A._run_cli(["cc-switch", "skills", "enable", "demo", "-a", "claude"])
+            env = run.call_args.kwargs["env"]
+            self.assertNotIn("http_proxy", env)
+            self.assertNotIn("https_proxy", env)
+            self.assertNotIn("all_proxy", env)
 
     def test_http_json_uses_proxy_opener_only_when_enabled(self):
         class FakeResp:

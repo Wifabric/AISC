@@ -273,30 +273,22 @@ describe("WorkRecordsView", () => {
     expect(failures.text()).toContain("locked transcript");
   });
 
-  it("closes matching live resume sessions before deleting a collection", async () => {
-    const order: string[] = [];
-    runtimeMock.closeLiveConversationSessions.mockImplementation(async () => {
-      order.push("close");
-    });
-    vi.mocked(workRecordDelete).mockImplementation(async () => {
-      order.push("delete");
-      return {
-        deleted: true,
-        collection_id: activeCollection.id,
-        terminated_session_ids: [conversationId],
-        deleted_members: [member],
-        failed_members: [],
-      };
-    });
+  it("blocks deleting a collection when one of its members is open in a tab", async () => {
+    runtimeMock.liveConversationMembers.mockReturnValue([
+      { agent: "codex", conversation_id: conversationId },
+    ]);
 
     const { wrapper } = await mountView();
     await wrapper.find(`[data-testid=delete-${activeCollection.id}]`).trigger("click");
     await flushPromises();
-    await wrapper.find("[data-testid=quiet-delete-confirm]").trigger("click");
-    await flushPromises();
 
-    expect(order).toEqual(["close", "delete"]);
-    expect(runtimeMock.closeLiveConversationSessions).toHaveBeenCalledWith([member]);
+    expect(runtimeMock.liveConversationMembers).toHaveBeenCalledWith([member]);
+    const dialog = wrapper.find("[data-testid=quiet-delete-dialog]");
+    expect(dialog.text()).toContain("已在打开的标签中运行");
+    expect(dialog.find("[data-testid=quiet-delete-confirm]").exists()).toBe(false);
+    expect(workRecordDelete).not.toHaveBeenCalled();
+    // The old behavior force-closed the tab; D-23 blocks instead.
+    expect(runtimeMock.closeLiveConversationSessions).not.toHaveBeenCalled();
   });
 
   it("refreshes both ledger and provider conversations via the session push", async () => {

@@ -1139,7 +1139,7 @@ export const enUS: Record<string, string> = {
   "workRecords.deleteTitle": "Delete work record",
   "workRecords.unidentifiedLive": "Could not identify the running member tab. Close the related session tabs and retry. The collection was retained.",
   "workRecords.stopFailed": "Could not confirm that the member session stopped. Close its tab and retry. The collection was retained.",
-  "workRecords.deleteConfirm": "Delete \"{title}\"? Running member sessions will be terminated and {count} member provider transcripts will be permanently deleted.",
+  "workRecords.deleteConfirm": "Delete \"{title}\"? The work record and {count} member provider transcripts will be permanently deleted. Close any member tab that is still open first.",
   "workRecords.missing": "Missing reference",
   "workRecords.preview": "Preview",
   "workRecords.exportMarkdown": "Export Markdown…",

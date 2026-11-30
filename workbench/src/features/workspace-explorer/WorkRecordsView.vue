@@ -104,21 +104,29 @@ async function commitCollectionRename(id: string) {
   await records.reload();
 }
 
-function requestCollectionDelete(id: string, title: string) {
-  const memberCount = records.byId(id)?.members.length ?? 0;
+async function requestCollectionDelete(id: string, title: string) {
+  const members = records.byId(id)?.members ?? [];
+  // D-23: a member open in a live tab blocks the collection delete too — the
+  // same protection as single-record delete. Never force-close tabs silently.
+  const live = await runtime.liveConversationMembers(members);
+  if (live.length) {
+    pendingDelete.value = {
+      kind: "blocked",
+      collectionId: id,
+      message: t("workRecords.deleteBlockedLive", { title }),
+    };
+    return;
+  }
   pendingDelete.value = {
     kind: "collection",
     collectionId: id,
-    message: t("workRecords.deleteConfirm", { title, count: memberCount }),
+    message: t("workRecords.deleteConfirm", { title, count: members.length }),
   };
 }
 
 async function performCollectionDelete(id: string) {
-  await explorer.loadConversations(true);
-  await runtime.resolvePendingConversationAssociations(explorer.conversations);
-  await runtime.closeLiveConversationSessions(
-    records.byId(id)?.members ?? [],
-  );
+  // D-23: live-tab protection happens in requestCollectionDelete, which
+  // blocks deletion and asks the user to close the tab first.
   await records.delete(id);
   await explorer.loadConversations(true);
 }
