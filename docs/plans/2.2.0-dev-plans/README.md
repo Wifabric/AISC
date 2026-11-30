@@ -1,6 +1,6 @@
 # Workbench 2.2.0 阶段计划
 
-- **状态**：阶段 4（预览验证）· preview.6 已合入 develop，待 bump/tag/CI
+- **状态**：阶段 4（预览验证）· preview.6 已发布（v2.2.0-preview.6），待真机复测
 
 ## 目标
 
