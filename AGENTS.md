@@ -63,6 +63,12 @@
 - 版本事实源：Workbench → `workbench/src-tauri/tauri.conf.json`；CLI → `src/aisc/VERSION`
 - 发布前门禁：`bash scripts/local-gates.sh --release`（全量门禁 + `scripts/check-release-deps.sh`：3 件离线依赖当前版 vs 最新版 + 备用镜像探活；红即停）
 
+### 结项归档
+
+- 计划集归档：`docs/plans/<version>-dev-plans/` → `docs/archive/<version>-dev-plans/`
+- 清理 superseded 的 prerelease：`gh release delete <tag> --yes`（删 GitHub Release 条目，git tag 保留不删）
+- 回写反馈站状态：`Wifabric/aisc-issues-feedback`，改 `status`/`updated_at` + 追加「开发者回复」，索引不手改（自动同步）
+
 ## Agent skills
 
 ### Issue tracker
