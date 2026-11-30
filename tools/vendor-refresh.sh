@@ -60,7 +60,6 @@ SRC_DIRS=(
   "container"
   "container/downloads"
   "container/_bundle"
-  "container/_bundle/plugins/cache"
   "container/_bundle/plugins/marketplaces"
   "container/_bundle/skills"
 )
@@ -107,12 +106,6 @@ if [ -d "container/_bundle" ]; then
 
   # Show which top-level components exist
   echo "  Top-level components:"
-  for comp in container/_bundle/plugins/cache/*/; do
-    [ -d "$comp" ] || continue
-    name=$(basename "$comp")
-    subcount=$(find "$comp" -type f 2>/dev/null | wc -l)
-    echo "    plugins/cache/${name}  (${subcount} files)"
-  done
   for comp in container/_bundle/plugins/marketplaces/*/; do
     [ -d "$comp" ] || continue
     name=$(basename "$comp")

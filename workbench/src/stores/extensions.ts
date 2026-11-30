@@ -62,6 +62,13 @@ export interface ExtensionUpdateItem {
 
 type KindRecord<T> = Record<ExtensionsKind, T>;
 
+// Container control ids served by the adapter's read-only `skill-describe`
+// channel. They carry live group-install progress and request a real cancel
+// without holding the host mutation lock (the install already owns it).
+const GROUP_PROGRESS_ID = "__aisc_group_operation__";
+const GROUP_CANCEL_ID = "__aisc_group_cancel__";
+const GROUP_PROGRESS_POLL_MS = 1000;
+
 function kindRecord<T>(value: T): KindRecord<T> {
   return { skills: value, mcp: value, plugins: value };
 }
@@ -264,6 +271,8 @@ export const useExtensionsStore = defineStore("extensions", () => {
     pluginMarketsGeneration += 1;
     errorsByKind.value = kindRecord<string | null>(null);
     operationsByKind.value = kindRecord<ExtensionOperation | null>(null);
+    cancelScopes.clear();
+    cancellableByKind.value = kindRecord(false);
   }
 
   function clearUpdateSignals(target: ExtensionsKind, ids: string[]): void {
@@ -301,6 +310,72 @@ export const useExtensionsStore = defineStore("extensions", () => {
     busyByKind.value.skills || busyByKind.value.plugins,
   );
   const opBusyId = computed(() => activeOperation.value?.id ?? null);
+
+  // Cancellation races the in-flight request so a slow/hung install releases
+  // the busy state and lets the user retry. The abandoned request is observed
+  // (see `cancellable`) but its late result never mutates the UI. Group installs
+  // also carry a real container-side cancel (`abort`) that stops the adapter's
+  // running child processes; the local race only releases the UI immediately.
+  class OperationCancelled extends Error {
+    constructor() { super("operation cancelled"); }
+  }
+  interface CancelScope {
+    cancelled: boolean;
+    promise: Promise<void>;
+    cancel: () => void;
+    abort?: () => void;
+  }
+  const cancellableByKind = ref<KindRecord<boolean>>(kindRecord(false));
+  const cancelScopes = new Map<ExtensionsKind, CancelScope>();
+
+  function beginCancelScope(target: ExtensionsKind, abort?: () => void): CancelScope {
+    let resolve!: () => void;
+    const scope: CancelScope = {
+      cancelled: false,
+      promise: new Promise<void>((done) => { resolve = done; }),
+      cancel: () => {
+        scope.cancelled = true;
+        cancellableByKind.value = { ...cancellableByKind.value, [target]: false };
+        resolve();
+      },
+      abort,
+    };
+    cancelScopes.set(target, scope);
+    cancellableByKind.value = { ...cancellableByKind.value, [target]: true };
+    return scope;
+  }
+
+  function endCancelScope(target: ExtensionsKind, scope: CancelScope): void {
+    if (cancelScopes.get(target) === scope) cancelScopes.delete(target);
+    if (cancellableByKind.value[target]) {
+      cancellableByKind.value = { ...cancellableByKind.value, [target]: false };
+    }
+  }
+
+  function cancellable<T>(request: Promise<T>, scope: CancelScope): Promise<T> {
+    // Always observe the abandoned request so cancellation cannot surface an
+    // unhandled rejection when the container finishes later.
+    request.catch(() => undefined);
+    return Promise.race([
+      request,
+      scope.promise.then(() => { throw new OperationCancelled(); }),
+    ]);
+  }
+
+  const canCancelOperation = computed(() => {
+    const operation = activeOperation.value;
+    return !!operation && cancellableByKind.value[operation.kind] === true;
+  });
+
+  function cancelActiveOperation(): boolean {
+    const operation = activeOperation.value;
+    if (!operation) return false;
+    const scope = cancelScopes.get(operation.kind);
+    if (!scope || scope.cancelled) return false;
+    scope.cancel();
+    scope.abort?.();
+    return true;
+  }
   const installedSkillGroups = computed(() => groupSkillItems(itemsByKind.value.skills));
   const marketSkillGroups = computed(() =>
     groupSkillItems(marketSkills.value.slice(0, displayedSkillCount.value).map(describedItem)),
@@ -371,19 +446,25 @@ export const useExtensionsStore = defineStore("extensions", () => {
       kind: target, action, id, label, completed: 0, total: operations.length,
     };
     const failures: string[] = [];
+    const scope = beginCancelScope(target);
     try {
       for (let index = 0; index < operations.length; index += 1) {
-        if (!isCurrentContext(token)) return;
+        if (!isCurrentContext(token) || scope.cancelled) break;
         const started = new Date().toISOString();
         const run = operations[index]!;
         const itemId = affectedIds[index] ?? id;
         try {
-          await run();
+          await cancellable(run(), scope);
           if (!isCurrentContext(token)) return;
           logOperation(target, action, itemId, label, started, "success", "", run, attempt);
           if (action !== "toggle") clearUpdateSignals(target, [itemId]);
         } catch (e) {
           if (!isCurrentContext(token)) return;
+          if (e instanceof OperationCancelled) {
+            logOperation(target, action, itemId, label, started, "unknown",
+              i18n.global.t("extensions.log.cancelled"), run, attempt);
+            break;
+          }
           const message = errorText(e);
           const code = (e as { code?: string })?.code ?? "";
           const unknown = ["WB_ERR_CLI_TIMEOUT", "WB_ERR_CLI_PROTOCOL", "WB_ERR_CLI_CANCELLED", "AISC_ERR_EXTENSIONS_PLUGIN_IN_PROGRESS", "AISC_ERR_EXTENSIONS_PLUGIN_TIMEOUT"].includes(code)
@@ -397,13 +478,16 @@ export const useExtensionsStore = defineStore("extensions", () => {
       }
       await refresh(target, { silent: true });
       if (!isCurrentContext(token)) return;
-      if (failures.length) {
+      if (scope.cancelled) {
+        toast.info(i18n.global.t("extensions.toast.operationCancelled", { target: label }));
+      } else if (failures.length) {
         setError(target, failures.join("; "), operationLog.value.filter(row => row.kind === target && row.status !== "success").slice(-1)[0]?.operationId ?? null);
         toast.error(operationFailure(label, failures.join("; ")));
       } else {
         toast.success(operationSuccess(action, label));
       }
     } finally {
+      endCancelScope(target, scope);
       if (isCurrentContext(token)) {
         busyByKind.value[target] = false;
         operationsByKind.value[target] = null;
@@ -517,13 +601,25 @@ export const useExtensionsStore = defineStore("extensions", () => {
     ]);
   }
 
+  async function readGroupProgress(): Promise<{ completed: number; total: number } | null> {
+    const out = await call<{
+      items?: Array<{ id?: string; completed?: number; total?: number }>;
+    }>("skill-describe", { id: GROUP_PROGRESS_ID });
+    const row = out.items?.find((item) => item.id === GROUP_PROGRESS_ID);
+    if (!row || typeof row.completed !== "number" || typeof row.total !== "number") return null;
+    return { completed: row.completed, total: row.total };
+  }
+
   async function runSkillGroupOperation(
     group: SkillGroup,
     action: "install" | "update",
     op: "skill-install-group" | "skill-update-group",
     successStatus: "installed" | "updated",
   ): Promise<void> {
-    const specs = group.items.map((item) => action === "install" ? item.id : skillUpdateSpec(item));
+    // b15 (T3 实测): always send the canonical `repo:directory` spec. A
+    // cc-switch market row can carry a repo-only `id` (directory lives in a
+    // separate field); `skillUpdateSpec` rebuilds the full spec in that case.
+    const specs = group.items.map((item) => skillUpdateSpec(item));
     if (!context.value || specs.length === 0 || busyByKind.value.skills) return;
     const token = contextToken();
     busyByKind.value.skills = true;
@@ -534,13 +630,36 @@ export const useExtensionsStore = defineStore("extensions", () => {
       label: group.name, completed: 0, total: specs.length,
     };
     const started = new Date().toISOString();
+    const scope = beginCancelScope("skills", () => {
+      // Real cancel: the adapter drops a marker and kills the running child
+      // tree, so the install stops instead of finishing in the background.
+      void call("skill-describe", { id: GROUP_CANCEL_ID }).catch(() => undefined);
+    });
+    let progressTimer: ReturnType<typeof setInterval> | undefined;
+    let progressPending = false;
+    progressTimer = setInterval(() => {
+      if (!isCurrentContext(token) || scope.cancelled || progressPending) return;
+      progressPending = true;
+      void readGroupProgress()
+        .then((progress) => {
+          if (!progress || !isCurrentContext(token) || scope.cancelled) return;
+          const current = operationsByKind.value.skills;
+          if (!current) return;
+          const completed = Math.max(0, Math.min(progress.completed, current.total));
+          if (completed > current.completed) {
+            operationsByKind.value.skills = { ...current, completed };
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => { progressPending = false; });
+    }, GROUP_PROGRESS_POLL_MS);
     let loggedResults = false;
     try {
-      const result = await call<{
+      const result = await cancellable(call<{
         total?: number;
         completed?: number;
         items?: Array<{ spec: string; status: string; error?: string }>;
-      }>(op, { specs });
+      }>(op, { specs }), scope);
       if (!isCurrentContext(token)) return;
       loggedResults = true;
       for (const [index, spec] of specs.entries()) {
@@ -575,6 +694,18 @@ export const useExtensionsStore = defineStore("extensions", () => {
       toast.success(operationSuccess(action, group.name));
     } catch (e) {
       if (!isCurrentContext(token)) return;
+      if (e instanceof OperationCancelled) {
+        // The container may still finish the request; keep the result unknown
+        // so the user refreshes before a blind retry, but release the UI now.
+        for (const [index, spec] of specs.entries()) {
+          logOperation("skills", action, group.items[index]!.id, spec, started, "unknown",
+            i18n.global.t("extensions.log.cancelled"),
+            () => call(action === "install" ? "skill-install" : "skill-update", { spec }));
+        }
+        toast.info(i18n.global.t("extensions.toast.operationCancelled", { target: group.name }));
+        await refresh("skills", { silent: true }).catch(() => undefined);
+        return;
+      }
       const message = errorText(e);
       if (!loggedResults) {
         for (const [index, spec] of specs.entries()) {
@@ -587,6 +718,8 @@ export const useExtensionsStore = defineStore("extensions", () => {
       if (!isCurrentContext(token)) return;
       setError("skills", message, operationLog.value.filter(row => row.kind === "skills" && row.status !== "success").slice(-1)[0]?.operationId ?? null);
     } finally {
+      if (progressTimer !== undefined) clearInterval(progressTimer);
+      endCancelScope("skills", scope);
       if (isCurrentContext(token)) {
         busyByKind.value.skills = false;
         operationsByKind.value.skills = null;
@@ -799,6 +932,7 @@ export const useExtensionsStore = defineStore("extensions", () => {
     pluginMarkets, pluginMarketsBusy, pluginMarketsError, sourceMaintenanceBusy,
     skillRepos, skillReposBusy, skillReposUnsupported,
     skillReposError, marketPlugins, opBusyId, marketMcp, activeOperation,
+    canCancelOperation, cancelActiveOperation,
     operationsByKind, operationLog, latestFailure, dismissFailureNotice, canRetryOperation, retryOperation, copyOperationDiagnostic,
     marketCacheByKind, marketCache, updateItemsByKind, updateItems,
     updatesBusy, updatesError,

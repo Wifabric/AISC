@@ -12,7 +12,10 @@ import importlib.machinery
 import json
 import os
 import stat
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -172,6 +175,49 @@ class TestList(unittest.TestCase):
         agents = {r["agent"] for r in out}
         assert agents == {"claude", "bash"}
 
+    @linux_only
+    def test_live_new_rollout_overrides_resumed_conversation_id(self):
+        """D-23: a resume tab records the resumed id at spawn, but codex can
+        mint a NEW rollout in place (`/new`). `list` must report the open
+        rollout so deletion protection sees the tab on the new conversation."""
+        codex_dir = os.path.join(self.tmp, "codex")
+        sessions = os.path.join(codex_dir, "sessions")
+        os.makedirs(sessions)
+        resumed = "11111111-1111-4111-8111-111111111111"
+        minted = "22222222-2222-4222-8222-222222222222"
+        rollout = os.path.join(sessions, f"rollout-2026-01-01T00-00-00-{minted}.jsonl")
+        Path(rollout).write_text("{}\n", encoding="utf-8")
+        ready = os.path.join(self.tmp, "ready")
+        # A real process group member holding the rollout fd, exactly what
+        # `_codex_rollout_in_group` inspects through /proc.
+        child = subprocess.Popen(
+            [sys.executable, "-c",
+             "import sys, time\n"
+             "f = open(sys.argv[1], 'rb')\n"
+             "open(sys.argv[2], 'w').close()\n"
+             "time.sleep(30)\n", rollout, ready],
+            preexec_fn=os.setpgrp,
+        )
+        self.addCleanup(child.wait, 5)
+        self.addCleanup(child.kill)
+        deadline = time.time() + 5
+        while not os.path.exists(ready) and time.time() < deadline:
+            time.sleep(0.01)
+        assert os.path.exists(ready), "child never opened the rollout"
+        wrapper._write_record({
+            "schema_version": wrapper.SCHEMA_VERSION,
+            "session_id": SID,
+            "agent": "codex",
+            "state": "running",
+            "pid": child.pid,
+            "conversation_id": resumed,
+            "start_ticks": wrapper._read_start_ticks(child.pid),
+        }, SID)
+        with patch.object(wrapper, "_load_context",
+                          return_value={"codex_config_dir": codex_dir}):
+            out = self._capture_list()
+        assert out[0]["conversation_id"] == minted
+
 
 @linux_only
 class TestTerminate(unittest.TestCase):
@@ -314,6 +360,41 @@ class TestCodexResumeOverrides(unittest.TestCase):
         ]
         with self.assertRaises(ValueError):
             wrapper._agent_argv("codex", SID, True)
+
+
+class TestSystemProxyEnv(unittest.TestCase):
+    """b22b: new sessions get http_proxy from the container system-proxy toggle.
+
+    The state file is read at env-rebuild time (per new session), so turning
+    the toggle off never leaks into a session that is already running and a
+    later ON takes effect for the next session only.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="aisc-wrap-proxy-")
+        self.state = os.path.join(self.tmp, "system-proxy")
+        patcher = patch.object(wrapper, "SYSTEM_PROXY_STATE", self.state)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_on_injects_all_proxy_variables(self):
+        Path(self.state).write_text("on\n")
+        env = wrapper._rebuild_env({})
+        assert env["http_proxy"] == "http://127.0.0.1:7890"
+        assert env["https_proxy"] == "http://127.0.0.1:7890"
+        assert env["all_proxy"] == "http://127.0.0.1:7890"
+
+    def test_off_strips_inherited_proxy_variables(self):
+        Path(self.state).write_text("off\n")
+        inherited = {k: "http://stale:1" for k in ("http_proxy", "https_proxy", "all_proxy")}
+        with patch.dict(os.environ, inherited):
+            env = wrapper._rebuild_env({})
+        for key in ("http_proxy", "https_proxy", "all_proxy"):
+            assert key not in env
+
+    def test_missing_state_file_means_off(self):
+        env = wrapper._rebuild_env({})
+        assert "http_proxy" not in env
 
 
 if __name__ == "__main__":

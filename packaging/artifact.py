@@ -97,8 +97,10 @@ BUNDLE_EXCLUDE_PATTERNS = [
     ".deploy", "node_modules", ".env", ".env.*", "api-keys", ".git-credentials",
     ".claude", ".claude_keys", "secrets", "cache",
 ]
+# b31 (Q14): plugin cache/ is a materialized copy of marketplaces/ with no
+# image/entrypoint reader, so the generic "cache" exclusion drops it. Only the
+# vendored marketplace sources ship.
 BUNDLE_ALLOWLIST_PREFIXES = [
-    "container/_bundle/plugins/cache/",
     "container/_bundle/plugins/marketplaces/",
 ]
 BUNDLE_FORBIDDEN_TOP = [
@@ -184,6 +186,10 @@ def stage_bundle(root: Path, output_dir: Path, *, verify_version: bool = True) -
         if not (root / fn).is_file(): sys.exit(f"ERROR: required file missing: {fn}")
         _stage_file(root / fn, br, fn)
     _stage_file(root / "config" / "versions.env", br, "config/versions.env")
+    # b37: the GitHub mirror pool is a build-context input (Dockerfile COPY);
+    # keep it optional so older fixtures without the file still stage.
+    if (root / "config" / "gh-mirrors.txt").is_file():
+        _stage_file(root / "config" / "gh-mirrors.txt", br, "config/gh-mirrors.txt")
     # b6 (F11): the offline cc-switch manifest rides the bundle — installed
     # users can `aisc build --cc-switch-manifest <INSTDIR>/aisc-bundle/config/
     # cc-switch-manifest.json` to keep the pinned build with zero network.
@@ -508,6 +514,31 @@ def aggregate_archives(directory: Path, expected_platforms: List[str]) -> int:
 # CLI
 # ===========================================================================
 
+def _report_bundle_sizes(bundle_root: Path, top: int = 20) -> None:
+    """b31 (D-19): print the staged bundle's size breakdown so a local/CI agent
+    can see where the installer bulk lives without needing the full Windows
+    bundle. Walks the bundle and lists the largest files. Informational only."""
+    if not bundle_root.is_dir():
+        print("[sizes] bundle not found")
+        return
+    sizes: List[Tuple[int, str]] = []
+    for dp, _dns, fns in os.walk(str(bundle_root)):
+        for fn in fns:
+            full = Path(dp) / fn
+            rel = str(full.relative_to(bundle_root)).replace("\\", "/")
+            try:
+                sizes.append((full.stat().st_size, rel))
+            except OSError:
+                continue
+    if not sizes:
+        print("[sizes] empty bundle")
+        return
+    total = sum(s for s, _ in sizes)
+    sizes.sort(reverse=True)
+    print(f"[sizes] staged bundle total = {total:,} B ({total / 1e6:.1f} MB), {len(sizes)} files")
+    for s, rel in sizes[:top]:
+        print(f"[sizes]   {s:>12,} B  {rel}")
+
 def main() -> None:
     p = argparse.ArgumentParser(description="AISC artifact builder")
     sub = p.add_subparsers(dest="command", required=True)
@@ -527,6 +558,7 @@ def main() -> None:
         errors = verify_staged_bundle(bundle)
         if errors: print(f"VERIFICATION FAILED ({len(errors)} errors):"); [print(f"  - {e}") for e in errors]; sys.exit(1)
         print(f"Staged: {bundle}"); print("VERIFICATION: PASSED")
+        _report_bundle_sizes(bundle)
     elif args.command == "archive":
         staging, exe_src = Path(args.staging), Path(args.executable)
         if not staging.is_dir(): sys.exit(f"ERROR: staging dir not found: {staging}")

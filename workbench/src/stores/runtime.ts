@@ -234,6 +234,7 @@ export const useRuntimeStore = defineStore("runtime", () => {
     createTrackedTab: fwdFn("createTrackedTab"),
     waitForTabSession: fwdFn("waitForTabSession"),
     lastCreatedTabId: fwdRef("lastCreatedTabId"),
+    liveConversationMembers: fwdFn("liveConversationMembers"),
     closeLiveConversationSessions: fwdFn("closeLiveConversationSessions"),
     removeTab: fwdFn("removeTab"),
     openCcSwitch: fwdFn("openCcSwitch"),
@@ -256,6 +257,8 @@ export const useRuntimeStore = defineStore("runtime", () => {
     closeCcSwitchUiTab: fwdFn("closeCcSwitchUiTab"),
     logTerminalResizeError: fwdFn("logTerminalResizeError"),
     logRendererEvent: fwdFn("logRendererEvent"),
+    probeStuckTabs: fwdFn("probeStuckTabs"),
+    logTabStuckProbeIfNeeded: fwdFn("logTabStuckProbeIfNeeded"),
     dispose: fwdFn("dispose"),
   };
 });

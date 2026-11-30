@@ -37,6 +37,13 @@ CONTEXT_PATH = "/run/aisc/runtime-context.json"
 SESSIONS_DIR = "/run/aisc/sessions"
 SCHEMA_VERSION = "aisc.session/v1"
 
+# b22b (D-11/Q1=A): container-internal system proxy. aisc-proxy-nodes flips
+# this state file; env is rebuilt per NEW session, so the toggle never touches
+# a running session. The URL matches mihomo's force-injected mixed-port.
+SYSTEM_PROXY_STATE = "/run/aisc-mihomo/system-proxy"
+SYSTEM_PROXY_URL = "http://127.0.0.1:7890"
+SYSTEM_PROXY_VARIABLES = ("http_proxy", "https_proxy", "all_proxy")
+
 # Agent -> controlled argv token (no shell, no user args). Each binary is a
 # wrapper installed by the Dockerfile that handles its own settings env_inject.
 AGENT_BINARIES = {
@@ -131,6 +138,14 @@ def _load_context() -> Dict[str, Any]:
     return ctx  # type: ignore[return-value]
 
 
+def _system_proxy_enabled() -> bool:
+    try:
+        with open(SYSTEM_PROXY_STATE, "r", encoding="utf-8") as f:
+            return f.read().strip().lower() == "on"
+    except OSError:
+        return False
+
+
 def _rebuild_env(ctx: Dict[str, Any]) -> Dict[str, str]:
     """Rebuild scope env from context. Does not trust docker exec PID 1 env."""
     env = os.environ.copy()
@@ -148,6 +163,16 @@ def _rebuild_env(ctx: Dict[str, Any]) -> Dict[str, str]:
     env["AISC_BASH_HISTORY_FILE"] = ctx.get("bash_history_file", "")
     env["AISC_BASH_HISTORY_DB"] = ctx.get("bash_history_db", "")
     env["AISC_ZSH_HISTORY_FILE"] = ctx.get("zsh_history_file", "")
+    # b22b: this is the single injection point for the container system proxy —
+    # it covers claude/codex (and bash) from one place, unlike shell rc files
+    # that only run for interactive shells. OFF also removes inherited values
+    # so a stale docker-exec env cannot keep the proxy on.
+    proxy = SYSTEM_PROXY_URL if _system_proxy_enabled() else ""
+    for variable in SYSTEM_PROXY_VARIABLES:
+        if proxy:
+            env[variable] = proxy
+        else:
+            env.pop(variable, None)
     return env
 
 
@@ -462,10 +487,17 @@ def _cmd_list(args: argparse.Namespace) -> int:
             except (json.JSONDecodeError, OSError):
                 continue
             if isinstance(rec, dict):
-                if rec.get("agent") == "codex" and rec.get("state") == "running" and not rec.get("conversation_id"):
+                if rec.get("agent") == "codex" and rec.get("state") == "running":
+                    # D-23 (b38): a resume tab stores the resumed id at spawn,
+                    # but codex can mint a NEW rollout in place (`/new`). The
+                    # open rollout fd is the live source of truth, so prefer it
+                    # and keep the stored id only while no rollout is open
+                    # (e.g. before codex creates its transcript).
                     directory = _load_context().get("codex_config_dir")
                     if directory:
-                        rec["conversation_id"] = _codex_rollout_in_group(rec, os.path.join(directory, "sessions"))
+                        live = _codex_rollout_in_group(rec, os.path.join(directory, "sessions"))
+                        if live:
+                            rec["conversation_id"] = live
                 records.append(rec)
     print(json.dumps(records, ensure_ascii=False))
     return 0

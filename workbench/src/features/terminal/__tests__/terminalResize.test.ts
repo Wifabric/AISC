@@ -18,6 +18,11 @@ import Terminal from "../Terminal.vue";
 
 const h = vi.hoisted(() => ({
   fitSize: { cols: 118, rows: 30 },
+  /** b45: the fake term's live grid, read back by the fake screen rect. */
+  termSize: { cols: 80, rows: 24 },
+  /** b47: the fake renderer's own cell (grid-independent), nullable per test. */
+  cssCell: null as { width: number; height: number } | null,
+  resizeCalls: vi.fn(),
   refresh: vi.fn(),
   resizeSession: vi.fn().mockResolvedValue(undefined),
   writeSession: vi.fn().mockResolvedValue(undefined),
@@ -61,6 +66,13 @@ vi.mock("@xterm/xterm", () => ({
     cols = 80;
     rows = 24;
     options: Record<string, unknown> = {};
+    get _core() {
+      return {
+        _renderService: {
+          dimensions: { css: { cell: h.cssCell } },
+        },
+      };
+    }
     parser = {
       registerCsiHandler(_id: unknown, _handler: (params: (number | number[])[]) => boolean) {
         return { dispose() {} };
@@ -72,6 +84,9 @@ vi.mock("@xterm/xterm", () => ({
     resize(cols: number, rows: number) {
       this.cols = cols;
       this.rows = rows;
+      h.termSize.cols = cols;
+      h.termSize.rows = rows;
+      h.resizeCalls();
     }
     open() {}
     write(_d: unknown, cb?: () => void) {
@@ -101,9 +116,14 @@ vi.mock("@xterm/addon-fit", () => ({
     }
     dispose() {}
     fit() {
-      if (this.term) {
-        this.term.cols = h.fitSize.cols;
-        this.term.rows = h.fitSize.rows;
+      if (!this.term) return;
+      // Real FitAddon resizes through term.resize(); going straight at
+      // cols/rows skipped the mock's size hook.
+      const t = this.term as { cols: number; rows: number; resize?: (c: number, r: number) => void };
+      if (typeof t.resize === "function") t.resize(h.fitSize.cols, h.fitSize.rows);
+      else {
+        t.cols = h.fitSize.cols;
+        t.rows = h.fitSize.rows;
       }
     }
     proposeDimensions() {
@@ -183,6 +203,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.fitSize.cols = 118;
   h.fitSize.rows = 30;
+  h.cssCell = null;
   h.resizeSession.mockResolvedValue(undefined);
   (globalThis as { ResizeObserver?: unknown }).ResizeObserver = ResizeObserverStub;
 });
@@ -328,6 +349,106 @@ describe("Terminal PTY size convergence (B-05)", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(wrapper.find('[data-testid="narrow-tui-overlay"]').exists()).toBe(true);
     wrapper.unmount();
+  });
+
+  it("b45: screen-rounding feedback cannot flip the grid one cell per heal tick", async () => {
+    // The renderer sizes `.xterm-screen` as round(cols × cell), so
+    // screen / cols wobbles by up to half a pixel depending on which grid
+    // produced it. A heal tick re-latched that wobble as the new cell and
+    // floor() flipped 29↔28: one resize + WINCH + TUI rewrap per tick was
+    // the reported CLI flicker (drag the dock → new box width → it stopped).
+    vi.useFakeTimers();
+    const CW = 8; // true cell width, CSS px
+    const CH = 17.333; // true cell height: round(29 × CH) = 503 …
+    const BOX_W = 1003; // 125 columns, off the column boundary
+    const BOX_H = 502.5; // … but 29 rows round to 503 > 502.5, 28 rows = 485
+    const rect = (width: number, height: number) =>
+      ({ width, height, top: 0, left: 0, right: width, bottom: height, x: 0, y: 0,
+        toJSON: () => ({}) }) as DOMRect;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this.classList.contains("xterm-screen")) {
+        return rect(Math.round(h.termSize.cols * CW), Math.round(h.termSize.rows * CH));
+      }
+      if (this.classList.contains("terminal")) return rect(BOX_W, BOX_H);
+      return originalRect.call(this);
+    };
+    try {
+      const { wrapper } = await mountTerminal("running", "claude");
+      await vi.advanceTimersByTimeAsync(0);
+      // Stand in the screen xterm would have created: actualCell() now
+      // measures the rounded canvas instead of the font-probe fallback.
+      const screen = document.createElement("div");
+      screen.className = "xterm-screen";
+      wrapper.element.appendChild(screen);
+      h.resizeCalls.mockClear();
+      h.resizeSession.mockClear();
+
+      await vi.advanceTimersByTimeAsync(2000); // first heal tick settles
+      const settled = { ...h.termSize };
+      expect(settled.rows).toBe(28);
+      expect(h.resizeCalls).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(2000); // second tick
+      expect(h.termSize).toEqual(settled);
+      await vi.advanceTimersByTimeAsync(2000); // third tick
+      expect(h.termSize).toEqual(settled);
+      expect(h.resizeCalls).toHaveBeenCalledTimes(1); // no reflow
+      expect(h.resizeSession).toHaveBeenCalledTimes(1); // no extra WINCH
+      wrapper.unmount();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+    }
+  });
+
+  it("b47: grid-independent renderer cell ignores screen rounding", async () => {
+    // Same self-referential screen as b45, but the cell now comes from
+    // xterm's OWN renderer (grid-independent), so the round(cols × cell)
+    // feedback can't reach the fit. The screen is made deliberately WRONG
+    // (9px instead of the true 8px cell) — the grid must ignore it and use
+    // css.cell, holding a constant grid regardless of the screen rect.
+    vi.useFakeTimers();
+    const CW = 8;
+    const CH = 17.333;
+    const BOX_W = 1003;
+    const BOX_H = 502.5;
+    h.cssCell = { width: CW, height: CH };
+    const rect = (width: number, height: number) =>
+      ({ width, height, top: 0, left: 0, right: width, bottom: height, x: 0, y: 0,
+        toJSON: () => ({}) }) as DOMRect;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this.classList.contains("xterm-screen")) {
+        return rect(Math.round(h.termSize.cols * (CW + 1)), Math.round(h.termSize.rows * (CH + 1)));
+      }
+      if (this.classList.contains("terminal")) return rect(BOX_W, BOX_H);
+      return originalRect.call(this);
+    };
+    try {
+      const { wrapper } = await mountTerminal("running", "claude");
+      await vi.advanceTimersByTimeAsync(0);
+      const screen = document.createElement("div");
+      screen.className = "xterm-screen";
+      wrapper.element.appendChild(screen);
+      h.resizeCalls.mockClear();
+      h.resizeSession.mockClear();
+
+      // The heal tick latches the renderer cell and settles the grid to the
+      // css.cell-derived size — NOT the wrong screen (floor(1003/9)=111).
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(h.termSize.cols).toBe(Math.floor(BOX_W / CW));
+      expect(h.termSize.rows).toBe(Math.floor(BOX_H / CH));
+      const settled = { ...h.termSize };
+
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(h.termSize).toEqual(settled);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(h.termSize).toEqual(settled);
+      wrapper.unmount();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      h.cssCell = null;
+    }
   });
 });
 

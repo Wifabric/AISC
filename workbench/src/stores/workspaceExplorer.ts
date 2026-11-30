@@ -108,6 +108,33 @@ export function errorCodeOf(e: unknown): string {
   return "";
 }
 
+/** Backend workspace error code -> UI message key, plus whether the
+ *  workspace/directory itself is gone/invalid (permanent) rather than a
+ *  transient failure. Single source of truth for the explorer store,
+ *  ConversationsPane and WorkspaceExplorer (b5 review #4/#7). */
+export const WORKSPACE_ERRORS: Record<string, { i18n: string; gone?: boolean }> = {
+  WB_ERR_WORKSPACE_CONFLICT: { i18n: "explorer.error.conflict" },
+  WB_ERR_WORKSPACE_INVALID: { i18n: "explorer.error.invalid", gone: true },
+  WB_ERR_WORKSPACE_NOT_FOUND: { i18n: "explorer.error.notFound", gone: true },
+  WB_ERR_WORKSPACE_READ_ONLY: { i18n: "explorer.error.readOnly" },
+  WB_ERR_WORKSPACE_IO: { i18n: "explorer.error.io" },
+};
+
+export const WORKSPACE_ERROR_DEFAULT_I18N = "explorer.error.default";
+
+/** Map an invoke rejection to its localized explorer error message key. */
+export function workspaceErrorI18n(error: unknown): string {
+  const code = errorCodeOf(error) as keyof typeof WORKSPACE_ERRORS;
+  return WORKSPACE_ERRORS[code]?.i18n ?? WORKSPACE_ERROR_DEFAULT_I18N;
+}
+
+/** True when the backend reports the workspace/directory itself as gone or
+ *  invalid, so callers stop retrying and treat affected paths as missing. */
+export function isWorkspaceGoneError(error: unknown): boolean {
+  const code = errorCodeOf(error) as keyof typeof WORKSPACE_ERRORS;
+  return WORKSPACE_ERRORS[code]?.gone === true;
+}
+
 /** Parent directory of a workspace-relative path ("" = root). */
 function parentDirOf(relativePath: string): string {
   const idx = relativePath.lastIndexOf("/");
@@ -392,6 +419,20 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
         });
       });
       unlisteners.push(unlistenStale);
+      const unlistenConversation = await listen<{ workspace?: string }>(
+        "conversation://activity",
+        (ev) => {
+          // b19 fix: provider transcripts live under the DATA ROOT, watched by
+          // a dedicated Rust watcher (the workspace watcher cannot see them).
+          // Scope by the watched path so a just-replaced watcher can't push
+          // another workspace's Work Records. The backend already debounces.
+          if (ev.payload.workspace && ev.payload.workspace !== workspace) return;
+          void import("./workRecords").then(({ useWorkRecordsStore }) => {
+            useWorkRecordsStore().notifySessionActivity(workspace);
+          });
+        },
+      );
+      unlisteners.push(unlistenConversation);
       watcherUnlisteners = unlisteners;
     },
 
@@ -887,7 +928,15 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
             cursor = page.next_cursor;
             if (!cursor) for (const path of wanted) missing.add(path);
           } while (cursor && wanted.size);
-        } catch { /* A temporarily unavailable workspace can be retried on click. */ }
+        } catch (e) {
+          // b7 (D-6): a directory the backend reports as gone/invalid cannot
+          // hold an openable file; mark the remaining paths missing so the
+          // preview removes the hyperlink. Transient failures stay clickable
+          // so the reader can retry.
+          if (isWorkspaceGoneError(e)) {
+            for (const path of wanted) missing.add(path);
+          }
+        }
       }
       return missing;
     },

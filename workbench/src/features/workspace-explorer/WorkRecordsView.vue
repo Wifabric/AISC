@@ -34,13 +34,16 @@ const sessionMenu = ref<{ anchor: HTMLElement; collectionId: string } | null>(nu
 watch(() => props.workspace, () => { sessionMenu.value = null; });
 const deleteDialog = ref<HTMLDialogElement | null>(null);
 const pendingDelete = ref<{
-  kind: "collection" | "conversation";
+  kind: "collection" | "conversation" | "blocked";
   message: string;
   collectionId?: string;
   conversation?: ConversationSummary;
   /** b2 (反馈 #11): same-agent + same-title conversations to cascade-delete. */
   conversations?: ConversationSummary[];
 } | null>(null);
+/** 2.2.0 b5 / U-1: unsubscribe handle for the runtime's session push. */
+let stopSessionPush: (() => void) | null = null;
+
 const contextMenu = ref<{
   x: number;
   y: number;
@@ -101,21 +104,29 @@ async function commitCollectionRename(id: string) {
   await records.reload();
 }
 
-function requestCollectionDelete(id: string, title: string) {
-  const memberCount = records.byId(id)?.members.length ?? 0;
+async function requestCollectionDelete(id: string, title: string) {
+  const members = records.byId(id)?.members ?? [];
+  // D-23: a member open in a live tab blocks the collection delete too — the
+  // same protection as single-record delete. Never force-close tabs silently.
+  const live = await runtime.liveConversationMembers(members);
+  if (live.length) {
+    pendingDelete.value = {
+      kind: "blocked",
+      collectionId: id,
+      message: t("workRecords.deleteBlockedLive", { title }),
+    };
+    return;
+  }
   pendingDelete.value = {
     kind: "collection",
     collectionId: id,
-    message: t("workRecords.deleteConfirm", { title, count: memberCount }),
+    message: t("workRecords.deleteConfirm", { title, count: members.length }),
   };
 }
 
 async function performCollectionDelete(id: string) {
-  await explorer.loadConversations(true);
-  await runtime.resolvePendingConversationAssociations(explorer.conversations);
-  await runtime.closeLiveConversationSessions(
-    records.byId(id)?.members ?? [],
-  );
+  // D-23: live-tab protection happens in requestCollectionDelete, which
+  // blocks deletion and asks the user to close the tab first.
   await records.delete(id);
   await explorer.loadConversations(true);
 }
@@ -124,6 +135,14 @@ async function performCollectionDelete(id: string) {
 async function refreshWorkRecords() {
   await Promise.all([records.reload(), explorer.loadConversations(true)]);
   await runtime.resolvePendingConversationAssociations(explorer.conversations);
+}
+
+/** b17 (T5): import a local Markdown work record as a new unfiled
+ *  conversation. The file dialog lives in the Rust command; a cancel is a
+ *  no-op. */
+async function importMarkdown() {
+  if (!props.workspace) return;
+  await records.importMarkdown(props.workspace);
 }
 
 async function removeMember(id: string, agent: "claude" | "codex", conversationId: string) {
@@ -188,7 +207,7 @@ async function commitConversationRename(item: ConversationSummary) {
   await records.reload();
 }
 
-function requestConversationDelete(item: ConversationSummary, collectionId?: string | null) {
+async function requestConversationDelete(item: ConversationSummary, collectionId?: string | null) {
   // b2 (反馈 #11): deleting a session deletes every same-titled session of the
   // same agent — including rows currently folded away or filtered out. A
   // cross-agent title collision must NOT be cascaded.
@@ -216,6 +235,21 @@ function requestConversationDelete(item: ConversationSummary, collectionId?: str
       }
     }
   }
+  // b20 (T1): a conversation open in a live tab must be blocked — tell the
+  // user to close that tab first instead of silently closing/deleting it.
+  const live = await runtime.liveConversationMembers(
+    conversations.map((c) => ({ agent: c.agent, conversation_id: c.conversation_id })),
+  );
+  if (live.length) {
+    pendingDelete.value = {
+      kind: "blocked",
+      collectionId: collectionId ?? undefined,
+      conversation: item,
+      conversations,
+      message: t("workRecords.deleteBlockedLive", { title: item.title }),
+    };
+    return;
+  }
   pendingDelete.value = {
     kind: "conversation",
     collectionId: collectionId ?? undefined,
@@ -226,6 +260,8 @@ function requestConversationDelete(item: ConversationSummary, collectionId?: str
 }
 
 async function performConversationDelete(conversations: ConversationSummary[]) {
+  // b20 (T1): live-tab protection happens in requestConversationDelete, which
+  // blocks the delete and prompts the user to close the tab first.
   for (const item of conversations) {
     await explorer.deleteConversation(item);
     const id = item.conversation_id.toLowerCase();
@@ -242,12 +278,15 @@ async function confirmQuietDelete() {
   const pending = pendingDelete.value;
   pendingDelete.value = null;
   if (!pending) return;
+  if (pending.kind === "blocked") return;
   if (pending.kind === "collection" && pending.collectionId) {
     sessionLaunchError.value = null;
     try { await performCollectionDelete(pending.collectionId); }
     catch (e) { sessionLaunchError.value = (e as Error)?.message || String(e); }
   } else if (pending.conversation) {
-    await performConversationDelete(pending.conversations ?? [pending.conversation]);
+    sessionLaunchError.value = null;
+    try { await performConversationDelete(pending.conversations ?? [pending.conversation]); }
+    catch (e) { sessionLaunchError.value = (e as Error)?.message || String(e); }
   }
 }
 
@@ -677,6 +716,12 @@ watch(() => explorer.conversations, async (current, old) => {
   if (records.workspace === props.workspace) await runtime.resolvePendingConversationAssociations(current);
 });
 onMounted(async () => {
+  // 2.2.0 b5 / U-1: real-time push — the runtime announces provider terminal
+  // activity; a conversation created in another tab refreshes this panel
+  // without the user clicking refresh.
+  stopSessionPush = records.onSessionActivity((workspace) => {
+    if (workspace === props.workspace) void refreshWorkRecords();
+  });
   window.addEventListener("click", onOutsideMenu);
   window.addEventListener("focusin", onOutsideMenu);
   window.addEventListener("keydown", onMenuKeydown);
@@ -696,6 +741,8 @@ watch([menuEl, submenuEl], () => {
   if (submenuEl.value) menuResizeObserver?.observe(submenuEl.value);
 });
 onBeforeUnmount(() => {
+  stopSessionPush?.();
+  stopSessionPush = null;
   menuResizeObserver?.disconnect();
   window.removeEventListener("click", onOutsideMenu);
   window.removeEventListener("focusin", onOutsideMenu);
@@ -719,7 +766,6 @@ watch(() => props.workspace, async (workspace) => {
         <input v-model="showArchived" type="checkbox" data-testid="show-archived" />
         {{ t("workRecords.showArchived") }}
       </label>
-      <button class="ui-icon-button sm" type="button" :title="t('workRecords.refresh')" :aria-label="t('workRecords.refresh')" data-testid="refresh-work-records" @click="refreshWorkRecords()">⟳</button>
     </div>
 
       <p v-if="records.error" class="explorer-error" role="alert">{{ records.error }}</p>
@@ -742,6 +788,14 @@ watch(() => props.workspace, async (workspace) => {
           :aria-label="t('workRecords.create')"
           @click="createCollection"
         >＋</button>
+        <button
+          class="ui-button sm"
+          type="button"
+          data-testid="import-markdown"
+          :title="t('workRecords.importMarkdown')"
+          :aria-label="t('workRecords.importMarkdown')"
+          @click="importMarkdown"
+        >{{ t("workRecords.importMarkdown") }}</button>
       </div>
 
       <p v-if="records.loading" class="explorer-empty">{{ t("explorer.loading") }}</p>
@@ -880,7 +934,7 @@ watch(() => props.workspace, async (workspace) => {
         <p>{{ pendingDelete.message }}</p>
         <div class="quiet-delete-actions">
           <button autofocus type="button" data-testid="quiet-delete-cancel" @click="pendingDelete = null">{{ t("workRecords.cancel") }}</button>
-          <button type="button" class="danger" data-testid="quiet-delete-confirm" @click="confirmQuietDelete">{{ t("workRecords.delete") }}</button>
+          <button v-if="pendingDelete.kind !== 'blocked'" type="button" class="danger" data-testid="quiet-delete-confirm" @click="confirmQuietDelete">{{ t("workRecords.delete") }}</button>
         </div>
     </dialog>
     <SessionLaunchMenu v-if="sessionMenu" :key="sessionMenu.collectionId" :anchor="sessionMenu.anchor" @close="sessionMenu = null" @choose="createSessionInRecord" />

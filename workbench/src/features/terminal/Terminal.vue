@@ -791,6 +791,46 @@ function measureCell(): { w: number; h: number } | null {
 
 function actualCell(): { w: number; h: number } | null {
 
+  // b47: prefer xterm's OWN renderer cell (grid-independent, fractional) — the
+
+  // `.xterm-screen`/cols measure below is self-referential and chases its own
+
+  // device-pixel rounding (the CLI flicker). xterm 6 keeps the authoritative
+
+  // cell on `_core._renderService.dimensions.css.cell`.
+
+  const dims = (
+
+    term as unknown as {
+
+      _core?: { _renderService?: { dimensions?: { css?: { cell?: { width?: number; height?: number } } } } };
+
+    }
+
+  )?._core?._renderService?.dimensions;
+
+  const cssCell = dims?.css?.cell;
+
+  if (
+
+    cssCell &&
+
+    typeof cssCell.width === "number" &&
+
+    typeof cssCell.height === "number" &&
+
+    cssCell.width > 0 &&
+
+    cssCell.height > 0
+
+  ) {
+
+    const cell = { w: cssCell.width, h: cssCell.height };
+
+    if (cell.w >= 3 && cell.w <= 80 && cell.h >= 6 && cell.h <= 100) return cell;
+
+  }
+
   const screen = container.value?.querySelector<HTMLElement>(".xterm-screen");
 
   if (!screen || !term || term.cols <= 0 || term.rows <= 0) return null;
@@ -898,7 +938,37 @@ function fitGrid(): void {
 
   const now = performance.now();
 
-  if (real && now - stickyCellAt > 1000) {
+  // b45: `actualCell()` divides the renderer's device-pixel-ROUNDED screen
+
+  // by the current grid, so the measured cell is a function of the grid
+
+  // (screen = round(cols × cell)). Re-latching that round-trip once per
+
+  // cooldown flips floor() between two neighbouring counts: the grid
+
+  // resizes by one, a WINCH repaints the TUI and its full-width line
+
+  // rewraps — content jumps up/down every heal tick (CLI 闪烁；拖侧边栏
+
+  // 换一个宽度后消失). A <0.5px move is that screen rounding coming back
+
+  // through cols/rows, not a new metric; only ≥0.5px (font/renderer/DPI)
+
+  // may replace the sticky cell.
+
+  if (
+
+    real &&
+
+    now - stickyCellAt > 1000 &&
+
+    (!stickyCell ||
+
+      Math.abs(real.w - stickyCell.w) >= 0.5 ||
+
+      Math.abs(real.h - stickyCell.h) >= 0.5)
+
+  ) {
 
     stickyCell = real;
 

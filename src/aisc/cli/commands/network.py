@@ -23,7 +23,8 @@ def cmd_proxy_nodes(args: Any) -> Dict[str, Any]:
     executor = RealDockerExecutor()
     registry = workspace_state_dir(Path(args.workspace).resolve())
     container = resolve_running_container(args.runtime_id, executor, registry)
-    result = executor.run_captured(["exec", container, "aisc-proxy-nodes", args.action, args.group, args.node], timeout=20)
+    result = executor.run_captured(["exec", container, "aisc-proxy-nodes", args.action, args.group, args.node,
+                                    args.value], timeout=20)
     if result.exit_code:
         # Inspect the running container, including older images whose helper
         # returns the same status for every failure. No subscription data leaves it.

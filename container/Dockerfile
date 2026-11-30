@@ -13,17 +13,24 @@ LABEL org.aisc.codex-tmpfs="1"
 # 是否使用国内镜像源（apt 清华 / npm 淘宝）。1=用（默认），0=用官方源。
 # 启动脚本会按交互选择传入 --build-arg USE_CN_MIRROR=0/1
 ARG USE_CN_MIRROR=1
+# BuildKit 自动填充目标平台架构；用于选择架构对应的 release 资产。
+ARG TARGETARCH
 
 # ==========================================
 # 容器内建 Mihomo (Clash Meta) TUN 透明代理核心
 #   - MIHOMO_VERSION: pin 版本（可 --build-arg 覆盖）；asset = mihomo-linux-<arch>-<ver>.gz
-#   - GH_PROXY: GitHub release 加速前缀。留空=直连；USE_CN_MIRROR=1 时自动用 ghproxy（可显式覆盖）
+#   - GH_PROXY: GitHub release 加速前缀。留空=直连；USE_CN_MIRROR=1 时自动用 GH_MIRRORS（可显式覆盖）
 # ==========================================
 ARG MIHOMO_VERSION=v1.19.33
 ARG GH_PROXY=
-# b6 (F5): single source for the GitHub mirror chain — the four download
-# segments used to drift (5/4/3 sites; yazi had none at all).
-ARG GH_MIRRORS="https://ghfast.top/ https://gh-proxy.com/ https://github.moeyy.xyz/ https://ghproxy.net/ https://mirror.ghproxy.com/"
+# b37: canonical pool is config/gh-mirrors.txt (one mirror per line). The
+# ARG below stays a literal for manual `docker build`, but
+# tests/test_build_network_contracts.py asserts it equals that file, so the
+# two cannot drift. The runtime adapter reads the same file.
+# b36 (D-27): expanded backup pool + every source is probed at build time
+# (see the gh-mirror-probe stage below). Order is preference only; the
+# probe filters unreachable sources so one dead relay cannot mask the chain.
+ARG GH_MIRRORS="https://ghfast.top/ https://gh-proxy.com/ https://github.moeyy.xyz/ https://ghproxy.net/ https://mirror.ghproxy.com/ https://ghproxy.cfd/ https://gh.llkk.cc/ https://ghproxy.cc/ https://ghp.ci/ https://gh-proxy.top/"
 
 # cc-switch-cli 版本（Claude/Codex provider 与 skills 的统一管理工具）
 # Stage 8b (CS-01/CS-02): `aisc build` resolves the release on the HOST and
@@ -35,7 +42,7 @@ ARG GH_MIRRORS="https://ghfast.top/ https://gh-proxy.com/ https://github.moeyy.x
 # cannot even OPEN a db the desktop cc-switch has migrated (daemon dead,
 # provider add/switch/edit all refused). Asset names carry the version tag
 # since ~5.10 — the old pattern 404s.
-ARG CC_SWITCH_VERSION=v5.11.3
+ARG CC_SWITCH_VERSION=v5.11.4
 ARG CC_SWITCH_RESOLVED_VERSION=
 ARG CC_SWITCH_RELEASE_COMMIT=
 ARG CC_SWITCH_ASSET_URL=
@@ -44,10 +51,10 @@ ARG CC_SWITCH_ASSET_NAME=
 ARG CC_SWITCH_BUILD_MANIFEST=
 
 # Claude Code npm 版本（@anthropic-ai/claude-code）——A5：随 versions.env 出厂 pin（node>=22）
-ARG CLAUDE_CODE_VERSION=2.1.314
+ARG CLAUDE_CODE_VERSION=2.1.332
 
 # Codex CLI npm 版本（@openai/codex）——A5：随 versions.env 出厂 pin
-ARG CODEX_VERSION=0.166.0
+ARG CODEX_VERSION=0.172.0
 
 # AISC geodata snapshot date (not an upstream tag); immutable payload commit.
 ARG GEODATA_VERSION=20261030
@@ -95,17 +102,61 @@ RUN set -eux; \
 ENV IS_SANDBOX=1
 USER root
 
+# b37: ship the mirror pool as a build-context file so the runtime adapter
+# reads the same single source as the build (see config/gh-mirrors.txt).
+COPY config/gh-mirrors.txt /opt/aisc/gh-mirrors.txt
+
+# ==========================================
+# D-27 (b36): GitHub proxy-chain health probe.
+#   Probe every configured proxy prefix, record the reachable ones, and let
+#   every download segment below use that healthy set. This is the difference
+#   between "proxy-compatible" (fall back to direct) and "proxy-usable"
+#   (proxy is the transport path; an unreachable chain fails closed):
+#     GH_PROXY set      -> explicit proxy prefix, proxy-only
+#     USE_CN_MIRROR=1   -> GH_MIRRORS backup chain, proxy-only
+#     USE_CN_MIRROR=0   -> official/direct
+#   Local container/downloads presets are still checked first in each segment,
+#   so a fully offline build needs no reachable proxy at all.
+# ==========================================
+RUN set -eu; \
+    mkdir -p /opt/aisc; \
+    : > /opt/aisc/gh-mirrors.healthy; \
+    probe_arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$probe_arch" in \
+        amd64|arm64) ;; \
+        aarch64) probe_arch=arm64 ;; \
+        x86_64) probe_arch=amd64 ;; \
+        *) echo "[gh-mirror-probe] unsupported arch $probe_arch"; exit 1 ;; \
+    esac; \
+    probe_url="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-${probe_arch}-${MIHOMO_VERSION}.gz"; \
+    if [ -n "${GH_PROXY:-}" ]; then candidates="$GH_PROXY"; proxy_mode=1; \
+    elif [ "$USE_CN_MIRROR" = "1" ]; then candidates="$GH_MIRRORS"; proxy_mode=1; \
+    else candidates=""; proxy_mode=0; fi; \
+    printf '%s\n' "$proxy_mode" > /opt/aisc/gh-mirrors.proxy; \
+    echo "[gh-mirror-probe] proxy_mode=$proxy_mode probe_url=$probe_url"; \
+    for m in $candidates; do \
+        if curl -fsSLI --http1.1 --connect-timeout 5 --max-time 12 -A "AISC-build-probe" "$m$probe_url" -o /dev/null 2>/dev/null \
+           || curl -fsSL --http1.1 --connect-timeout 5 --max-time 12 -A "AISC-build-probe" -r 0-0 "$m$probe_url" -o /dev/null 2>/dev/null; then \
+            echo "[gh-mirror-probe] OK   $m"; printf '%s\n' "$m" >> /opt/aisc/gh-mirrors.healthy; \
+        else \
+            echo "[gh-mirror-probe] FAIL $m"; \
+        fi; \
+    done; \
+    echo "[gh-mirror-probe] healthy=$(wc -l < /opt/aisc/gh-mirrors.healthy)"; \
+    sed 's/^/[gh-mirror-probe]   /' /opt/aisc/gh-mirrors.healthy; \
+    if [ "$proxy_mode" = "1" ] && [ ! -s /opt/aisc/gh-mirrors.healthy ]; then \
+        echo "[gh-mirror-probe] WARNING: no configured GitHub proxy reachable; online downloads will fail closed (presets may still allow an offline build)"; \
+    fi
+
 # ==========================================
 # 1b/1c. Mihomo + geodata —— 容器内建 TUN 透明代理核心
 #   优先用构建上下文 downloads/ 里预放的本地文件（离线/网络差时，由 stage-mihomo.sh 下载）；
 #   否则多镜像轮询下载（ghfast.top 实测稳）+ 强制 --http1.1（绕开 curl/GitHub CDN 的 HTTP/2 流异常）
-#   + 短 connect-timeout 快失败 + 直连兜底。
+#   + 短 connect-timeout 快失败；代理模式下只走上表探活的镜像，断代理即失败（D-26）。
 #   mihomo → /usr/local/bin/mihomo（root:root 755），geodata → /opt/aisc/mihomo。
 #   注意：mihomo 是 ELF 二进制，绝不能 sed 处理（同 claude-real 教训）。
 # ==========================================
 COPY container/downloads/ /tmp/dl/
-COPY container/prepare-office-hours.sh /tmp/prepare-office-hours.sh
-RUN sh /tmp/prepare-office-hours.sh
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in amd64) mih_arch=amd64;; arm64|aarch64) mih_arch=arm64;; *) echo "unsupported arch $arch for mihomo"; exit 1;; esac; \
@@ -116,11 +167,13 @@ RUN set -eux; \
         rm -f "/tmp/dl/mihomo-linux-${mih_arch}-${MIHOMO_VERSION}.gz"; \
     else \
         base="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-${mih_arch}-${MIHOMO_VERSION}.gz"; \
-        if [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; \
-        elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; \
-        else mirrors=""; fi; \
+        if [ -f /opt/aisc/gh-mirrors.proxy ] && [ "$(cat /opt/aisc/gh-mirrors.proxy)" = "1" ]; then mirrors="$(tr '\n' ' ' < /opt/aisc/gh-mirrors.healthy 2>/dev/null || true)"; allow_direct=0; \
+        elif [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; allow_direct=0; \
+        elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; allow_direct=0; \
+        else mirrors=""; allow_direct=1; fi; \
+        if [ "$allow_direct" = "1" ]; then set -- ""; else set -- $mirrors; fi; \
         ok=0; \
-        for m in $mirrors ""; do \
+        for m in "$@"; do \
             u="${m}${base}"; echo "⬇️  mihomo try: $u"; \
             if curl -fSL --http1.1 --retry 2 --retry-delay 1 --retry-all-errors \
                     --connect-timeout 8 --max-time 300 "$u" -o /tmp/mihomo.gz; then ok=1; break; fi; \
@@ -138,9 +191,10 @@ RUN set -eux; \
     test -f "$checksums"; \
     [ "${#GEODATA_COMMIT}" = 40 ]; \
     case "$GEODATA_COMMIT" in *[!0-9a-fA-F]*) echo "invalid geodata commit"; exit 1;; esac; \
-    if [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; \
-    elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; \
-    else mirrors=""; fi; \
+    if [ -f /opt/aisc/gh-mirrors.proxy ] && [ "$(cat /opt/aisc/gh-mirrors.proxy)" = "1" ]; then mirrors="$(tr '\n' ' ' < /opt/aisc/gh-mirrors.healthy 2>/dev/null || true)"; allow_direct=0; \
+    elif [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; allow_direct=0; \
+    elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; allow_direct=0; \
+    else mirrors=""; allow_direct=1; fi; \
     for f in geoip.metadb geosite.dat country.mmdb; do \
         expected="$(awk -v file="$f" '$2 == file { n++; digest=$1 } END { if (n != 1 || length(digest) != 64) exit 1; print digest }' "$checksums")"; \
         case "$expected" in *[!0-9a-fA-F]*) echo "invalid geodata checksum"; exit 1;; esac; \
@@ -148,8 +202,9 @@ RUN set -eux; \
             echo "📦 使用本地预置 geodata: $f"; cp "/tmp/dl/$f" "/opt/aisc/mihomo/$f"; \
         else \
             url="https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/${GEODATA_COMMIT}/$f"; \
+            if [ "$allow_direct" = "1" ]; then set -- ""; else set -- $mirrors; fi; \
             ok=0; \
-            for m in $mirrors ""; do \
+            for m in "$@"; do \
                 u="${m}${url}"; \
                 if curl -fSL --http1.1 --retry 2 --retry-delay 1 --retry-all-errors \
                         --connect-timeout 8 --max-time 120 "$u" -o "/opt/aisc/mihomo/$f"; then ok=1; break; fi; \
@@ -287,17 +342,15 @@ RUN mkdir -p /opt/aisc/factory/.claude/skills
 # 1. 注入全局 CLAUDE.md
 COPY container/global-claude.md /opt/aisc/factory/.claude/CLAUDE.md
 
-# 2. 注入插件机制技能套件（离线可用）：
-#    caveman（默认激活）/ claude-hud / document-skills / superpowers / skill-creator
-#    由 stage-skills.sh 预暂存到 _bundle/plugins（含 cache + marketplaces + 注册表）
-# b10 手测 #6: 工厂 plugins 清空——用户经商城自装（2026-10-23 用户裁定）
-
-# 2b. b12: factory installs stay EMPTY, but the official plugin marketplace is
-# available offline for search/install. entrypoint rewrites installLocation to
-# the active CLAUDE_CONFIG_DIR.
+# b2 (2.2.0 D-3): the image presets no skills/MCP/plugins. Extension
+# configuration is installed explicitly through the extension market at runtime.
+# The official plugin marketplace catalog stays bundled offline so search/install
+# works without network; entrypoint rewrites installLocation to the active
+# CLAUDE_CONFIG_DIR. Factory installs stay EMPTY.
 COPY container/_bundle/plugins/marketplaces/claude-plugins-official/ /opt/aisc/factory/.claude/plugins/marketplaces/claude-plugins-official/
-RUN mkdir -p /opt/aisc/factory/.claude/plugins \
-    && printf '%s\n' \
+RUN mkdir -p /opt/aisc/factory/.claude/skills /opt/aisc/factory/.claude/plugins \
+    && echo '{"version":2,"plugins":{}}' > /opt/aisc/factory/.claude/plugins/installed_plugins.json
+RUN printf '%s\n' \
        '{' \
        '  "claude-plugins-official": {' \
        '    "source": {"source": "github", "repo": "anthropics/claude-plugins-official"},' \
@@ -306,11 +359,7 @@ RUN mkdir -p /opt/aisc/factory/.claude/plugins \
        '  }' \
        '}' > /opt/aisc/factory/.claude/plugins/known_marketplaces.json
 
-# 3. 注入扁平技能（来源 _bundle/skills）：gstack（仅文档，6 子技能）
-COPY container/_bundle/skills/ /opt/aisc/factory/.claude/skills/
-
 # Codex 使用同一套 SKILL.md 格式；预置到镜像的完整 .codex，项目模式整目录复制。
-COPY container/_bundle/skills/ /opt/aisc/factory/.codex/skills/
 COPY container/global-claude.md /opt/aisc/factory/.codex/AGENTS.md
 RUN sed -i -e 's/Super Claude/Super Codex/' \
            -e 's/Claude Code/Codex/g' /opt/aisc/factory/.codex/AGENTS.md \
@@ -326,15 +375,8 @@ RUN find /opt/aisc/factory/.claude -type l | while read -r l; do \
         if [ -e "$t" ]; then cp -f --remove-destination "$t" "$l"; fi; \
     done
 
-# 3b. gstack 6 个技能的斜杠命令（/plan-ceo-review 等，包装对应 skill）
-COPY container/commands/ /opt/aisc/factory/.claude/commands/
-
-# 5. CLI settings.json：启用 5 个插件 + marketplace 来源 + claude-hud 状态栏(statusLine)
-#    statusLine 用 node 跑 claude-hud 的 dist/index.js（容器无 bun）
+# 5. CLI settings.json：无预置插件/marketplace/状态栏（b2：扩展全部经市场安装）
 COPY container/claude-settings.json /opt/aisc/factory/.claude/settings.json
-
-# 6. skill-creator 在 host 未预装，从本地 marketplace 离线安装（写入 installed_plugins.json）
-# b10: skill-creator 出厂安装移除（用户裁定清空初始插件）
 
 # 7. 默认 settings.local.json 放入 CLI 原生目录（随 .claude 一并复制到项目）
 RUN echo '{ "enableAllProjectMcpServers": true }' > /opt/aisc/factory/.claude/settings.local.json
@@ -529,11 +571,13 @@ RUN set -eux; \
             *-linux-${cs_arch}-musl.tar.gz) ;; \
             *) echo "❌ cc-switch asset ${CC_SWITCH_ASSET_NAME} does not match build arch ${cs_arch}"; exit 1 ;; \
         esac; \
-        if [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; \
-        elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; \
-        else mirrors=""; fi; \
+        if [ -f /opt/aisc/gh-mirrors.proxy ] && [ "$(cat /opt/aisc/gh-mirrors.proxy)" = "1" ]; then mirrors="$(tr '\n' ' ' < /opt/aisc/gh-mirrors.healthy 2>/dev/null || true)"; allow_direct=0; \
+        elif [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; allow_direct=0; \
+        elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; allow_direct=0; \
+        else mirrors=""; allow_direct=1; fi; \
+        if [ "$allow_direct" = "1" ]; then set -- ""; else set -- $mirrors; fi; \
         ok=0; \
-        for m in $mirrors ""; do \
+        for m in "$@"; do \
             u="${m}${base}"; echo "⬇️  cc-switch try: $u"; \
             if curl -fSL --http1.1 --retry 2 --retry-delay 1 --retry-all-errors \
                     --connect-timeout 8 --max-time 300 "$u" -o /tmp/ccs.tar.gz; then ok=1; break; fi; \
@@ -543,11 +587,13 @@ RUN set -eux; \
     else \
         echo "⚠️  手动构建回退：无 resolver 校验（aisc build 才有 sha256 pin）"; \
         base="https://github.com/SaladDay/cc-switch-cli/releases/download/${CC_SWITCH_VERSION}/cc-switch-cli-${CC_SWITCH_VERSION}-linux-${cs_arch}-musl.tar.gz"; \
-        if [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; \
-        elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; \
-        else mirrors=""; fi; \
+        if [ -f /opt/aisc/gh-mirrors.proxy ] && [ "$(cat /opt/aisc/gh-mirrors.proxy)" = "1" ]; then mirrors="$(tr '\n' ' ' < /opt/aisc/gh-mirrors.healthy 2>/dev/null || true)"; allow_direct=0; \
+        elif [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; allow_direct=0; \
+        elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; allow_direct=0; \
+        else mirrors=""; allow_direct=1; fi; \
+        if [ "$allow_direct" = "1" ]; then set -- ""; else set -- $mirrors; fi; \
         ok=0; \
-        for m in $mirrors ""; do \
+        for m in "$@"; do \
             u="${m}${base}"; echo "⬇️  cc-switch try: $u"; \
             if curl -fSL --http1.1 --retry 2 --retry-delay 1 --retry-all-errors \
                     --connect-timeout 8 --max-time 300 "$u" -o /tmp/ccs.tar.gz; then ok=1; break; fi; \
@@ -576,10 +622,13 @@ RUN set -eux; \
         rm -f "$yazi_preset"; \
     else \
         yazi_base="https://github.com/sxyazi/yazi/releases/download/v${YAZI_VERSION}/yazi-${yazi_arch}.zip"; \
-        if [ -n "${GH_PROXY:-}" ]; then yazi_mirrors="${GH_PROXY}"; \
-        elif [ "$USE_CN_MIRROR" = "1" ]; then yazi_mirrors="${GH_MIRRORS}"; else yazi_mirrors=""; fi; \
+        if [ -f /opt/aisc/gh-mirrors.proxy ] && [ "$(cat /opt/aisc/gh-mirrors.proxy)" = "1" ]; then yazi_mirrors="$(tr '\n' ' ' < /opt/aisc/gh-mirrors.healthy 2>/dev/null || true)"; allow_direct=0; \
+        elif [ -n "${GH_PROXY:-}" ]; then yazi_mirrors="${GH_PROXY}"; allow_direct=0; \
+        elif [ "$USE_CN_MIRROR" = "1" ]; then yazi_mirrors="${GH_MIRRORS}"; allow_direct=0; \
+        else yazi_mirrors=""; allow_direct=1; fi; \
+        if [ "$allow_direct" = "1" ]; then set -- ""; else set -- $yazi_mirrors; fi; \
         ok=0; \
-        for m in $yazi_mirrors ""; do \
+        for m in "$@"; do \
             u="${m}${yazi_base}"; echo "⬇️  yazi try: $u"; \
             if curl -fSL --http1.1 --retry 2 --retry-delay 1 --retry-all-errors \
                     --connect-timeout 8 --max-time 300 "$u" -o /tmp/yazi.zip; then ok=1; break; fi; \
@@ -599,7 +648,6 @@ COPY container/cc-switch-wrapper /usr/local/bin/cc-switch
 RUN sed -i 's/\r$//' /usr/local/bin/cc-switch \
     && chmod +x /usr/local/bin/cc-switch
 
-COPY container/cc_switch_skills.py /usr/local/bin/lib/cc_switch_skills.py
 COPY container/lib/cc_switch_preset_providers.py /usr/local/bin/lib/cc_switch_preset_providers.py
 COPY container/lib/default_mcp.py /usr/local/bin/lib/default_mcp.py
 # Stage 8c (D8-06): the DeepSeek preset consumes this official-docs fixture
@@ -627,22 +675,6 @@ RUN echo '# >>> aisc managed >>>' >> /root/.bashrc \
     && echo 'fi' >> /root/.bashrc \
     && echo '# <<< aisc managed <<<' >> /root/.bashrc
 
-# D-17 offline basics: 13 caveman skills, grill-me, grilling and Karpathy guidelines.
-# 仍走既有 cc-switch 注册/同步管理链路；其他技能由扩展商城安装。
-COPY container/cc-switch-skills/grill-me/ /opt/aisc/skills/grill-me/
-COPY container/cc-switch-skills/grilling/ /opt/aisc/skills/grilling/
-COPY container/cc-switch-skills/karpathy-guidelines/ /opt/aisc/skills/karpathy-guidelines/
-COPY container/_bundle/plugins/marketplaces/caveman/skills/ /opt/aisc/skills/
-RUN set -eux; \
-    for skill in caveman caveman-commit caveman-compress caveman-discover caveman-evidence-review caveman-explore caveman-help caveman-learn caveman-manage caveman-optimize caveman-review caveman-setup caveman-stats grill-me grilling karpathy-guidelines; do \
-        test -f "/opt/aisc/skills/$skill/SKILL.md"; \
-    done; \
-    (cd /opt/aisc/skills && \
-        find . -type f -print0 | sort -z | xargs -0 sha256sum | \
-        sha256sum | awk '{print $1}') > /tmp/aisc-skills.sha256; \
-    mv /tmp/aisc-skills.sha256 /opt/aisc/skills/.aisc-bundle.sha256; \
-    mkdir -p /opt/aisc/factory/.claude/skills /opt/aisc/factory/.claude/plugins; \
-    echo '{"version":2,"plugins":{}}' > /opt/aisc/factory/.claude/plugins/installed_plugins.json
 # Stage 8b (CS-02): provenance labels — the resolver receipt baked into the
 # image. Empty on manual builds (only the legacy version ARG is set).
 LABEL org.aisc.cc-switch.version="${CC_SWITCH_RESOLVED_VERSION}" \

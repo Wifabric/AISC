@@ -20,6 +20,7 @@ from aisc.application.conversation import (
     TITLE_MAX_CHARS,
     UNREADABLE_TITLE,
     delete_conversation,
+    import_conversation_markdown,
     list_conversations,
     preflight_conversation,
     rename_conversation,
@@ -480,6 +481,64 @@ class TestConversationRead:
         roles = [(m["role"], m["kind"]) for m in data["messages"]]
         assert roles == [("user", "message"), ("assistant", "message")]
 
+    def test_claude_slash_command_and_compact_summary_are_split(self, ws_env):
+        ws, ws_dir = ws_env
+        _install_claude(ws_dir, "claude_normal.jsonl")
+        path = next((ws_dir / "claude").rglob("*.jsonl"))
+        rows = [
+            {"type": "user", "message": {"role": "user", "content":
+                "<command-name>/office-hours</command-name>\n"
+                "<command-message>office-hours</command-message>\n"
+                "<command-args>核对数据</command-args>"}},
+            {"type": "user", "message": {"role": "user", "content":
+                "Base directory for this skill: /root/skills/office-hours\n\n<body>skill</body>"}},
+            {"type": "user", "message": {"role": "user", "content":
+                "<command-name>/compact</command-name>\n"
+                "<command-message>compact</command-message>\n"
+                "<command-args></command-args>"}},
+            {"type": "user", "isCompactSummary": True,
+             "message": {"role": "user", "content":
+                "This session is being continued from a previous conversation."}},
+        ]
+        path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
+        data = self._read(ws, CLAUDE_ID, "claude")
+        # Slash command carries the user input as a question; the injected skill
+        # body stays separate; the compact summary is a reply, not a user line.
+        assert [(m["role"], m["kind"]) for m in data["messages"]] == [
+            ("user", "command"),
+            ("user", "skill"),
+            ("user", "command"),
+            ("assistant", "compact"),
+        ]
+        assert data["messages"][0]["text"] == "/office-hours\n核对数据"
+        assert data["messages"][2]["text"] == "/compact"
+        assert data["messages"][3]["text"].startswith("This session is being continued")
+
+    def test_codex_compacted_summary_is_not_a_user_message(self, ws_env):
+        ws, ws_dir = ws_env
+        _install_codex(ws_dir, "codex_normal.jsonl")
+        path = next((ws_dir / "codex").rglob("*.jsonl"))
+        row = {"type": "compacted", "payload": {"message":
+            "Another language model started to solve this problem and produced a summary."}}
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        data = self._read(ws)
+        assert [(m["role"], m["kind"]) for m in data["messages"]] == [("assistant", "compact")]
+
+    def test_claude_compact_summary_accepts_block_list_and_drops_blank(self, ws_env):
+        ws, ws_dir = ws_env
+        _install_claude(ws_dir, "claude_normal.jsonl")
+        path = next((ws_dir / "claude").rglob("*.jsonl"))
+        rows = [
+            {"type": "user", "isCompactSummary": True, "message": {"role": "user", "content": [
+                {"type": "text", "text": "第一段"},
+                {"type": "text", "text": "第二段"}]}},
+            {"type": "user", "isCompactSummary": True, "message": {"role": "user", "content": "   "}},
+        ]
+        path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
+        data = self._read(ws, CLAUDE_ID, "claude")
+        assert [(m["role"], m["kind"]) for m in data["messages"]] == [("assistant", "compact")]
+        assert data["messages"][0]["text"] == "第一段\n\n第二段"
+
     def test_tail_and_before_pagination(self, ws_env):
         ws, ws_dir = ws_env
         _install_codex(ws_dir, "codex_normal.jsonl")
@@ -642,3 +701,367 @@ class TestParentThreadTree:
         for entry in result["conversations"]:
             if entry["agent"] == "claude":
                 assert entry["parent_thread_id"] is None
+
+
+class TestConversationImport:
+    def test_imports_markdown_as_unfiled_claude_conversation(self, ws_env):
+        ws, ws_dir = ws_env
+        imported = import_conversation_markdown(str(ws), "# Hello\n\nSome body text")
+        assert imported["agent"] == "claude"
+        assert imported["conversation_id"]
+        entry = _by_id(list_conversations(str(ws)), imported["conversation_id"])
+        assert entry["agent"] == "claude"
+        # title derives from the first user message
+        assert "Hello" in entry["title"]
+        assert (ws_dir / "claude" / "projects" / f"{imported['conversation_id']}.jsonl").is_file()
+
+    def test_rejects_empty_markdown(self, ws_env):
+        ws, _ = ws_env
+        with pytest.raises(CliError):
+            import_conversation_markdown(str(ws), "   \n ")
+
+    def test_corrupted_turn_marker_is_rejected(self, ws_env):
+        """A marker whose JSON does not parse must fail loud, not silently
+        degrade to the b17 single-user-turn fallback (which would export the
+        raw comment as visible body text)."""
+        ws, ws_dir = ws_env
+        markdown = '<!--aisc:entry {"role": "user", "kind": "message",}-->\nhello\n'
+        with pytest.raises(CliError) as excinfo:
+            import_conversation_markdown(str(ws), markdown)
+        assert excinfo.value.exit_code == 2
+        assert not list((ws_dir / "claude" / "projects").rglob("*.jsonl"))
+
+    def test_marker_without_parsable_payload_is_rejected(self, ws_env):
+        """Detecting the ``aisc:entry`` prefix is not enough: a mangled marker
+        (no JSON object) is still corruption, not plain Markdown."""
+        ws, ws_dir = ws_env
+        with pytest.raises(CliError):
+            import_conversation_markdown(
+                str(ws), "<!--aisc:entry broken-marker-->\nhello\n")
+        assert not list((ws_dir / "claude" / "projects").rglob("*.jsonl"))
+
+    def test_plain_markdown_without_markers_keeps_single_turn_fallback(self, ws_env):
+        """No marker at all remains the legitimate b17 external-import path."""
+        from aisc.application.conversation import read_conversation
+        ws, _ = ws_env
+        imported = import_conversation_markdown(str(ws), "# Notes\n\nbody")
+        messages = read_conversation(
+            str(ws), imported["conversation_id"], "claude")["messages"]
+        assert len(messages) == 1
+        assert messages[0]["role"] == "user"
+        assert messages[0]["text"] == "# Notes\n\nbody"
+
+
+# ---------------------------------------------------------------------------
+# b24 (D-7 补): export → import round-trip. The exported Markdown is the
+# user-facing record only — AISC-internal annotations (source id header,
+# per-message role/name/timestamp headings, machine-only tool fences) are
+# stripped. Re-importing must reproduce the same visible content.
+# ---------------------------------------------------------------------------
+
+class TestMarkdownRoundTrip:
+    @staticmethod
+    def _install_roundtrip(ws_dir: Path) -> None:
+        rows = [
+            {"type": "user", "timestamp": "2026-08-29T08:37:50.572Z",
+             "message": {"role": "user", "content": [
+                 {"type": "text", "text": "请帮我修复导出"}]}},
+            {"type": "assistant", "timestamp": "2026-08-29T08:37:51.000Z",
+             "message": {"role": "assistant", "content": [
+                 {"type": "text", "text": "开始处理"},
+                 {"type": "tool_use", "id": "tool-1", "name": "Read",
+                  "input": {"path": "a.py"}}]}},
+            {"type": "user", "timestamp": "2026-08-29T08:37:52.000Z",
+             "message": {"role": "user", "content": [
+                 {"type": "tool_result", "tool_use_id": "tool-1",
+                  "content": "print('hi')"}]}},
+            {"type": "assistant", "timestamp": "2026-08-29T08:37:53.000Z",
+             "message": {"role": "assistant", "content": [
+                 {"type": "text", "text": "## 结论\n\n导出已修复。"}]}},
+            {"type": "user", "timestamp": "2026-08-29T08:37:54.000Z",
+             "message": {"role": "user", "content": [
+                 {"type": "text", "text": "谢谢"},
+                 {"type": "image", "source": {"type": "base64",
+                  "media_type": "image/png", "data": "aGVsbG8="}}]}},
+        ]
+        dest = ws_dir / "claude" / "projects" / "-"
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / f"{CLAUDE_ID}.jsonl").write_text(
+            "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+            encoding="utf-8",
+        )
+
+    @staticmethod
+    def _strip_markers(text: str) -> str:
+        """D-21 turn markers are invisible HTML comments; drop them to inspect
+        what an ordinary Markdown viewer would show."""
+        import re
+        return re.sub(r"<!--aisc:entry \{.*\}-->\n", "", text)
+
+    @staticmethod
+    def _stream_shape(messages: list) -> list:
+        return [(m["role"], m["kind"], m["text"], m.get("name"),
+                 m.get("call_id"), m.get("result")) for m in messages]
+
+    def test_export_strips_visible_internal_records_and_import_reproduces_stream(self, ws_env):
+        from aisc.application.conversation import (
+            conversation_markdown,
+            read_conversation,
+        )
+        ws, ws_dir = ws_env
+        self._install_roundtrip(ws_dir)
+
+        exported = conversation_markdown(str(ws), CLAUDE_ID, "claude")["markdown"]
+        visible = self._strip_markers(exported)
+
+        # No AISC-internal annotations leak into the visible Markdown.
+        assert CLAUDE_ID not in visible
+        assert not visible.lstrip().startswith("# claude")
+        assert "2026-08-29T08:37:" not in visible
+        assert "```" not in visible
+        assert [line for line in visible.splitlines()
+                if line.startswith(("## user ·", "## assistant ·", "## tool ·"))] == []
+
+        # Every user-visible body survives, in transcript order.
+        bodies = [
+            "请帮我修复导出",
+            "开始处理",
+            "a.py",
+            "print('hi')",
+            "## 结论",
+            "导出已修复。",
+            "谢谢",
+        ]
+        positions = []
+        for text in bodies:
+            assert text in visible, f"missing user-visible content: {text!r}"
+            positions.append(visible.index(text))
+        assert positions == sorted(positions)
+
+        before = read_conversation(str(ws), CLAUDE_ID, "claude")["messages"]
+
+        # Re-import: rebuild the normalized stream (turns + kinds), not one
+        # flattened user turn (D-21 full fidelity).
+        imported = import_conversation_markdown(str(ws), exported)
+        after = read_conversation(str(ws), imported["conversation_id"], "claude")["messages"]
+        assert self._stream_shape(after) == self._stream_shape(before)
+        assert before[-1]["attachments"] == after[-1]["attachments"]
+
+        # Multi-turn user boundaries survive the round-trip.
+        assert [m["text"] for m in after if m["role"] == "user" and m["kind"] == "message"] == [
+            "请帮我修复导出", "谢谢",
+        ]
+
+        # Re-exporting the imported record is stable.
+        again = conversation_markdown(
+            str(ws), imported["conversation_id"], "claude")["markdown"]
+        assert again.strip() == exported.strip()
+
+    def test_export_keeps_attachments_visible_and_marker_roundtrips(self, ws_env):
+        """b24 visible body plus b29 hidden marker: an ordinary Markdown reader
+        sees ``label: url``; the marker still drives machine round-trip."""
+        from aisc.application.conversation import (
+            conversation_markdown,
+            read_conversation,
+        )
+        ws, ws_dir = ws_env
+        self._install_roundtrip(ws_dir)
+
+        exported = conversation_markdown(str(ws), CLAUDE_ID, "claude")["markdown"]
+        visible = self._strip_markers(exported)
+        assert "image: data:image/png;base64,aGVsbG8=" in visible
+
+        before = read_conversation(str(ws), CLAUDE_ID, "claude")["messages"]
+        imported = import_conversation_markdown(str(ws), exported)
+        after = read_conversation(
+            str(ws), imported["conversation_id"], "claude")["messages"]
+        # The visible attachment line is presentation only: it must not leak
+        # into the rebuilt text, and the marker keeps the attachment.
+        assert self._stream_shape(after) == self._stream_shape(before)
+        assert after[-1]["attachments"] == before[-1]["attachments"]
+
+    def test_roundtrip_preserves_multi_turn_user_assistant_boundaries(self, ws_env):
+        from aisc.application.conversation import (
+            conversation_markdown,
+            read_conversation,
+        )
+        ws, ws_dir = ws_env
+        turns = [
+            ("第一问", "第一答"),
+            ("第二问", "第二答"),
+            ("第三问", "第三答"),
+        ]
+        rows = []
+        for user_text, assistant_text in turns:
+            rows.append({"type": "user", "timestamp": "2026-08-29T09:00:00.000Z",
+                         "message": {"role": "user", "content": [
+                             {"type": "text", "text": user_text}]}})
+            rows.append({"type": "assistant", "timestamp": "2026-08-29T09:00:01.000Z",
+                         "message": {"role": "assistant", "content": [
+                             {"type": "text", "text": assistant_text}]}})
+        dest = ws_dir / "claude" / "projects" / "-"
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / f"{CLAUDE_ID}.jsonl").write_text(
+            "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+            encoding="utf-8",
+        )
+
+        before = read_conversation(str(ws), CLAUDE_ID, "claude")["messages"]
+        exported = conversation_markdown(str(ws), CLAUDE_ID, "claude")["markdown"]
+        imported = import_conversation_markdown(str(ws), exported)
+        after = read_conversation(str(ws), imported["conversation_id"], "claude")["messages"]
+
+        assert self._stream_shape(after) == self._stream_shape(before)
+        assert [(m["role"], m["text"]) for m in after] == [
+            ("user", "第一问"), ("assistant", "第一答"),
+            ("user", "第二问"), ("assistant", "第二答"),
+            ("user", "第三问"), ("assistant", "第三答"),
+        ]
+        # The imported record is a normal listable conversation; its title
+        # comes from the rebuilt first user turn, not the marker stream.
+        listed = [c for c in list_conversations(str(ws))["conversations"]
+                  if c["conversation_id"] == imported["conversation_id"]]
+        assert len(listed) == 1
+        assert listed[0]["title"] == "第一问"
+
+    def test_roundtrip_codex_preserves_kinds_and_turns(self, ws_env):
+        from aisc.application.conversation import (
+            conversation_markdown,
+            read_conversation,
+        )
+        ws, ws_dir = ws_env
+        rows = [
+            {"type": "response_item", "timestamp": "2026-08-29T10:00:00.000Z",
+             "payload": {"type": "message", "role": "user", "content": [
+                 {"type": "input_text", "text": "跑一下"}]}},
+            {"type": "response_item", "timestamp": "2026-08-29T10:00:01.000Z",
+             "payload": {"type": "reasoning", "summary": [
+                 {"type": "summary_text", "text": "先看目录"}]}},
+            {"type": "response_item", "timestamp": "2026-08-29T10:00:02.000Z",
+             "payload": {"type": "function_call", "name": "shell",
+                         "call_id": "call-1", "arguments": "{\"cmd\":\"ls\"}"}},
+            {"type": "response_item", "timestamp": "2026-08-29T10:00:03.000Z",
+             "payload": {"type": "function_call_output", "call_id": "call-1",
+                         "output": "a.py"}},
+            {"type": "response_item", "timestamp": "2026-08-29T10:00:04.000Z",
+             "payload": {"type": "message", "role": "assistant",
+                         "phase": "final_answer", "content": [
+                             {"type": "output_text", "text": "完成了"}]}},
+        ]
+        dest = ws_dir / "codex" / "sessions" / "2026" / "08" / "29"
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / f"rollout-2026-08-29T10-00-00-{CODEX_ID}.jsonl").write_text(
+            "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+            encoding="utf-8",
+        )
+
+        before = read_conversation(str(ws), CODEX_ID, "codex")["messages"]
+        exported = conversation_markdown(str(ws), CODEX_ID, "codex")["markdown"]
+        imported = import_conversation_markdown(str(ws), exported, agent="codex")
+        after = read_conversation(str(ws), imported["conversation_id"], "codex")["messages"]
+
+        assert self._stream_shape(after) == self._stream_shape(before)
+        assert after[-1]["phase"] == "final_answer"
+        # Codex ids come from the rollout filename; a rebuilt import must stay
+        # listable like a native session.
+        listed = [c for c in list_conversations(str(ws))["conversations"]
+                  if c["conversation_id"] == imported["conversation_id"]]
+        assert len(listed) == 1
+        assert listed[0]["title"] == "跑一下"
+
+    def test_roundtrip_through_paginated_export(self, ws_env):
+        """The production export reads pages with ``--markdown-cursor``; the
+        turn markers must survive being split across page boundaries."""
+        from aisc.application.conversation import (
+            conversation_markdown,
+            read_conversation,
+        )
+        ws, ws_dir = ws_env
+        big = "开头" + "测" * 300_000 + "结尾"
+        rows = [
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "text", "text": "问一"}]}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": big}]}},
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "text", "text": "问二"}]}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "答二"}]}},
+        ]
+        dest = ws_dir / "claude" / "projects" / "-"
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / f"{CLAUDE_ID}.jsonl").write_text(
+            "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+            encoding="utf-8",
+        )
+
+        pages, cursor = [], "start"
+        while cursor is not None:
+            page = conversation_markdown(str(ws), CLAUDE_ID, "claude", cursor)
+            pages.append(page["markdown"])
+            cursor = page["next"]
+        exported = "".join(pages)
+        assert len(pages) > 1
+        assert exported == conversation_markdown(str(ws), CLAUDE_ID, "claude")["markdown"]
+
+        before = read_conversation(str(ws), CLAUDE_ID, "claude")["messages"]
+        imported = import_conversation_markdown(str(ws), exported)
+        after = read_conversation(str(ws), imported["conversation_id"], "claude")["messages"]
+        assert self._stream_shape(after) == self._stream_shape(before)
+        assert [m["text"] for m in after if m["role"] == "user"] == ["问一", "问二"]
+
+
+# ---------------------------------------------------------------------------
+# b29 round-trip: normalized entry → provider line → normalized entry. The
+# builder docstrings promise the line "reads back identically", so a missing
+# text payload (None) must not silently become "".
+# ---------------------------------------------------------------------------
+
+class TestEntryLineRoundTrip:
+    def test_claude_tool_result_none_text_stays_none(self):
+        from aisc.application.conversation import (
+            _claude_entry_line,
+            _read_entries_claude,
+        )
+        entry = {"role": "tool", "kind": "tool_result", "text": None,
+                 "attachments": [], "call_id": "tool-1", "ts": None}
+        assert _read_entries_claude(_claude_entry_line(entry)) == [entry]
+
+    def test_codex_tool_result_none_text_stays_none(self):
+        from aisc.application.conversation import (
+            _codex_entry_line,
+            _read_entries_codex,
+        )
+        entry = {"role": "tool", "kind": "tool_result", "text": None,
+                 "attachments": [], "call_id": "call-1", "ts": None}
+        assert _read_entries_codex(_codex_entry_line(entry)) == [entry]
+
+    def test_tool_result_empty_text_is_not_conflated_with_none(self):
+        from aisc.application.conversation import (
+            _claude_entry_line,
+            _codex_entry_line,
+            _read_entries_claude,
+            _read_entries_codex,
+        )
+        claude = {"role": "tool", "kind": "tool_result", "text": "",
+                  "attachments": [], "call_id": "tool-1", "ts": None}
+        codex = {"role": "tool", "kind": "tool_result", "text": "",
+                 "attachments": [], "call_id": "call-1", "ts": None}
+        assert _read_entries_claude(_claude_entry_line(claude)) == [claude]
+        assert _read_entries_codex(_codex_entry_line(codex)) == [codex]
+
+    def test_tool_result_attachment_only_entry_roundtrips(self):
+        from aisc.application.conversation import (
+            _claude_entry_line,
+            _codex_entry_line,
+            _read_entries_claude,
+            _read_entries_codex,
+        )
+        image = {"kind": "image", "name": "image",
+                 "url": "data:image/png;base64,aGVsbG8="}
+        claude = {"role": "tool", "kind": "tool_result", "text": None,
+                  "attachments": [image], "call_id": "tool-1", "ts": None}
+        codex = {"role": "tool", "kind": "tool_result", "text": None,
+                 "attachments": [image], "call_id": "call-1", "ts": None}
+        assert _read_entries_claude(_claude_entry_line(claude)) == [claude]
+        assert _read_entries_codex(_codex_entry_line(codex)) == [codex]

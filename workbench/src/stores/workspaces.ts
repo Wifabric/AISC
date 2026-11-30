@@ -96,9 +96,9 @@ export const useWorkspacesStore = defineStore("workspaces", () => {
   function closeSettingsTab(): void {
     settingsTabOpen.value = false;
     if (activeId.value === SETTINGS_TAB_ID) {
-      // Fall back to the last workspace, else the launcher (never stranded).
-      const target = byId(lastWorkspaceId.value) ?? launcher.value;
-      activeId.value = target.id;
+      // Reveal the workspace actually underneath — activeRuntime already
+      // encodes "last workspace, else nearest live, else launcher" (b48).
+      activeId.value = activeRuntime.value.id;
     }
   }
 
@@ -118,8 +118,8 @@ export const useWorkspacesStore = defineStore("workspaces", () => {
   function closeNetworkUsageTab(): void {
     networkUsageTabOpen.value = false;
     if (activeId.value === NETWORK_USAGE_TAB_ID) {
-      const target = byId(lastWorkspaceId.value) ?? launcher.value;
-      activeId.value = target.id;
+      // b48: return to the workspace underneath, not the launcher.
+      activeId.value = activeRuntime.value.id;
     }
   }
 

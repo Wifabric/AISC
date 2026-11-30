@@ -89,6 +89,12 @@ export const conversationList = (workspace: string) =>
     workspace,
   });
 
+export const conversationImport = (workspace: string, agent: string, title: string) =>
+  invoke<{ conversation_id: string; agent: string; title: string } | null>(
+    "conversation_import",
+    { workspace, agent, title },
+  );
+
 export const conversationPreflight = (
   workspace: string,
   conversationId: string,
@@ -1077,8 +1083,30 @@ export const workspaceMove = (workspace: string, relativePath: string, destinati
   invoke<import("../types").WorkspaceMutationResult>("workspace_move", { workspace, relativePath, destinationDir });
 
 export type ProxyGroups = Record<string, { current: string; nodes: string[]; selectable?: boolean }>;
-export const proxyNodes = (workspace: string, runtimeId: string, action: "list" | "select" | "delay", group = "", node = "") =>
-  invoke<{ groups?: ProxyGroups; delay?: number }>("proxy_nodes", { workspace, runtimeId, action, group, node });
+export type ProxyAction = "list" | "select" | "delay" | "delay-all" | "mode" | "tun" | "system-proxy" | "probe";
+export type OutboundMode = "rule" | "global" | "direct";
+export type ProxyNodesResult = {
+  groups?: ProxyGroups;
+  delay?: number;
+  group?: string;
+  delays?: Record<string, number | null>;
+  mode?: OutboundMode;
+  tun?: boolean;
+  system_proxy?: boolean;
+  /** D-25: mixed-port connectivity probe result. */
+  connected?: boolean;
+  status?: number | null;
+  target?: string;
+};
+export const proxyNodes = (
+  workspace: string,
+  runtimeId: string,
+  action: ProxyAction,
+  group = "",
+  node = "",
+  value = "",
+) =>
+  invoke<ProxyNodesResult>("proxy_nodes", { workspace, runtimeId, action, group, node, value });
 
 // --- Stage 3 (3d): workspace watcher ---
 

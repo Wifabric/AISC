@@ -76,6 +76,19 @@ def seed_provider(dir_path: Path, pid: str, env: dict, *, is_current=False,
         conn.close()
 
 
+def stored_settings(dir_path: Path, pid: str, agent: str = "claude") -> dict:
+    """Read a provider row's settings_config straight from the temp DB."""
+    conn = sqlite3.connect(dir_path / "cc-switch.db")
+    try:
+        raw = conn.execute(
+            "SELECT settings_config FROM providers WHERE id = ? AND app_type = ?",
+            (pid, agent),
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    return json.loads(raw)
+
+
 class FakeCall:
     def __init__(self, args, stdin_text):
         self.args = args
@@ -521,7 +534,7 @@ class ClaudeSettingsBaseTests(AdapterTestCase):
     """Retest round 2 (2026-08-21): upstream's claude switch REPLACES
     settings.json with the row's settings_config wholesale — every claude
     settings_config the adapter writes must carry the non-env base
-    (statusLine/enabledPlugins/...) or the user's setup is wiped on the
+    (enabledPlugins/extraKnownMarketplaces/...) or the user's setup is wiped on the
     next switch (live-probed)."""
 
     def _add_settings(self, request: dict) -> dict:
@@ -535,7 +548,6 @@ class ClaudeSettingsBaseTests(AdapterTestCase):
             "mode": "simple", "id": "deepseek", "provider": "deepseek",
             "api_key": "sk-new-secret-777",
         })
-        self.assertIn("statusLine", sent)
         self.assertIn("enabledPlugins", sent)
         self.assertEqual(sent["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-new-secret-777")
 
@@ -544,7 +556,7 @@ class ClaudeSettingsBaseTests(AdapterTestCase):
             "mode": "custom", "id": "my-endpoint", "name": "My Endpoint",
             "base_url": "https://api.example.com", "api_key": "sk-k",
         })
-        self.assertIn("statusLine", sent)
+        self.assertIn("enabledPlugins", sent)
         self.assertEqual(sent["env"]["ANTHROPIC_BASE_URL"], "https://api.example.com")
 
     def test_edit_preserves_non_env_keys_through_the_dance(self):
@@ -993,6 +1005,61 @@ class SwitchTests(AdapterTestCase):
         self.assertIn("provider switch claude-official", call.args[2])
         self.assertEqual(call.stdin_text, "y\ny\n")
 
+    def test_switch_empty_config_accepts_localized_success_message(self):
+        # b4 (2.2.0 #45): upstream cc-switch 5.11.x localizes the success line
+        # ("✓ 已切换到供应商 'codex-official'") and still exits 0. The old
+        # English-only marker check reported that as
+        # "provider switch codex-official failed (exit 0)".
+        seed_provider(self.dir, "deepseek", {}, agent="codex", is_current=True,
+                      settings={"auth": {}, "config":
+                                'model_provider = "d"\n[model_providers.d]\n'
+                                'base_url = "https://x"\n'})
+        seed_provider(self.dir, "codex-official", {}, agent="codex",
+                      settings={"auth": {}, "config": ""})
+
+        def localized_raw(argv, stdin_text):
+            return subprocess.CompletedProcess(
+                argv, 0,
+                stdout=("✓ 已切换到供应商 'codex-official'\n"
+                        "注意：请重启 CLI 客户端以应用更改。\n"),
+                stderr="")
+
+        A.run_raw = localized_raw
+        A.op_switch("codex", "official")  # must NOT raise
+
+    def test_switch_to_codex_official_seeds_missing_config(self):
+        # D-29 (b38): after a reinstall the codex-official row can carry an
+        # EMPTY config ({"auth": {}, "config": ""}); upstream 5.10.5 then
+        # refuses the hot-switch ("缺少 config.toml，无法写入 bearer token" —
+        # set_codex_experimental_bearer_token guards on empty text). The
+        # production switch path must reseed the row's minimal VALID config
+        # BEFORE the CLI reads it.
+        seed_provider(self.dir, "deepseek", {}, agent="codex", is_current=True,
+                      settings={"auth": {}, "config":
+                                'model_provider = "d"\n[model_providers.d]\n'
+                                'base_url = "https://x"\n'})
+        seed_provider(self.dir, "codex-official", {}, agent="codex",
+                      settings={"auth": {}, "config": ""})
+        A.op_switch("codex", "official")
+        config = stored_settings(self.dir, "codex-official", "codex")["config"]
+        self.assertEqual(config, A._OFFICIAL_CODEX_CONFIG)
+        self.assertTrue(config.strip())
+
+    def test_switch_to_codex_official_keeps_existing_config(self):
+        # A row that already carries a non-empty config is left untouched —
+        # the reseed is a repair, never an overwrite of real content.
+        existing = 'model = "gpt-5.2-codex"\n'
+        seed_provider(self.dir, "deepseek", {}, agent="codex", is_current=True,
+                      settings={"auth": {}, "config":
+                                'model_provider = "d"\n[model_providers.d]\n'
+                                'base_url = "https://x"\n'})
+        seed_provider(self.dir, "codex-official", {}, agent="codex",
+                      settings={"auth": {}, "config": existing})
+        A.op_switch("codex", "codex-official")
+        self.assertEqual(
+            stored_settings(self.dir, "codex-official", "codex")["config"],
+            existing)
+
     def test_switch_official_pseudo_target_maps_to_agent_row(self):
         seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)
         seed_provider(self.dir, "claude-official", {})
@@ -1000,6 +1067,48 @@ class SwitchTests(AdapterTestCase):
         A.op_switch("claude", "official")
         argvs = [" ".join(c.args) for c in self.cli.calls]
         self.assertTrue(any("provider switch claude-official" in a for a in argvs))
+
+    def test_switch_to_official_keeps_a_real_login(self):
+        # D-20 scope guard: switching TO official from a third-party row is
+        # the cancel-proxy path and must NOT wipe a real local login — only
+        # the refresh of an ALREADY-current official row clears it.
+        import os as _os
+        _os.environ["CLAUDE_CONFIG_DIR"] = str(self.dir)
+        cred = self.dir / ".credentials.json"
+        cred.write_text('{"accessToken":"real"}', encoding="utf-8")
+        seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)
+        seed_provider(self.dir, "claude-official", {})
+        A.op_switch("claude", "official")
+        self.assertTrue(cred.exists())
+
+        auth = self.dir / "auth.json"
+        auth.write_text('{"tokens":{"id_token":"real"}}', encoding="utf-8")
+        seed_provider(self.dir, "codex-official", {}, agent="codex",
+                      settings={"auth": {}, "config": ""})
+        seed_provider(self.dir, "deepseek", {}, agent="codex", is_current=True,
+                      settings={"auth": {}, "config": 'model_provider = "d"\n'})
+        A.op_switch("codex", "official")
+        self.assertTrue(auth.exists())
+
+    def test_refresh_current_official_clears_local_login(self):
+        # D-20 (2.2.0 #45 refresh): once the official-direct row IS current,
+        # refreshing it drops the local CLI login so the CLI asks the user to
+        # log in again (the existing Workbench guide then routes the tab to
+        # its re-login guide).
+        import os as _os
+        _os.environ["CLAUDE_CONFIG_DIR"] = str(self.dir)
+        cred = self.dir / ".credentials.json"
+        cred.write_text('{"accessToken":"real"}', encoding="utf-8")
+        seed_provider(self.dir, "claude-official", {}, is_current=True)
+        A.op_switch("claude", "official")
+        self.assertFalse(cred.exists())
+
+        auth = self.dir / "auth.json"
+        auth.write_text('{"tokens":{"id_token":"real"}}', encoding="utf-8")
+        seed_provider(self.dir, "codex-official", {}, agent="codex",
+                      is_current=True, settings={"auth": {}, "config": ""})
+        A.op_switch("codex", "official")
+        self.assertFalse(auth.exists())
 
     def test_switch_injection_guard_rejects_bad_ids(self):
         seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)

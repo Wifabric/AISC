@@ -7,6 +7,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { useRuntimeStore } from "../runtime";
+import { useWorkRecordsStore } from "../workRecords";
 import { normalizePath } from "../tabLayout";
 import type { HistoryPatch, WorkbenchHistory } from "../../types";
 
@@ -123,6 +124,23 @@ describe("createTab (A-G08-1/8)", () => {
     for (let i = 0; i < 8; i++) expect(s.createTab("bash")).not.toBeNull();
     expect(s.createTab("bash")).toBeNull();
     expect(s.tabs).toHaveLength(8);
+  });
+
+  it("notifies Work Records when a new provider session opens, not on a plain resume (b5/U-1)", async () => {
+    mockIpc.getProviderStatus.mockResolvedValue({ auth_status: "configured" });
+    const s = useRuntimeStore();
+    s.runtimeState = "running"; s.runtimeId = "rid"; s.workspace = "/ws";
+    const records = useWorkRecordsStore();
+    const listener = vi.fn();
+    const stop = records.onSessionActivity(listener);
+
+    s.createTab("claude"); await tick(); await tick();
+    expect(listener).toHaveBeenCalledWith("/ws");
+
+    listener.mockClear();
+    s.createTab("claude", "existing-conversation"); await tick(); await tick();
+    expect(listener).not.toHaveBeenCalled();
+    stop();
   });
 });
 
@@ -420,6 +438,70 @@ describe("closeLiveConversationSessions (b6 delete)", () => {
     expect(matched.sessionState).toBe("closing");
     expect(other.sessionState).not.toBe("closing");
     expect(s.tabs.map(t => t.tabId)).not.toContain(matchedId);
+  });
+});
+
+describe("liveConversationMembers (b20 delete guard)", () => {
+  it("reports matching open conversations without closing them", async () => {
+    mockIpc.getProviderStatus.mockResolvedValue({
+      provider_name: "official",
+      route_mode: "official-direct",
+      auth_status: "configured",
+      observed_at: "x",
+    });
+    const s = useRuntimeStore();
+    s.runtimeState = "running";
+    s.runtimeId = "rid";
+    s.workspace = "/ws";
+    const matchedId = s.createTab("codex")!;
+    const otherId = s.createTab("codex")!;
+    await tick();
+    await tick();
+    const matched = s.tabs.find((tab) => tab.tabId === matchedId)!;
+    const other = s.tabs.find((tab) => tab.tabId === otherId)!;
+    matched.resumeConversationId = "Conversation-1";
+    other.resumeConversationId = "conversation-2";
+
+    const live = await s.liveConversationMembers([
+      { agent: "codex", conversation_id: "conversation-1" },
+      { agent: "codex", conversation_id: "conversation-3" },
+    ]);
+
+    expect(live).toEqual([{ agent: "codex", conversation_id: "conversation-1" }]);
+    expect(mockIpc.closeSession).not.toHaveBeenCalled();
+    expect(s.tabs.map((tab) => tab.tabId)).toEqual([matchedId, otherId]);
+  });
+
+  it("catches a `/new` conversation minted inside an open tab (b33 D-23)", async () => {
+    mockIpc.getProviderStatus.mockResolvedValue({
+      provider_name: "official",
+      route_mode: "official-direct",
+      auth_status: "configured",
+      observed_at: "x",
+    });
+    const s = useRuntimeStore();
+    s.runtimeState = "running";
+    s.runtimeId = "rid";
+    s.workspace = "/ws";
+    const tabId = s.createTab("codex")!;
+    await tick();
+    await tick();
+    const tab = s.tabs.find((candidate) => candidate.tabId === tabId)!;
+    // The tab was resumed on an older conversation; `/new` mints a new one
+    // without changing the pane's resume id.
+    tab.resumeConversationId = "conversation-old";
+    const pane = tab.panes[tab.activePaneId]!;
+    mockIpc.liveSessionConversations.mockResolvedValueOnce({sessions: [
+      {session_id: pane.sessionId, agent: "codex", conversation_id: "conversation-new"},
+    ]});
+
+    const live = await s.liveConversationMembers([
+      { agent: "codex", conversation_id: "conversation-new" },
+    ]);
+
+    expect(live).toEqual([{ agent: "codex", conversation_id: "conversation-new" }]);
+    expect(mockIpc.liveSessionConversations).toHaveBeenCalledWith("/ws", "rid");
+    expect(mockIpc.closeSession).not.toHaveBeenCalled();
   });
 });
 

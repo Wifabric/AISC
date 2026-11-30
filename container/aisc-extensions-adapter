@@ -42,8 +42,9 @@ import urllib.parse
 import uuid
 import signal
 from contextlib import contextmanager, nullcontext
+from enum import Enum
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 PROTOCOL = "aisc.extensions/v1"
 AGENTS = ("claude", "codex")
@@ -457,13 +458,23 @@ def _run_plugin_process(argv, *, timeout, input_text, env):
 def _run_cli(argv: list[str], *, timeout: float = CLI_TIMEOUT_S,
              input_text: str = "",
              env_overrides: dict[str, str] | None = None,
-             plugin_process: bool = False) -> str:
+             plugin_process: bool = False,
+             download: bool = False) -> str:
+    operation = _ACTIVE_GROUP_OPERATION
+    if operation is not None and operation.cancelled():
+        raise _GroupOperationCancelled()
     # b10 手测 #3/#4: claude plugin 命令依赖 CLAUDE_CONFIG_DIR 找已装列表；
     # scope wrapper 恢复了 CC_SWITCH_CONFIG_DIR 但 adapter 经 subprocess 丢失
     # 其他 scope env —— 用 /root/app/.claude 兜底（项目模式标准路径）。
     env = os.environ.copy()
     if not env.get("CLAUDE_CONFIG_DIR"):
         env["CLAUDE_CONFIG_DIR"] = "/root/app/.claude"
+    # D-26: only download subprocesses ride the container system proxy.
+    # Local control commands (enable/disable/list/uninstall, deeplink, …)
+    # must never be routed through the proxy they are managing.
+    if download:
+        for name, value in _container_proxy_env().items():
+            env.setdefault(name, value)
     if env_overrides:
         env.update(env_overrides)
     try:
@@ -473,6 +484,8 @@ def _run_cli(argv: list[str], *, timeout: float = CLI_TIMEOUT_S,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise AdapterError(ERR_CLI, f"{argv[0]} failed to run: {exc}")
+    if operation is not None and operation.cancelled():
+        raise _GroupOperationCancelled()
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "").strip()[-400:]
         raise AdapterError(ERR_CLI, f"{argv[0]} exit {proc.returncode}: {tail}")
@@ -481,7 +494,55 @@ def _run_cli(argv: list[str], *, timeout: float = CLI_TIMEOUT_S,
 
 
 
-_GIT_MIRRORS = ("https://ghfast.top/", "https://gh-proxy.com/")
+# D-27/b37: expanded backup pool, probed per attempt by the direct/mirror
+# preflight below. The pool lives in config/gh-mirrors.txt (single source of
+# truth; copied to /opt/aisc/gh-mirrors.txt in the image).
+_GH_MIRRORS_FILES = (
+    Path("/opt/aisc/gh-mirrors.txt"),
+    Path(__file__).resolve().parent.parent / "config" / "gh-mirrors.txt",
+)
+
+
+def _load_git_mirrors() -> tuple[str, ...]:
+    for candidate in _GH_MIRRORS_FILES:
+        try:
+            lines = candidate.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        mirrors = tuple(line.strip() for line in lines
+                        if line.strip() and not line.lstrip().startswith("#"))
+        if mirrors:
+            return mirrors
+    raise RuntimeError(
+        "config/gh-mirrors.txt not found (expected in the repo or /opt/aisc)")
+
+
+_GIT_MIRRORS = _load_git_mirrors()
+
+# D-26 (b36): the container system proxy is written by aisc-proxy-nodes and
+# injected into AGENT sessions by aisc-session-wrapper. `docker exec` into the
+# adapter only reuses a whitelist of config dirs, so without this the MCP /
+# plugin / skill download chain silently falls back to direct/mirror instead of
+# going through the running proxy. Mirror the session-wrapper contract here.
+SYSTEM_PROXY_STATE = "/run/aisc-mihomo/system-proxy"
+CONTAINER_PROXY_URL = "http://127.0.0.1:7890"
+_PROXY_VARIABLES = ("http_proxy", "https_proxy", "all_proxy")
+
+
+def _container_proxy_env() -> dict[str, str]:
+    """Return proxy env for download subprocesses when the container proxy is on.
+
+    OFF (or missing state file) returns {} so TUN (the default) and direct
+    remain in effect. The state file is read per call: the UI toggle can flip
+    it between operations without restarting the container.
+    """
+    try:
+        enabled = Path(SYSTEM_PROXY_STATE).read_text(encoding="utf-8").strip().lower() == "on"
+    except OSError:
+        enabled = False
+    if not enabled:
+        return {}
+    return {name: CONTAINER_PROXY_URL for name in _PROXY_VARIABLES}
 
 
 def _git_mirror_env(mirror: str) -> dict[str, str]:
@@ -539,7 +600,7 @@ def _github_git_env(source: str) -> dict[str, str]:
         label = "direct" if mirror is None else mirror
         try:
             _run_cli(["git", "ls-remote", url, "HEAD"],
-                     timeout=8.0, env_overrides=env)
+                     timeout=8.0, env_overrides=env, download=True)
         except AdapterError as exc:
             failures.append(f"{label}: {exc.message}")
             continue
@@ -606,7 +667,7 @@ def _canonical_skill_spec(spec: str) -> str:
 def _github_branch(url: str) -> str:
     try:
         raw = _run_cli(["git", "ls-remote", "--symref", url, "HEAD"],
-                       timeout=8.0)
+                       timeout=8.0, download=True)
     except AdapterError:
         raw = ""
     else:
@@ -615,7 +676,8 @@ def _github_branch(url: str) -> str:
     for mirror in _GIT_MIRRORS:
         try:
             raw = _run_cli(["git", "ls-remote", "--symref", url, "HEAD"],
-                           timeout=8.0, env_overrides=_git_mirror_env(mirror))
+                           timeout=8.0, env_overrides=_git_mirror_env(mirror),
+                           download=True)
         except AdapterError:
             continue
         match = re.search(r"ref: refs/heads/([^\s]+)", raw)
@@ -628,7 +690,7 @@ def _archive_reachable(url: str) -> bool:
     try:
         _run_cli([
             "curl", "-fsSIL", "--connect-timeout", "5", "--max-time", "8", url,
-        ], timeout=10.0)
+        ], timeout=10.0, download=True)
     except AdapterError:
         return False
     return True
@@ -664,7 +726,8 @@ def _run_cli_git_fallback(argv: list[str], *, timeout: float,
                            input_text: str = "") -> str:
     """Retry only a completed Git/network failure, never an unknown timeout."""
     try:
-        return _run_cli(argv, timeout=timeout, input_text=input_text, plugin_process=True)
+        return _run_cli(argv, timeout=timeout, input_text=input_text,
+                         plugin_process=True, download=True)
     except AdapterError as first:
         if first.code != ERR_CLI or not re.search(r'network|could not resolve|unable to access|failed to (?:connect|clone)|connection|TLS|SSL|HTTP (?:4\d\d|5\d\d)', first.message, re.I):
             raise
@@ -672,7 +735,8 @@ def _run_cli_git_fallback(argv: list[str], *, timeout: float,
         for mirror in _GIT_MIRRORS:
             try:
                 return _run_cli(argv, timeout=timeout, input_text=input_text,
-                                env_overrides=_git_mirror_env(mirror), plugin_process=True)
+                                env_overrides=_git_mirror_env(mirror),
+                                plugin_process=True, download=True)
             except AdapterError as exc:
                 if exc.code != ERR_CLI:
                     raise
@@ -683,13 +747,25 @@ def _run_cli_git_fallback(argv: list[str], *, timeout: float,
 def _http_json(urls: list[str], *, timeout: float = 15.0) -> dict[str, Any]:
     import urllib.request
     last: Exception | None = None
+    # D-26 (b36): market search/metadata hits GitHub/Smithery; route it through
+    # the container system proxy when enabled, same as the subprocess chain.
+    proxy = _container_proxy_env()
+    opener = None
+    if proxy:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({
+                "http": CONTAINER_PROXY_URL,
+                "https": CONTAINER_PROXY_URL,
+            })
+        )
     for url in urls:
         try:
             req = urllib.request.Request(
                 url,
                 headers={"Accept": "application/json", "User-Agent": "AISC/2.1.16"},
             )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            open_request = opener.open if opener else urllib.request.urlopen
+            with open_request(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             if isinstance(data, dict):
                 return data
@@ -859,7 +935,8 @@ def _ensure_office_hours_bun() -> None:
     if not shutil.which("bun"):
         # The image exposes this persistent npm prefix to both engine processes.
         _run_cli(["npm", "install", "--global", "--prefix", "/opt/aisc/toolchain/npm-global",
-                  "--no-audit", "--no-fund", "--prefer-offline", "--fetch-retries=1", "bun@1.4.4"], timeout=120.0)
+                  "--no-audit", "--no-fund", "--prefer-offline", "--fetch-retries=1", "bun@1.4.4"],
+                 timeout=120.0, download=True)
     version = _run_cli(["bun", "--version"], timeout=10.0).strip()
     match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
     if not match or tuple(map(int, match.groups())) < (1, 4, 2):
@@ -905,11 +982,12 @@ def _clone_skill_source(clone, url, requested_branch, git_env, office_only):
             clone_argv.extend(["--branch", requested_branch])
         clone_argv.extend([url, str(clone)])
         try:
-            _run_cli(clone_argv, timeout=90.0 if office_only else 120.0, env_overrides=candidate)
+            _run_cli(clone_argv, timeout=90.0 if office_only else 120.0,
+                     env_overrides=candidate, download=True)
             if office_only:
                 _run_cli(["git", "-C", str(clone), "sparse-checkout", "set",
                           "office-hours", "bin", "lib", "scripts", "docs"],
-                         timeout=60.0, env_overrides=candidate)
+                         timeout=60.0, env_overrides=candidate, download=True)
         except AdapterError as exc:
             clone_failures.append(f"clone {label}: {exc.message}")
             continue
@@ -934,9 +1012,9 @@ def _stage_skills_from_git_source(specs: list[str], repo: str,
     """Stage a repository's requested skills through one selected Git source.
 
     cc-switch builds GitHub archive URLs itself and ignores Git mirror config.
-    A group must clone its repository once, resolve every requested child, and
-    only then copy sources; a missing child is therefore found before any skill
-    is staged or installed.
+    A group clones its repository once and resolves each requested child; the
+    resolved children are staged, so a missing child fails only itself and never
+    blocks its healthy siblings.
     """
     import shutil
     import tempfile
@@ -960,7 +1038,7 @@ def _stage_skills_from_git_source(specs: list[str], repo: str,
                            and relatives == [Path("office-hours")])
             branch = _clone_skill_source(clone, url, requested_branch, git_env, office_only)
         _run_cli(["cc-switch", "skills", "repos", "add",
-                  f"{owner}/{name}@{branch}"], timeout=30.0)
+                  f"{owner}/{name}@{branch}"], timeout=30.0, download=True)
 
         sources: list[tuple[Path, Path]] = []
         missing: list[str] = []
@@ -982,9 +1060,6 @@ def _stage_skills_from_git_source(specs: list[str], repo: str,
                 missing.append(spec)
             else:
                 sources.append((source, relative))
-        if missing:
-            return missing
-
         for source, _ in sources:
             root = source.resolve()
             if not root.is_relative_to(clone.resolve()):
@@ -1029,7 +1104,7 @@ def _stage_skills_from_git_source(specs: list[str], repo: str,
                     if backup.exists():
                         backup.rename(destination)
                     raise
-    return []
+    return missing
 
 
 def _stage_skill_from_git_source_one(spec: str, repo: str,
@@ -1051,28 +1126,28 @@ def _install_skill(spec: str, *, enable_both: bool,
     git_env = {} if office_hours else _github_skill_env(repo)
     if not restore_state and _is_bundled_office_hours(repo, [spec]) and _skill_enable_states(directory) is None:
         _stage_skills_from_git_source([spec], repo, {}, bundled=True)
-        _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0)
+        _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0, download=True)
     elif git_env is not None:
         _stage_skill_from_git_source_one(spec, repo, git_env)
-        _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0)
+        _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0, download=True)
     else:
         if "/" in repo and not Path(repo).exists() and not repo.startswith("."):
             try:
                 _run_cli(["cc-switch", "skills", "repos", "add", repo],
-                         timeout=120.0)
+                         timeout=120.0, download=True)
             except AdapterError:
                 pass
         try:
-            _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0)
+            _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0, download=True)
         except AdapterError as exc:
             # A HEAD probe can succeed while the real archive body still fails.
-            # Retry once through Git staging; this does not enable system proxy.
+            # Retry once through Git staging.
             if identity is None or not re.search(
                     r"archive|download|connect|network|resolve|HTTP|TLS|timed out|zip",
                     exc.message, re.IGNORECASE):
                 raise
             _stage_skill_from_git_source_one(spec, repo, {})
-            _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0)
+            _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0, download=True)
     if enable_both:
         for agent in AGENTS:
             _run_cli(["cc-switch", "skills", "enable", directory, "-a", agent])
@@ -1093,7 +1168,207 @@ def skill_update(spec: str) -> None:
     _install_skill(spec, enable_both=False, restore_state=True)
 
 
+GROUP_PROGRESS_ID = "__aisc_group_operation__"
+GROUP_CANCEL_ID = "__aisc_group_cancel__"
+GROUP_STATUS_RUNNING = "running"
+GROUP_STATUS_CANCELLED = "cancelled"
+
+
+class _GroupOperationCancelled(Exception):
+    """Raised when a running group install observes a cancel request."""
+
+
+class StageErrorStatus(str, Enum):
+    SOURCE_FAILED = "source_failed"
+    MISSING = "missing"
+
+
+class StageError(NamedTuple):
+    status: StageErrorStatus
+    message: str
+
+
+_ACTIVE_GROUP_OPERATION: Optional["_GroupOperation"] = None
+
+
+def _group_control_dir() -> Path:
+    return _db_path().parent / ".aisc-extension-operations"
+
+
+def _group_operation_files() -> list[Path]:
+    return sorted(_group_control_dir().glob("*.json"))
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, ValueError, OSError):
+        return True
+    return True
+
+
+def _descendant_pids(pid: int) -> list[int]:
+    """Resolve every descendant of an adapter process through /proc."""
+    children: dict[int, list[int]] = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            stat = Path("/proc", entry, "stat").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        tail = stat.rsplit(")", 1)[-1].split()
+        if len(tail) < 2:
+            continue
+        children.setdefault(int(tail[1]), []).append(int(entry))
+    found: list[int] = []
+    stack = [pid]
+    while stack:
+        parent = stack.pop()
+        for child in children.get(parent, []):
+            found.append(child)
+            stack.append(child)
+    return found
+
+
+def _terminate_group_children(pid: int) -> int:
+    """Kill a group install's owned child tree, deepest process first."""
+    killed = 0
+    for child in reversed(_descendant_pids(pid)):
+        try:
+            os.kill(child, signal.SIGKILL)
+            killed += 1
+        except (ProcessLookupError, PermissionError, OSError):
+            continue
+    return killed
+
+
+class _GroupOperation:
+    """Progress and cancel record shared across the group install's processes.
+
+    The install process writes progress after each item; a separate
+    ``skill-describe`` control call reads it and, on cancel, drops a marker
+    file and kills the running child tree. The marker is checked before and
+    after every child process, so a cancelled install really stops.
+    """
+
+    def __init__(self, items: list[dict[str, Any]]):
+        self.total = len(items)
+        self.completed = 0
+        self.current = ""
+        self.status = GROUP_STATUS_RUNNING
+        self.pid = os.getpid()
+        token = uuid.uuid4().hex
+        directory = _group_control_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        self._status_path = directory / f"{token}.json"
+        self._cancel_path = directory / f"{token}.cancel"
+        self._write()
+
+    def _write(self) -> None:
+        payload = {
+            "pid": self.pid,
+            "total": self.total,
+            "completed": self.completed,
+            "current": self.current,
+            "status": self.status,
+        }
+        try:
+            temporary = self._status_path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(payload), encoding="utf-8")
+            os.replace(temporary, self._status_path)
+        except OSError:
+            pass
+
+    def advance(self, completed: int, current: str = "") -> None:
+        self.completed = completed
+        self.current = current
+        self._write()
+
+    def cancelled(self) -> bool:
+        if self.status == GROUP_STATUS_CANCELLED:
+            return True
+        if self._cancel_path.exists():
+            self.status = GROUP_STATUS_CANCELLED
+            self._write()
+            return True
+        return False
+
+    def finish(self) -> None:
+        for path in (self._status_path, self._cancel_path):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def _group_operation_progress() -> list[dict[str, Any]]:
+    """Read-only progress snapshot for the market dialog's poll."""
+    rows: list[tuple[float, dict[str, Any]]] = []
+    for path in _group_operation_files():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            modified = path.stat().st_mtime
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        pid = payload.get("pid")
+        if not isinstance(pid, int) or not _pid_alive(pid):
+            continue
+        rows.append((modified, payload))
+    if not rows:
+        return []
+    latest = max(rows, key=lambda row: row[0])[1]
+    return [{
+        "kind": "operation",
+        "id": GROUP_PROGRESS_ID,
+        "name": GROUP_PROGRESS_ID,
+        "completed": int(latest.get("completed", 0)),
+        "total": int(latest.get("total", 0)),
+        "current": str(latest.get("current", "")),
+        "status": str(latest.get("status", GROUP_STATUS_RUNNING)),
+    }]
+
+
+def _cancel_group_operation() -> bool:
+    """Mark the running group install cancelled and stop its child tree."""
+    cancelled = False
+    for path in _group_operation_files():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        pid = payload.get("pid") if isinstance(payload, dict) else None
+        if not isinstance(pid, int) or not _pid_alive(pid):
+            continue
+        try:
+            path.with_suffix(".cancel").write_text("", encoding="utf-8")
+        except OSError:
+            continue
+        _terminate_group_children(pid)
+        cancelled = True
+    return cancelled
+
+
+def _group_cancel_result(items: list[dict[str, Any]]) -> dict[str, Any]:
+    for item in items:
+        if item["status"] == "pending":
+            item["status"] = "cancelled"
+            item["error"] = "cancelled"
+    return {"total": len(items), "completed": 0, "cancelled": True,
+            "items": items}
+
+
 def _skill_group_operation(specs: list[str], *, update: bool) -> dict[str, Any]:
+    global _ACTIVE_GROUP_OPERATION
+
     if not isinstance(specs, list) or not specs or not all(
         isinstance(spec, str) and spec.strip() for spec in specs
     ):
@@ -1135,65 +1410,99 @@ def _skill_group_operation(specs: list[str], *, update: bool) -> dict[str, Any]:
                     item["error"] = "skill group enable-state preflight failed"
             return {"total": len(items), "completed": 0, "items": items}
 
-    source_errors: dict[str, str] = {}
-    missing_errors: dict[str, str] = {}
-    for repo, group_specs in grouped.items():
+    operation = _GroupOperation(items)
+    _ACTIVE_GROUP_OPERATION = operation
+    staged_errors: dict[str, StageError] = {}
+    try:
+        # Share the single-skill source selection: `_github_skill_env` probes the
+        # archive URL and picks direct/mirror transport instead of gating the whole
+        # group on a bare `git ls-remote`. A repository that still cannot be staged
+        # only fails its own children; healthy repositories in the same group are
+        # installed normally, and every failure keeps its transport diagnostics.
         try:
-            if _github_repo_identity(repo) is None:
-                continue
-            if not update and _is_bundled_office_hours(repo, group_specs) and _skill_enable_states("office-hours") is None:
-                missing = _stage_skills_from_git_source(group_specs, repo, {}, bundled=True)
-            else:
-                git_env = _github_git_env(repo)
-                missing = _stage_skills_from_git_source(group_specs, repo, git_env)
-            for spec in missing:
-                missing_errors[spec] = (
-                    f"SKILL.md not found for {spec} in selected repository source"
-                )
-        except AdapterError as exc:
-            for spec in group_specs:
-                source_errors[spec] = f"repo {repo}: {exc.message}"
+            for repo, group_specs in grouped.items():
+                try:
+                    if _github_repo_identity(repo) is None:
+                        continue
+                    if not update and _is_bundled_office_hours(repo, group_specs) and _skill_enable_states("office-hours") is None:
+                        missing = _stage_skills_from_git_source(group_specs, repo, {}, bundled=True)
+                    else:
+                        git_env = _github_skill_env(repo) or {}
+                        missing = _stage_skills_from_git_source(group_specs, repo, git_env)
+                except AdapterError as exc:
+                    for spec in group_specs:
+                        staged_errors[spec] = StageError(
+                            StageErrorStatus.SOURCE_FAILED,
+                            f"repo {repo}: {exc.message}")
+                    continue
+                for spec in missing:
+                    staged_errors[spec] = StageError(
+                        StageErrorStatus.MISSING,
+                        f"SKILL.md not found for {spec} in selected repository source",
+                    )
+        except _GroupOperationCancelled:
+            return _group_cancel_result(items)
 
-    if source_errors or missing_errors:
         for item in items:
-            spec = item["spec"]
-            if spec in missing_errors:
-                item["status"] = "missing"
-                item["error"] = missing_errors[spec]
-            elif spec in source_errors:
-                item["status"] = "source_failed"
-                item["error"] = source_errors[spec]
-            else:
-                item["status"] = "blocked"
-                item["error"] = "skill group source preflight failed"
-        return {"total": len(items), "completed": 0, "items": items}
+            failure = staged_errors.get(item["spec"])
+            if failure:
+                item["status"] = failure.status.value
+                item["error"] = failure.message
 
-    final_status = "updated" if update else "installed"
-    for item in items:
-        spec = item["spec"]
-        repo, directory = _skill_spec_parts(spec)
-        try:
-            _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0)
-            if update:
-                previous = previous_states.get(spec)
-                if previous is None:
-                    raise AdapterError(
-                        ERR_CLI, f"enable state lost before update: {spec}")
-                for agent in AGENTS:
-                    verb = "enable" if previous[agent] else "disable"
-                    _run_cli(["cc-switch", "skills", verb, directory,
-                              "-a", agent])
-            else:
-                for agent in AGENTS:
-                    _run_cli(["cc-switch", "skills", "enable", directory,
-                              "-a", agent])
-            item["status"] = final_status
-        except AdapterError as exc:
-            item["status"] = "failed"
-            item["error"] = exc.message
+        final_status = "updated" if update else "installed"
+        processed = sum(item["status"] != "pending" for item in items)
+        operation.advance(processed)
+        for item in items:
+            if item["status"] != "pending":
+                continue
+            if operation.cancelled():
+                break
+            spec = item["spec"]
+            repo, directory = _skill_spec_parts(spec)
+            try:
+                _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0,
+                         download=True)
+                if update:
+                    previous = previous_states.get(spec)
+                    if previous is None:
+                        raise AdapterError(
+                            ERR_CLI, f"enable state lost before update: {spec}")
+                    for agent in AGENTS:
+                        verb = "enable" if previous[agent] else "disable"
+                        _run_cli(["cc-switch", "skills", verb, directory,
+                                  "-a", agent])
+                else:
+                    for agent in AGENTS:
+                        _run_cli(["cc-switch", "skills", "enable", directory,
+                                  "-a", agent])
+                item["status"] = final_status
+            except _GroupOperationCancelled:
+                item["status"] = "cancelled"
+                item["error"] = "cancelled"
+                break
+            except AdapterError as exc:
+                if operation.cancelled():
+                    item["status"] = "cancelled"
+                    item["error"] = "cancelled"
+                    break
+                item["status"] = "failed"
+                item["error"] = exc.message
+            processed += 1
+            operation.advance(processed, spec)
+
+        if operation.cancelled():
+            for item in items:
+                if item["status"] == "pending":
+                    item["status"] = "cancelled"
+                    item["error"] = "cancelled"
+    finally:
+        was_cancelled = operation.cancelled()
+        operation.finish()
+        _ACTIVE_GROUP_OPERATION = None
 
     completed = sum(item["status"] == final_status for item in items)
-    return {"total": len(items), "completed": completed, "items": items}
+    return {"total": len(items), "completed": completed,
+            "cancelled": was_cancelled, "items": items}
 
 
 def skill_install_group(specs: list[str]) -> dict[str, Any]:
@@ -1338,7 +1647,8 @@ def _skill_search_remote(query: str) -> list[dict[str, Any]]:
         return _parse_skills_api(data)
     except AdapterError:
         raw = _run_cli(
-            ["cc-switch", "skills", "market", query, "--limit", str(SKILL_SEARCH_LIMIT)], timeout=60.0
+            ["cc-switch", "skills", "market", query, "--limit", str(SKILL_SEARCH_LIMIT)],
+            timeout=60.0, download=True,
         )
         items = _parse_market_table(raw)
         if not items:
@@ -1553,7 +1863,7 @@ def updates_check() -> dict[str, Any]:
     available: dict[str, dict[str, Any]] = {}
     if installed:
         raw = _run_cli(["claude-real", "plugin", "list", "--available", "--json"],
-                       timeout=120.0)
+                       timeout=120.0, download=True)
         available = _plugin_available_index(raw)
     for item in installed:
         market = available.get(item["id"], {})
@@ -1602,7 +1912,7 @@ def skill_repo_add(source: str) -> None:
     if not source.strip():
         raise AdapterError(ERR_BAD_REQUEST, "repo source is required")
     _run_cli(["cc-switch", "skills", "repos", "add", source],
-             timeout=120.0, env_overrides=_github_git_env(source))
+             timeout=120.0, env_overrides=_github_git_env(source), download=True)
 
 
 def skill_repos_list() -> list[dict[str, Any]]:
@@ -1645,6 +1955,8 @@ def _skill_repo_identity(source: str) -> str:
         if len(parts) < 2:
             raise AdapterError(ERR_BAD_REQUEST, f"repository URL has no owner/name: {source}")
         value = f"{parts[0]}/{parts[1].removesuffix('.git')}"
+    if ".." in value:
+        raise AdapterError(ERR_BAD_REQUEST, f"invalid repository identity: {source}")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value):
         raise AdapterError(ERR_BAD_REQUEST, f"invalid repository identity: {source}")
     return value
@@ -1716,7 +2028,7 @@ def plugin_search_result(query: str) -> dict[str, Any]:
         raise AdapterError(ERR_BAD_REQUEST, "search query is required")
     def remote() -> list[dict[str, Any]]:
         raw = _run_cli(["claude-real", "plugin", "list", "--available", "--json"],
-                       timeout=120.0)
+                       timeout=120.0, download=True)
         return _parse_plugin_available(raw, query.strip())
     return _market_search_with_cache("plugins", query, remote)
 
@@ -1942,6 +2254,15 @@ def _main(argv: list[str] | None = None) -> int:
             print(json.dumps(envelope))
             return 0
         if args.op == "skill-describe":
+            if args.id == GROUP_PROGRESS_ID:
+                print(json.dumps(_envelope(
+                    args.op, True, items=_group_operation_progress())))
+                return 0
+            if args.id == GROUP_CANCEL_ID:
+                envelope = _envelope(args.op, True, items=[])
+                envelope["cancelled"] = _cancel_group_operation()
+                print(json.dumps(envelope))
+                return 0
             print(json.dumps(_envelope(args.op, True, items=skill_describe(args.id or ""))))
             return 0
         if args.op == "skill-search":

@@ -16,32 +16,14 @@ name: NSIS installer build
 on:
   workflow_dispatch:
   push:
-    branches: [develop, main]
     tags:
       # D-8: a v* tag publishes a (pre)release carrying the Workbench NSIS.
       - 'v*'
-    paths:
-      - 'workbench/src/**'
-      - 'workbench/package.json'
-      - 'workbench/package-lock.json'
-      - 'workbench/vite.config.*'
-      - 'workbench/tsconfig*.json'
-      - 'workbench/src-tauri/**'
-      - '.github/workflows/nsis-installer.yml'
-      - '.github/workflows/cli-sidecar.yml'
-      - 'src/aisc/**'
-      - 'packaging/**'
-      - 'scripts/build-cli.*'
-      - 'scripts/test-windows-upgrade.ps1'
-      - 'VERSION'
-      - 'pyproject.toml'
-      - 'vendor/**'
-      - 'scripts/stage-npm.sh'
-      - 'scripts/stage_npm.py'
 
 jobs:
   nsis:
     name: NSIS installer (windows x86_64)
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-2022
 
     steps:
@@ -324,15 +306,16 @@ jobs:
   # assets are published here — pip is the CLI channel.
   release:
     name: Publish Workbench release
-    needs: nsis
     if: startsWith(github.ref, 'refs/tags/v')
+    needs: nsis
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/download-artifact@v4
+      - name: Download NSIS artifact from this tag build
+        uses: actions/download-artifact@v4
         with:
           name: aisc-workbench-windows-nsis
           path: nsis

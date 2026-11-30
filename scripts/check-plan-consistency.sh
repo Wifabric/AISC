@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# check-plan-consistency.sh — 计划一致性守卫（retro 落实）：
+#   1. 每个「已完成」批次都有 bN.evidence.md
+#   2. HANDTEST 产物来源版本 == workbench/src-tauri/tauri.conf.json 版本
+# 用法：bash scripts/check-plan-consistency.sh
+# 退出码：0 通过；1 不一致
+
+set -uo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+bad=0
+
+# 1. 已完成批次 → 证据文件
+readme="$(find docs/plans -maxdepth 2 -name README.md -path '*dev-plans*' 2>/dev/null | grep -v '/archive/' | sort | tail -1)"
+if [ -z "$readme" ]; then
+  echo 'check-plan-consistency: 未找到 active plan README'
+  exit 1
+fi
+plan_dir="$(dirname "$readme")"
+
+while IFS= read -r batch; do
+  ev="$(find "$plan_dir/owners" -name "${batch}.evidence.md" -print -quit 2>/dev/null)"
+  if [ -z "$ev" ]; then
+    echo "MISSING evidence: ${batch} 已标「已完成」但无 ${batch}.evidence.md"
+    bad=$((bad + 1))
+  fi
+done < <(grep -E '^\| b[0-9]+ ' "$readme" | grep '| 已完成 |' | grep -oE 'b[0-9]+' | sort -u)
+
+# 2. HANDTEST 产物来源版本 == tauri 版本
+handtest="$(find docs/plans -maxdepth 2 -name HANDTEST.md -path '*dev-plans*' 2>/dev/null | grep -v '/archive/' | sort | tail -1)"
+tauri_ver="$(grep -oE '"version": "[^"]+"' workbench/src-tauri/tauri.conf.json | sed 's/.*"version": "//; s/"$//')"
+if [ -z "$tauri_ver" ]; then
+  echo 'check-plan-consistency: 无法解析 tauri.conf.json 版本'
+  bad=$((bad + 1))
+elif [ -n "$handtest" ] && ! grep -qF "$tauri_ver" "$handtest"; then
+  echo "DRIFT: HANDTEST 产物来源未提到当前版本 $tauri_ver"
+  bad=$((bad + 1))
+fi
+
+# 3. 残留/locked worktree 告警（不判红，仅提示 implement-spec 收尾清理）
+wt_dir="$root/.claude/worktrees"
+if [ -d "$wt_dir" ] && [ -n "$(find "$wt_dir" -mindepth 1 -maxdepth 1 2>/dev/null | head -1)" ]; then
+  wt_n="$(find "$wt_dir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+  locked_n="$(git -C "$root" worktree list --porcelain 2>/dev/null | grep -c '^locked$' || true)"
+  echo "WARN: .claude/worktrees/ 残留 $wt_n 个 worktree（locked: $locked_n）——implement-spec 收尾应清理"
+fi
+
+# 4. 主 checkout 被并行子代理污染告警（停在 bNN 分支或有未提交改动，不判红）
+main_branch="$(git -C "$root" branch --show-current 2>/dev/null)"
+if [[ "$main_branch" =~ ^[0-9.]+-b[0-9]+ ]] || [ -n "$(git -C "$root" status --porcelain 2>/dev/null | head -1)" ]; then
+  echo "WARN: 主 checkout 停在 '$main_branch' 或有未提交改动——并行子代理应各自落在 .claude/worktrees/ 下，勿污染主 checkout"
+fi
+
+if [ "$bad" -eq 0 ]; then
+  echo 'check-plan-consistency: OK'
+  exit 0
+fi
+echo "check-plan-consistency: $bad 处不一致"
+exit 1

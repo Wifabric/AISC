@@ -13,7 +13,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
-import { confirm } from "@tauri-apps/plugin-dialog";
+import { confirm, message } from "@tauri-apps/plugin-dialog";
 import { useRuntimeStore } from "../../stores/runtime";
 import { useCcSwitchUiStore } from "../../stores/ccSwitchUi";
 import { useToastStore } from "../../stores/toast";
@@ -54,6 +54,12 @@ async function saveFromEditPage(
 // O4 (D-11): scoping — mutating ops (add/edit/switch/delete) stay mutually
 // exclusive; `fetch` is a read-only query and no longer freezes the panel.
 const mutating = computed(() => busyOp.value !== "" && busyOp.value !== "fetch");
+// D-30: switching/refreshing to official direct re-applies the route config
+// that already-running CLIs loaded at startup — every open tab must be closed
+// first. "Open" matches the history layout's definition (non-idle).
+const openTabCount = computed(
+  () => store.tabs.filter((tab) => tab.sessionState !== "idle").length,
+);
 // O4: an honest switch progress read-out — the op is one docker exec with no
 // step events, so show a live elapsed counter instead of a fake stepper.
 // 手测 r2: the progress card rides the GLOBAL toast (kind=progress, sticky,
@@ -87,9 +93,23 @@ onBeforeUnmount(() => {
   if (progressToastId !== null) toast.dismiss(progressToastId);
 });
 
-async function refresh(): Promise<void> {
+async function reload(): Promise<void> {
   if (!store.runtimeId || !store.workspace) return;
   await ui.list(store.workspace, store.runtimeId);
+}
+
+/** D-20 (2.2.0 #45): 刷新 on the official-direct route re-applies that row —
+ * the adapter drops the local CLI login in place. The existing activate path
+ * then reloads the provider status, whose login_required value drives the
+ * EXISTING re-login guide (GuidePane reads providerStatuses[agent]). On a
+ * third-party route 刷新 stays a plain, non-destructive list reload. */
+async function refresh(): Promise<void> {
+  if (!store.runtimeId || !store.workspace) return;
+  if (officialCard.value?.is_current) {
+    await activate(officialCard.value);
+    return;
+  }
+  await reload();
 }
 
 // KI-7②: the pane is kept alive (v-show) so mounts never re-run; refetch
@@ -99,7 +119,7 @@ async function refresh(): Promise<void> {
 watch(
   () => props.visible,
   (now, was) => {
-    if (now && was === false && !loading.value) void refresh();
+    if (now && was === false && !loading.value) void reload();
   },
 );
 
@@ -129,6 +149,15 @@ let rowFlashTimer: number | null = null;
 async function activate(p: CcSwitchProvider): Promise<void> {
   const direct = p === officialCard.value;
   if (mutating.value || (p.is_current && !direct)) return;
+  if (openTabCount.value > 0) {
+    // D-30 (b43 扩): running tabs still hold the route config they started with,
+    // so block the switch/refresh and ask the user to close all tabs first.
+    await message(t("ccswitch.closeTabsBeforeSwitch"), {
+      title: direct ? t("ccswitch.officialDirect") : (p.name || p.id),
+      kind: "warning",
+    });
+    return;
+  }
   let target = p.id;
   if (direct) {
     // Official-direct card: enabling it cancels the active proxy
@@ -193,7 +222,7 @@ const displayProviders = computed(() => {
 
 onMounted(() => {
   if (hasRuntime.value) {
-    void refresh();
+    void reload();
     void ui.loadTemplates(store.workspace, store.runtimeId);
     // b9 (#3 round 3): one retry on runtimeId change wasn't enough — the
     // container can still be mid-boot at that instant. While settled on the
@@ -266,7 +295,7 @@ onBeforeUnmount(() => {
       <button class="primary" :disabled="!hasRuntime || mutating" @click="openAdd">
         {{ t("ccswitch.add") }}
       </button>
-      <button :disabled="!hasRuntime || loading" @click="refresh">
+      <button :disabled="!hasRuntime || loading || mutating" @click="refresh">
         {{ loading ? t("ccswitch.loading") : t("ccswitch.refresh") }}
       </button>
     </header>

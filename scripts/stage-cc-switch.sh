@@ -40,8 +40,12 @@ url = (f"https://github.com/SaladDay/cc-switch-cli/releases/download/"
 name = f"cc-switch-cli-{tag}-linux-x64-musl.tar.gz"
 dest = Path("container/downloads") / name
 
-mirrors = ["https://ghfast.top/", "https://gh-proxy.com/",
-           "https://github.moeyy.xyz/", "https://ghproxy.net/", ""]
+# D-27/b37: mirror pool has a single source (config/gh-mirrors.txt);
+# direct is the host-side last resort.
+mirrors = [line.strip() for line in
+           Path("config/gh-mirrors.txt").read_text(encoding="utf-8").splitlines()
+           if line.strip()]
+mirrors.append("")
 for m in mirrors:
     u = f"{m}{url}"
     try:

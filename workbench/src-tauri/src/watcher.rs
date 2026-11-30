@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -298,10 +298,209 @@ fn pathdiff(base: &Path, target: &Path) -> Option<String> {
     )
 }
 
+/// b19 fix: frontend event for a new/modified provider transcript under the
+/// DATA ROOT (the workspace watcher can never see these — transcripts live
+/// outside the workspace tree). Payload: `{ workspace }`.
+pub const CONVERSATION_ACTIVITY_EVENT: &str = "conversation://activity";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConversationActivity {
+    pub workspace: String,
+}
+
+/// Provider transcript dirs under the DATA ROOT (never the workspace):
+/// `<data-root>/workspaces/<hash>/claude/projects` and
+/// `<data-root>/workspaces/<hash>/codex/sessions` — the exact layout
+/// `application/conversation.py::_workspace_dir` + `_scan_agent_dir` scan.
+/// Resolution is read-only; a bad override/overlap returns None (best-effort).
+fn conversation_watch_paths(workspace: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let resolved = crate::data_root::resolve_data_root(workspace).ok()?;
+    let dirs = vec![
+        resolved.workspace_dirs["claude"].join("projects"),
+        resolved.workspace_dirs["codex"].join("sessions"),
+    ];
+    Some((resolved.root, dirs))
+}
+
+/// Path key for lexical containment: forward slashes, verbatim prefix
+/// stripped, case-folded on Windows (notify reports OS casing).
+fn normalized_path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let key = crate::data_root::strip_verbatim(&raw);
+    if cfg!(windows) {
+        key.to_ascii_lowercase()
+    } else {
+        key
+    }
+}
+
+/// Strictly-inside test (component-wise).
+fn path_is_inside(base: &Path, target: &Path) -> bool {
+    let base = normalized_path_key(base);
+    let target = normalized_path_key(target);
+    target.len() > base.len()
+        && target.starts_with(&base)
+        && target.as_bytes().get(base.len()) == Some(&b'/')
+}
+
+/// A `.jsonl` file directly or nested under one of the transcript dirs.
+fn is_conversation_transcript(dirs: &[PathBuf], path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+        && dirs.iter().any(|dir| path_is_inside(dir, path))
+}
+
+/// Closest existing ancestor of `path` at or below `boundary`. Watching a
+/// not-yet-created `claude/projects`/`codex/sessions` must never escalate to
+/// `%LOCALAPPDATA%`: the data root is the ceiling. `None` when the boundary
+/// itself does not exist (nothing under it can be written yet).
+fn nearest_existing_ancestor(path: &Path, boundary: &Path) -> Option<PathBuf> {
+    let mut cur = path.to_path_buf();
+    loop {
+        if cur.exists() {
+            return Some(cur);
+        }
+        if cur == boundary {
+            return None;
+        }
+        match cur.parent() {
+            Some(parent) if parent != cur => cur = parent.to_path_buf(),
+            _ => return None,
+        }
+    }
+}
+
+/// Collapse roots nested inside another so overlapping recursive watches do
+/// not deliver the same transcript write twice.
+fn dedupe_watch_roots(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        if kept.iter().any(|k| k == &root || path_is_inside(k, &root)) {
+            continue;
+        }
+        kept.retain(|k| !path_is_inside(&root, k));
+        kept.push(root);
+    }
+    kept
+}
+
+/// Dedicated data-root watcher (b19 fix). Emits `conversation://activity`
+/// (debounced) whenever a provider CLI writes a `.jsonl` under this
+/// workspace's `claude/projects/` or `codex/sessions/`. Best-effort: if the
+/// data root cannot be resolved or watched the workspace watcher still works.
+pub struct ConversationWatcher {
+    _watcher: RecommendedWatcher,
+    _handle: std::thread::JoinHandle<()>,
+    stop: Arc<Mutex<bool>>,
+}
+
+impl ConversationWatcher {
+    fn start(app: AppHandle, workspace: &Path) -> Result<Option<Self>, WorkbenchError> {
+        let Some((data_root, dirs)) = conversation_watch_paths(workspace) else {
+            return Ok(None);
+        };
+        let roots = dedupe_watch_roots(
+            dirs.iter()
+                .filter_map(|dir| nearest_existing_ancestor(dir, &data_root))
+                .collect(),
+        );
+        if roots.is_empty() {
+            return Ok(None);
+        }
+
+        let targets = dirs;
+        let (raw_tx, raw_rx) = mpsc::sync_channel::<()>(RAW_CHANNEL_CAP);
+        let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
+            let Ok(event) = res else {
+                return;
+            };
+            // Births, in-place appends/rewrites and deletions all change the
+            // Work Records projection.
+            if !matches!(
+                event.kind,
+                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+            ) {
+                return;
+            }
+            if event
+                .paths
+                .iter()
+                .any(|path| is_conversation_transcript(&targets, path))
+            {
+                let _ = raw_tx.try_send(());
+            }
+        })
+        .map_err(|e| WorkbenchError::settings_error().with_detail(format!("notify: {e}")))?;
+
+        let mut watched = false;
+        for root in &roots {
+            if watcher.watch(root, RecursiveMode::Recursive).is_ok() {
+                watched = true;
+            }
+        }
+        if !watched {
+            return Ok(None);
+        }
+
+        let stop = Arc::new(Mutex::new(false));
+        let stop_loop = Arc::clone(&stop);
+        let workspace_label = workspace.to_string_lossy().to_string();
+        let handle = std::thread::spawn(move || {
+            conversation_debounce_loop(app, workspace_label, raw_rx, stop_loop);
+        });
+        Ok(Some(ConversationWatcher {
+            _watcher: watcher,
+            _handle: handle,
+            stop,
+        }))
+    }
+
+    fn dispose(&self) {
+        *self.stop.lock().unwrap() = true;
+    }
+}
+
+/// Coalesce a burst of transcript writes into one activity event.
+fn conversation_debounce_loop(
+    app: AppHandle,
+    workspace: String,
+    rx: mpsc::Receiver<()>,
+    stop: Arc<Mutex<bool>>,
+) {
+    let mut pending: Option<std::time::Instant> = None;
+    loop {
+        if *stop.lock().unwrap() {
+            return;
+        }
+        let mut received = false;
+        while rx.try_recv().is_ok() {
+            received = true;
+        }
+        if received {
+            pending = Some(std::time::Instant::now());
+        }
+        if let Some(started) = pending {
+            if started.elapsed() >= DEBOUNCE {
+                pending = None;
+                let _ = app.emit(
+                    CONVERSATION_ACTIVITY_EVENT,
+                    ConversationActivity {
+                        workspace: workspace.clone(),
+                    },
+                );
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A running workspace watcher. Dropping it stops watching (dispose).
 pub struct WorkspaceWatcher {
     _watcher: RecommendedWatcher,
     _handle: std::thread::JoinHandle<()>,
+    /// b19 fix: transcripts live under the DATA ROOT, not the workspace.
+    conversation: Option<ConversationWatcher>,
     stop: Arc<Mutex<bool>>,
     app: AppHandle,
 }
@@ -384,9 +583,15 @@ impl WorkspaceWatcher {
             debounce_loop(app_clone, ws_label, raw_rx, stop_clone);
         });
 
+        // b19 fix: the workspace watcher only sees the user tree; a provider
+        // CLI writes transcripts under the data root. Best-effort second
+        // watcher emits `conversation://activity` for those writes.
+        let conversation = ConversationWatcher::start(app.clone(), &ws).ok().flatten();
+
         Ok(WorkspaceWatcher {
             _watcher: watcher,
             _handle: handle,
+            conversation,
             stop,
             app,
         })
@@ -395,6 +600,9 @@ impl WorkspaceWatcher {
     /// Stop the watcher (also happens on drop).
     pub fn dispose(&self) {
         *self.stop.lock().unwrap() = true;
+        if let Some(conversation) = &self.conversation {
+            conversation.dispose();
+        }
     }
 }
 
@@ -828,6 +1036,86 @@ mod tests {
         b.push("report.md".into(), "modified".into(), "file".into());
         let batch = b.drain(0);
         assert_eq!(batch.changes[0].change_type, "created");
+    }
+
+    // --- b19 fix: conversation transcripts live under the DATA ROOT ---
+
+    #[test]
+    fn conversation_transcript_predicate_uses_data_root_dirs() {
+        let ws_root = PathBuf::from("/data/aisc/workspaces/sha256-v1-abc");
+        let dirs = vec![
+            ws_root.join("claude").join("projects"),
+            ws_root.join("codex").join("sessions"),
+        ];
+        // Nested claude transcripts (projects/<cwd>/<uuid>.jsonl) match.
+        assert!(is_conversation_transcript(
+            &dirs,
+            &dirs[0].join("enc-cwd/session.jsonl")
+        ));
+        assert!(is_conversation_transcript(
+            &dirs,
+            &dirs[1].join("rollout-1.jsonl")
+        ));
+        // The workspace tree is a DIFFERENT root: `claude/projects/...` there
+        // is not a transcript and must not trigger a push (the old bug).
+        assert!(!is_conversation_transcript(
+            &dirs,
+            Path::new("/ws/claude/projects/abc.jsonl")
+        ));
+        // Temp/backup writes and non-JSONL files are ignored.
+        assert!(!is_conversation_transcript(
+            &dirs,
+            &dirs[0].join("abc.jsonl.tmp")
+        ));
+        assert!(!is_conversation_transcript(
+            &dirs,
+            &dirs[0].join("notes.md")
+        ));
+    }
+
+    #[test]
+    fn nearest_existing_ancestor_is_bounded_by_the_data_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("data");
+        let target = root.join("workspaces/h/claude/projects");
+
+        // Root itself missing: nothing under it can be watched yet.
+        assert_eq!(nearest_existing_ancestor(&target, &root), None);
+
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(
+            nearest_existing_ancestor(&target, &root),
+            Some(root.clone())
+        );
+
+        fs::create_dir_all(&target).unwrap();
+        assert_eq!(nearest_existing_ancestor(&target, &root), Some(target));
+    }
+
+    #[test]
+    fn dedupe_watch_roots_drops_nested_roots() {
+        let dir = PathBuf::from("/d/ws/h");
+        let nested = dir.join("claude/projects");
+        let sibling = PathBuf::from("/d/ws/other/codex/sessions");
+        let roots = dedupe_watch_roots(vec![nested, dir.clone(), sibling.clone()]);
+        assert_eq!(roots, vec![dir, sibling]);
+    }
+
+    #[test]
+    fn path_containment_is_component_wise() {
+        assert!(path_is_inside(
+            Path::new("/d/ws/h/claude/projects"),
+            Path::new("/d/ws/h/claude/projects/a.jsonl")
+        ));
+        // A sibling with a shared string prefix is not inside.
+        assert!(!path_is_inside(
+            Path::new("/d/ws/h/claude/projects"),
+            Path::new("/d/ws/h/claude/projects2/a.jsonl")
+        ));
+        assert!(!path_is_inside(
+            Path::new("/d/ws/h/claude/projects"),
+            Path::new("/d/ws/h/claude/projects")
+        ));
     }
 
     #[test]

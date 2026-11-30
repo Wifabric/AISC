@@ -122,6 +122,7 @@ def test_shell_rejects_bad_mirror_bytes_and_preserves_old_family(tmp_path):
         shutil.copy2(HELPER, scripts / HELPER.name)
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "versions.env").write_text("CLAUDE_CODE_VERSION=2.1.311\nCODEX_VERSION=0.164.0\nYAZI_VERSION=26.9.1\n")
+    shutil.copy2(ROOT / "config" / "gh-mirrors.txt", tmp_path / "config" / "gh-mirrors.txt")
     downloads = tmp_path / "container" / "downloads"
     downloads.mkdir(parents=True)
     (downloads / "claude-code-2.1.273.tgz").write_bytes(b"previous working family")
@@ -234,15 +235,15 @@ def test_main_pins_and_both_architectures_come_from_versions_env(tmp_path, monke
     assert calls == [((CLAUDE, "2.1.311", ["x64", "arm64"]), {"no_companions": False}), ((CODEX, "0.164.0", ["x64", "arm64"]), {"no_companions": False}), (("26.9.1", ["x64", "arm64"], {"YAZI_VERSION": "26.9.1", "YAZI_X64_SHA256": "a" * 64, "YAZI_X64_BYTES": "1", "YAZI_ARM64_SHA256": "b" * 64, "YAZI_ARM64_BYTES": "1"}), {})]
 
 
-def test_stages_bun_by_official_package_identity_for_each_arch(tmp_path):
-    registry = Registry()
-    for arch in ("x64", "aarch64"):
-        name = "@oven/bun-linux-" + arch
-        registry.add(name, "1.4.4", tgz(name, "1.4.4"))
-    stage(tmp_path, registry).stage_bun("1.4.4", ["x64", "arm64"])
-    assert {p.name for p in tmp_path.glob("*.tgz")} == {
-        "bun-linux-x64-1.4.4.tgz", "bun-linux-arm64-1.4.4.tgz",
-    }
+def test_bun_staging_is_removed_without_factory_consumer():
+    # b31 (Q14): the staged container/downloads/bun-*.tgz had no reader in the
+    # image or entrypoint (office-hours installs bun from npm at runtime), so
+    # both the staging API and its pin are gone.
+    source = HELPER.read_text(encoding="utf-8")
+    assert "stage_bun" not in source
+    assert "@oven/bun" not in source
+    env = (ROOT / "config" / "versions.env").read_text(encoding="utf-8")
+    assert "BUN_VERSION" not in env
 
 
 def test_official_integrity_rejects_bad_mirror_and_falls_back_to_official(tmp_path):

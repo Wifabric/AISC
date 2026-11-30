@@ -20,9 +20,14 @@ for cand in python3 python; do
 done
 [ -n "$PY" ] || { echo "ERROR: Python 3 is required" >&2; exit 1; }
 
-# Keep the existing GitHub mirror/direct candidates, shared by both yazi arches.
+# Mirrors come from the single source (config/gh-mirrors.txt); direct is the
+# last-resort candidate shared by both yazi arches.
 mirrors=()
-for m in "https://ghfast.top/" "https://gh-proxy.com/" "https://github.moeyy.xyz/" ""; do
-  mirrors+=(--github-mirror "$m")
-done
+while IFS= read -r m; do
+  m="${m%$'\r'}"
+  if [ -n "$m" ]; then
+    mirrors+=(--github-mirror "$m")
+  fi
+done <"$ROOT/config/gh-mirrors.txt"
+mirrors+=(--github-mirror "")
 exec "$PY" "$ROOT/scripts/stage_npm.py" --root "$ROOT" "${mirrors[@]}" "$@"

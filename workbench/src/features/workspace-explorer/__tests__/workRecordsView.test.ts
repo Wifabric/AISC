@@ -22,6 +22,7 @@ import {
   workRecordRemoveMember,
 } from "../../../lib/ipc";
 import { useWorkspaceExplorerStore } from "../../../stores/workspaceExplorer";
+import { useWorkRecordsStore } from "../../../stores/workRecords";
 import WorkRecordsView from "../WorkRecordsView.vue";
 import type { WorkRecordListResult } from "../../../types";
 
@@ -66,6 +67,7 @@ const runtimeMock = vi.hoisted(() => ({
   activateTab: vi.fn(),
   createTab: vi.fn(() => ({ id: "tab-1" })),
   closeLiveConversationSessions: vi.fn(async () => {}),
+  liveConversationMembers: vi.fn(() => [] as { agent: string; conversation_id: string }[]),
   resolvePendingConversationAssociations: vi.fn(async () => 0),
   createTrackedTab: vi.fn(async () => ({ tabId: "tab-1" })),
   waitForTabSession: vi.fn(),
@@ -130,6 +132,7 @@ beforeEach(() => {
   vi.mocked(workRecordList).mockResolvedValue(listResult());
   vi.mocked(conversationList).mockResolvedValue({ schema_version: 1, conversations: [provider] });
   vi.mocked(confirm).mockResolvedValue(true);
+  runtimeMock.liveConversationMembers.mockReturnValue([]);
   runtimeMock.waitForTabSession.mockResolvedValue({ tabId: "tab-1" });
 });
 
@@ -146,6 +149,20 @@ async function mountView() {
 }
 
 describe("WorkRecordsView", () => {
+  it("auto-refreshes on a real-time session push for its workspace (U-1)", async () => {
+    const { wrapper } = await mountView();
+    const records = useWorkRecordsStore();
+    vi.mocked(workRecordList).mockClear();
+    records.notifySessionActivity("/other");
+    await flushPromises();
+    expect(workRecordList).not.toHaveBeenCalled();
+    records.notifySessionActivity("/ws");
+    await flushPromises();
+    await flushPromises();
+    expect(workRecordList).toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
   it("shows a failed resume inline instead of silently doing nothing", async () => {
     const { wrapper, explorer } = await mountView();
     explorer.resumeErrors[conversationId] = "Docker not ready";
@@ -256,36 +273,28 @@ describe("WorkRecordsView", () => {
     expect(failures.text()).toContain("locked transcript");
   });
 
-  it("closes matching live resume sessions before deleting a collection", async () => {
-    const order: string[] = [];
-    runtimeMock.closeLiveConversationSessions.mockImplementation(async () => {
-      order.push("close");
-    });
-    vi.mocked(workRecordDelete).mockImplementation(async () => {
-      order.push("delete");
-      return {
-        deleted: true,
-        collection_id: activeCollection.id,
-        terminated_session_ids: [conversationId],
-        deleted_members: [member],
-        failed_members: [],
-      };
-    });
+  it("blocks deleting a collection when one of its members is open in a tab", async () => {
+    runtimeMock.liveConversationMembers.mockReturnValue([
+      { agent: "codex", conversation_id: conversationId },
+    ]);
 
     const { wrapper } = await mountView();
     await wrapper.find(`[data-testid=delete-${activeCollection.id}]`).trigger("click");
     await flushPromises();
-    await wrapper.find("[data-testid=quiet-delete-confirm]").trigger("click");
-    await flushPromises();
 
-    expect(order).toEqual(["close", "delete"]);
-    expect(runtimeMock.closeLiveConversationSessions).toHaveBeenCalledWith([member]);
+    expect(runtimeMock.liveConversationMembers).toHaveBeenCalledWith([member]);
+    const dialog = wrapper.find("[data-testid=quiet-delete-dialog]");
+    expect(dialog.text()).toContain("已在打开的标签中运行");
+    expect(dialog.find("[data-testid=quiet-delete-confirm]").exists()).toBe(false);
+    expect(workRecordDelete).not.toHaveBeenCalled();
+    // The old behavior force-closed the tab; D-23 blocks instead.
+    expect(runtimeMock.closeLiveConversationSessions).not.toHaveBeenCalled();
   });
 
-  it("refreshes both ledger and provider conversations", async () => {
-    const { wrapper } = await mountView();
-    const refresh = wrapper.findAll("button").find((button) => button.attributes("title") === "刷新");
-    await refresh!.trigger("click");
+  it("refreshes both ledger and provider conversations via the session push", async () => {
+    await mountView();
+    useWorkRecordsStore().notifySessionActivity("/ws");
+    await flushPromises();
     await flushPromises();
 
     expect(workRecordList).toHaveBeenCalledTimes(2);
@@ -308,11 +317,11 @@ describe("WorkRecordsView", () => {
     expect(wrapper.find("[data-testid^='unfiled-']").text()).toContain("Provider");
   });
 
-  it("resolves pending new provider tabs after refresh", async () => {
-    const { wrapper } = await mountView();
+  it("resolves pending new provider tabs after a session push", async () => {
+    await mountView();
     runtimeMock.resolvePendingConversationAssociations.mockClear();
-    const refresh = wrapper.findAll("button").find((button) => button.attributes("title") === "刷新");
-    await refresh!.trigger("click");
+    useWorkRecordsStore().notifySessionActivity("/ws");
+    await flushPromises();
     await flushPromises();
 
     expect(runtimeMock.resolvePendingConversationAssociations).toHaveBeenLastCalledWith([provider]);
@@ -527,6 +536,7 @@ describe("WorkRecordsView", () => {
     const explorer = useWorkspaceExplorerStore();
     explorer.workspace = "/ws";
     explorer.conversations = [provider];
+    vi.mocked(workRecordList).mockResolvedValue({ ...listResult(), unfiled: [] });
     const wrapper = mount(WorkRecordsView, {
       props: { workspace: "/ws" },
       global: { plugins: [i18n], stubs: { Teleport: { template: '<div><slot /></div>' } } },
@@ -545,6 +555,113 @@ describe("WorkRecordsView", () => {
     expect(conversationDelete).toHaveBeenCalled();
     expect(workRecordRemoveMember).toHaveBeenCalledWith("/ws", "active-1", "codex", conversationId);
     expect(workRecordList).toHaveBeenCalledTimes(2); // initial load + joined refresh after member removal
+  });
+
+  it("blocks deleting a conversation that is open in a live tab (b20)", async () => {
+    const explorer = useWorkspaceExplorerStore();
+    explorer.workspace = "/ws";
+    explorer.conversations = [provider];
+    runtimeMock.liveConversationMembers.mockReturnValue([
+      { agent: "codex", conversation_id: conversationId },
+    ]);
+    const wrapper = mount(WorkRecordsView, {
+      props: { workspace: "/ws" },
+      global: { plugins: [i18n], stubs: { Teleport: { template: '<div><slot /></div>' } } },
+    });
+    await flushPromises();
+    await wrapper.find(`[data-testid="member-${member.member_key}"]`).trigger("contextmenu", { clientX: 10, clientY: 10 });
+    await flushPromises();
+    const menu = wrapper.find("[data-testid=work-record-context-menu]");
+    const del = menu.findAll("button").find((b) => b.text() === "删除")!;
+    await del.trigger("click");
+    await flushPromises();
+
+    const dialog = wrapper.find("[data-testid=quiet-delete-dialog]");
+    expect(dialog.exists()).toBe(true);
+    expect(dialog.text()).toContain("先关闭对应标签");
+    expect(dialog.find("[data-testid=quiet-delete-confirm]").exists()).toBe(false);
+    expect(runtimeMock.liveConversationMembers).toHaveBeenCalledWith([
+      { agent: "codex", conversation_id: conversationId },
+    ]);
+    expect(runtimeMock.closeLiveConversationSessions).not.toHaveBeenCalled();
+    expect(conversationDelete).not.toHaveBeenCalled();
+  });
+
+  it("deletes a conversation when no tab has it open (b20)", async () => {
+    const explorer = useWorkspaceExplorerStore();
+    explorer.workspace = "/ws";
+    explorer.conversations = [provider];
+    vi.mocked(workRecordList).mockResolvedValue({ ...listResult(), unfiled: [] });
+    vi.mocked(conversationDelete).mockResolvedValue({ deleted: true, conversation_id: conversationId, agent: "codex" });
+    const wrapper = mount(WorkRecordsView, {
+      props: { workspace: "/ws" },
+      global: { plugins: [i18n], stubs: { Teleport: { template: '<div><slot /></div>' } } },
+    });
+    await flushPromises();
+    await wrapper.find(`[data-testid="member-${member.member_key}"]`).trigger("contextmenu", { clientX: 10, clientY: 10 });
+    await flushPromises();
+    const menu = wrapper.find("[data-testid=work-record-context-menu]");
+    const del = menu.findAll("button").find((b) => b.text() === "删除")!;
+    await del.trigger("click");
+    await flushPromises();
+    const dialog = wrapper.find("[data-testid=quiet-delete-dialog]");
+    expect(dialog.find("[data-testid=quiet-delete-confirm]").exists()).toBe(true);
+    await dialog.find("[data-testid=quiet-delete-confirm]").trigger("click");
+    await flushPromises();
+    expect(conversationDelete).toHaveBeenCalledWith("/ws", conversationId, "codex");
+    expect(runtimeMock.closeLiveConversationSessions).not.toHaveBeenCalled();
+  });
+
+  it("blocks deleting a /new conversation whose tab is live (b33 D-23)", async () => {
+    const explorer = useWorkspaceExplorerStore();
+    explorer.workspace = "/ws";
+    explorer.conversations = [provider];
+    // The record is filed (not unfiled), so only the open-tab criterion can
+    // block it — exactly the `/new`-minted conversation D-23 reports.
+    vi.mocked(workRecordList).mockResolvedValue({ ...listResult(), unfiled: [] });
+    runtimeMock.liveConversationMembers.mockResolvedValue([
+      { agent: "codex", conversation_id: conversationId },
+    ]);
+    const wrapper = mount(WorkRecordsView, {
+      props: { workspace: "/ws" },
+      global: { plugins: [i18n], stubs: { Teleport: { template: '<div><slot /></div>' } } },
+    });
+    await flushPromises();
+    await wrapper.find(`[data-testid="member-${member.member_key}"]`).trigger("contextmenu", { clientX: 10, clientY: 10 });
+    await flushPromises();
+    const menu = wrapper.find("[data-testid=work-record-context-menu]");
+    const del = menu.findAll("button").find((b) => b.text() === "删除")!;
+    await del.trigger("click");
+    await flushPromises();
+
+    const dialog = wrapper.find("[data-testid=quiet-delete-dialog]");
+    expect(dialog.exists()).toBe(true);
+    expect(dialog.text()).toContain("先关闭对应标签");
+    expect(dialog.find("[data-testid=quiet-delete-confirm]").exists()).toBe(false);
+    expect(conversationDelete).not.toHaveBeenCalled();
+  });
+
+  it("allows deleting an unfiled conversation with no open tab", async () => {
+    const explorer = useWorkspaceExplorerStore();
+    explorer.workspace = "/ws";
+    explorer.conversations = [provider];
+    const wrapper = mount(WorkRecordsView, {
+      props: { workspace: "/ws" },
+      global: { plugins: [i18n], stubs: { Teleport: { template: '<div><slot /></div>' } } },
+    });
+    await flushPromises();
+    await wrapper.find(`[data-testid="unfiled-${provider.agent}:${provider.conversation_id}"]`).trigger("contextmenu", { clientX: 10, clientY: 10 });
+    await flushPromises();
+    const menu = wrapper.find("[data-testid=work-record-context-menu]");
+    const del = menu.findAll("button").find((b) => b.text() === "删除")!;
+    await del.trigger("click");
+    await flushPromises();
+
+    const dialog = wrapper.find("[data-testid=quiet-delete-dialog]");
+    expect(dialog.exists()).toBe(true);
+    expect(dialog.text()).toContain("确定删除");
+    expect(dialog.find("[data-testid=quiet-delete-confirm]").exists()).toBe(true);
+    expect(conversationDelete).not.toHaveBeenCalled();
   });
 
   it("keeps long member rows bounded by the work record card", async () => {
@@ -737,14 +854,14 @@ describe("WorkRecordsView", () => {
     });
     vi.mocked(workRecordList).mockResolvedValue({
       ...listResult(),
-      unfiled: [provider, twin],
+      unfiled: [],
     });
     const wrapper = mount(WorkRecordsView, {
       props: { workspace: "/ws" },
       global: { plugins: [i18n] },
     });
     await flushPromises();
-    await wrapper.find(`[data-testid="unfiled-codex:${conversationId}"]`).trigger("contextmenu");
+    await wrapper.find(`[data-testid="member-${member.member_key}"]`).trigger("contextmenu");
     await flushPromises();
     const menuNode = document.querySelector<HTMLElement>("[data-testid=work-record-context-menu]");
     const deleteButton = Array.from(menuNode!.querySelectorAll("button")).find((b) => b.textContent?.trim() === "删除");

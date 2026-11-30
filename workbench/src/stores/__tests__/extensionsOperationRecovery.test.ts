@@ -81,6 +81,20 @@ describe("extension operation recovery",()=>{
   expect(vi.mocked(writeText).mock.calls[vi.mocked(writeText).mock.calls.length - 1]?.[0]).not.toContain("very-secret");
  });
 
+ it("builds a canonical repo:directory spec when a market row has a repo-only id (b15)",async()=>{
+  let captured:any=null;
+  call.mockImplementation(async p=>{
+    if(p.op==="skill-install-group"){captured=p;return {total:1,completed:1,items:[{spec:"o/r:a",status:"installed"}]};}
+    return {items:[]};
+  });
+  const s=setup();
+  // cc-switch market fallback can emit id=repo (no colon) with directory in a
+  // separate field. install-group must not send the bare repo as the spec.
+  s.marketSkills=[{kind:"market-skill",id:"o/r",name:"a",repo:"o/r",directory:"a"}];
+  await s.installSkillGroup(s.marketSkillGroups[0]!);
+  expect(captured).not.toBeNull();
+  expect(captured.specs).toEqual(["o/r:a"]);
+ });
  it("matches group results when SSOT canonicalizes repository casing",async()=>{
   call.mockImplementation(async p=>p.op==="skill-install-group"?{total:1,completed:1,items:[{spec:"Owner/Repo:a",status:"installed"}]}:{items:[]});
   const s=setup();s.marketSkills=[{kind:"market-skill",id:"owner/repo:a",name:"a",repo:"owner/repo",directory:"a"}];
@@ -119,4 +133,63 @@ describe("extension operation recovery",()=>{
   await Promise.resolve();await Promise.resolve();await Promise.resolve();s.setContext("/new","r2");complete({items:[]});await pending;expect(s.error).toBeNull();
  });
 
+
+ it("cancels a pending group install and releases the busy state",async()=>{
+  let finish!:(v:any)=>void;
+  call.mockImplementation(p=>p.op==="skill-install-group"?new Promise(r=>{finish=r;}):Promise.resolve({items:[]}));
+  const s=setup();s.marketSkills=[{kind:"market-skill",id:"o/r:a",name:"a",repo:"o/r",directory:"a"},{kind:"market-skill",id:"o/r:b",name:"b",repo:"o/r",directory:"b"}];
+  const pending=s.installSkillGroup(s.marketSkillGroups[0]!);
+  expect(s.activeOperation).toMatchObject({kind:"skills",action:"install"});
+  expect(s.canCancelOperation).toBe(true);
+  expect(s.cancelActiveOperation()).toBe(true);
+  finish({total:2,completed:2,items:[{spec:"o/r:a",status:"installed"},{spec:"o/r:b",status:"installed"}]});
+  await pending;
+  expect(s.activeOperation).toBeNull();
+  expect(s.canCancelOperation).toBe(false);
+  expect(s.operationLog).toHaveLength(2);
+  expect(s.operationLog.every(row=>row.status==="unknown")).toBe(true);
+  expect(s.operationLog.every(row=>row.diagnostic.includes("取消"))).toBe(true);
+ });
+ it("cancels a single pending install and does not offer cancel when idle",async()=>{
+  let finish!:(v:any)=>void;
+  const s=setup();
+  expect(s.canCancelOperation).toBe(false);
+  expect(s.cancelActiveOperation()).toBe(false);
+  call.mockImplementation(p=>p.op==="skill-install"?new Promise(r=>{finish=r;}):Promise.resolve({items:[]}));
+  const pending=s.installSkill("o/r:a");
+  expect(s.canCancelOperation).toBe(true);
+  s.cancelActiveOperation();
+  finish({});
+  await pending;
+  expect(s.activeOperation).toBeNull();
+  expect(s.canCancelOperation).toBe(false);
+  expect(s.operationLog).toHaveLength(1);
+  expect(s.operationLog[0]!.status).toBe("unknown");
+ });
+
+ it("advances group progress from the adapter per-item progress channel",async()=>{
+  vi.useFakeTimers();
+  try {
+    let finish!:(v:any)=>void;
+    const progress={completed:0,total:2};
+    call.mockImplementation(p=>{
+      if(p.op==="skill-install-group")return new Promise(r=>{finish=r;});
+      if(p.op==="skill-describe"&&p.id==="__aisc_group_operation__")return Promise.resolve({items:[{id:"__aisc_group_operation__",completed:progress.completed,total:progress.total}]});
+      return Promise.resolve({items:[]});
+    });
+    const s=setup();
+    s.marketSkills=[{kind:"market-skill",id:"o/r:a",name:"a",repo:"o/r",directory:"a"},{kind:"market-skill",id:"o/r:b",name:"b",repo:"o/r",directory:"b"}];
+    const pending=s.installSkillGroup(s.marketSkillGroups[0]!);
+    await Promise.resolve();
+    expect(s.activeOperation?.completed).toBe(0);
+    progress.completed=1;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.activeOperation?.completed).toBe(1);
+    finish({total:2,completed:2,items:[{spec:"o/r:a",status:"installed"},{spec:"o/r:b",status:"installed"}]});
+    await pending;
+    expect(s.activeOperation).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+ });
 });

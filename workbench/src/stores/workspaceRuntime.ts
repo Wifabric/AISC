@@ -37,6 +37,7 @@ import type {
 } from "../types";
 import * as ipc from "../lib/ipc";
 import { useWorkRecordsStore } from "./workRecords";
+import { useToastStore } from "./toast";
 import { i18n } from "../i18n";
 import {
   AGENT_TITLE,
@@ -62,6 +63,15 @@ import {
 } from "./paneTree";
 import type { NavDir } from "./paneTree";
 import { appendWithBudget, type StreamChunk } from "../domain/streamBuffer";
+import {
+  DEFAULT_TAB_STUCK_THRESHOLDS,
+  buildTabStuckReport,
+  formatTabStuckLog,
+  probePhaseKey,
+  type ProbePaneInput,
+  type TabStuckReport,
+  type TabStuckThresholds,
+} from "../features/terminal/stuckProbe";
 
 /** S2.1.a/b startup state machine (02-startup-flow.md §三). S2.2.b adds `conflict`. */
 export type WorkbenchStatus =
@@ -256,6 +266,17 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
   const pendingChunks: Record<string, StreamChunk[]> = {};
   const paneByteCounts: Record<string, number> = {};
   const paneOffsets: Record<string, number[]> = {};
+  // b9 (D-8): tab-stuck observability bookkeeping. Non-reactive like the
+  // pending queue above: last PTY activity / render-flush times, the observed
+  // state phase (for state age) and the last queue depth (stall baseline).
+  const paneLastActivityAt: Record<string, number> = {};
+  const paneLastFlushAt: Record<string, number> = {};
+  // b13 (D-4 实测): throttle for the PTY-output-driven Work Records push (see
+  // the output branch in openSession). Non-reactive, like the b9 maps above.
+  const paneLastWorkRecordsNotifyAt: Record<string, number> = {};
+  const lastProbeQueueDepth: Record<string, number> = {};
+  const probePhaseFor = new Map<string, { key: string; since: number }>();
+  const loggedStuckKeys = new Set<string>();
   const paneStreamMeta = ref<
     Record<string, { truncated: boolean; truncatedBytes: number; headOffset: number }>
   >({});
@@ -294,6 +315,7 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
           truncatedBytes: state.truncatedBytes,
           headOffset: state.offsets[0] ?? -1,
         };
+        paneLastFlushAt[id] = Date.now(); // b9: a drained queue cannot be stalled
       }
     });
   }
@@ -347,6 +369,7 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     revision.value = 0;
     clearProviderStatuses();
     clearWebServices();
+    resetStuckProbeState();
   }
 
   function backToPicker() {
@@ -376,6 +399,7 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     streamCursor.value = {};
     for (const k of Object.keys(pendingChunks)) delete pendingChunks[k];
     for (const k of Object.keys(paneByteCounts)) delete paneByteCounts[k];
+    resetStuckProbeState();
   }
 
   // S2.1.b: build the image with `aisc build --events` (05 §4.1).
@@ -1292,6 +1316,12 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     streamCursor.value[paneId] = 0;
     paneStreamMeta.value[paneId] = { truncated: false, truncatedBytes: 0, headOffset: -1 };
     pendingChunks[paneId] = [];
+    const openedAt = Date.now();
+    paneLastActivityAt[paneId] = openedAt;
+    paneLastFlushAt[paneId] = openedAt;
+    paneLastWorkRecordsNotifyAt[paneId] = openedAt;
+    lastProbeQueueDepth[paneId] = 0;
+    probePhaseFor.set(paneId, { key: probePhaseKey("starting", sid), since: openedAt });
     syncProjection(tab);
     const ch = new Channel<PtyEvent>();
     ch.onmessage = (ev) => {
@@ -1306,6 +1336,19 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
         // the tab bar on 启动中 while bash is already showing output
         // (G-17 feedback 2026-08-10).
         onTabOpenOk(paneId);
+        paneLastActivityAt[paneId] = Date.now(); // b9: liveness for the stuck probe
+        // b13 (D-4 实测): a provider CLI can mint a new conversation without a
+        // Workbench openSession (the user types /new or chats in the terminal).
+        // Throttle a Work Records push off PTY output so those sessions appear
+        // without a manual refresh, matching the openSession lifecycle push.
+        if (agent === "claude" || agent === "codex") {
+          const now = Date.now();
+          const lastNotify = paneLastWorkRecordsNotifyAt[paneId] ?? 0;
+          if (now - lastNotify >= 5000) {
+            paneLastWorkRecordsNotifyAt[paneId] = now;
+            useWorkRecordsStore().notifySessionActivity(startingWorkspace);
+          }
+        }
         // S1.3: buffer into the non-reactive pending queue; a single rAF flush
         // applies budget + emits one reactive replacement. O2 (D-11): the raw
         // offset rides along for the spool ("load earlier output") anchor.
@@ -1343,6 +1386,13 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
         ...(p.workingDirectory ? [p.workingDirectory] : []),
       );
       if (p.sessionId !== sid || !tab.panes[paneId]) return;
+      // 2.2.0 b5 / U-1: a fresh provider session is the new-conversation
+      // event (a fork also writes a new transcript, while a plain resume
+      // reuses an existing one). Work Records refreshes off this session
+      // lifecycle point, not off terminal output.
+      if ((agent === "claude" || agent === "codex") && (!resumeConversationId || forkSession)) {
+        useWorkRecordsStore().notifySessionActivity(startingWorkspace);
+      }
       // v2.1.8 T4: remember the conversation this tab resumed so the
       // History panel can activate the live tab instead of re-resuming
       // (a second provider resume on a live session fails).
@@ -1787,6 +1837,57 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     return resolved;
   }
 
+  /** b20 (T1) / b33 (D-23): report which of `members` are currently open in
+   *  a live pane — without closing anything. Used to block deletion until the
+   *  user closes the corresponding tab. Besides the id a pane was opened on,
+   *  ask the backend which conversation each live PTY is on now: a `/new`
+   *  session mints a new conversation without a new tab, so the pane's resume
+   *  id alone would miss it. */
+  async function liveConversationMembers(members: {agent: string; conversation_id: string}[]) {
+    if (!members.length) return [];
+    const targets = new Set(members.map(m => m.agent + ":" + m.conversation_id.toLowerCase()));
+    const byTarget = new Map(members.map(m => [m.agent + ":" + m.conversation_id.toLowerCase(), m]));
+    const live = new Map<string, {agent: string; conversation_id: string}>();
+    const livePanes: {agent: LaunchAgent | undefined; pane: PaneRuntime}[] = [];
+    for (const tab of tabs.value) {
+      const panes = Object.entries(tab.panes);
+      for (const [paneId, pane] of panes) {
+        if (!pane.sessionId || !["starting", "running", "closing"].includes(pane.sessionState)) continue;
+        const agent = findLeaf(tab.tree, paneId)?.sessionType;
+        const native = pane.resumeConversationId || (panes.length === 1 ? tab.resumeConversationId : null);
+        if (native) {
+          const key = agent + ":" + native.toLowerCase();
+          const member = targets.has(key) ? byTarget.get(key) : undefined;
+          if (member) live.set(key, member);
+        }
+        if (agent === "claude" || agent === "codex") livePanes.push({agent, pane});
+      }
+    }
+    // D-23: the live session record is the current-conversation source of
+    // truth for provider CLIs that can switch conversations in place.
+    if (livePanes.length && live.size < targets.size && workspace.value.trim() && runtimeId.value) {
+      try {
+        const response = await ipc.liveSessionConversations(workspace.value.trim(), runtimeId.value);
+        const current = new Map<string, string>();
+        for (const session of response.sessions) {
+          if (session.conversation_id) {
+            current.set(session.agent + ":" + session.session_id, session.conversation_id.toLowerCase());
+          }
+        }
+        for (const { agent, pane } of livePanes) {
+          const conversationId = current.get(agent + ":" + pane.sessionId);
+          if (!conversationId) continue;
+          const key = agent + ":" + conversationId;
+          const member = targets.has(key) ? byTarget.get(key) : undefined;
+          if (member) live.set(key, member);
+        }
+      } catch {
+        /* best-effort: fall back to the resume-id check */
+      }
+    }
+    return [...live.values()];
+  }
+
   async function closeLiveConversationSessions(members: {agent: string; conversation_id: string}[]) {
     if (!members.length) return;
     const targets = new Set(members.map(m => m.agent + ":" + m.conversation_id.toLowerCase()));
@@ -1997,6 +2098,27 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     return true;
   }
 
+  /** b35 (D-25): after a proxy-mode container is up, probe the mihomo
+   *  mixed-port. Not connected -> a toast AFTER the container started, as the
+   *  ticket requires. Best-effort: an older image without the probe action (or
+   *  a transient exec failure) never blocks the launched workspace. */
+  async function probeProxyConnectivity(): Promise<void> {
+    const wsPath = workspace.value.trim();
+    const rid = runtimeId.value;
+    if (!wsPath || !rid) return;
+    try {
+      const result = await ipc.proxyNodes(wsPath, rid, "probe");
+      if (result?.connected === true) {
+        void ipc.logUiEvent?.("proxy_probe", "ok");
+      } else if (result?.connected === false) {
+        useToastStore().error(i18n.global.t("runtime.proxyNotConnected"));
+        void ipc.logUiEvent?.("proxy_probe", "error", "AISC_ERR_PROXY_NOT_CONNECTED");
+      }
+    } catch {
+      /* older image / transient exec failure: nothing actionable to report */
+    }
+  }
+
   /** Start/reuse/restart the runtime then open tabs. Shared by the normal
    * Start (one tab) and 恢复布局 (history tabs, 02 §2.3). */
   async function launchRuntime(
@@ -2032,6 +2154,9 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
         void ipc.logUiEvent?.("lease_claim", "error", (e as WorkbenchError)?.code ?? undefined);
       }
       await initTabs(records, opts);
+      // b35 (D-25): proxy-mode launches probe connectivity once the container
+      // is up; a negative result surfaces as a toast without blocking tabs.
+      if (launch.value.network === "proxy") void probeProxyConnectivity();
       void ipc.logUiEvent?.("launch", "ok");
     } catch (e) {
       stopTimer();
@@ -2234,6 +2359,125 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     void ipc.logUiEvent?.(`renderer_${kind}`, outcome, detail);
   }
 
+  /** b9 (D-8): drop per-pane probe bookkeeping. With a `livePaneIds` set only
+   *  entries for closed panes are removed; `null` clears everything (workspace
+   *  reset). Pane ids are never reused, so either way a dropped entry is gone
+   *  for good. Shared by the stuck probe and the reset path. */
+  function prunePaneBookkeeping(
+    livePaneIds: Set<string> | null,
+    records: Record<string, unknown>[],
+    maps: Map<string, unknown>[] = [],
+  ): void {
+    for (const record of records) {
+      for (const k of Object.keys(record)) {
+        if (!livePaneIds || !livePaneIds.has(k)) delete record[k];
+      }
+    }
+    for (const map of maps) {
+      if (!livePaneIds) {
+        map.clear();
+        continue;
+      }
+      for (const k of map.keys()) if (!livePaneIds.has(k)) map.delete(k);
+    }
+  }
+
+  /** b9 (D-8): drop all per-pane probe bookkeeping (pane ids are never reused). */
+  function resetStuckProbeState(): void {
+    prunePaneBookkeeping(
+      null,
+      [paneLastActivityAt, paneLastFlushAt, paneLastWorkRecordsNotifyAt, lastProbeQueueDepth],
+      [probePhaseFor],
+    );
+    loggedStuckKeys.clear();
+  }
+
+  /** b9 (D-8): snapshot every open tab/pane for stuck diagnosis. Reads the
+   * live store (queue depth / activity timings); classification is pure in
+   * features/terminal/stuckProbe.ts. Safe to call at any time — it only
+   * observes. */
+  function probeStuckTabs(
+    now: number = Date.now(),
+    thresholds: TabStuckThresholds = DEFAULT_TAB_STUCK_THRESHOLDS,
+  ): TabStuckReport {
+    const panes: ProbePaneInput[] = [];
+    const livePaneIds = new Set<string>();
+    for (const tab of tabs.value) {
+      for (const [paneId, p] of Object.entries(tab.panes)) {
+        livePaneIds.add(paneId);
+        const key = probePhaseKey(p.sessionState, p.sessionId);
+        const phase = probePhaseFor.get(paneId);
+        if (!phase || phase.key !== key) {
+          // State/session changed since the last observation: restart the age.
+          probePhaseFor.set(paneId, { key, since: now });
+        }
+        const leaf = findLeaf(tab.tree, paneId);
+        panes.push({
+          tabId: tab.tabId,
+          paneId,
+          engine: leaf?.sessionType ?? tab.agent,
+          active: tab.tabId === activeTabId.value && paneId === tab.activePaneId,
+          sessionId: p.sessionId,
+          state: p.sessionState,
+          exit: p.exit,
+          stateSinceAt: probePhaseFor.get(paneId)!.since,
+          lastActivityAt: paneLastActivityAt[paneId] ?? null,
+          lastFlushAt: paneLastFlushAt[paneId] ?? null,
+          queueDepth: (pendingChunks[paneId] ?? []).length,
+          previousQueueDepth: lastProbeQueueDepth[paneId] ?? 0,
+        });
+      }
+    }
+    // Pane ids are never reused; prune bookkeeping for closed panes.
+    prunePaneBookkeeping(
+      livePaneIds,
+      [lastProbeQueueDepth, paneLastActivityAt, paneLastFlushAt],
+      [probePhaseFor],
+    );
+
+    const report = buildTabStuckReport(
+      {
+        workspace: workspace.value,
+        runtimeId: runtimeId.value,
+        runtimeState: runtimeState.value,
+        activeTabId: activeTabId.value,
+        visible: typeof document === "undefined" || !document.hidden,
+      },
+      panes,
+      now,
+      thresholds,
+    );
+    for (const p of panes) lastProbeQueueDepth[p.paneId] = p.queueDepth;
+    return report;
+  }
+
+  /** b9 (D-8): watchdog entry — logs each stuck episode ONCE onto the shared
+   * UI timeline (JSONL, tailed by the diagnostic bundle). The dedupe key
+   * clears when the pane recovers, so a later episode logs again. Driven by
+   * the runtime poll loop. */
+  function logTabStuckProbeIfNeeded(
+    now: number = Date.now(),
+    thresholds: TabStuckThresholds = DEFAULT_TAB_STUCK_THRESHOLDS,
+  ): TabStuckReport {
+    const report = probeStuckTabs(now, thresholds);
+    const activeKeys = new Set<string>();
+    for (const finding of report.stuck) {
+      const key = [
+        finding.tabId,
+        finding.paneId,
+        finding.reason,
+        finding.state,
+        finding.sessionId ?? "none",
+      ].join(":");
+      activeKeys.add(key);
+      if (loggedStuckKeys.has(key)) continue;
+      loggedStuckKeys.add(key);
+      void ipc.logUiEvent?.("tab_stuck_probe", "error", formatTabStuckLog(finding, report));
+    }
+    for (const key of [...loggedStuckKeys]) if (!activeKeys.has(key)) loggedStuckKeys.delete(key);
+    return report;
+  }
+
   return {
     id,
     status,
@@ -2245,6 +2489,8 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     reconcile,
     logTerminalResizeError,
     logRendererEvent,
+    probeStuckTabs,
+    logTabStuckProbeIfNeeded,
     launch,
     showAdvanced,
     startElapsedMs,
@@ -2325,6 +2571,7 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     findRecoverableResumePane,
     prepareConversationResume,
     resolvePendingConversationAssociations,
+    liveConversationMembers,
     closeLiveConversationSessions,
     removeTab,
     openCcSwitch,

@@ -7,8 +7,20 @@ import { useWorkspaceExplorerStore } from "../workspaceExplorer";
 import { useSettingsStore } from "../settings";
 import { artifactRefresh, workspaceList } from "../../lib/ipc";
 
+const { notifySpy, eventListeners } = vi.hoisted(() => ({
+  notifySpy: vi.fn(),
+  eventListeners: new Map<string, (ev: { payload: unknown }) => void>(),
+}));
+vi.mock("../workRecords", () => ({
+  useWorkRecordsStore: () => ({ notifySessionActivity: notifySpy }),
+}));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn().mockResolvedValue(() => {}),
+  listen: vi.fn(async (name: string, cb: (ev: { payload: unknown }) => void) => {
+    eventListeners.set(name, cb);
+    return () => {
+      eventListeners.delete(name);
+    };
+  }),
 }));
 vi.mock("../../lib/ipc", () => ({
   logUiEvent: vi.fn().mockResolvedValue(undefined),
@@ -101,6 +113,8 @@ vi.mock("../../lib/ipc", () => ({
 
 beforeEach(() => {
   setActivePinia(createPinia());
+  notifySpy.mockReset();
+  eventListeners.clear();
 });
 
 describe("workspaceExplorer store", () => {
@@ -497,5 +511,55 @@ describe("workspaceExplorer nested tree + pagination", () => {
     expect(s.tree[""]).toHaveLength(2);
     expect(s.nextCursors[""]).toBeNull();
     expect(s.truncatedDirs[""]).toBe(false);
+  });
+});
+
+describe("workspaceExplorer record path verification", () => {
+  it("treats a path as missing when its directory cannot be listed", async () => {
+    const { workspaceList } = await import("../../lib/ipc");
+    vi.mocked(workspaceList).mockRejectedValueOnce({ code: "WB_ERR_WORKSPACE_INVALID", message: "not a directory" });
+    const s = useWorkspaceExplorerStore();
+    const missing = await s.missingRecordPaths("/ws", ["moved/gone.md"]);
+    expect(missing.has("moved/gone.md")).toBe(true);
+  });
+});
+
+
+describe("workspaceExplorer b19 data-root conversation push", () => {
+  async function startWatching(workspace = "/ws") {
+    const s = useWorkspaceExplorerStore();
+    s.setWorkspace(workspace);
+    // setWorkspace fires startWatching without awaiting it.
+    await new Promise((r) => setTimeout(r, 0));
+    await s.startWatching(workspace);
+    return s;
+  }
+
+  it("notifies Work Records when the Rust data-root watcher reports a transcript", async () => {
+    await startWatching("/ws");
+    const listener = eventListeners.get("conversation://activity");
+    expect(listener).toBeTruthy();
+
+    listener!({ payload: { workspace: "/ws" } });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(notifySpy).toHaveBeenCalledTimes(1);
+    expect(notifySpy).toHaveBeenCalledWith("/ws");
+  });
+
+  it("drops activity reported for a different workspace", async () => {
+    await startWatching("/ws");
+    eventListeners.get("conversation://activity")!({ payload: { workspace: "/other" } });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(notifySpy).not.toHaveBeenCalled();
+  });
+
+  it("no longer treats workspace-relative claude/projects paths as transcripts", async () => {
+    const s = useWorkspaceExplorerStore();
+    s.setWorkspace("/ws");
+    s.handleWorkspaceChanges([
+      { relative_path: "claude/projects/abc.jsonl", change_type: "created", kind: "file", revision: 1 },
+    ]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(notifySpy).not.toHaveBeenCalled();
   });
 });
