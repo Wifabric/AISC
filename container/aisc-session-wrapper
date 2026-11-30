@@ -487,10 +487,17 @@ def _cmd_list(args: argparse.Namespace) -> int:
             except (json.JSONDecodeError, OSError):
                 continue
             if isinstance(rec, dict):
-                if rec.get("agent") == "codex" and rec.get("state") == "running" and not rec.get("conversation_id"):
+                if rec.get("agent") == "codex" and rec.get("state") == "running":
+                    # D-23 (b38): a resume tab stores the resumed id at spawn,
+                    # but codex can mint a NEW rollout in place (`/new`). The
+                    # open rollout fd is the live source of truth, so prefer it
+                    # and keep the stored id only while no rollout is open
+                    # (e.g. before codex creates its transcript).
                     directory = _load_context().get("codex_config_dir")
                     if directory:
-                        rec["conversation_id"] = _codex_rollout_in_group(rec, os.path.join(directory, "sessions"))
+                        live = _codex_rollout_in_group(rec, os.path.join(directory, "sessions"))
+                        if live:
+                            rec["conversation_id"] = live
                 records.append(rec)
     print(json.dumps(records, ensure_ascii=False))
     return 0

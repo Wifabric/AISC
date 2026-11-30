@@ -1809,8 +1809,14 @@ def _seed_official_codex_config(row: dict[str, Any]) -> None:
         finally:
             conn.close()
         settings["config"] = seeded
-    except Exception:
-        pass
+    except (sqlite3.Error, OSError, AdapterError) as exc:
+        # Best-effort repair: the switch still surfaces its own error, but the
+        # failure must be diagnosable (D-29 seed path used to be silent).
+        try:
+            with open("/tmp/aisc-provider-trace.log", "a", encoding="utf-8") as _f:
+                _f.write(f"{_utc_now_iso()} seed-official-codex-config failed: {exc}\n")
+        except OSError:
+            pass
 
 
 def _sync_codex_live_auth(row: dict[str, Any]) -> bool:

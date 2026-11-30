@@ -13,6 +13,8 @@ LABEL org.aisc.codex-tmpfs="1"
 # 是否使用国内镜像源（apt 清华 / npm 淘宝）。1=用（默认），0=用官方源。
 # 启动脚本会按交互选择传入 --build-arg USE_CN_MIRROR=0/1
 ARG USE_CN_MIRROR=1
+# BuildKit 自动填充目标平台架构；用于选择架构对应的 release 资产。
+ARG TARGETARCH
 
 # ==========================================
 # 容器内建 Mihomo (Clash Meta) TUN 透明代理核心
@@ -113,7 +115,14 @@ USER root
 RUN set -eu; \
     mkdir -p /opt/aisc; \
     : > /opt/aisc/gh-mirrors.healthy; \
-    probe_url="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-amd64-${MIHOMO_VERSION}.gz"; \
+    probe_arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$probe_arch" in \
+        amd64|arm64) ;; \
+        aarch64) probe_arch=arm64 ;; \
+        x86_64) probe_arch=amd64 ;; \
+        *) echo "[gh-mirror-probe] unsupported arch $probe_arch"; exit 1 ;; \
+    esac; \
+    probe_url="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-${probe_arch}-${MIHOMO_VERSION}.gz"; \
     if [ -n "${GH_PROXY:-}" ]; then candidates="$GH_PROXY"; proxy_mode=1; \
     elif [ "$USE_CN_MIRROR" = "1" ]; then candidates="$GH_MIRRORS"; proxy_mode=1; \
     else candidates=""; proxy_mode=0; fi; \

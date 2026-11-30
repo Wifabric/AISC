@@ -32,6 +32,9 @@ const expanded = ref(new Set<string>());
 /** b28 (D-14): groups the user manually pinned — auto-select skips them. */
 const pinned = ref(new Set<string>());
 let generation = 0;
+/** D-25: apply the "TUN on by default" rule once per panel lifetime; a
+ *  user's explicit toggle always wins and is never re-forced on refresh. */
+let tunDefaultApplied = false;
 
 /** b27 (D-15): GLOBAL is only meaningful in global outbound mode — hide it
  *  in rule/direct so it is not confused with the outbound "全局". */
@@ -80,32 +83,46 @@ function pickNode(group: string, node: string): void {
   void run("select", group, node);
 }
 
-/** b34 (D-24): a group is itself a selectable node inside its parent group
- *  (GLOBAL lists every group). Walk the active chain from GLOBAL so a card
- *  click switches the group in the parent that actually holds it, then fall
- *  back to GLOBAL / the first selectable container. */
-function groupParent(name: string): string {
-  const data = groups.value;
-  let parent = "GLOBAL";
-  const seen = new Set<string>();
-  while (data[parent] && !seen.has(parent)) {
-    seen.add(parent);
-    const current = data[parent].current;
-    if (current === name) return parent;
-    if (!current || !data[current]) break;
-    parent = current;
-  }
-  if (data.GLOBAL && data.GLOBAL.selectable !== false && data.GLOBAL.nodes.includes(name)) {
-    return "GLOBAL";
+/** b34 (D-24): a group is itself a selectable node inside its parent group.
+ *  In global mode walk the active chain from GLOBAL; in rule mode GLOBAL is
+ *  hidden (D-15) and selecting into it does not affect routing, so only real
+ *  non-GLOBAL parents count. In direct mode no group is in effect at all. */
+function computeGroupParent(data: ProxyGroups, name: string): string {
+  if (mode.value === "direct") return "";
+  if (mode.value === "global") {
+    let parent = "GLOBAL";
+    const seen = new Set<string>();
+    while (data[parent] && !seen.has(parent)) {
+      seen.add(parent);
+      const current = data[parent].current;
+      if (current === name) return parent;
+      if (!current || !data[current]) break;
+      parent = current;
+    }
+    if (data.GLOBAL && data.GLOBAL.selectable !== false && data.GLOBAL.nodes.includes(name)) {
+      return "GLOBAL";
+    }
   }
   return (
     Object.keys(data).find(
       (candidate) =>
         candidate !== name &&
+        candidate !== "GLOBAL" &&
         data[candidate].selectable !== false &&
         data[candidate].nodes.includes(name),
     ) ?? ""
   );
+}
+/** Cache one pass over the groups: the header renders `groupParent` twice per
+ *  card (`:class` + `:title`), which used to rescan every group each time. */
+const groupParents = computed(() => {
+  const data = groups.value;
+  const out = new Map<string, string>();
+  for (const name of Object.keys(data)) out.set(name, computeGroupParent(data, name));
+  return out;
+});
+function groupParent(name: string): string {
+  return groupParents.value.get(name) ?? "";
 }
 /** b34 (D-24): clicking a group card selects that group one level up — the
  *  same immediate switch as a node click, without expanding the parent first. */
@@ -148,6 +165,7 @@ watch(
     pinned.value = new Set();
     mode.value = "rule";
     tun.value = false;
+    tunDefaultApplied = false;
     systemProxy.value = false;
     error.value = "";
     if (runtime.runtimeId && runtime.workspace) void load();
@@ -199,15 +217,19 @@ async function run(action: ProxyAction, group = "", node = "", value = ""): Prom
 }
 
 /** Refresh button: groups plus the outbound-mode / TUN / system-proxy state.
- *  b35 (D-25): opening the proxy panel defaults TUN ON — if mihomo reports it
- *  off (e.g. a leftover runtime toggle), turn it back on so the container's
- *  outbound rides the transparent proxy by default. A failed read is left
- *  alone (the proxy control is unavailable; forcing would just error). */
+ *  b35 (D-25): opening the proxy panel defaults TUN ON — if the first read
+ *  reports it off (e.g. a leftover runtime toggle), turn it on once so the
+ *  container's outbound rides the transparent proxy by default. The default
+ *  is applied only once per panel lifetime: a later refresh must not override
+ *  the user's explicit TUN-off choice. A failed read is left alone. */
 async function load(): Promise<void> {
   await run("list");
   await run("mode");
   const tunState = await run("tun");
-  if (tunState && tunState.tun === false) await run("tun", "", "", "true");
+  if (!tunDefaultApplied && tunState) {
+    tunDefaultApplied = true;
+    if (tunState.tun === false) await run("tun", "", "", "true");
+  }
   await run("system-proxy");
 }
 
@@ -239,6 +261,8 @@ async function autoSelectLowest(): Promise<void> {
 
 async function setTun(enabled: boolean): Promise<void> {
   if (enabled === tun.value) return;
+  // An explicit user choice retires the default-on rule for this panel.
+  tunDefaultApplied = true;
   await run("tun", "", "", enabled ? "true" : "false");
   if (enabled) await autoSelectLowest();
 }

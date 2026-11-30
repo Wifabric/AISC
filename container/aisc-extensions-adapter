@@ -458,7 +458,8 @@ def _run_plugin_process(argv, *, timeout, input_text, env):
 def _run_cli(argv: list[str], *, timeout: float = CLI_TIMEOUT_S,
              input_text: str = "",
              env_overrides: dict[str, str] | None = None,
-             plugin_process: bool = False) -> str:
+             plugin_process: bool = False,
+             download: bool = False) -> str:
     operation = _ACTIVE_GROUP_OPERATION
     if operation is not None and operation.cancelled():
         raise _GroupOperationCancelled()
@@ -468,8 +469,12 @@ def _run_cli(argv: list[str], *, timeout: float = CLI_TIMEOUT_S,
     env = os.environ.copy()
     if not env.get("CLAUDE_CONFIG_DIR"):
         env["CLAUDE_CONFIG_DIR"] = "/root/app/.claude"
-    for name, value in _container_proxy_env().items():
-        env.setdefault(name, value)
+    # D-26: only download subprocesses ride the container system proxy.
+    # Local control commands (enable/disable/list/uninstall, deeplink, …)
+    # must never be routed through the proxy they are managing.
+    if download:
+        for name, value in _container_proxy_env().items():
+            env.setdefault(name, value)
     if env_overrides:
         env.update(env_overrides)
     try:
@@ -586,7 +591,7 @@ def _github_git_env(source: str) -> dict[str, str]:
         label = "direct" if mirror is None else mirror
         try:
             _run_cli(["git", "ls-remote", url, "HEAD"],
-                     timeout=8.0, env_overrides=env)
+                     timeout=8.0, env_overrides=env, download=True)
         except AdapterError as exc:
             failures.append(f"{label}: {exc.message}")
             continue
@@ -653,7 +658,7 @@ def _canonical_skill_spec(spec: str) -> str:
 def _github_branch(url: str) -> str:
     try:
         raw = _run_cli(["git", "ls-remote", "--symref", url, "HEAD"],
-                       timeout=8.0)
+                       timeout=8.0, download=True)
     except AdapterError:
         raw = ""
     else:
@@ -662,7 +667,8 @@ def _github_branch(url: str) -> str:
     for mirror in _GIT_MIRRORS:
         try:
             raw = _run_cli(["git", "ls-remote", "--symref", url, "HEAD"],
-                           timeout=8.0, env_overrides=_git_mirror_env(mirror))
+                           timeout=8.0, env_overrides=_git_mirror_env(mirror),
+                           download=True)
         except AdapterError:
             continue
         match = re.search(r"ref: refs/heads/([^\s]+)", raw)
@@ -675,7 +681,7 @@ def _archive_reachable(url: str) -> bool:
     try:
         _run_cli([
             "curl", "-fsSIL", "--connect-timeout", "5", "--max-time", "8", url,
-        ], timeout=10.0)
+        ], timeout=10.0, download=True)
     except AdapterError:
         return False
     return True
@@ -711,7 +717,8 @@ def _run_cli_git_fallback(argv: list[str], *, timeout: float,
                            input_text: str = "") -> str:
     """Retry only a completed Git/network failure, never an unknown timeout."""
     try:
-        return _run_cli(argv, timeout=timeout, input_text=input_text, plugin_process=True)
+        return _run_cli(argv, timeout=timeout, input_text=input_text,
+                         plugin_process=True, download=True)
     except AdapterError as first:
         if first.code != ERR_CLI or not re.search(r'network|could not resolve|unable to access|failed to (?:connect|clone)|connection|TLS|SSL|HTTP (?:4\d\d|5\d\d)', first.message, re.I):
             raise
@@ -719,7 +726,8 @@ def _run_cli_git_fallback(argv: list[str], *, timeout: float,
         for mirror in _GIT_MIRRORS:
             try:
                 return _run_cli(argv, timeout=timeout, input_text=input_text,
-                                env_overrides=_git_mirror_env(mirror), plugin_process=True)
+                                env_overrides=_git_mirror_env(mirror),
+                                plugin_process=True, download=True)
             except AdapterError as exc:
                 if exc.code != ERR_CLI:
                     raise
@@ -918,7 +926,8 @@ def _ensure_office_hours_bun() -> None:
     if not shutil.which("bun"):
         # The image exposes this persistent npm prefix to both engine processes.
         _run_cli(["npm", "install", "--global", "--prefix", "/opt/aisc/toolchain/npm-global",
-                  "--no-audit", "--no-fund", "--prefer-offline", "--fetch-retries=1", "bun@1.4.4"], timeout=120.0)
+                  "--no-audit", "--no-fund", "--prefer-offline", "--fetch-retries=1", "bun@1.4.4"],
+                 timeout=120.0, download=True)
     version = _run_cli(["bun", "--version"], timeout=10.0).strip()
     match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
     if not match or tuple(map(int, match.groups())) < (1, 4, 2):
@@ -964,11 +973,12 @@ def _clone_skill_source(clone, url, requested_branch, git_env, office_only):
             clone_argv.extend(["--branch", requested_branch])
         clone_argv.extend([url, str(clone)])
         try:
-            _run_cli(clone_argv, timeout=90.0 if office_only else 120.0, env_overrides=candidate)
+            _run_cli(clone_argv, timeout=90.0 if office_only else 120.0,
+                     env_overrides=candidate, download=True)
             if office_only:
                 _run_cli(["git", "-C", str(clone), "sparse-checkout", "set",
                           "office-hours", "bin", "lib", "scripts", "docs"],
-                         timeout=60.0, env_overrides=candidate)
+                         timeout=60.0, env_overrides=candidate, download=True)
         except AdapterError as exc:
             clone_failures.append(f"clone {label}: {exc.message}")
             continue
@@ -1019,7 +1029,7 @@ def _stage_skills_from_git_source(specs: list[str], repo: str,
                            and relatives == [Path("office-hours")])
             branch = _clone_skill_source(clone, url, requested_branch, git_env, office_only)
         _run_cli(["cc-switch", "skills", "repos", "add",
-                  f"{owner}/{name}@{branch}"], timeout=30.0)
+                  f"{owner}/{name}@{branch}"], timeout=30.0, download=True)
 
         sources: list[tuple[Path, Path]] = []
         missing: list[str] = []
@@ -1107,28 +1117,28 @@ def _install_skill(spec: str, *, enable_both: bool,
     git_env = {} if office_hours else _github_skill_env(repo)
     if not restore_state and _is_bundled_office_hours(repo, [spec]) and _skill_enable_states(directory) is None:
         _stage_skills_from_git_source([spec], repo, {}, bundled=True)
-        _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0)
+        _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0, download=True)
     elif git_env is not None:
         _stage_skill_from_git_source_one(spec, repo, git_env)
-        _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0)
+        _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0, download=True)
     else:
         if "/" in repo and not Path(repo).exists() and not repo.startswith("."):
             try:
                 _run_cli(["cc-switch", "skills", "repos", "add", repo],
-                         timeout=120.0)
+                         timeout=120.0, download=True)
             except AdapterError:
                 pass
         try:
-            _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0)
+            _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0, download=True)
         except AdapterError as exc:
             # A HEAD probe can succeed while the real archive body still fails.
-            # Retry once through Git staging; this does not enable system proxy.
+            # Retry once through Git staging.
             if identity is None or not re.search(
                     r"archive|download|connect|network|resolve|HTTP|TLS|timed out|zip",
                     exc.message, re.IGNORECASE):
                 raise
             _stage_skill_from_git_source_one(spec, repo, {})
-            _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0)
+            _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0, download=True)
     if enable_both:
         for agent in AGENTS:
             _run_cli(["cc-switch", "skills", "enable", directory, "-a", agent])
@@ -1441,7 +1451,8 @@ def _skill_group_operation(specs: list[str], *, update: bool) -> dict[str, Any]:
             spec = item["spec"]
             repo, directory = _skill_spec_parts(spec)
             try:
-                _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0)
+                _run_cli(["cc-switch", "skills", "install", spec], timeout=120.0,
+                         download=True)
                 if update:
                     previous = previous_states.get(spec)
                     if previous is None:
@@ -1627,7 +1638,8 @@ def _skill_search_remote(query: str) -> list[dict[str, Any]]:
         return _parse_skills_api(data)
     except AdapterError:
         raw = _run_cli(
-            ["cc-switch", "skills", "market", query, "--limit", str(SKILL_SEARCH_LIMIT)], timeout=60.0
+            ["cc-switch", "skills", "market", query, "--limit", str(SKILL_SEARCH_LIMIT)],
+            timeout=60.0, download=True,
         )
         items = _parse_market_table(raw)
         if not items:
@@ -1842,7 +1854,7 @@ def updates_check() -> dict[str, Any]:
     available: dict[str, dict[str, Any]] = {}
     if installed:
         raw = _run_cli(["claude-real", "plugin", "list", "--available", "--json"],
-                       timeout=120.0)
+                       timeout=120.0, download=True)
         available = _plugin_available_index(raw)
     for item in installed:
         market = available.get(item["id"], {})
@@ -1891,7 +1903,7 @@ def skill_repo_add(source: str) -> None:
     if not source.strip():
         raise AdapterError(ERR_BAD_REQUEST, "repo source is required")
     _run_cli(["cc-switch", "skills", "repos", "add", source],
-             timeout=120.0, env_overrides=_github_git_env(source))
+             timeout=120.0, env_overrides=_github_git_env(source), download=True)
 
 
 def skill_repos_list() -> list[dict[str, Any]]:
@@ -2007,7 +2019,7 @@ def plugin_search_result(query: str) -> dict[str, Any]:
         raise AdapterError(ERR_BAD_REQUEST, "search query is required")
     def remote() -> list[dict[str, Any]]:
         raw = _run_cli(["claude-real", "plugin", "list", "--available", "--json"],
-                       timeout=120.0)
+                       timeout=120.0, download=True)
         return _parse_plugin_available(raw, query.strip())
     return _market_search_with_cache("plugins", query, remote)
 

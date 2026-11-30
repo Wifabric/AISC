@@ -1139,7 +1139,7 @@ export const zhCN = {
   "workRecords.deleteTitle": "删除工作记录",
   "workRecords.unidentifiedLive": "无法确定成员对应的运行标签，集合已保留。请关闭相关会话标签后再删除。",
   "workRecords.stopFailed": "成员会话尚未确认结束，集合已保留。请关闭相关标签后重试。",
-  "workRecords.deleteConfirm": "确定删除「{title}」？将终止运行中成员会话并永久删除 {count} 个成员 provider transcript。",
+  "workRecords.deleteConfirm": "确定删除「{title}」？将永久删除该工作记录及 {count} 个成员 provider transcript。集合内有打开标签的成员需先关闭。",
   "workRecords.missing": "引用缺失",
   "workRecords.preview": "预览",
   "workRecords.exportMarkdown": "导出 Markdown…",

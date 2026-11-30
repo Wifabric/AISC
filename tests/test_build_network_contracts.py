@@ -66,6 +66,41 @@ class BuildNetworkContracts(unittest.TestCase):
         # The probe iterates the configured candidates (not a hard-coded pair).
         self.assertIn('for m in $candidates; do', dockerfile)
 
+    def test_probe_uses_the_target_arch_asset(self):
+        script = _probe_script()
+        # The probe asset must follow the build target (arm64 builds would get
+        # a 404 from a hard-coded amd64 name and fail closed on every mirror).
+        self.assertIn('probe_arch=', script)
+        self.assertNotIn('mihomo-linux-amd64-', script)
+        self.assertIn('mihomo-linux-${probe_arch}-', script)
+
+    def test_probe_resolves_arm64_from_targetarch(self):
+        script = _probe_script()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            requests = root / "requests.log"
+            stub = bin_dir / "curl"
+            stub.write_text(
+                "#!/bin/sh\n"
+                f'printf \'%s\\n\' "$*" >> "{requests}"\n'
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+            script = script.replace("/opt/aisc", str(root / "opt"))
+            env = {
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+                "GH_PROXY": "https://ok.example/",
+                "USE_CN_MIRROR": "0",
+                "MIHOMO_VERSION": "v1.19.33",
+                "TARGETARCH": "arm64",
+            }
+            subprocess.run(["sh", "-c", script], check=True, env=env,
+                           capture_output=True, text=True)
+            self.assertIn("mihomo-linux-arm64-v1.19.33.gz", requests.read_text(encoding="utf-8"))
+
     def test_proxy_mode_never_falls_back_to_direct(self):
         dockerfile = DOCKERFILE.read_text(encoding="utf-8")
         # Legacy "mirrors then direct" loops silently bypass the proxy.
