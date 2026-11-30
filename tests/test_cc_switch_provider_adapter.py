@@ -76,6 +76,19 @@ def seed_provider(dir_path: Path, pid: str, env: dict, *, is_current=False,
         conn.close()
 
 
+def stored_settings(dir_path: Path, pid: str, agent: str = "claude") -> dict:
+    """Read a provider row's settings_config straight from the temp DB."""
+    conn = sqlite3.connect(dir_path / "cc-switch.db")
+    try:
+        raw = conn.execute(
+            "SELECT settings_config FROM providers WHERE id = ? AND app_type = ?",
+            (pid, agent),
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    return json.loads(raw)
+
+
 class FakeCall:
     def __init__(self, args, stdin_text):
         self.args = args
@@ -1013,6 +1026,39 @@ class SwitchTests(AdapterTestCase):
 
         A.run_raw = localized_raw
         A.op_switch("codex", "official")  # must NOT raise
+
+    def test_switch_to_codex_official_seeds_missing_config(self):
+        # D-29 (b38): after a reinstall the codex-official row can carry an
+        # EMPTY config ({"auth": {}, "config": ""}); upstream 5.10.5 then
+        # refuses the hot-switch ("缺少 config.toml，无法写入 bearer token" —
+        # set_codex_experimental_bearer_token guards on empty text). The
+        # production switch path must reseed the row's minimal VALID config
+        # BEFORE the CLI reads it.
+        seed_provider(self.dir, "deepseek", {}, agent="codex", is_current=True,
+                      settings={"auth": {}, "config":
+                                'model_provider = "d"\n[model_providers.d]\n'
+                                'base_url = "https://x"\n'})
+        seed_provider(self.dir, "codex-official", {}, agent="codex",
+                      settings={"auth": {}, "config": ""})
+        A.op_switch("codex", "official")
+        config = stored_settings(self.dir, "codex-official", "codex")["config"]
+        self.assertEqual(config, A._OFFICIAL_CODEX_CONFIG)
+        self.assertTrue(config.strip())
+
+    def test_switch_to_codex_official_keeps_existing_config(self):
+        # A row that already carries a non-empty config is left untouched —
+        # the reseed is a repair, never an overwrite of real content.
+        existing = 'model = "gpt-5.2-codex"\n'
+        seed_provider(self.dir, "deepseek", {}, agent="codex", is_current=True,
+                      settings={"auth": {}, "config":
+                                'model_provider = "d"\n[model_providers.d]\n'
+                                'base_url = "https://x"\n'})
+        seed_provider(self.dir, "codex-official", {}, agent="codex",
+                      settings={"auth": {}, "config": existing})
+        A.op_switch("codex", "codex-official")
+        self.assertEqual(
+            stored_settings(self.dir, "codex-official", "codex")["config"],
+            existing)
 
     def test_switch_official_pseudo_target_maps_to_agent_row(self):
         seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)
