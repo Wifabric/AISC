@@ -13,7 +13,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
-import { confirm } from "@tauri-apps/plugin-dialog";
+import { confirm, message } from "@tauri-apps/plugin-dialog";
 import { useRuntimeStore } from "../../stores/runtime";
 import { useCcSwitchUiStore } from "../../stores/ccSwitchUi";
 import { useToastStore } from "../../stores/toast";
@@ -54,6 +54,12 @@ async function saveFromEditPage(
 // O4 (D-11): scoping — mutating ops (add/edit/switch/delete) stay mutually
 // exclusive; `fetch` is a read-only query and no longer freezes the panel.
 const mutating = computed(() => busyOp.value !== "" && busyOp.value !== "fetch");
+// D-30: switching/refreshing to official direct re-applies the route config
+// that already-running CLIs loaded at startup — every open tab must be closed
+// first. "Open" matches the history layout's definition (non-idle).
+const openTabCount = computed(
+  () => store.tabs.filter((tab) => tab.sessionState !== "idle").length,
+);
 // O4: an honest switch progress read-out — the op is one docker exec with no
 // step events, so show a live elapsed counter instead of a fake stepper.
 // 手测 r2: the progress card rides the GLOBAL toast (kind=progress, sticky,
@@ -143,6 +149,15 @@ let rowFlashTimer: number | null = null;
 async function activate(p: CcSwitchProvider): Promise<void> {
   const direct = p === officialCard.value;
   if (mutating.value || (p.is_current && !direct)) return;
+  if (direct && openTabCount.value > 0) {
+    // D-30: running tabs still hold the route config they started with, so
+    // block the switch/refresh and ask the user to close all tabs first.
+    await message(t("ccswitch.closeTabsBeforeOfficial"), {
+      title: t("ccswitch.officialDirect"),
+      kind: "warning",
+    });
+    return;
+  }
   let target = p.id;
   if (direct) {
     // Official-direct card: enabling it cancels the active proxy

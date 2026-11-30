@@ -27,6 +27,7 @@ vi.mock("../../../lib/ipc", () => ({
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   confirm: vi.fn().mockResolvedValue(true),
+  message: vi.fn().mockResolvedValue(undefined),
 }));
 
 const RESULT = (ids: string[]): CcSwitchProvidersResult => ({
@@ -58,6 +59,18 @@ function resultWithOfficial(): CcSwitchProvidersResult {
     is_current: false,
   });
   return r;
+}
+
+/** D-30: put an open (non-idle) tab on the runtime store. Only the fields
+ * the official-direct guard reads matter here. */
+function setTabState(s: ReturnType<typeof useRuntimeStore>, state: "idle" | "running"): void {
+  s.tabs = [{
+    tabId: "tab-1", agent: "bash", title: "bash", sessionId: "sess-1",
+    sessionState: state, exit: null, savedTabId: null,
+    tree: { paneId: "pane-1", sessionType: "bash" },
+    activePaneId: "pane-1",
+    panes: { "pane-1": { sessionId: "sess-1", sessionState: state, exit: null } },
+  } as never];
 }
 
 beforeEach(() => {
@@ -332,6 +345,69 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     await w.findAll(".card")[0]!.find("button.start").trigger("click");
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("blocks switching to official direct while tabs are open (D-30)", async () => {
+    const s = setup();
+    setTabState(s, "running");
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(resultWithOfficial());
+    const { message } = await import("@tauri-apps/plugin-dialog");
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(3));
+    // Card 0 is the pinned official-direct entry.
+    await w.findAll(".card")[0]!.find("button.start").trigger("click");
+    await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(message).mock.calls[0]![0]).toContain("先关闭所有标签");
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("blocks refresh on an official-direct route while tabs are open (D-30)", async () => {
+    const s = setup();
+    setTabState(s, "running");
+    const snap = RESULT(["deepseek", "zhipu"]);
+    for (const p of snap.providers) p.is_current = false;
+    snap.providers.push({
+      id: "claude-official", name: "Claude Official", app_type: "claude",
+      base_url: "", model: "", has_api_key: false, api_key_mask: "",
+      is_current: true,
+    });
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snap);
+    const { message } = await import("@tauri-apps/plugin-dialog");
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(3));
+    await w.findAll("header button").find((b) => b.text().includes("刷新"))!.trigger("click");
+    await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("only guards official direct — a third-party switch still runs with tabs open (D-30)", async () => {
+    const s = setup();
+    setTabState(s, "running");
+    const { message } = await import("@tauri-apps/plugin-dialog");
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(RESULT(["deepseek", "zhipu"]));
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
+    await w.findAll(".card")[1]!.find("button.start").trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(ipc.ccSwitchSwitch).mock.calls[0]![3]).toBe("zhipu");
+    expect(message).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("treats idle tabs as closed — official direct still switches (D-30)", async () => {
+    const s = setup();
+    setTabState(s, "idle");
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(resultWithOfficial());
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(resultWithOfficial());
+    const { message } = await import("@tauri-apps/plugin-dialog");
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(3));
+    await w.findAll(".card")[0]!.find("button.start").trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledTimes(1));
+    expect(message).not.toHaveBeenCalled();
     w.unmount();
   });
 

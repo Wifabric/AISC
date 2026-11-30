@@ -533,6 +533,7 @@ export const zhCN = {
   "ccswitch.cancelProxyConfirm": "取消使用 {name}，恢复官方直连配置？",
   "ccswitch.cancelProxyHint": "启用官方直连，取消当前代理路由",
   "ccswitch.officialDirect": "官方直连",
+  "ccswitch.closeTabsBeforeOfficial": "切换/刷新官方直连前，请先关闭所有标签。",
   "ccswitch.rolesTitle": "模型映射",
   "ccswitch.role.model": "MODEL",
   "ccswitch.role.opus": "OPUS",
