@@ -67,7 +67,8 @@ if digest.hexdigest().lower() != sys.argv[1].lower():
 if [ -n "${MIHOMO_GH_PROXY:-}" ]; then
   MIRRORS=("$MIHOMO_GH_PROXY")
 else
-  MIRRORS=("https://ghfast.top/" "https://gh-proxy.com/" "https://github.moeyy.xyz/" "https://ghproxy.net/" "https://mirror.ghproxy.com/")
+  # D-27 (b36): expanded backup pool; direct remains the host-side last resort.
+  MIRRORS=("https://ghfast.top/" "https://gh-proxy.com/" "https://github.moeyy.xyz/" "https://ghproxy.net/" "https://mirror.ghproxy.com/" "https://ghproxy.cfd/" "https://gh.llkk.cc/" "https://ghproxy.cc/" "https://ghp.ci/" "https://gh-proxy.top/")
 fi
 dl_url() {
   local url="$1" out="$2" mirror=""

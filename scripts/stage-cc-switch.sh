@@ -40,8 +40,12 @@ url = (f"https://github.com/SaladDay/cc-switch-cli/releases/download/"
 name = f"cc-switch-cli-{tag}-linux-x64-musl.tar.gz"
 dest = Path("container/downloads") / name
 
+# D-27 (b36): expanded backup pool; direct is the host-side last resort.
 mirrors = ["https://ghfast.top/", "https://gh-proxy.com/",
-           "https://github.moeyy.xyz/", "https://ghproxy.net/", ""]
+           "https://github.moeyy.xyz/", "https://ghproxy.net/",
+           "https://mirror.ghproxy.com/","https://ghproxy.cfd/",
+           "https://gh.llkk.cc/", "https://ghproxy.cc/", "https://ghp.ci/",
+           "https://gh-proxy.top/", ""]
 for m in mirrors:
     u = f"{m}{url}"
     try:

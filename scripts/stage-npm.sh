@@ -22,7 +22,10 @@ done
 
 # Keep the existing GitHub mirror/direct candidates, shared by both yazi arches.
 mirrors=()
-for m in "https://ghfast.top/" "https://gh-proxy.com/" "https://github.moeyy.xyz/" ""; do
+for m in "https://ghfast.top/" "https://gh-proxy.com/" "https://github.moeyy.xyz/" \
+         "https://ghproxy.net/" "https://mirror.ghproxy.com/" "https://ghproxy.cfd/" \
+         "https://gh.llkk.cc/" "https://ghproxy.cc/" "https://ghp.ci/" \
+         "https://gh-proxy.top/" ""; do
   mirrors+=(--github-mirror "$m")
 done
 exec "$PY" "$ROOT/scripts/stage_npm.py" --root "$ROOT" "${mirrors[@]}" "$@"
