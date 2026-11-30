@@ -5,7 +5,7 @@
 ## 前置准备（全局）
 
 - 环境状态：真实 Windows x64 安装或覆盖升级后的 Workbench 2.2.0，配 Docker 工作区 + 至少一个 Claude/Codex 引擎账号。
-- 产物来源：`AISC-Workbench-2.2.0-preview.8-setup.exe`（阶段 4 产出；Release `v2.2.0-preview.8` 资产，sha256 CI 后回填）。
+- 产物来源：`AISC-Workbench-2.2.0-preview.8-setup.exe`（阶段 4 产出；Release `v2.2.0-preview.8` 资产，sha256 `653c995a1534269c3991f311d1467e3877f2371ca4b4563f794f9a013f74055a`，434,637,788 B）。
 - 测试对象：真实安装产物，不是开发构建。
 
 ## 本期复测范围（preview.8）
