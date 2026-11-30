@@ -37,6 +37,9 @@ _Avoid_: 预览、候选版
 
 ## 网络与代理
 
+**容器代理（container proxy）**：容器内运行的 mihomo 代理实例。以 `network=proxy` 启动并导入订阅后 mihomo 运行、产出代理组；未导入订阅或未以 `network=proxy` 启动时 mihomo 不运行、无可用代理组，面板显示「未打开容器代理」空态（信号：`groupNames` 为空）。
+_Avoid_: 代理容器、系统代理（另一词条，http_proxy 开关）
+
 **出站模式（outbound mode）**：mihomo `mode`，规则（rule）/全局（global）/直连（direct）三选一，决定流量按规则路由还是全走单一出口。默认 rule。
 _Avoid_: 模式、代理模式（与「系统代理」混淆）
 
