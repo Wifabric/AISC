@@ -1,16 +1,16 @@
 {
   "schema": "aisc.cc-switch-resolved/v1",
   "channel": "stable",
-  "version": "v5.11.3",
-  "release_id": 420615268,
+  "version": "v5.11.4",
+  "release_id": 448322410,
   "commit": "main",
-  "published_at": "2026-10-22T11:03:36Z",
-  "asset_name": "cc-switch-cli-v5.11.3-linux-x64-musl.tar.gz",
-  "asset_url": "https://github.com/SaladDay/cc-switch-cli/releases/download/v5.11.3/cc-switch-cli-v5.11.3-linux-x64-musl.tar.gz",
-  "asset_sha256": "42531873444c8b3b41ac5969a70752550ef4c307438d7ca7ee45bcddf201061c",
-  "asset_size": 8919026,
+  "published_at": "2026-11-17T08:09:36Z",
+  "asset_name": "cc-switch-cli-v5.11.4-linux-x64-musl.tar.gz",
+  "asset_url": "https://github.com/SaladDay/cc-switch-cli/releases/download/v5.11.4/cc-switch-cli-v5.11.4-linux-x64-musl.tar.gz",
+  "asset_sha256": "027a8c68b1ee85123ede966be74e1b08ebfb2b99e2549e35c1bc266ba9fa3191",
+  "asset_size": 8980779,
   "arch": "x64",
   "libc": "musl",
   "source": "api",
-  "resolved_at": "2026-10-27T12:09:29Z"
+  "resolved_at": "2026-11-30T12:36:27Z"
 }
