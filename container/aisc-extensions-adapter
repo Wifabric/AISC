@@ -494,21 +494,30 @@ def _run_cli(argv: list[str], *, timeout: float = CLI_TIMEOUT_S,
 
 
 
-# D-27 (b36): expanded backup pool, probed per attempt by the direct/mirror
-# preflight below. Keep this list in lockstep with container/Dockerfile
-# ARG GH_MIRRORS (tests/test_build_network_contracts.py enforces it).
-_GIT_MIRRORS = (
-    "https://ghfast.top/",
-    "https://gh-proxy.com/",
-    "https://github.moeyy.xyz/",
-    "https://ghproxy.net/",
-    "https://mirror.ghproxy.com/",
-    "https://ghproxy.cfd/",
-    "https://gh.llkk.cc/",
-    "https://ghproxy.cc/",
-    "https://ghp.ci/",
-    "https://gh-proxy.top/",
+# D-27/b37: expanded backup pool, probed per attempt by the direct/mirror
+# preflight below. The pool lives in config/gh-mirrors.txt (single source of
+# truth; copied to /opt/aisc/gh-mirrors.txt in the image).
+_GH_MIRRORS_FILES = (
+    Path("/opt/aisc/gh-mirrors.txt"),
+    Path(__file__).resolve().parent.parent / "config" / "gh-mirrors.txt",
 )
+
+
+def _load_git_mirrors() -> tuple[str, ...]:
+    for candidate in _GH_MIRRORS_FILES:
+        try:
+            lines = candidate.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        mirrors = tuple(line.strip() for line in lines
+                        if line.strip() and not line.lstrip().startswith("#"))
+        if mirrors:
+            return mirrors
+    raise RuntimeError(
+        "config/gh-mirrors.txt not found (expected in the repo or /opt/aisc)")
+
+
+_GIT_MIRRORS = _load_git_mirrors()
 
 # D-26 (b36): the container system proxy is written by aisc-proxy-nodes and
 # injected into AGENT sessions by aisc-session-wrapper. `docker exec` into the

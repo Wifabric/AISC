@@ -5,7 +5,7 @@
 #   cc-switch（GitHub release）/ codex（npm）/ claude（npm）
 # 当前版：config/versions.env（并与 container/Dockerfile ARG 交叉校验）
 # 最新版：GitHub releases/latest + npm registry latest（镜像兜底）
-# 并逐个探活 container/Dockerfile 的 GH_MIRRORS 备用镜像链 + 直连。
+# 并逐个探活 config/gh-mirrors.txt 的备用镜像链 + 直连。
 #
 # 用法：
 #   bash scripts/check-release-deps.sh
@@ -18,7 +18,7 @@
 # 环境旋钮（与仓库既有解析器同源）：
 #   AISC_GH_API_BASE / AISC_GH_API_TOKEN   GitHub API 基址/令牌
 #   AISC_NPM_REGISTRY                      npm registry（默认 registry.npmjs.org）
-#   GH_MIRRORS                             覆盖 Dockerfile 的镜像链（空格分隔）
+#   GH_MIRRORS                             覆盖 config/gh-mirrors.txt 的镜像链（空格分隔）
 #   MIRROR_PROBE_TIMEOUT                   单源探活超时秒数（默认 10）
 set -uo pipefail
 
@@ -112,8 +112,15 @@ resolve_npm_latest() {
     return 1
 }
 
-# 镜像链单一事实源：Dockerfile 的 ARG GH_MIRRORS（可用环境变量覆盖）。
-mirrors_raw="${GH_MIRRORS:-$(sed -n 's/^ARG GH_MIRRORS="\(.*\)"/\1/p' container/Dockerfile | head -n1)}"
+# 镜像链单一事实源：config/gh-mirrors.txt（可用环境变量 GH_MIRRORS 覆盖；
+# 老 bundle 无该文件时回退到 Dockerfile ARG）。
+if [ -n "${GH_MIRRORS:-}" ]; then
+    mirrors_raw="$GH_MIRRORS"
+elif [ -f config/gh-mirrors.txt ]; then
+    mirrors_raw="$(tr '\n' ' ' < config/gh-mirrors.txt)"
+else
+    mirrors_raw="$(sed -n 's/^ARG GH_MIRRORS="\(.*\)"/\1/p' container/Dockerfile | head -n1)"
+fi
 read -r -a mirrors <<<"$mirrors_raw"
 probe_timeout="${MIRROR_PROBE_TIMEOUT:-10}"
 probe_url="https://raw.githubusercontent.com/octocat/Hello-World/master/README"

@@ -1,3 +1,5 @@
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 import os
 import re
@@ -8,19 +10,26 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE = ROOT / "container" / "Dockerfile"
 ADAPTER = ROOT / "container" / "aisc-extensions-adapter"
+MIRRORS_FILE = ROOT / "config" / "gh-mirrors.txt"
 
-# D-27 (b36): the shared backup pool. Keep Dockerfile / adapter in lockstep.
+# b37: config/gh-mirrors.txt is the single source of truth for the pool.
 EXPECTED_MIRRORS = [
-    "https://ghfast.top/",
-    "https://gh-proxy.com/",
-    "https://github.moeyy.xyz/",
-    "https://ghproxy.net/",
-    "https://mirror.ghproxy.com/",
-    "https://ghproxy.cfd/",
-    "https://gh.llkk.cc/",
-    "https://ghproxy.cc/",
-    "https://ghp.ci/",
-    "https://gh-proxy.top/",
+    line.strip()
+    for line in MIRRORS_FILE.read_text(encoding="utf-8").splitlines()
+    if line.strip()
+]
+
+# Consumers that must read the shared file instead of hard-coding the pool.
+# The Dockerfile is the one intentional literal: option (b) keeps its ARG for
+# manual `docker build` and scripts/check-release-deps.sh, and
+# test_dockerfile_declares_expanded_mirror_pool asserts it equals the file.
+MIRROR_CONSUMERS = [
+    ADAPTER,
+    ROOT / "scripts" / "stage-cc-switch.sh",
+    ROOT / "tools" / "stage-mihomo.sh",
+    ROOT / "scripts" / "stage-npm.sh",
+    ROOT / "scripts" / "stage_npm.py",
+    ROOT / "scripts" / "check-release-deps.sh",
 ]
 
 
@@ -29,12 +38,6 @@ def _dockerfile_mirrors() -> list[str]:
     arg = re.search(r'ARG GH_MIRRORS="([^"]*)"', text)
     assert arg is not None
     return arg.group(1).split()
-
-
-def _adapter_mirrors() -> list[str]:
-    text = ADAPTER.read_text(encoding="utf-8")
-    block = text.split("_GIT_MIRRORS = (", 1)[1].split(")", 1)[0]
-    return re.findall(r'"([^"]+)"', block)
 
 
 def _probe_script() -> str:
@@ -50,13 +53,41 @@ def _probe_script() -> str:
 
 
 class BuildNetworkContracts(unittest.TestCase):
-    """D-26/D-27 (b36): expanded, build-probed, proxy-usable mirror chain."""
+    """D-26/D-27 (b36), b37: one mirror pool, read by every consumer."""
+
+    def test_config_file_is_the_single_source(self):
+        self.assertTrue(MIRRORS_FILE.is_file())
+        self.assertTrue(EXPECTED_MIRRORS)
+        self.assertEqual(EXPECTED_MIRRORS, list(dict.fromkeys(EXPECTED_MIRRORS)))
+        for mirror in EXPECTED_MIRRORS:
+            self.assertTrue(mirror.startswith("https://"), mirror)
 
     def test_dockerfile_declares_expanded_mirror_pool(self):
+        # Option (b): the literal ARG is the only duplicate, and it must match
+        # config/gh-mirrors.txt exactly (order included).
         self.assertEqual(_dockerfile_mirrors(), EXPECTED_MIRRORS)
 
-    def test_adapter_and_dockerfile_share_the_mirror_pool(self):
-        self.assertEqual(_adapter_mirrors(), _dockerfile_mirrors())
+    def test_adapter_loads_the_shared_mirror_pool(self):
+        loader = SourceFileLoader("adapter_mirror_pool_check", str(ADAPTER))
+        spec = spec_from_loader(loader.name, loader)
+        assert spec is not None
+        module = module_from_spec(spec)
+        loader.exec_module(module)
+        self.assertEqual(tuple(module._GIT_MIRRORS), tuple(EXPECTED_MIRRORS))
+
+    def test_consumers_read_the_shared_mirror_file(self):
+        for path in MIRROR_CONSUMERS:
+            source = path.read_text(encoding="utf-8")
+            self.assertIn("gh-mirrors.txt", source,
+                          f"{path} must read config/gh-mirrors.txt")
+            for mirror in EXPECTED_MIRRORS:
+                # A bare substring check would false-positive on composite URLs
+                # such as the cc-switch API fallback; hard-coded pool entries
+                # always appear as a quoted value.
+                self.assertNotIn(f'"{mirror}"', source,
+                                 f"{path} hard-codes the mirror pool entry {mirror}")
+                self.assertNotIn(f"'{mirror}'", source,
+                                 f"{path} hard-codes the mirror pool entry {mirror}")
 
     def test_dockerfile_probes_every_source_at_build_time(self):
         dockerfile = DOCKERFILE.read_text(encoding="utf-8")
@@ -65,6 +96,10 @@ class BuildNetworkContracts(unittest.TestCase):
         self.assertIn("/opt/aisc/gh-mirrors.proxy", dockerfile)
         # The probe iterates the configured candidates (not a hard-coded pair).
         self.assertIn('for m in $candidates; do', dockerfile)
+
+    def test_dockerfile_ships_the_mirror_file_to_the_runtime(self):
+        dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+        self.assertIn("COPY config/gh-mirrors.txt /opt/aisc/gh-mirrors.txt", dockerfile)
 
     def test_probe_uses_the_target_arch_asset(self):
         script = _probe_script()
@@ -166,21 +201,18 @@ class BuildNetworkContracts(unittest.TestCase):
             self.assertEqual(state, "0")
             self.assertEqual(healthy, [])
 
-    def test_staging_scripts_have_mirror_and_direct_candidates(self):
+    def test_staging_scripts_read_the_pool_and_try_direct_last(self):
         cc_switch = (ROOT / "scripts" / "stage-cc-switch.sh").read_text(encoding="utf-8")
-        self.assertIn('mirrors = ["https://ghfast.top/", "https://gh-proxy.com/"', cc_switch)
-        self.assertIn('""]', cc_switch)
-        self.assertIn("https://gh-proxy.top/", cc_switch)
+        self.assertIn("gh-mirrors.txt", cc_switch)
+        self.assertIn('mirrors.append("")', cc_switch)
 
         npm = (ROOT / "scripts" / "stage-npm.sh").read_text(encoding="utf-8")
-        self.assertIn('for m in "https://ghfast.top/" "https://gh-proxy.com/"', npm)
-        self.assertIn('""', npm)
-        self.assertIn("https://gh-proxy.top/", npm)
+        self.assertIn("gh-mirrors.txt", npm)
+        self.assertIn('--github-mirror ""', npm)
 
         mihomo = (ROOT / "tools" / "stage-mihomo.sh").read_text(encoding="utf-8")
-        self.assertIn('MIRRORS=("https://ghfast.top/" "https://gh-proxy.com/"', mihomo)
+        self.assertIn("gh-mirrors.txt", mihomo)
         self.assertIn('for mirror in "${MIRRORS[@]}" ""', mihomo)
-        self.assertIn("https://gh-proxy.top/", mihomo)
 
     def test_cc_switch_api_resolver_has_tested_mirror_fallback(self):
         resolver = (ROOT / "src" / "aisc" / "application" / "cc_switch_resolver.py").read_text(encoding="utf-8")
