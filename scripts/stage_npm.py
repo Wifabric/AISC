@@ -25,7 +25,20 @@ import urllib.request
 
 OFFICIAL_REGISTRY = "https://registry.npmjs.org"
 DEFAULT_REGISTRY = "https://registry.npmmirror.com"
-DEFAULT_MIRRORS = ("https://ghfast.top/", "https://gh-proxy.com/", "https://github.moeyy.xyz/", "")
+
+
+def _load_default_mirrors() -> tuple[str, ...]:
+    path = Path(__file__).resolve().parents[1] / "config" / "gh-mirrors.txt"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    mirrors = tuple(line.strip() for line in lines
+                    if line.strip() and not line.lstrip().startswith("#"))
+    # Direct (empty prefix) stays the last-resort candidate.
+    return (*mirrors, "")
+
+
+DEFAULT_MIRRORS = _load_default_mirrors()
+
+
 ARCHES = {"x64": "x86_64-unknown-linux-musl", "arm64": "aarch64-unknown-linux-musl"}
 FAMILIES = {"@anthropic-ai/claude-code": "claude-code", "@openai/codex": "codex"}
 VERSION_PATTERN = r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z.-]+)?"

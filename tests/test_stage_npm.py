@@ -122,6 +122,7 @@ def test_shell_rejects_bad_mirror_bytes_and_preserves_old_family(tmp_path):
         shutil.copy2(HELPER, scripts / HELPER.name)
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "versions.env").write_text("CLAUDE_CODE_VERSION=2.1.311\nCODEX_VERSION=0.164.0\nYAZI_VERSION=26.9.1\n")
+    shutil.copy2(ROOT / "config" / "gh-mirrors.txt", tmp_path / "config" / "gh-mirrors.txt")
     downloads = tmp_path / "container" / "downloads"
     downloads.mkdir(parents=True)
     (downloads / "claude-code-2.1.273.tgz").write_bytes(b"previous working family")

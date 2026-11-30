@@ -186,6 +186,10 @@ def stage_bundle(root: Path, output_dir: Path, *, verify_version: bool = True) -
         if not (root / fn).is_file(): sys.exit(f"ERROR: required file missing: {fn}")
         _stage_file(root / fn, br, fn)
     _stage_file(root / "config" / "versions.env", br, "config/versions.env")
+    # b37: the GitHub mirror pool is a build-context input (Dockerfile COPY);
+    # keep it optional so older fixtures without the file still stage.
+    if (root / "config" / "gh-mirrors.txt").is_file():
+        _stage_file(root / "config" / "gh-mirrors.txt", br, "config/gh-mirrors.txt")
     # b6 (F11): the offline cc-switch manifest rides the bundle — installed
     # users can `aisc build --cc-switch-manifest <INSTDIR>/aisc-bundle/config/
     # cc-switch-manifest.json` to keep the pinned build with zero network.

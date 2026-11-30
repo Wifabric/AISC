@@ -233,6 +233,7 @@ def stage_fixture(root: Path) -> Path:
     dl.mkdir(parents=True)
     (root / "tools/stage-mihomo.sh").write_text((ROOT / "tools/stage-mihomo.sh").read_text(), encoding="utf-8", newline="\n")
     (root / "config/versions.env").write_text("".join(f"{key}={value}\n" for key, value in PINS.items()), encoding="utf-8")
+    shutil.copy2(ROOT / "config/gh-mirrors.txt", root / "config/gh-mirrors.txt")
     geo_fixture(root, dl)
     assets = []
     for arch in ("amd64", "arm64"):

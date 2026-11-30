@@ -23,8 +23,10 @@ ARG TARGETARCH
 # ==========================================
 ARG MIHOMO_VERSION=v1.19.33
 ARG GH_PROXY=
-# b6 (F5): single source for the GitHub mirror chain — the four download
-# segments used to drift (5/4/3 sites; yazi had none at all).
+# b37: canonical pool is config/gh-mirrors.txt (one mirror per line). The
+# ARG below stays a literal for manual `docker build`, but
+# tests/test_build_network_contracts.py asserts it equals that file, so the
+# two cannot drift. The runtime adapter reads the same file.
 # b36 (D-27): expanded backup pool + every source is probed at build time
 # (see the gh-mirror-probe stage below). Order is preference only; the
 # probe filters unreachable sources so one dead relay cannot mask the chain.
@@ -99,6 +101,10 @@ RUN set -eux; \
 # ==========================================
 ENV IS_SANDBOX=1
 USER root
+
+# b37: ship the mirror pool as a build-context file so the runtime adapter
+# reads the same single source as the build (see config/gh-mirrors.txt).
+COPY config/gh-mirrors.txt /opt/aisc/gh-mirrors.txt
 
 # ==========================================
 # D-27 (b36): GitHub proxy-chain health probe.
