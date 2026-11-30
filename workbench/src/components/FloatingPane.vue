@@ -12,11 +12,13 @@ import { useSettingsStore } from "../stores/settings";
 const props = withDefaults(defineProps<{
   title: string;
   wide?: boolean;
+  /** Optional back button in the header's top-left (before the title). */
+  back?: boolean;
   /** W1 手测 r2: FIXED footprint (the body scrolls inside) — same model as
    * the remote-folder browse layer, not grow-with-content. */
   height?: string;
 }>(), { height: "min(640px, 82vh)" });
-const emit = defineEmits<{ (e: "close"): void }>();
+const emit = defineEmits<{ (e: "close"): void; (e: "back"): void }>();
 const { t } = useI18n();
 // W1 手测 r1#2: same zoom treatment as ToastHost/palette — the
 // teleport escapes App's zoom scope, so the pane re-applies ui.font_scale
@@ -55,6 +57,13 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, { capture
         tabindex="-1"
       >
         <header class="float-head">
+          <button
+            v-if="back"
+            type="button"
+            class="float-back"
+            :aria-label="t('common.back')"
+            @click="emit('back')"
+          >←</button>
           <h2>{{ title }}</h2>
           <span class="spacer" />
           <button
@@ -105,6 +114,16 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, { capture
 }
 .float-head h2 { margin: 0; font-size: var(--font-md); }
 .spacer { flex: 1; }
+.float-back {
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font-size: var(--font-lg);
+  cursor: pointer;
+  line-height: 1;
+  padding: 0 4px;
+}
+.float-back:hover { color: var(--text); }
 .float-close {
   border: none;
   background: none;

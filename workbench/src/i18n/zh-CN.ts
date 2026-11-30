@@ -611,6 +611,7 @@ export const zhCN = {
   "pane.close": "关闭分屏",
   "tabs.empty": "没有打开的标签。",
 
+  "common.back": "返回",
   "common.dismiss": "关闭提示",
   "common.refresh": "刷新",
   "common.close": "关闭",

@@ -204,6 +204,36 @@ describe("closeWorkspace (3c)", () => {
   });
 });
 
+describe("workspace-layer sentinel close (b48)", () => {
+  it("closing settings returns to the underlying workspace, not the launcher", async () => {
+    const ws = useWorkspacesStore();
+    await launchWorkspace(ws, "/ws/a");
+    const workspaceId = ws.runtimes[0].id;
+    expect(ws.activeId).toBe(workspaceId);
+
+    ws.openSettingsTab();
+    expect(ws.settingsTabActive).toBe(true);
+
+    ws.closeSettingsTab();
+    expect(ws.settingsTabActive).toBe(false);
+    expect(ws.activeId).toBe(workspaceId);
+    expect(ws.activeId).not.toBe(ws.launcher.id);
+  });
+
+  it("closing the network pane returns to the underlying workspace", async () => {
+    const ws = useWorkspacesStore();
+    await launchWorkspace(ws, "/ws/b");
+    const workspaceId = ws.runtimes[0].id;
+
+    ws.openNetworkUsageTab();
+    expect(ws.networkUsageTabActive).toBe(true);
+
+    ws.closeNetworkUsageTab();
+    expect(ws.networkUsageTabActive).toBe(false);
+    expect(ws.activeId).toBe(workspaceId);
+  });
+});
+
 describe("merged history save (3c)", () => {
   it("two dirty workspaces coalesce into ONE saveHistory call with both records", async () => {
     vi.useFakeTimers();

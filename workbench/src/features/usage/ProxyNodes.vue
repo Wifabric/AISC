@@ -84,24 +84,23 @@ function pickNode(group: string, node: string): void {
 }
 
 /** b34 (D-24): a group is itself a selectable node inside its parent group.
- *  In global mode walk the active chain from GLOBAL; in rule mode GLOBAL is
- *  hidden (D-15) and selecting into it does not affect routing, so only real
- *  non-GLOBAL parents count. In direct mode no group is in effect at all. */
+ *  In global AND rule mode walk the active chain from GLOBAL — GLOBAL stays
+ *  the routing root even when hidden (D-15 hides it from DISPLAY only); in
+ *  direct mode no group is in effect at all. b46: rule mode must resolve
+ *  GLOBAL as parent so top-level groups stay clickable. */
 function computeGroupParent(data: ProxyGroups, name: string): string {
   if (mode.value === "direct") return "";
-  if (mode.value === "global") {
-    let parent = "GLOBAL";
-    const seen = new Set<string>();
-    while (data[parent] && !seen.has(parent)) {
-      seen.add(parent);
-      const current = data[parent].current;
-      if (current === name) return parent;
-      if (!current || !data[current]) break;
-      parent = current;
-    }
-    if (data.GLOBAL && data.GLOBAL.selectable !== false && data.GLOBAL.nodes.includes(name)) {
-      return "GLOBAL";
-    }
+  let parent = "GLOBAL";
+  const seen = new Set<string>();
+  while (data[parent] && !seen.has(parent)) {
+    seen.add(parent);
+    const current = data[parent].current;
+    if (current === name) return parent;
+    if (!current || !data[current]) break;
+    parent = current;
+  }
+  if (data.GLOBAL && data.GLOBAL.selectable !== false && data.GLOBAL.nodes.includes(name)) {
+    return "GLOBAL";
   }
   return (
     Object.keys(data).find(

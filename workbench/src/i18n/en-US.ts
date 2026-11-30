@@ -611,6 +611,7 @@ export const enUS: Record<string, string> = {
   "pane.close": "Close pane",
   "tabs.empty": "No open tabs.",
 
+  "common.back": "Back",
   "common.dismiss": "Dismiss",
   "common.refresh": "Refresh",
   "common.close": "Close",

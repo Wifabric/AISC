@@ -536,18 +536,44 @@ describe("ProxyNodes (b34 生效策略组可点选)", () => {
     tab.unmount();
   });
 
-  it("does not fall back to the hidden GLOBAL group in rule mode", async () => {
+  it("selects a top-level group into GLOBAL in rule mode (b46)", async () => {
     const tab = await mountLoaded();
     mockIpc.proxyNodes.mockClear();
 
-    // Auto's only container is GLOBAL, which rule mode hides — clicking the
-    // card must not issue an ineffective select into that hidden group.
+    // Auto's container is GLOBAL; rule mode hides GLOBAL from display but it
+    // stays the routing root, so clicking must still switch the effective
+    // group one level up.
     await card(tab, "Auto").find(".group-head").trigger("click");
     await flushPromises();
 
-    expect(
-      mockIpc.proxyNodes.mock.calls.filter((call) => call[2] === "select"),
-    ).toHaveLength(0);
+    expect(mockIpc.proxyNodes).toHaveBeenLastCalledWith(
+      "/ws",
+      "rid",
+      "select",
+      "GLOBAL",
+      "Auto",
+      "",
+    );
+    expect(tab.findAll(".group-card.is-effective")[0].attributes("data-group")).toBe("Auto");
+    tab.unmount();
+  });
+
+  it("does not re-select the already-effective group in rule mode (b46)", async () => {
+    const tab = await mountLoaded();
+    mockIpc.proxyNodes.mockClear();
+
+    // Selector is GLOBAL.now, so clicking its card in rule mode is a no-op.
+    await card(tab, "Selector").find(".group-head").trigger("click");
+    await flushPromises();
+
+    expect(mockIpc.proxyNodes).not.toHaveBeenCalledWith(
+      "/ws",
+      "rid",
+      "select",
+      "GLOBAL",
+      "Selector",
+      "",
+    );
     tab.unmount();
   });
 

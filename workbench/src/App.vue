@@ -577,6 +577,8 @@ onBeforeUnmount(() => {
         v-if="ws.networkUsageTabActive"
         :title="t('workspbar.networkUsage')"
         wide
+        back
+        @back="ws.closeNetworkUsageTab(); ws.openSettingsTab()"
         @close="ws.closeNetworkUsageTab()"
       >
         <NetworkUsageTab />

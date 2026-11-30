@@ -791,6 +791,46 @@ function measureCell(): { w: number; h: number } | null {
 
 function actualCell(): { w: number; h: number } | null {
 
+  // b47: prefer xterm's OWN renderer cell (grid-independent, fractional) — the
+
+  // `.xterm-screen`/cols measure below is self-referential and chases its own
+
+  // device-pixel rounding (the CLI flicker). xterm 6 keeps the authoritative
+
+  // cell on `_core._renderService.dimensions.css.cell`.
+
+  const dims = (
+
+    term as unknown as {
+
+      _core?: { _renderService?: { dimensions?: { css?: { cell?: { width?: number; height?: number } } } } };
+
+    }
+
+  )?._core?._renderService?.dimensions;
+
+  const cssCell = dims?.css?.cell;
+
+  if (
+
+    cssCell &&
+
+    typeof cssCell.width === "number" &&
+
+    typeof cssCell.height === "number" &&
+
+    cssCell.width > 0 &&
+
+    cssCell.height > 0
+
+  ) {
+
+    const cell = { w: cssCell.width, h: cssCell.height };
+
+    if (cell.w >= 3 && cell.w <= 80 && cell.h >= 6 && cell.h <= 100) return cell;
+
+  }
+
   const screen = container.value?.querySelector<HTMLElement>(".xterm-screen");
 
   if (!screen || !term || term.cols <= 0 || term.rows <= 0) return null;
