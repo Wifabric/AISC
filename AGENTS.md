@@ -62,6 +62,7 @@
 
 - 版本事实源：Workbench → `workbench/src-tauri/tauri.conf.json`；CLI → `src/aisc/VERSION`
 - 发布前门禁：`bash scripts/local-gates.sh --release`（全量门禁 + `scripts/check-release-deps.sh`：3 件离线依赖当前版 vs 最新版 + 备用镜像探活；红即停）
+- 监听 CI 构建：轮询 `gh run view <id> --json conclusion` 判 `success/failure`；别用 `gh run watch --exit-status | tail`（管道退出码被 tail 吞掉，误判成败）
 
 ### 结项归档
 

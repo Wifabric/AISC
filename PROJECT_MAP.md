@@ -88,6 +88,8 @@ CLI（src/aisc/）→ Docker SDK（exec pty）→ 容器
 | 改技能安装 / 整组 preflight / sibling 源解析 | `container/aisc-extensions-adapter`（不在 `src/`，是容器侧脚本；`skill-install-group` 的 preflight/staging 在此） | `workbench/src/stores/extensions.ts`（spec 构造）、`src/aisc/application/extensions.py` | 容器内 `aisc-extensions-adapter skill-install-group …` |
 | 改 proxy 节点 / selectable / 延迟 | `container/aisc-proxy-nodes`（不在 `src/`，是容器侧脚本） | `workbench/src/features/usage/ProxyNodes.vue`、`src/aisc/cli/commands/network.py` | 容器内 `aisc-proxy-nodes list` |
 
+> 注意：`workbench/src/features/terminal/Terminal.vue` 是每行间空行的特殊排版（约 45% 空行），精确字符串匹配的编辑工具容易失配；改它时优先用更大的锚点或脚本定位函数边界。
+
 ## 9. 契约与状态
 
 | 契约 | 位置 | 变更影响 |

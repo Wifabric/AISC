@@ -165,6 +165,28 @@ check_item "cc-switch" "CC_SWITCH_VERSION" "CC_SWITCH_VERSION" resolve_cc_switch
 check_item "codex"     "CODEX_VERSION"      "CODEX_VERSION"      resolve_npm_latest "@openai/codex"
 check_item "claude"    "CLAUDE_CODE_VERSION" "CLAUDE_CODE_VERSION" resolve_npm_latest "@anthropic-ai/claude-code"
 
+printf '\n=== pin ↔ downloads ↔ checksums 一致性 ===\n'
+# 只改 pin 不 stage 会让 CI 构建在 vendor-verify 报 checksums 指向旧版
+# （preview.8 首刷 deps 的教训）：pin 对应的下载件 + checksums 条目必须同步。
+check_download() {
+    local item="$1" file="$2"
+    local path="container/downloads/$file"
+    if [ ! -f "$path" ]; then
+        red "[$item] 缺下载件：$path（改 pin 后跑 scripts/stage-npm.sh --no-companions / scripts/stage-cc-switch.sh + tools/vendor-refresh.sh）"
+        drift=1
+        return
+    fi
+    if ! grep -qF "  $path" vendor/checksums.txt 2>/dev/null; then
+        red "[$item] vendor/checksums.txt 缺条目：$path"
+        drift=1
+        return
+    fi
+    green "[$item] $file 一致"
+}
+check_download "cc-switch" "cc-switch-cli-$(env_val CC_SWITCH_VERSION)-linux-x64-musl.tar.gz"
+check_download "claude"    "claude-code-$(env_val CLAUDE_CODE_VERSION).tgz"
+check_download "codex"     "codex-$(env_val CODEX_VERSION).tgz"
+
 printf '\n=== 备用镜像联通探活（GH_MIRRORS + 直连） ===\n'
 probe() {
     local label="$1" prefix="$2" code
