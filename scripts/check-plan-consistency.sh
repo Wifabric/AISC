@@ -46,6 +46,12 @@ if [ -d "$wt_dir" ] && [ -n "$(find "$wt_dir" -mindepth 1 -maxdepth 1 2>/dev/nul
   echo "WARN: .claude/worktrees/ 残留 $wt_n 个 worktree（locked: $locked_n）——implement-spec 收尾应清理"
 fi
 
+# 4. 主 checkout 被并行子代理污染告警（停在 bNN 分支或有未提交改动，不判红）
+main_branch="$(git -C "$root" branch --show-current 2>/dev/null)"
+if [[ "$main_branch" =~ ^[0-9.]+-b[0-9]+ ]] || [ -n "$(git -C "$root" status --porcelain 2>/dev/null | head -1)" ]; then
+  echo "WARN: 主 checkout 停在 '$main_branch' 或有未提交改动——并行子代理应各自落在 .claude/worktrees/ 下，勿污染主 checkout"
+fi
+
 if [ "$bad" -eq 0 ]; then
   echo 'check-plan-consistency: OK'
   exit 0

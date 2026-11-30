@@ -26,6 +26,7 @@
 - 提交前：`bash scripts/local-gates.sh`
 - 全量：`bash scripts/local-gates.sh`
 - 任一红即停。
+- 实现子代理跑 `bash scripts/local-gates.sh --scoped`（只测改动面）；merger 合入集成分支后跑一次全量 `bash scripts/local-gates.sh`。
 - 改 `container/`/`vendor/` 时，pre-commit 钩子自动跑 `tools/vendor-verify.sh`，checksum 漂移拦提交（`scripts/install-hooks.sh` 安装）。
 - 改 `.vue`/`.css` 必跑 `npx vitest run src/lib/__tests__/tokens.test.ts`（token 契约）；改 `src/aisc/`/`container/` 必跑对应 pytest 模块——这是子代理完成判据，不止靠全量门禁兜底。
 
@@ -34,6 +35,7 @@
 - 派 implementer 子代理前，worktree 需 symlink 三处 gitignored 构建产物：`workbench/node_modules`、`workbench/src-tauri/binaries/aisc-x86_64-unknown-linux-gnu`、`workbench/src-tauri/nsis/bundle/aisc-bundle`；否则子代理跑不了 cargo check / 全量 vitest。
 - worktree 基点可能陈旧（不一定是集成分支 tip）。子代理开工前先 `git rev-parse HEAD` 与集成分支 tip 比对，不一致先 `git fetch origin <integration> && git reset --hard origin/<integration>` 再开始。
 - 上述 symlink + 基点校验一次性执行：`bash scripts/setup-subagent-worktree.sh [<integration-branch>]`。
+- 并行子代理须各自落在隔离 worktree（`isolation: "worktree"`）；开工第一步 `git worktree list` 自证自己在 `.claude/worktrees/` 下、不在主 checkout。主 checkout 只归编排者，勿在上面实施（曾发生 b36 落在主 checkout 致污染）。
 
 ## 禁区
 
