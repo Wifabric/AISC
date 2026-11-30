@@ -1769,6 +1769,50 @@ def _normalize_codex_row_auth(agent: str, row: dict[str, Any]) -> None:
         pass
 
 
+def _seed_official_codex_config(row: dict[str, Any]) -> None:
+    """D-29 (b38): repair the codex-official row's EMPTY stored config.
+
+    Upstream 5.10.5 refuses the hot-switch into a config-less codex row
+    ("Codex 第三方供应商缺少 config.toml，无法写入 bearer token" —
+    set_codex_experimental_bearer_token guards on empty text). A reinstall /
+    bare seed can leave the row at ``{"auth": {}, "config": ""}``, so the
+    switch to official then fails. Seed the documented minimal VALID config
+    in place (DB + the caller's row dict) before the CLI reads it; a row
+    that already carries any non-blank config is left untouched.
+    Best-effort: a DB failure lets the switch surface its own error.
+    """
+    settings = row.get("settings")
+    if not isinstance(settings, dict):
+        return
+    current = settings.get("config")
+    if isinstance(current, str) and current.strip():
+        return
+    seeded = _OFFICIAL_CODEX_CONFIG
+    try:
+        conn = sqlite3.connect(_db_path(), timeout=15)
+        try:
+            conn.execute("PRAGMA busy_timeout=15000")
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE providers SET settings_config = ? "
+                "WHERE id = ? AND app_type = ?",
+                (json.dumps({**settings, "config": seeded},
+                            ensure_ascii=False, separators=(",", ":")),
+                 str(row.get("id") or ""), "codex"),
+            )
+            conn.commit()
+        except sqlite3.Error:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+        finally:
+            conn.close()
+        settings["config"] = seeded
+    except Exception:
+        pass
+
+
 def _sync_codex_live_auth(row: dict[str, Any]) -> bool:
     """Stage the row's own key into live ``~/.codex/auth.json`` between the
     proxy disable and the enable — the worker captures the upstream token
@@ -2364,6 +2408,11 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
         return op_list(agent)
     secrets = snapshot_secrets(agent, snapshot)
     to_official = provider_id.endswith("-official")
+    # D-29 (b38): the official-direct codex row must carry a non-empty
+    # config so upstream can write the bearer token live; a reinstall can
+    # leave it blank. Repair BEFORE the CLI reads the row.
+    if agent == "codex" and to_official:
+        _seed_official_codex_config(row)
     # O4 r2 (2026-09-02): the dance is REORDERED switch -> disable -> enable.
     # Live-probed root cause of the user's 8-9s switch: a `proxy disable`
     # right BEFORE `provider switch` leaves the daemon mid-teardown and the
