@@ -149,11 +149,11 @@ let rowFlashTimer: number | null = null;
 async function activate(p: CcSwitchProvider): Promise<void> {
   const direct = p === officialCard.value;
   if (mutating.value || (p.is_current && !direct)) return;
-  if (direct && openTabCount.value > 0) {
-    // D-30: running tabs still hold the route config they started with, so
-    // block the switch/refresh and ask the user to close all tabs first.
-    await message(t("ccswitch.closeTabsBeforeOfficial"), {
-      title: t("ccswitch.officialDirect"),
+  if (openTabCount.value > 0) {
+    // D-30 (b43 扩): running tabs still hold the route config they started with,
+    // so block the switch/refresh and ask the user to close all tabs first.
+    await message(t("ccswitch.closeTabsBeforeSwitch"), {
+      title: direct ? t("ccswitch.officialDirect") : (p.name || p.id),
       kind: "warning",
     });
     return;

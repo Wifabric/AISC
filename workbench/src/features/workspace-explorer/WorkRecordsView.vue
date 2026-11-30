@@ -250,22 +250,6 @@ async function requestConversationDelete(item: ConversationSummary, collectionId
     };
     return;
   }
-  // b26 (D-12): a conversation still in the unfiled (未归档) area is an active
-  // session — block deletion until it is archived/filed first, even when it has
-  // no resume tab (e.g. a `/new` session created from the CLI).
-  const unfiledKeys = new Set(
-    records.unfiled.map((c) => `${c.agent}:${c.conversation_id.toLowerCase()}`),
-  );
-  if (conversations.some((c) => unfiledKeys.has(`${c.agent}:${c.conversation_id.toLowerCase()}`))) {
-    pendingDelete.value = {
-      kind: "blocked",
-      collectionId: collectionId ?? undefined,
-      conversation: item,
-      conversations,
-      message: t("workRecords.deleteBlockedActive", { title: item.title }),
-    };
-    return;
-  }
   pendingDelete.value = {
     kind: "conversation",
     collectionId: collectionId ?? undefined,

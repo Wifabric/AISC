@@ -284,10 +284,13 @@ onMounted(() => {
   <section v-if="runtime.runtimeId && runtime.workspace" class="proxy-nodes">
     <div class="nodes-head">
       <h3>{{ t("usage.nodes.title") }}</h3>
-      <button class="ui-button" :disabled="busy" @click="load">{{ t(busy ? "usage.nodes.loading" : "usage.nodes.list") }}</button>
+      <button v-if="groupNames.length" class="ui-button" :disabled="busy" @click="load">{{ t(busy ? "usage.nodes.loading" : "usage.nodes.list") }}</button>
       <button v-if="loaded && groupNames.length" class="ui-button" :aria-expanded="allExpanded() ? 'true' : 'false'" @click="toggleAllGroups">{{ t(allExpanded() ? "usage.nodes.collapseAll" : "usage.nodes.expandAll") }}</button>
     </div>
-    <p v-if="loaded && !groupNames.length">{{ t("usage.nodes.empty") }}</p>
+    <div v-if="loaded && !groupNames.length" class="proxy-not-configured">
+      <p class="dim">{{ t("usage.nodes.proxyNotConfigured") }}</p>
+      <p class="dim">{{ t("usage.nodes.proxyNotConfiguredHint") }}</p>
+    </div>
 
     <div v-if="loaded" class="proxy-controls">
       <div class="control">

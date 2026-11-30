@@ -641,7 +641,7 @@ describe("WorkRecordsView", () => {
     expect(conversationDelete).not.toHaveBeenCalled();
   });
 
-  it("blocks deleting an unfiled conversation (b26)", async () => {
+  it("allows deleting an unfiled conversation with no open tab", async () => {
     const explorer = useWorkspaceExplorerStore();
     explorer.workspace = "/ws";
     explorer.conversations = [provider];
@@ -659,8 +659,8 @@ describe("WorkRecordsView", () => {
 
     const dialog = wrapper.find("[data-testid=quiet-delete-dialog]");
     expect(dialog.exists()).toBe(true);
-    expect(dialog.text()).toContain("未归档的活跃会话");
-    expect(dialog.find("[data-testid=quiet-delete-confirm]").exists()).toBe(false);
+    expect(dialog.text()).toContain("确定删除");
+    expect(dialog.find("[data-testid=quiet-delete-confirm]").exists()).toBe(true);
     expect(conversationDelete).not.toHaveBeenCalled();
   });
 

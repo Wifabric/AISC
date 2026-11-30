@@ -898,7 +898,37 @@ function fitGrid(): void {
 
   const now = performance.now();
 
-  if (real && now - stickyCellAt > 1000) {
+  // b45: `actualCell()` divides the renderer's device-pixel-ROUNDED screen
+
+  // by the current grid, so the measured cell is a function of the grid
+
+  // (screen = round(cols × cell)). Re-latching that round-trip once per
+
+  // cooldown flips floor() between two neighbouring counts: the grid
+
+  // resizes by one, a WINCH repaints the TUI and its full-width line
+
+  // rewraps — content jumps up/down every heal tick (CLI 闪烁；拖侧边栏
+
+  // 换一个宽度后消失). A <0.5px move is that screen rounding coming back
+
+  // through cols/rows, not a new metric; only ≥0.5px (font/renderer/DPI)
+
+  // may replace the sticky cell.
+
+  if (
+
+    real &&
+
+    now - stickyCellAt > 1000 &&
+
+    (!stickyCell ||
+
+      Math.abs(real.w - stickyCell.w) >= 0.5 ||
+
+      Math.abs(real.h - stickyCell.h) >= 0.5)
+
+  ) {
 
     stickyCell = real;
 

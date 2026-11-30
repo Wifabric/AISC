@@ -383,7 +383,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
-  it("only guards official direct — a third-party switch still runs with tabs open (D-30)", async () => {
+  it("guards every provider switch — a third-party switch with tabs open is blocked (b43)", async () => {
     const s = setup();
     setTabState(s, "running");
     const { message } = await import("@tauri-apps/plugin-dialog");
@@ -391,9 +391,8 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
     await w.findAll(".card")[1]!.find("button.start").trigger("click");
-    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(ipc.ccSwitchSwitch).mock.calls[0]![3]).toBe("zhipu");
-    expect(message).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
     w.unmount();
   });
 
