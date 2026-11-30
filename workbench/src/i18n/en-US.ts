@@ -533,6 +533,7 @@ export const enUS: Record<string, string> = {
   "ccswitch.cancelProxyConfirm": "Stop using {name} and go back to the official direct configuration?",
   "ccswitch.cancelProxyHint": "Enable official direct to cancel the active proxy route",
   "ccswitch.officialDirect": "Official direct",
+  "ccswitch.closeTabsBeforeOfficial": "Close all tabs before switching/refreshing to official direct.",
   "ccswitch.rolesTitle": "Model mapping",
   "ccswitch.role.model": "MODEL",
   "ccswitch.role.opus": "OPUS",
