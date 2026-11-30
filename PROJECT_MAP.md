@@ -20,7 +20,7 @@
 |---|---|---|---|
 | main | 正式发布线，PR 合入后打正式 tag | Release / Latest | `git rev-parse --verify main` |
 | develop | 开发基线，下一版起点 | — | `git rev-parse --verify develop` |
-| v2.1.20（Workbench）/ cli-v0.3.1（CLI） | 上一版正式 tag | Release / PyPI | `git rev-parse --verify v2.1.20` |
+| v2.2.0（Workbench）/ cli-v0.3.1（CLI） | 上一版正式 tag | Release / PyPI | `git rev-parse --verify v2.2.0` |
 
 ## 3. 开发环境
 
