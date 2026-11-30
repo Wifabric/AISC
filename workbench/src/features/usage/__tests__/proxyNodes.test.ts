@@ -572,3 +572,43 @@ describe("ProxyNodes (b34 生效策略组可点选)", () => {
     tab.unmount();
   });
 });
+
+describe("ProxyNodes (b35 D-25 default TUN on)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("defaults TUN back on when opening the proxy panel reports it off", async () => {
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
+      if (action === "list") return { groups: structuredClone(GROUPS) };
+      if (action === "mode") return { mode: value || "rule" };
+      // mihomo reports TUN off (a leftover runtime toggle) — opening the panel
+      // must default it back on.
+      if (action === "tun") return { tun: value ? value === "true" : false };
+      if (action === "system-proxy") return { system_proxy: false };
+      return { delay: 123 };
+    });
+
+    const tab = await mountLoaded();
+
+    expect(mockIpc.proxyNodes).toHaveBeenCalledWith("/ws", "rid", "tun", "", "", "true");
+    expect(tab.find('[role="switch"]').attributes("aria-checked")).toBe("true");
+    tab.unmount();
+  });
+
+  it("leaves TUN on when mihomo already reports it enabled", async () => {
+    mockIpc.proxyNodes.mockImplementation(async (_ws, _rid, action, _g, _n, value) => {
+      if (action === "list") return { groups: structuredClone(GROUPS) };
+      if (action === "mode") return { mode: value || "rule" };
+      if (action === "tun") return { tun: value ? value === "true" : true };
+      if (action === "system-proxy") return { system_proxy: false };
+      return { delay: 123 };
+    });
+
+    const tab = await mountLoaded();
+
+    expect(mockIpc.proxyNodes).not.toHaveBeenCalledWith("/ws", "rid", "tun", "", "", "true");
+    expect(tab.find('[role="switch"]').attributes("aria-checked")).toBe("true");
+    tab.unmount();
+  });
+});

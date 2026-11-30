@@ -198,11 +198,16 @@ async function run(action: ProxyAction, group = "", node = "", value = ""): Prom
   }
 }
 
-/** Refresh button: groups plus the outbound-mode / TUN / system-proxy state. */
+/** Refresh button: groups plus the outbound-mode / TUN / system-proxy state.
+ *  b35 (D-25): opening the proxy panel defaults TUN ON — if mihomo reports it
+ *  off (e.g. a leftover runtime toggle), turn it back on so the container's
+ *  outbound rides the transparent proxy by default. A failed read is left
+ *  alone (the proxy control is unavailable; forcing would just error). */
 async function load(): Promise<void> {
   await run("list");
   await run("mode");
-  await run("tun");
+  const tunState = await run("tun");
+  if (tunState && tunState.tun === false) await run("tun", "", "", "true");
   await run("system-proxy");
 }
 

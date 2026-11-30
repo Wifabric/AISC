@@ -7,7 +7,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
+import { flushPromises } from "@vue/test-utils";
 import { i18n } from "../../i18n";
+import { useToastStore } from "../toast";
 import { useWorkspacesStore } from "../workspaces";
 import { useRuntimeStore } from "../runtime";
 import type { TabRecord } from "../../types";
@@ -40,6 +42,7 @@ const mockIpc = vi.hoisted(() => ({
   openSession: vi.fn().mockResolvedValue({ session_id: "s-1" }),
   closeSession: vi.fn().mockResolvedValue({ reason: "user_close", exitCode: null }),
   getProviderStatus: vi.fn().mockResolvedValue({}),
+  proxyNodes: vi.fn().mockResolvedValue({}),
 }));
 
 vi.mock("../../lib/ipc", () => mockIpc);
@@ -137,5 +140,24 @@ describe("no layout restore (O9 r2, D-11)", () => {
     inst.activateTab(id);
     await Promise.resolve();
     expect(mockIpc.openSession.mock.calls.length).toBe(before);
+  });
+});
+
+
+describe("b35 (D-25) proxy connectivity probe after container start", () => {
+  it("probes the mixed-port after a proxy-mode launch and toasts when unreachable", async () => {
+    mockIpc.proxyNodes.mockResolvedValue({ connected: false, target: "mixed-port" });
+    const ws = useWorkspacesStore();
+    await ws.loadHistory();
+    ws.launcher.workspace.value = "/ws";
+    ws.launcher.launch.value.network = "proxy";
+    await ws.launcher.runPreflight();
+    await ws.launcher.startFromSummary();
+    await flushPromises();
+
+    // Probe is wired into the start chain (not a standalone function).
+    expect(mockIpc.proxyNodes).toHaveBeenCalledWith("/ws", expect.any(String), "probe");
+    const toast = useToastStore();
+    expect(toast.toasts.some((t) => t.message.includes("代理已启动"))).toBe(true);
   });
 });

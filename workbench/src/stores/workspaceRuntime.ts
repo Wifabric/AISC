@@ -37,6 +37,7 @@ import type {
 } from "../types";
 import * as ipc from "../lib/ipc";
 import { useWorkRecordsStore } from "./workRecords";
+import { useToastStore } from "./toast";
 import { i18n } from "../i18n";
 import {
   AGENT_TITLE,
@@ -2097,6 +2098,27 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     return true;
   }
 
+  /** b35 (D-25): after a proxy-mode container is up, probe the mihomo
+   *  mixed-port. Not connected -> a toast AFTER the container started, as the
+   *  ticket requires. Best-effort: an older image without the probe action (or
+   *  a transient exec failure) never blocks the launched workspace. */
+  async function probeProxyConnectivity(): Promise<void> {
+    const wsPath = workspace.value.trim();
+    const rid = runtimeId.value;
+    if (!wsPath || !rid) return;
+    try {
+      const result = await ipc.proxyNodes(wsPath, rid, "probe");
+      if (result?.connected === true) {
+        void ipc.logUiEvent?.("proxy_probe", "ok");
+      } else if (result?.connected === false) {
+        useToastStore().error(i18n.global.t("runtime.proxyNotConnected"));
+        void ipc.logUiEvent?.("proxy_probe", "error", "AISC_ERR_PROXY_NOT_CONNECTED");
+      }
+    } catch {
+      /* older image / transient exec failure: nothing actionable to report */
+    }
+  }
+
   /** Start/reuse/restart the runtime then open tabs. Shared by the normal
    * Start (one tab) and 恢复布局 (history tabs, 02 §2.3). */
   async function launchRuntime(
@@ -2132,6 +2154,9 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
         void ipc.logUiEvent?.("lease_claim", "error", (e as WorkbenchError)?.code ?? undefined);
       }
       await initTabs(records, opts);
+      // b35 (D-25): proxy-mode launches probe connectivity once the container
+      // is up; a negative result surfaces as a toast without blocking tabs.
+      if (launch.value.network === "proxy") void probeProxyConnectivity();
       void ipc.logUiEvent?.("launch", "ok");
     } catch (e) {
       stopTimer();
