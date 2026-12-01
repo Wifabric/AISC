@@ -2116,6 +2116,51 @@ def _live_fetch_catalog_ids(
     return []
 
 
+def _restore_native_codex_catalog(config_path: Path, text: str, catalog_path: Path,
+                                  *, override_foreign: bool) -> None:
+    """Unpin the generated catalog without altering user catalogs or profile settings."""
+    config = tomllib.loads(text)
+    pointer = config.get("model_catalog_json")
+    target = config_path.parent / pointer if isinstance(pointer, str) else None
+    keys = []
+    if target == catalog_path:
+        keys.append("model_catalog_json")
+        # The adapter writes the first generated model's window into config.
+        # A different value is an independent user override.
+        try:
+            catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+            window = catalog["models"][0]["context_window"]
+        except (OSError, ValueError, TypeError, KeyError, IndexError):
+            window = None
+        if window is not None and config.get("model_context_window") == window:
+            keys.append("model_context_window")
+        if config.get("web_search") == "disabled":
+            keys.append("web_search")
+    elif override_foreign and target == config_path.parent / "cc-switch-model-catalog.json":
+        # cc-switch's mapping from the preceding provider may still be pinned.
+        keys.append("model_catalog_json")
+    if keys:
+        # Keep comments, profile tables and multiline strings verbatim. Confirm
+        # that removing a candidate line removes only the intended root key.
+        lines = text.splitlines(keepends=True)
+        for key in keys:
+            del config[key]
+            for i, line in enumerate(lines):
+                if line.partition("=")[0].strip() not in (key, f'"{key}"', f"'{key}'"):
+                    continue
+                candidate = lines[:i] + lines[i + 1:]
+                try:
+                    if tomllib.loads("".join(candidate)) == config:
+                        lines = candidate
+                        break
+                except tomllib.TOMLDecodeError:
+                    continue
+            else:
+                return  # ambiguous edit: retain the valid config and its file
+        config_path.write_text("".join(lines), encoding="utf-8")
+    catalog_path.unlink(missing_ok=True)
+
+
 def _apply_codex_model_catalog(
     row: Optional[dict[str, Any]], *, live: bool = True,
     override_foreign: bool = False,
@@ -2151,6 +2196,11 @@ def _apply_codex_model_catalog(
         config_path = _codex_config_dir() / "config.toml"
         catalog_path = _codex_config_dir() / _CODEX_CATALOG_FILENAME
         text = config_path.read_text(encoding="utf-8") if config_path.is_file() else ""
+
+        if row is None:
+            _restore_native_codex_catalog(config_path, text, catalog_path,
+                                          override_foreign=override_foreign)
+            return
 
         # FULL DEFERENCE: when cc-switch's own catalog is active (user mapped
         # models via the TUI), it owns the whole codex tail state — our window

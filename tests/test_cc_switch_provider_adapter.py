@@ -1680,6 +1680,73 @@ class RoleEnvAndFetchModelsTests(AdapterTestCase):
         self.assertNotIn("sk-form-999999", buf.getvalue())
 
 
+class OfficialCatalogTests(AdapterTestCase):
+    def setUp(self):
+        super().setUp()
+        self.config = self.dir / "config.toml"
+        self.managed = self.dir / "aisc-model-catalog.json"
+        seed_provider(self.dir, "codex-official", {}, agent="codex", is_current=True,
+                      settings={"auth": {}, "config": 'model = "gpt-5.2"\n'})
+
+    def sync(self, *flags):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(A.main(["catalog-sync", *flags]), 0)
+
+    def test_official_sync_respects_user_catalog_and_window(self):
+        self.managed.parent.joinpath("private").mkdir()
+        for name in ("my-models.json", self.managed.name):
+            user_catalog = self.managed.parent / "private" / name
+            user_catalog.write_text("catalog sentinel", encoding="utf-8")
+            self.managed.write_text("old adapter catalog", encoding="utf-8")
+            original = (f"model_catalog_json = '{user_catalog.as_posix()}'\n"
+                        'model_context_window = 900000\n')
+            self.config.write_text(original, encoding="utf-8")
+            self.sync("--live")
+            self.assertEqual(self.config.read_text(encoding="utf-8"), original)
+            self.assertEqual(user_catalog.read_text(encoding="utf-8"), "catalog sentinel")
+            self.assertFalse(self.managed.exists())
+
+    def test_official_sync_drops_stale_cc_switch_pointer_without_deleting_its_file(self):
+        upstream = self.dir / "cc-switch-model-catalog.json"
+        upstream.write_text("third-party catalog", encoding="utf-8")
+        self.config.write_text('model_catalog_json = "cc-switch-model-catalog.json"\n'
+                               'model_context_window = 900000\n', encoding="utf-8")
+        self.sync("--live")
+        self.assertEqual(self.config.read_text(encoding="utf-8"),
+                         'model_context_window = 900000\n')
+        self.assertEqual(upstream.read_text(encoding="utf-8"), "third-party catalog")
+
+    def test_official_sync_restores_native_model_discovery_after_upgrade(self):
+        self.config.write_text(
+            'model = "gpt-5.2"\n'
+            f'model_catalog_json = "{self.managed.as_posix()}"\n'
+            'model_context_window = 128000\n', encoding="utf-8")
+        self.managed.write_text('{"models":[{"slug":"gpt-5.2","context_window":128000}]}',
+                                encoding="utf-8")
+        for flags in ((), ("--live",), ()):
+            self.sync(*flags)
+            self.assertFalse(self.managed.exists())
+            self.assertEqual(self.config.read_text(encoding="utf-8").strip(),
+                             'model = "gpt-5.2"')
+
+    def test_cleaning_generated_catalog_only_removes_its_own_top_level_values(self):
+        for window, expected_window in ((128000, None), (900000, 900000)):
+            with self.subTest(window=window):
+                self.managed.write_text('{"models":[{"context_window":128000}]}', encoding="utf-8")
+                profile = ('[profiles.work]\nmodel_context_window = 360000\n'
+                           'web_search = "cached"\nmodel_catalog_json = "custom.json"\n')
+                self.config.write_text(
+                    'model_catalog_json = "aisc-model-catalog.json"\n'
+                    f'model_context_window = {window}\n'
+                    'model_auto_compact_token_limit = 75000\n'
+                    'web_search = "disabled"\n' + profile, encoding="utf-8")
+                self.sync()
+                expected = ('model_auto_compact_token_limit = 75000\n' + profile)
+                if expected_window:
+                    expected = f'model_context_window = {expected_window}\n' + expected
+                self.assertEqual(self.config.read_text(encoding="utf-8"), expected)
+
+
 class CodexModelCatalogHookTests(unittest.TestCase):
     """codex-adapt 修复轮：切换后自动生成模型目录（零多余操作目标）——
     catalog 文件写入 + config.toml 顶层键注入/回收，所有权规则不碰
@@ -1981,7 +2048,7 @@ class CodexModelCatalogHookTests(unittest.TestCase):
     def test_official_switch_removes_our_key_and_file(self):
         self._config(
             'model_catalog_json = "%s"\n\n[t]\na = 1\n'
-            % (self.dir / ".codex" / A._CODEX_CATALOG_FILENAME)
+            % (self.dir / ".codex" / A._CODEX_CATALOG_FILENAME).as_posix()
         )
         (self.dir / ".codex" / A._CODEX_CATALOG_FILENAME).write_text("{}", encoding="utf-8")
         A._apply_codex_model_catalog(None)
