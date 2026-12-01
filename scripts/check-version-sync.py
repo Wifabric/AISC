@@ -26,10 +26,15 @@ ROOT = Path(__file__).resolve().parent.parent
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tag", default=None, help="git tag that must equal v<VERSION>")
+    ap.add_argument("--reject-dev", action="store_true",
+                    help="fail if VERSION is a development version (.dev) — final releases must be non-dev")
     args = ap.parse_args()
 
     version = (ROOT / "src" / "aisc" / "VERSION").read_text(encoding="utf-8").strip()
     problems: list[str] = []
+
+    if args.reject_dev and ".dev" in version:
+        problems.append(f"VERSION={version!r} is a development version (.dev) — finalize before release")
 
     notes = ROOT / "docs" / "releases" / f"v{version}.md"
     if not notes.is_file():

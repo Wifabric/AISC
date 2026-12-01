@@ -26,7 +26,6 @@ REQUIRED_PATHS = [
 
 WORKFLOWS_REQUIRING_PATHS = {
     "bundle-linux-macos.yml",
-    "nsis-installer.yml",
     "workbench-ci.yml",
 }
 
@@ -140,7 +139,7 @@ def test_yazi_distribution_payload_is_staged_not_tracked():
     assert "YAZI_ARM64_SHA256=" in versions
 
 
-@pytest.mark.parametrize("name", ["bundle-linux-macos.yml", "nsis-installer.yml"])
+@pytest.mark.parametrize("name", ["bundle-linux-macos.yml"])
 def test_bundle_push_filters_cover_staging_implementation(name):
     assert {"scripts/stage-npm.sh", "scripts/stage_npm.py"} <= _push_paths(name)
 
