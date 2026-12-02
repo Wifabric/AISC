@@ -10,7 +10,7 @@
  * logged, or stored in browser storage (04 §Security, adapted to the Tauri
  * IPC channel per D8-13).
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 import { confirm, message } from "@tauri-apps/plugin-dialog";
@@ -30,6 +30,8 @@ const ui = useCcSwitchUiStore();
 import ProviderEditPage from "./ProviderEditPage.vue";
 import ProviderCard from "./ProviderCard.vue";
 import ModelRoutingSettings from "./ModelRoutingSettings.vue";
+import LegacyCodexContext from "./LegacyCodexContext.vue";
+import type { LegacyCodexSource, LegacyCodexChoice } from "../../stores/workspaceRuntime";
 import { findLeaf } from "../../stores/paneTree";
 const { agent, providers, loading, busyOp, error } = storeToRefs(ui);
 
@@ -56,6 +58,20 @@ async function saveFromEditPage(
 // O4 (D-11): scoping — mutating ops (add/edit/switch/delete) stay mutually
 // exclusive; `fetch` is a read-only query and no longer freezes the panel.
 const activating = ref(false);
+const picker = shallowRef<{sources: LegacyCodexSource[]; destination: string; managedCount: number;
+  resolve: (choice: LegacyCodexChoice | null) => void} | null>(null);
+function finishChoice(choice: LegacyCodexChoice | null) {
+  const pending = picker.value;
+  picker.value = null;
+  pending?.resolve(choice);
+}
+let viewGeneration = 0;
+function invalidateView() {
+  viewGeneration++;
+  finishChoice(null);
+}
+watch(() => [store.workspace, store.runtimeId, agent.value, props.visible], invalidateView, { flush: "sync" });
+onBeforeUnmount(invalidateView);
 const mutating = computed(() => activating.value || (busyOp.value !== "" && busyOp.value !== "fetch"));
 const hasLiveAgentPane = computed(() => store.tabs.some(tab =>
   Object.entries(tab.panes).some(([id, pane]) =>
@@ -162,6 +178,8 @@ async function activateSelected(p: CcSwitchProvider): Promise<void> {
   const ws = store.workspace;
   const rt = store.runtimeId;
   const selectedAgent = agent.value;
+  const view = viewGeneration;
+  const sameView = () => view === viewGeneration && ws === store.workspace && rt === store.runtimeId && selectedAgent === agent.value;
   const direct = p === officialCard.value;
   const crossing = direct ? !p.is_current : officialCard.value?.is_current;
   const reconnect = crossing && hasLiveAgentPane.value;
@@ -174,9 +192,11 @@ async function activateSelected(p: CcSwitchProvider): Promise<void> {
     return;
   }
   let target = p.id;
-  if (reconnect && !await confirm(t("ccswitch.reconnectAgent", {
+  const confirmManaged = () => confirm(t("ccswitch.reconnectAgent", {
     agent: selectedAgent === "codex" ? "Codex" : "Claude Code",
-  }))) return;
+  }));
+  const inspectLegacy = selectedAgent === "codex" && reconnect && !direct;
+  if (reconnect && !inspectLegacy && !await confirmManaged()) return;
   if (direct) {
     // Official-direct card: enabling it cancels the active proxy
     // (IDEA-4 round 3 semantics, relocated from the old current-row click).
@@ -193,20 +213,35 @@ async function activateSelected(p: CcSwitchProvider): Promise<void> {
     const go = await confirm(t("ccswitch.noKeyConfirm", { name: p.name || p.id }));
     if (!go) return;
   }
-  if (ws !== store.workspace || rt !== store.runtimeId || selectedAgent !== agent.value) return;
+  if (!sameView()) return;
   if (!reconnect && hasLiveAgentPane.value && (direct || crossing)) return;
-  const change = () => (ws === store.workspace && rt === store.runtimeId && selectedAgent === agent.value)
-    ? ui.activate(ws, rt, target) : Promise.resolve(false);
+  const change = () => sameView()
+    ? ui.activate(ws, rt, target, sameView) : Promise.resolve(false);
+  const legacySwitch = inspectLegacy ? {
+    provider: target, current: sameView, confirmManaged,
+    choose: async (sources: LegacyCodexSource[], managedCount: number) => {
+      if (!sameView()) return null;
+      const choice = await new Promise<LegacyCodexChoice | null>(resolve => {
+        picker.value = { sources, destination: p.name || p.id, managedCount, resolve };
+      });
+      if (!choice || !sameView()) return null;
+      // The destination or the current route may have changed while the user read history.
+      if (!await ui.verifyLegacyDestination(ws, rt, officialCard.value?.id, p) || !sameView()) {
+        throw new Error(t("ccswitch.newStale"));
+      }
+      return choice;
+    },
+  } : undefined;
   let ok: boolean;
   try {
     ok = direct || crossing
-      ? await store.switchAgentConnection(selectedAgent, change, Boolean(reconnect))
+      ? await store.switchAgentConnection(selectedAgent, change, Boolean(reconnect), legacySwitch)
       : await change();
   } catch (err) {
-    await message((err as {message?: string})?.message ?? String(err), { kind: "warning" });
+    if (sameView()) await message((err as {message?: string})?.message ?? String(err), { kind: "warning" });
     return;
   }
-  if (ok) {
+  if (ok && sameView()) {
     const name = direct ? t("ccswitch.officialDirect") : (p.name || p.id);
     // 手测 r5#3: hot-swap is invisible in the CLI (it displays its startup
     // model forever) — say what requests actually run on now.
@@ -288,8 +323,10 @@ onBeforeUnmount(() => {
 <template>
   <section class="ccswitch-tab">
     <!-- PP (D-12): the dedicated editor replaces the whole pane while open. -->
+    <LegacyCodexContext v-if="picker" :sources="picker.sources" :destination="picker.destination"
+      :managed-count="picker.managedCount" @done="finishChoice" />
     <ProviderEditPage
-      v-if="editTarget !== undefined"
+      v-else-if="editTarget !== undefined"
       :agent="agent"
       :provider="editTarget"
       :templates="ui.templates"

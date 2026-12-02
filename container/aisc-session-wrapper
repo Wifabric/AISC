@@ -515,12 +515,15 @@ def _observe_codex_session(record, live, settings_dir):
             return
         last = json.loads(tail.splitlines()[-1])
         record["native_idle"] = last.get("type") == "event_msg" and last["payload"].get("type") == "task_complete"
-        if provider == "custom" and settings_dir:
+        if provider and provider != "custom":
+            record["managed_codex"] = False
+        if provider in ("custom", "openai") and settings_dir:
             with open(os.path.join(settings_dir, "settings.json"), encoding="utf-8") as f:
                 if json.load(f).get("unifyCodexSessionHistory") is True:
-                    record["managed_codex"] = True
-        elif provider and provider != "custom":
-            record["managed_codex"] = False
+                    if provider == "custom":
+                        record["managed_codex"] = True
+                    else:
+                        record["legacy_openai"] = True
     except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError):
         return
 

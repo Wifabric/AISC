@@ -34,6 +34,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import uuid
@@ -3394,11 +3395,76 @@ def _envelope(op: str, ok: bool, *, providers: Optional[list] = None,
     return out
 
 
+def _new_codex_thread(agent: str, request: dict) -> str:
+    """Create through the installed CLI. The only history item we accept is plain user text."""
+    text = request.get("context")
+    if agent != "codex" or not isinstance(text, str) or len(text.encode("utf-8")) > 65536:
+        raise AdapterError(ERR_BAD_REQUEST, "Invalid Codex context (maximum 64 KiB)")
+    directory = request.get("directory") or "."
+    root = Path.cwd().resolve()
+    if not isinstance(directory, str) or Path(directory).is_absolute():
+        raise AdapterError(ERR_BAD_REQUEST, "Invalid workspace directory")
+    cwd = (root / directory).resolve()
+    if not cwd.is_relative_to(root) or not cwd.is_dir():
+        raise AdapterError(ERR_BAD_REQUEST, "Workspace directory is unavailable")
+    started = time.monotonic()
+    with _catalog_transaction():
+        current = _current_codex_row()
+        if not current or current["id"] != request.get("provider") or _is_official_codex_row(current):
+            raise AdapterError(ERR_BAD_REQUEST, "The selected Codex provider is no longer active")
+        if time.monotonic() - started > 5:
+            raise AdapterError(ERR_BAD_REQUEST, "The route check timed out; no thread was started")
+        try:
+            return _create_native_thread(cwd, text)
+        except (OSError, ValueError, KeyError, TypeError, EOFError) as exc:
+            # Never surface protocol payloads (they may contain history).
+            raise AdapterError(ERR_BAD_REQUEST, "Codex could not confirm the new conversation. Check Work Records before retrying.") from exc
+
+
+def _create_native_thread(cwd: Path, text: str) -> str:
+    with subprocess.Popen(["codex", "app-server"], cwd=cwd, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          encoding="utf-8") as server:
+        deadline = threading.Timer(20, server.kill)
+        deadline.start()
+
+        def request(number, method, params):
+            server.stdin.write(json.dumps(dict(id=number, method=method, params=params)) + "\n")
+            server.stdin.flush()
+            for line in server.stdout:
+                reply = json.loads(line)
+                if reply.get("id") == number:
+                    return reply["result"]
+            raise EOFError()
+
+        try:
+            request(1, "initialize", {"clientInfo": {"name": "aisc", "version": "1"},
+                                      "capabilities": {"experimentalApi": True}})
+            thread = request(2, "thread/start", {"cwd": str(cwd)})["thread"]
+            identifier = str(uuid.UUID(thread["id"]))
+            if thread["modelProvider"] != "custom":
+                raise ValueError("Expected the managed provider")
+            if text:
+                item = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
+                request(3, "thread/inject_items", {"threadId": identifier, "items": [item]})
+            else:
+                # A fresh thread is lazy. Naming it persists the empty thread without a model turn.
+                request(3, "thread/name/set", {"threadId": identifier, "name": "Codex"})
+            return identifier
+        finally:
+            server.terminate()
+            try:
+                server.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                server.kill()
+            deadline.cancel()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="aisc-cc-provider")
     parser.add_argument("op", choices=["list", "add", "edit", "switch", "delete",
                                        "usage", "fetch-models", "catalog-sync",
-                                       "shim-heal", "templates", "routing"])
+                                       "shim-heal", "templates", "routing", "new-thread"])
     parser.add_argument("--agent", default=None, choices=list(AGENTS),
                         help="agent (required for every op except usage)")
     parser.add_argument("--id", default=None, help="provider id (add/edit/delete)")
@@ -3529,7 +3595,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     request: dict[str, Any] = {}
-    if args.op in ("add", "edit", "routing"):
+    if args.op in ("add", "edit", "routing", "new-thread"):
         raw = sys.stdin.read()
         if raw.strip():
             try:
@@ -3548,6 +3614,10 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
 
     try:
+        if args.op == "new-thread":
+            identifier = _new_codex_thread(args.agent, request)
+            print(json.dumps({**_envelope(args.op, True), "conversation_id": identifier}))
+            return 0
         if args.op == "routing":
             sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
             import model_routes

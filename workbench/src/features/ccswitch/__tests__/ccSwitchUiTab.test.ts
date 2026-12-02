@@ -25,6 +25,8 @@ vi.mock("../../../lib/ipc", () => ({
   ccSwitchFetchModels: vi.fn(),
   getProviderStatus: vi.fn(),
   liveSessionConversations: vi.fn(),
+  conversationRead: vi.fn(),
+  createCodexThread: vi.fn(),
   pauseSessionInputs: vi.fn(() => () => {}),
   conversationPreflight: vi.fn(),
   openSession: vi.fn(),
@@ -480,6 +482,154 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     expect(ipc.closeSession).not.toHaveBeenCalled();
     expect(change).not.toHaveBeenCalled();
     expect(store.tabs[0]!.sessionState).toBe("running");
+  });
+
+  async function legacyPicker(neighbors = false) {
+    const store = setup();
+    setTabState(store, "running");
+    const pane = store.tabs[0]!.panes["pane-1"]!;
+    store.tabs[0]!.tree = { kind: "pane", paneId: "pane-1", sessionType: "codex" };
+    Object.assign(pane, { topicId: "old-topic", openingPrompt: "private topic context" });
+    const snapshot = resultWithOfficial();
+    snapshot.providers[0]!.is_current = false;
+    snapshot.providers[2]!.is_current = true;
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(snapshot);
+    const live = { agent: "codex", state: "running", session_id: "sess-1", conversation_id: "legacy",
+      native_idle: true, managed_codex: false, legacy_openai: true };
+    const sessions = [live];
+    if (neighbors) {
+      for (const [id, agent, managed] of [["other-old", "codex", false], ["managed", "codex", true], ["claude", "claude", false]] as const) {
+        const other = { sessionId: id, sessionState: "running" as const, exit: null };
+        store.tabs.push({...store.tabs[0]!, tabId: id, title: id, agent, ...other, activePaneId: id,
+          tree: { kind: "pane", paneId: id, sessionType: agent }, panes: { [id]: other }});
+        sessions.push({...live, agent, session_id: id, conversation_id: id, managed_codex: managed, legacy_openai: !managed});
+      }
+    }
+    vi.mocked(ipc.liveSessionConversations).mockResolvedValue({sessions});
+    vi.mocked(ipc.closeSession).mockResolvedValue({reason: "user_close", exit_code: null, finished_at_ms: 1});
+    vi.mocked(ipc.createCodexThread).mockResolvedValue({ conversation_id: "new-native" });
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await w.get('button[aria-label="Codex"]').trigger("click");
+    await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(3));
+    const activate = async () => {
+      await vi.waitFor(() => expect(w.findAll(".card")[1]!.get("button.start").attributes("disabled")).toBeUndefined());
+      await w.findAll(".card")[1]!.get("button.start").trigger("click");
+      await vi.waitFor(() => expect(w.find(".context-picker").exists()).toBe(true));
+    };
+    await activate();
+    expect(w.get(".context-picker").text()).toContain("deepseek");
+    expect(ipc.closeSession).not.toHaveBeenCalled();
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    expect(ipc.createCodexThread).not.toHaveBeenCalled();
+    return { w, store, pane, live, activate };
+  }
+
+  it("cancels from the provider card, then starts exactly one empty native thread on a fresh confirmation", async () => {
+    const { w, pane, activate, store } = await legacyPicker();
+    await w.get(".context-picker button").trigger("click");
+    await vi.waitFor(() => expect(w.find(".context-picker").exists()).toBe(false));
+    expect(pane.sessionState).toBe("running");
+    expect(ipc.createCodexThread).not.toHaveBeenCalled();
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    await activate();
+    const button = w.get(".context-picker button.primary");
+    await Promise.all([button.trigger("click"), button.trigger("click")]);
+    await vi.waitFor(() => expect(ipc.openSession).toHaveBeenCalledTimes(1));
+    expect(ipc.conversationRead).not.toHaveBeenCalled();
+    expect(ipc.createCodexThread).toHaveBeenCalledExactlyOnceWith(store.workspace, store.runtimeId, "deepseek", "", undefined);
+    expect(vi.mocked(ipc.openSession).mock.calls[0]!.slice(5)).toEqual(["new-native", false]);
+    expect(pane.topicId).toBeUndefined();
+    expect(pane.openingPrompt).toBeUndefined();
+    expect(store.findLiveResumeTab("legacy")).toBeNull();
+    w.unmount();
+  });
+
+  it("loads scoped pages, edits selected messages, and retries a failed pane open using the created ID", async () => {
+    const { w, store, pane } = await legacyPicker();
+    const page = {schema: "", agent: "codex" as const, conversation_id: "legacy", file_size: 50, total: 3,
+      start: 1, malformed_lines: 0, degraded_reason: null};
+    vi.mocked(ipc.conversationRead).mockResolvedValueOnce({...page, messages: [
+      {ordinal: 1, kind: "message", role: "assistant", text: "unselected"},
+      {ordinal: 2, kind: "tool_result", role: "tool", text: "private tool"},
+    ]}).mockResolvedValueOnce({...page, start: 0, messages: [
+      {ordinal: 0, kind: "message", role: "user", text: "selected, redact tail"},
+    ]});
+    await w.get('input[value="messages"]').setValue();
+    await vi.waitFor(() => expect(w.findAll('input[type="checkbox"]')).toHaveLength(1));
+    await w.get(".context-picker button").trigger("click");
+    await vi.waitFor(() => expect(w.findAll('input[type="checkbox"]')).toHaveLength(2));
+    expect(ipc.conversationRead).toHaveBeenLastCalledWith(store.workspace, "legacy", "codex", 50, 1);
+    await w.findAll('input[type="checkbox"]')[0]!.setValue(true);
+    await w.findAll(".context-picker button").find(b => b.text() === "编辑摘录")!.trigger("click");
+    expect(w.get("textarea").element.value).toBe("selected, redact tail");
+    await w.get("textarea").setValue("selected");
+    expect(w.get(".context-picker pre").text()).toBe("selected");
+    vi.mocked(ipc.openSession).mockRejectedValueOnce(new Error("PTY failed"));
+    await w.get(".context-picker button.primary").trigger("click");
+    await vi.waitFor(() => expect(pane.sessionState).toBe("failed"));
+    expect(ipc.createCodexThread).toHaveBeenCalledExactlyOnceWith(store.workspace, store.runtimeId, "deepseek", "selected", undefined);
+    store.reopenTab("tab-1");
+    await vi.waitFor(() => expect(pane.sessionState).toBe("running"));
+    expect(vi.mocked(ipc.openSession).mock.calls.map(args => args[5])).toEqual(["new-native", "new-native"]);
+    expect(ipc.createCodexThread).toHaveBeenCalledTimes(1);
+    w.unmount();
+  });
+
+  it.each(["workspace", "thread", "provider"] as const)("abandons a stale %s before stopping or creating anything", async cause => {
+    const { w, store, live } = await legacyPicker();
+    if (cause === "workspace") store.workspace = "C:\\other";
+    else {
+      if (cause === "thread") vi.mocked(ipc.liveSessionConversations).mockResolvedValue({sessions: [{...live, conversation_id: "new-after-clear"}]});
+      if (cause === "provider") vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(RESULT(["different"]));
+      await w.get(".context-picker button.primary").trigger("click");
+    }
+    await vi.waitFor(() => expect(w.find(".context-picker").exists()).toBe(false));
+    await vi.waitFor(() => expect(w.get(".agent-toggle button").attributes("disabled")).toBeUndefined());
+    expect(ipc.closeSession).not.toHaveBeenCalled();
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    expect(ipc.createCodexThread).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("retains the old native ID after an unconfirmed create and never resends the selection", async () => {
+    const { w, pane } = await legacyPicker();
+    vi.mocked(ipc.createCodexThread).mockRejectedValueOnce(new Error("lost response"));
+    await w.get(".context-picker button.primary").trigger("click");
+    const { message } = await import("@tauri-apps/plugin-dialog");
+    await vi.waitFor(() => expect(message).toHaveBeenCalled());
+    expect(vi.mocked(message).mock.calls[0]![0]).toContain("工作记录");
+    expect(pane).toMatchObject({ resumeConversationId: "legacy", sessionState: "exited", topicId: "old-topic" });
+    expect(ipc.createCodexThread).toHaveBeenCalledTimes(1);
+    expect(ipc.openSession).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("shows all affected Codex panes, creates only for the chosen source, and leaves Claude live", async () => {
+    const { w, store, pane } = await legacyPicker(true);
+    expect(w.get(".context-picker").text()).toContain("另外 1 条旧官方对话");
+    expect(w.get(".context-picker").text()).toContain("另外 1 条受管");
+    await w.get(".context-picker select").setValue("other-old");
+    await w.get(".context-picker button.primary").trigger("click");
+    await vi.waitFor(() => expect(ipc.openSession).toHaveBeenCalledTimes(2));
+    expect(pane).toMatchObject({resumeConversationId: "legacy", sessionState: "exited"});
+    expect(store.tabs.find(t => t.tabId === "managed")!.panes.managed?.resumeConversationId).toBe("managed");
+    expect(store.tabs.find(t => t.tabId === "claude")!.panes.claude?.sessionId).toBe("claude");
+    expect(ipc.closeSession).not.toHaveBeenCalledWith("claude");
+    expect(ipc.createCodexThread).toHaveBeenCalledTimes(1);
+    expect(store.activeTabId).toBe("other-old");
+    w.unmount();
+  });
+
+  it("rejects an unowned active Codex session that appeared while choosing context", async () => {
+    const { w, live } = await legacyPicker();
+    vi.mocked(ipc.liveSessionConversations).mockResolvedValue({sessions: [live, {...live, session_id: "other-window"}]});
+    await w.get(".context-picker button.primary").trigger("click");
+    const { message } = await import("@tauri-apps/plugin-dialog");
+    await vi.waitFor(() => expect(message).toHaveBeenCalled());
+    expect(ipc.closeSession).not.toHaveBeenCalled();
+    expect(ipc.createCodexThread).not.toHaveBeenCalled();
+    w.unmount();
   });
 
   it("keeps the native retry target when the route change fails after close", async () => {
