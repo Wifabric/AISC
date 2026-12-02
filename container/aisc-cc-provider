@@ -26,6 +26,7 @@ the secret channel; argv never carries it).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -2224,6 +2225,17 @@ def _points_to_catalog(value, path: Path) -> bool:
     return isinstance(value, str) and (path.parent / value).resolve() == path.resolve()
 
 
+def _active_relay_catalog(home: Path, config: dict) -> Path:
+    pointer = config.get("model_catalog_json")
+    if isinstance(pointer, str):
+        name = Path(pointer).name
+        if re.fullmatch(r"aisc-model-catalog-[0-9a-f]{64}\.json", name):
+            candidate = home / name
+            if _points_to_catalog(pointer, candidate):
+                return candidate
+    return home / _CODEX_CATALOG_FILENAME
+
+
 def _nested_catalog_reference(value, path: Path) -> bool:
     if isinstance(value, dict):
         return (_points_to_catalog(value.get("model_catalog_json"), path)
@@ -2336,18 +2348,21 @@ def _apply_codex_model_catalog(
         return
     try:
         config_path = _codex_config_dir() / "config.toml"
-        catalog_path = _codex_config_dir() / _CODEX_CATALOG_FILENAME
-        if config_path.is_symlink() or catalog_path.is_symlink():
+        if config_path.is_symlink():
             return
-        raw_config, raw_catalog = _read_optional(config_path), _read_optional(catalog_path)
-        before = (raw_config, raw_catalog)
+        raw_config = _read_optional(config_path)
         text = (raw_config or b"").decode("utf-8")
         config = tomllib.loads(text)
+        catalog_path = _active_relay_catalog(config_path.parent, config)
+        if catalog_path.is_symlink():
+            return
+        raw_catalog = _read_optional(catalog_path)
+        before = (raw_config, raw_catalog)
         own = _catalog_ownership(raw_catalog)
         pointer = config.get("model_catalog_json")
         mounted = _points_to_catalog(pointer, catalog_path)
         referenced = any(_nested_catalog_reference(v, catalog_path) for v in config.values())
-        if raw_catalog is not None and not referenced:
+        if not referenced:
             referenced = _saved_profile_uses_catalog(catalog_path)
 
         if row is None or row.get("id") == _OFFICIAL_ROW_ID["codex"]:
@@ -2359,7 +2374,7 @@ def _apply_codex_model_catalog(
             _commit_catalog(config_path, catalog_path, before, after, owner)
             return
 
-        if referenced or (raw_catalog is not None and own is None):
+        if mounted and raw_catalog is not None and own is None:
             return
         if pointer is not None and not mounted:
             upstream = config_path.parent / "cc-switch-model-catalog.json"
@@ -2423,7 +2438,7 @@ def _apply_codex_model_catalog(
                 )
                 for i, m in enumerate(models)
             ]
-            new_text = _set_catalog_option(text, "model_catalog_json", catalog_path.as_posix())
+            new_text = text
             window = entries[0]["context_window"]
             owned_options = {}
             previously_owned = own if mounted and own else {}
@@ -2443,9 +2458,22 @@ def _apply_codex_model_catalog(
                 new_text = _set_catalog_option(new_text, "web_search", None)
             output = {"models": entries, "aisc_owned_options": owned_options}
             new_catalog = (json.dumps(output, ensure_ascii=True, indent=2) + "\n").encode()
+            # Keep profile-bound catalogs byte-for-byte stable. Identical
+            # syncs reuse the same file, including after a workspace restart.
+            if (referenced or catalog_path.name != _CODEX_CATALOG_FILENAME
+                    or (raw_catalog is not None and own is None)):
+                digest = hashlib.sha256(new_catalog).hexdigest()
+                catalog_path = config_path.parent / f"aisc-model-catalog-{digest}.json"
+                if catalog_path.is_symlink():
+                    return
+                existing = _read_optional(catalog_path)
+                if existing is not None and existing != new_catalog:
+                    return
+                before = (raw_config, existing)
+            new_text = _set_catalog_option(new_text, "model_catalog_json", catalog_path.as_posix())
         else:
             new_text = _restore_native_codex_catalog(text, catalog_path, own)
-            new_catalog = None
+            new_catalog = raw_catalog if referenced or own is None else None
         after = (new_text.encode() if new_text != text else raw_config, new_catalog)
         _commit_catalog(config_path, catalog_path, before, after, owner)
     except (OSError, ValueError, TypeError, RuntimeError):
@@ -2485,7 +2513,7 @@ def _apply_official_preferences(prefs, row, owner=None, *, staged_preferences=No
         if m["context_window"]:
             entry.update(context_window=m["context_window"], max_context_window=m["context_window"])
         entries.append(entry)
-    relay_path = home / _CODEX_CATALOG_FILENAME
+    relay_path = _active_relay_catalog(home, parsed)
     owned = _catalog_ownership(_read_optional(relay_path))
     saved = tomllib.loads((row.get("settings") or {}).get("config") or "")
     text = _restore_native_codex_catalog(text, relay_path, owned, saved)
