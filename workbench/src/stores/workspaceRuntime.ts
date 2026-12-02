@@ -330,6 +330,8 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
 
   // S2.2.a: multi-tab. One tab per agent, sharing the runtime (03 §二.3/§六).
   const tabs = ref<Tab[]>([]);
+  const reconnectingSessions = new Set<string>();
+  let routeChange: { agent: "claude" | "codex"; done: Promise<void> } | null = null;
   const activeTabId = ref<string | null>(null);
   /** Stage 8e: the virtual cc-switch Provider UI tab is open. (The Settings
    * tab moved to the WORKSPACE layer in IDEA-3 3d — see stores/workspaces.) */
@@ -1293,7 +1295,12 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     paneId: string,
     resumeConversationId?: string | null,
     forkSession = false,
+    reconnecting = false,
   ) {
+    if (!reconnecting && routeChange && findLeaf(tab.tree, paneId)?.sessionType === routeChange.agent) {
+      await routeChange.done;
+      if (!tabs.value.includes(tab)) return;
+    }
     const p = tab.panes[paneId];
     if (!p || p.sessionState === "starting" || p.sessionState === "running") return;
     resumeConversationId ??= p.resumeConversationId;
@@ -1359,7 +1366,12 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
         // (and any future finalization logic) cannot drift from the inline
         // duplicate that used to live here.
         if (!p.exit) {
+          if (reconnecting && ev.reason === "process_exit" && ev.exitCode !== 0) {
+            // A native resume/bootstrap error must leave the retry target visible.
+            reconnectingSessions.add(sid);
+          }
           onTabSessionExit(paneId, ev.reason, ev.exitCode);
+          reconnectingSessions.delete(sid);
         }
       } else if (ev.type === "error") {
         if (!TERMINAL_STATES.includes(p.sessionState)) {
@@ -2023,9 +2035,90 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     // b7: a self-exited session (process_exit, or the user_close finalize
     // after tab ×) closes its UI instead of lingering as an exited banner
     // tab. transport_error/disconnected stays for diagnosis.
-    if (reason === "process_exit" || reason === "user_close") {
+    if ((reason === "process_exit" || reason === "user_close") && !reconnectingSessions.has(p.sessionId ?? "")) {
       autoCloseExitedPane(tab, paneId);
     }
+  }
+
+  /** A native login change requires a fresh CLI in the same pane. Resolve every
+   * current native ID and verify the completed conversations before stopping any. */
+  async function switchAgentConnection(
+    agent: "claude" | "codex", change: () => Promise<boolean>, reconnect = true,
+  ): Promise<boolean> {
+    const ws = workspace.value;
+    const rt = runtimeId.value;
+    const unavailable = () => new Error(i18n.global.t("ccswitch.sessionNotReady", {
+      agent: agent === "codex" ? "Codex" : "Claude Code",
+    }));
+    if (routeChange || !rt) throw unavailable();
+    let release!: () => void;
+    routeChange = { agent, done: new Promise<void>(resolve => { release = resolve; }) };
+    const stopped: { tab: Tab; paneId: string; sid: string; conversation: string }[] = [];
+    let changed = false;
+    let attempted = false;
+    let resumeInput: (() => void) | undefined;
+    try {
+      const panes = tabs.value.flatMap(tab => Object.entries(tab.panes)
+        .filter(([id, pane]) => findLeaf(tab.tree, id)?.sessionType === agent &&
+          ["starting", "running", "closing"].includes(pane.sessionState))
+        .map(([paneId, pane]) => ({ tab, paneId, pane, sid: pane.sessionId })));
+      if (panes.length && !reconnect) throw unavailable();
+      if (panes.length) resumeInput = ipc.pauseSessionInputs(panes.flatMap(p => p.sid ? [p.sid] : []));
+      const readIdle = async () => {
+        const { sessions } = await ipc.liveSessionConversations(ws, rt);
+        if (sessions.some(s => s.agent === agent && ["starting", "running", "closing"].includes(s.state ?? "") &&
+            !panes.some(p => p.sid === s.session_id))) throw unavailable();
+        return panes.map(({tab, paneId, pane, sid}) => {
+          const native = sessions.find(s => s.session_id === sid && s.agent === agent);
+          if (agent === "codex" && native?.managed_codex === false) {
+            throw new Error(i18n.global.t("ccswitch.legacyCodex"));
+          }
+          if (agent === "codex" && !native?.managed_codex) throw unavailable();
+          if (workspace.value !== ws || runtimeId.value !== rt || !tabs.value.includes(tab) ||
+              tab.panes[paneId] !== pane || pane.sessionState !== "running" || !sid ||
+              pane.sessionId !== sid || !native?.native_idle || !native.conversation_id) throw unavailable();
+          return { tab, pane, paneId, sid, conversation: native.conversation_id };
+        });
+      };
+      const prepared = await readIdle();
+      await Promise.all(prepared.map(p => ipc.conversationPreflight(ws, p.conversation, agent)));
+      const checked = prepared.length ? await readIdle() : prepared;
+      if (checked.some((p, i) => p.conversation !== prepared[i]!.conversation)) throw unavailable();
+      for (const p of checked) {
+        if (p.pane.sessionState !== "running" || p.pane.sessionId !== p.sid) throw unavailable();
+        reconnectingSessions.add(p.sid);
+        p.pane.resumeConversationId = p.conversation;
+        p.pane.resumeForkSession = false;
+        const exit = await ipc.closeSession(p.sid);
+        if (exit.reason === "transport_error") throw unavailable();
+        onTabSessionExit(p.paneId, exit.reason, exit.exit_code);
+        stopped.push(p);
+      }
+      if (workspace.value !== ws || runtimeId.value !== rt) throw unavailable();
+      attempted = true;
+      changed = await change();
+    } finally {
+      resumeInput?.();
+      reconnectingSessions.clear();
+      // Reopen only with a confirmed route. If the switch failed the retained
+      // pane still carries its exact native resume target for an explicit retry.
+      try {
+        if ((changed || !attempted) && workspace.value === ws && runtimeId.value === rt) {
+          for (const p of stopped) {
+            if (tabs.value.includes(p.tab) && p.tab.panes[p.paneId]?.sessionId === p.sid) {
+              await openPane(p.tab, p.paneId, p.conversation, false, true);
+            }
+          }
+          if (changed && stopped.some(p => p.tab.panes[p.paneId]?.sessionState !== "running")) {
+            throw new Error(i18n.global.t("ccswitch.resumeFailed"));
+          }
+        }
+      } finally {
+        routeChange = null;
+        release();
+      }
+    }
+    return changed;
   }
 
   /** b7: remove a pane whose session reached a clean exit. A single-pane tab
@@ -2553,6 +2646,7 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     openTab,
     splitTabPane,
     closePane,
+    switchAgentConnection,
     setActivePane,
     navigatePane,
     setSplitRatio,

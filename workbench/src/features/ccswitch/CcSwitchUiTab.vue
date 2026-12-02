@@ -55,7 +55,8 @@ async function saveFromEditPage(
 }
 // O4 (D-11): scoping — mutating ops (add/edit/switch/delete) stay mutually
 // exclusive; `fetch` is a read-only query and no longer freezes the panel.
-const mutating = computed(() => busyOp.value !== "" && busyOp.value !== "fetch");
+const activating = ref(false);
+const mutating = computed(() => activating.value || (busyOp.value !== "" && busyOp.value !== "fetch"));
 const hasLiveAgentPane = computed(() => store.tabs.some(tab =>
   Object.entries(tab.panes).some(([id, pane]) =>
     findLeaf(tab.tree, id)?.sessionType === agent.value &&
@@ -125,7 +126,7 @@ watch(
 );
 
 function switchAgent(a: "claude" | "codex"): void {
-  if (!store.runtimeId || !store.workspace) return;
+  if (mutating.value || !store.runtimeId || !store.workspace) return;
   void ui.switchAgent(a, store.workspace, store.runtimeId);
 }
 
@@ -148,9 +149,23 @@ const flashId = ref("");
 let rowFlashTimer: number | null = null;
 
 async function activate(p: CcSwitchProvider): Promise<void> {
-  const direct = p === officialCard.value;
   if (mutating.value) return;
-  if (hasLiveAgentPane.value && (direct || officialCard.value?.is_current)) {
+  activating.value = true;
+  try {
+    await activateSelected(p);
+  } finally {
+    activating.value = false;
+  }
+}
+
+async function activateSelected(p: CcSwitchProvider): Promise<void> {
+  const ws = store.workspace;
+  const rt = store.runtimeId;
+  const selectedAgent = agent.value;
+  const direct = p === officialCard.value;
+  const crossing = direct ? !p.is_current : officialCard.value?.is_current;
+  const reconnect = crossing && hasLiveAgentPane.value;
+  if (hasLiveAgentPane.value && (direct || crossing) && !reconnect) {
     // Crossing the native login boundary changes the CLI transport at startup.
     await message(t("ccswitch.closeTabsBeforeSwitch", { agent: agent.value === "codex" ? "Codex" : "Claude Code" }), {
       title: direct ? t("ccswitch.officialDirect") : (p.name || p.id),
@@ -159,23 +174,40 @@ async function activate(p: CcSwitchProvider): Promise<void> {
     return;
   }
   let target = p.id;
+  if (reconnect && !await confirm(t("ccswitch.reconnectAgent", {
+    agent: selectedAgent === "codex" ? "Codex" : "Claude Code",
+  }))) return;
   if (direct) {
     // Official-direct card: enabling it cancels the active proxy
     // (IDEA-4 round 3 semantics, relocated from the old current-row click).
     const current = providers.value.find((x) => x.is_current);
-    if (current && !p.is_current) {
+    if (current && !p.is_current && !reconnect) {
       const ok = await confirm(
         t("ccswitch.cancelProxyConfirm", { name: current.name || current.id }));
       if (!ok) return;
     }
-    target = "official";
+    // Only an explicit refresh may reset a native login. A stale list during
+    // reconnect must not turn a normal switch into a credential reset.
+    target = reconnect ? `${selectedAgent}-official` : "official";
   } else if (!p.has_api_key) {
     const go = await confirm(t("ccswitch.noKeyConfirm", { name: p.name || p.id }));
     if (!go) return;
   }
-  const ok = await ui.activate(store.workspace, store.runtimeId, target);
+  if (ws !== store.workspace || rt !== store.runtimeId || selectedAgent !== agent.value) return;
+  if (!reconnect && hasLiveAgentPane.value && (direct || crossing)) return;
+  const change = () => (ws === store.workspace && rt === store.runtimeId && selectedAgent === agent.value)
+    ? ui.activate(ws, rt, target) : Promise.resolve(false);
+  let ok: boolean;
+  try {
+    ok = direct || crossing
+      ? await store.switchAgentConnection(selectedAgent, change, Boolean(reconnect))
+      : await change();
+  } catch (err) {
+    await message((err as {message?: string})?.message ?? String(err), { kind: "warning" });
+    return;
+  }
   if (ok) {
-    const name = target === "official" ? t("ccswitch.officialDirect") : (p.name || p.id);
+    const name = direct ? t("ccswitch.officialDirect") : (p.name || p.id);
     // 手测 r5#3: hot-swap is invisible in the CLI (it displays its startup
     // model forever) — say what requests actually run on now.
     const cur = ui.providers.find((x) => x.is_current);
@@ -273,6 +305,7 @@ onBeforeUnmount(() => {
           v-for="a in (['claude', 'codex'] as const)"
           :key="a"
           role="tab"
+          :disabled="mutating"
           :aria-selected="agent === a"
           :class="{ active: agent === a }"
           :title="t(`tabbar.menu.${a}`)"

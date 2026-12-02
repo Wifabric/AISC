@@ -1033,6 +1033,21 @@ class SwitchTests(AdapterTestCase):
         self.assertIn("switch", argvs[1])  # O4 r2: switch first (P3 config at [0])
         self.assertIn("proxy -a codex disable", argvs[2])
 
+    def test_shared_codex_repairs_only_a_missing_official_provider_table(self):
+        preferences = self.dir / "settings.json"
+        config = self.dir / "config.toml"
+        config.write_text('model = "gpt-5.2"\n', encoding="utf-8")
+        with mock.patch.object(A, "_cli_switch_empty_config") as switch:
+            A._restore_shared_codex_config("codex-official")
+            switch.assert_not_called()
+            preferences.write_text('{"unifyCodexSessionHistory":true}', encoding="utf-8")
+            A._restore_shared_codex_config("codex-official")
+            switch.assert_called_once_with("codex", "codex-official")
+            switch.reset_mock()
+            config.write_text('[model_providers.custom]\nname="existing"\n', encoding="utf-8")
+            A._restore_shared_codex_config("codex-official")
+            switch.assert_not_called()
+
     def _set_codex_current(self, pid: str) -> None:
         db = sqlite3.connect(self.dir / "cc-switch.db")
         db.execute("UPDATE providers SET is_current=0 WHERE app_type='codex'")

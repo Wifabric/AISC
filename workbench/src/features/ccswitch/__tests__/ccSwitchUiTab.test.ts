@@ -24,7 +24,14 @@ vi.mock("../../../lib/ipc", () => ({
   ccSwitchDelete: vi.fn(),
   ccSwitchFetchModels: vi.fn(),
   getProviderStatus: vi.fn(),
+  liveSessionConversations: vi.fn(),
+  pauseSessionInputs: vi.fn(() => () => {}),
+  conversationPreflight: vi.fn(),
+  openSession: vi.fn(),
+  closeSession: vi.fn(),
+  ackSessionExit: vi.fn().mockResolvedValue({}),
 }));
+vi.mock("@tauri-apps/api/core", () => ({ Channel: class {} }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   confirm: vi.fn().mockResolvedValue(true),
   message: vi.fn().mockResolvedValue(undefined),
@@ -77,6 +84,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   i18n.global.locale.value = "zh-CN";
   vi.clearAllMocks();
+  vi.mocked(ipc.liveSessionConversations).mockResolvedValue({ sessions: [] });
   vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(RESULT(["deepseek", "zhipu"]));
 });
 
@@ -409,9 +417,10 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
-  it("blocks switching to official direct while tabs are open (D-30)", async () => {
+  it("keeps the old route when the native Claude session is busy or unidentified", async () => {
     const s = setup();
     setTabState(s, "running");
+    vi.mocked(ipc.liveSessionConversations).mockResolvedValue({ sessions: [] });
     vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(resultWithOfficial());
     const { message } = await import("@tauri-apps/plugin-dialog");
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
@@ -421,7 +430,68 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
     expect(vi.mocked(message).mock.calls[0]![0]).toContain("Claude Code");
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    expect(ipc.closeSession).not.toHaveBeenCalled();
     w.unmount();
+  });
+
+  it.each([
+    ["claude", true], ["claude", false], ["codex", true], ["codex", false],
+  ] as const)("reconnects the original %s pane across official login, toOfficial=%s", async (agent, toOfficial) => {
+    const s = setup();
+    setTabState(s, "running");
+    const snapshot = resultWithOfficial();
+    const official = snapshot.providers[snapshot.providers.length - 1]!;
+    official.is_current = !toOfficial;
+    snapshot.providers[0]!.is_current = toOfficial;
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(snapshot);
+    const tab = s.tabs[0]!;
+    tab.tree = { kind: "pane", paneId: "pane-1", sessionType: agent };
+    tab.panes["pane-1"]!.resumeConversationId = "old-before-clear";
+    const native = { session_id: "sess-1", agent, conversation_id: "actual", native_idle: true, managed_codex: true };
+    vi.mocked(ipc.liveSessionConversations).mockResolvedValue({sessions: [native]});
+    vi.mocked(ipc.closeSession).mockImplementation(async () => {
+      s.onTabSessionExit("pane-1", "user_close", null);
+      return {reason:"user_close", exit_code: null, finished_at_ms: 1};
+    });
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(3));
+    if (agent === "codex") await w.findAll(".agent-toggle button")[1]!.trigger("click");
+    await w.findAll(".card")[toOfficial ? 0 : 1]!.get("button.start").trigger("click");
+    await vi.waitFor(() => expect(ipc.openSession).toHaveBeenCalledTimes(1));
+    expect(ipc.conversationPreflight).toHaveBeenCalledWith(s.workspace, "actual", agent);
+    expect(ipc.ccSwitchSwitch).toHaveBeenCalledWith(s.workspace, s.runtimeId, agent, toOfficial ? `${agent}-official` : "deepseek");
+    expect(vi.mocked(ipc.openSession).mock.calls[0]!.slice(5)).toEqual(["actual", false]);
+    expect(s.tabs[0]).toBe(tab);
+    expect(tab.sessionState).toBe("running");
+    w.unmount();
+  });
+
+  it("leaves every pane and the official route intact for a legacy Codex thread", async () => {
+    const store = setup();
+    setTabState(store, "running");
+    store.tabs[0]!.tree = { kind: "pane", paneId: "pane-1", sessionType: "codex" };
+    vi.mocked(ipc.liveSessionConversations).mockResolvedValue({ sessions: [{
+      session_id: "sess-1", agent: "codex", state: "running", conversation_id: "legacy",
+      native_idle: true, managed_codex: false,
+    }] });
+    const change = vi.fn();
+    await expect(store.switchAgentConnection("codex", change)).rejects.toThrow("绑定");
+    expect(ipc.closeSession).not.toHaveBeenCalled();
+    expect(change).not.toHaveBeenCalled();
+    expect(store.tabs[0]!.sessionState).toBe("running");
+  });
+
+  it("keeps the native retry target when the route change fails after close", async () => {
+    const store = setup();
+    setTabState(store, "running");
+    vi.mocked(ipc.liveSessionConversations).mockResolvedValue({ sessions: [{
+      agent: "claude", session_id: "sess-1", conversation_id: "actual", native_idle: true,
+    }] });
+    vi.mocked(ipc.closeSession).mockResolvedValue({ reason: "user_close", exit_code: null, finished_at_ms: 1 });
+    await expect(store.switchAgentConnection("claude", async () => false)).resolves.toBe(false);
+    expect(store.tabs[0]!.panes["pane-1"]!).toMatchObject({sessionState: "exited", resumeConversationId: "actual"});
+    expect(ipc.openSession).not.toHaveBeenCalled();
   });
 
   it("blocks refresh on an official-direct route while tabs are open (D-30)", async () => {
