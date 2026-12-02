@@ -1,0 +1,194 @@
+"""Model routing policy and one-shot confirmations shared by the UI adapter and shim."""
+import json
+import os
+import re
+import runpy
+import socket
+import sqlite3
+import time
+import tomllib
+import uuid
+from contextlib import closing, contextmanager
+from functools import lru_cache
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+class RouteError(ValueError):
+    pass
+
+
+def state_path():
+    root = os.environ.get("CC_SWITCH_CONFIG_DIR")
+    return Path(root) / "aisc-model-routes.db" if root else None
+
+
+@contextmanager
+def state():
+    path = state_path()
+    if path is None:
+        raise RouteError("Missing provider configuration directory")
+    with closing(sqlite3.connect(path, timeout=5)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("CREATE TABLE IF NOT EXISTS mode(agent TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("""CREATE TABLE IF NOT EXISTS rule(agent TEXT, model TEXT, targets TEXT NOT NULL,
+                      PRIMARY KEY(agent, model))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS confirmation(id TEXT PRIMARY KEY, scope TEXT,
+                      agent TEXT, model TEXT, preferred TEXT, alternate TEXT, session TEXT,
+                      expires REAL, decision TEXT)""")
+        yield db
+
+
+def routing(agent):
+    path = state_path()
+    if not path or not path.exists():
+        return False
+    with state() as db:
+        return db.execute("SELECT 1 FROM mode WHERE agent=? AND value='routing'", (agent,)).fetchone() is not None
+
+
+@lru_cache(maxsize=1)
+def adapter():
+    return runpy.run_path(str(Path(__file__).resolve().parents[1] / "aisc-cc-provider"))
+
+
+def catalog(agent):
+    """Return only third-party rows carrying their own static API credentials."""
+    api = adapter()
+    result = {}
+    active = False
+    for row in api["read_snapshot"](agent):
+        settings = row["settings"]
+        auth = settings.get("auth") or {}
+        meta = row["meta"]
+        if (row["id"] in {"official", f"{agent}-official"}
+                or row.get("category", "").lower() == "official" or meta.get("codexOfficial")
+                or meta.get("providerType") in ("codex_oauth", "github_copilot")
+                or meta.get("authBinding") or auth.get("tokens")):
+            continue
+        # cc-switch can mirror the *current* Codex key into other rows' auth.
+        # Only the provider's own TOML key may leave the machine on its behalf.
+        if agent == "codex":
+            row = {**row, "settings": {**settings, "auth": {}}}
+        view = api["provider_view"](agent, row, reveal=True)
+        active |= bool(view["base_url"] and row["is_current"])
+        key = view.get("api_key", "")
+        if not view["base_url"] or key in {"", "PROXY_MANAGED"} or key.startswith(("sk-ant-oat", "sk-ant-ort")):
+            continue
+        view["transport_meta"] = {k: meta[k] for k in ("isFullUrl", "apiKeyField") if k in meta}
+        models = [view["model"], *(m["model"] for m in view["model_catalog"])]
+        models.extend(view["role_env"].get(k) for k in api["_CLAUDE_MODEL_ROLE_KEYS"])
+        # [1m] is a CLI context-window option and is stripped on the wire.
+        models = sorted({re.sub(r"\[1m\]$", "", m, flags=re.I) for m in models if m})
+        if agent == "claude":
+            view["key_env"] = next(k for k in api["_CLAUDE_SECRET_KEYS"] if settings["env"].get(k))
+        result[row["id"]] = (view, models)
+    return result, active
+
+
+def rules(db, agent):
+    return {r["model"]: json.loads(r["targets"]) for r in db.execute(
+        "SELECT model, targets FROM rule WHERE agent=?", (agent,))}
+
+
+def candidates(agent, model):
+    with state() as db:
+        targets = rules(db, agent).get(model, [])
+    if not targets:
+        raise RouteError("Choose a preferred provider for this model in Workbench settings")
+    providers, active = catalog(agent)
+    if not active:
+        raise RouteError("Model routing requires an active third-party connection")
+    return targets, {p: providers[p][0] for p in targets
+                     if p in providers and model in providers[p][1]}
+
+
+def check_entrypoint(agent):
+    api = adapter()
+    port = api["SHIM_WIRING"][agent][0]
+    if agent == "claude":
+        path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
+        url = json.loads(path.read_text()).get("env", {}).get("ANTHROPIC_BASE_URL", "")
+    else:
+        path = api["_codex_config_dir"]() / "config.toml"
+        data = tomllib.loads(path.read_text())
+        url = data.get("model_providers", {}).get(data.get("model_provider"), {}).get("base_url", "")
+    entry = urlsplit(url)
+    if entry.hostname != "127.0.0.1" or entry.port != port or not api["_tcp_listening"](port, attempts=1):
+        raise RouteError("Re-activate a third-party provider and reopen sessions using the old connection")
+
+
+def control(agent, request):
+    action = request.get("action", "get")
+    scope = socket.gethostname()
+    with state() as db:
+        if action == "pending":
+            rows = db.execute("""SELECT id,agent,model,preferred,alternate,session FROM confirmation
+                                 WHERE scope=? AND decision IS NULL AND expires>? ORDER BY expires""",
+                              (scope, time.time()))
+            return {"pending": [dict(r) for r in rows]}
+        if action == "decide":
+            decision = request.get("decision")
+            if decision not in ("confirm", "cancel"):
+                raise RouteError("Invalid decision")
+            count = db.execute("""UPDATE confirmation SET decision=? WHERE id=? AND agent=?
+                                  AND scope=? AND decision IS NULL AND expires>?""",
+                               (decision, request.get("id"), agent, scope, time.time())).rowcount
+            if not count:
+                raise RouteError("This request is no longer waiting")
+            return {}
+        providers, active = catalog(agent)
+        if action == "save":
+            model = request.get("model")
+            targets = request.get("targets")
+            if not isinstance(model, str) or not model or not isinstance(targets, list) or not targets:
+                raise RouteError("Select a model and preferred provider")
+            if any(not isinstance(p, str) or p not in providers or model not in providers[p][1]
+                   for p in targets) or len(set(targets)) != len(targets):
+                raise RouteError("Each allowed provider must offer the selected model")
+            db.execute("INSERT OR REPLACE INTO rule VALUES(?,?,?)", (agent, model, json.dumps(targets)))
+        elif action not in ("get", "mode"):
+            raise RouteError("Unknown routing operation")
+        if action in ("save", "mode"):
+            mode = request.get("mode")
+            if mode not in ("direct", "routing"):
+                raise RouteError("Invalid routing mode")
+            if mode == "routing" and (not active or not rules(db, agent)):
+                raise RouteError("Activate a third-party provider and save a model preference first")
+            if mode == "routing":
+                check_entrypoint(agent)
+            db.execute("INSERT OR REPLACE INTO mode VALUES(?,?)", (agent, mode))
+            # Any visible question was issued under the old policy.
+            if action == "save" and mode == "routing":
+                db.execute("UPDATE confirmation SET decision='cancel' WHERE agent=? AND scope=? AND model=?",
+                           (agent, scope, model))
+            else:
+                db.execute("UPDATE confirmation SET decision='cancel' WHERE agent=? AND scope=?", (agent, scope))
+        mode = db.execute("SELECT value FROM mode WHERE agent=?", (agent,)).fetchone()
+        return {"mode": mode[0] if mode else "direct", "active": active, "rules": rules(db, agent),
+                "providers": [{"id": pid, "name": view["name"], "models": models}
+                              for pid, (view, models) in providers.items()]}
+
+
+def wait_for_decision(agent, model, preferred, alternate, session, connected, timeout=100):
+    """The request body stays on its HTTP handler's stack, never in the database."""
+    key = str(uuid.uuid4())
+    # Keep only a UUID suffix for disambiguating concurrent native conversations.
+    session_id = re.search(r"[0-9a-fA-F-]{36}$", session)
+    label = session_id.group()[-8:] if session_id else key[:8]
+    with state() as db:
+        db.execute("DELETE FROM confirmation WHERE expires<=?", (time.time(),))
+        db.execute("INSERT INTO confirmation VALUES(?,?,?,?,?,?,?,?,NULL)",
+                   (key, socket.gethostname(), agent, model, preferred, alternate, label, time.time()+timeout))
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and connected():
+            with state() as db:
+                row = db.execute("SELECT decision FROM confirmation WHERE id=?", (key,)).fetchone()
+            if not row or row[0]:
+                return bool(row and row[0] == "confirm" and connected())
+            time.sleep(0.2)
+        return False
+    finally:
+        with state() as db:
+            db.execute("DELETE FROM confirmation WHERE id=?", (key,))

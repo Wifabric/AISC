@@ -29,6 +29,7 @@ const ui = useCcSwitchUiStore();
 // storeToRefs keeps the reactive link (plain destructuring would break it).
 import ProviderEditPage from "./ProviderEditPage.vue";
 import ProviderCard from "./ProviderCard.vue";
+import ModelRoutingSettings from "./ModelRoutingSettings.vue";
 import { findLeaf } from "../../stores/paneTree";
 const { agent, providers, loading, busyOp, error } = storeToRefs(ui);
 
@@ -299,6 +300,8 @@ onBeforeUnmount(() => {
       </button>
     </header>
 
+    <ModelRoutingSettings v-if="hasRuntime" :key="[store.workspace, store.runtimeId, agent].join('|')"
+      :workspace="store.workspace!" :runtime-id="store.runtimeId!" :agent="agent" :providers="providers" />
     <p v-if="!hasRuntime" class="banner warn">{{ t("ccswitch.noRuntime") }}</p>
     <div v-if="error" class="banner err" role="alert">
       <p>{{ error }}</p>

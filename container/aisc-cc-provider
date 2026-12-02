@@ -150,14 +150,17 @@ def read_snapshot(agent: str) -> list[dict[str, Any]]:
             try:
                 conn.execute("PRAGMA query_only=ON")
                 conn.execute("PRAGMA busy_timeout=10000")
+                columns = {r[1] for r in conn.execute("PRAGMA table_info(providers)")}
+                category = "category" if "category" in columns else "NULL"
                 rows = conn.execute(
                     "SELECT id, name, settings_config, is_current, sort_index, meta, "
-                    "notes, website_url, icon, icon_color "
+                    f"notes, website_url, icon, icon_color, {category} "
                     "FROM providers WHERE app_type = ? ORDER BY sort_index, id",
                     (agent,),
                 ).fetchall()
             finally:
                 conn.close()
+            last_exc = None
             break
         except sqlite3.Error as exc:
             last_exc = exc
@@ -168,7 +171,7 @@ def read_snapshot(agent: str) -> list[dict[str, Any]]:
             ERR_SNAPSHOT, f"snapshot query failed: {last_exc}") from last_exc
 
     snapshot: list[dict[str, Any]] = []
-    for pid, name, raw, is_current, sort_index, raw_meta, notes, website, icon, icon_color in rows:
+    for pid, name, raw, is_current, sort_index, raw_meta, notes, website, icon, icon_color, category in rows:
         try:
             settings = json.loads(raw) if raw else {}
         except json.JSONDecodeError:
@@ -180,6 +183,7 @@ def read_snapshot(agent: str) -> list[dict[str, Any]]:
         snapshot.append(
             {
                 "id": str(pid),
+                "category": str(category or ""),
                 "name": str(name or pid),
                 "settings": settings if isinstance(settings, dict) else {},
                 "is_current": bool(is_current),
@@ -1133,7 +1137,7 @@ def _patch_claude_base_url_port(port: int) -> bool:
         return False
     url = str(env.get("ANTHROPIC_BASE_URL") or "")
     m = re.match(r"^(http://127\.0\.0\.1):(\d+)(.*)$", url)
-    if not m:
+    if not m or int(m.group(2)) not in (15701, 15711, 15721):
         return False  # direct provider URL — not a local route stub
     new_url = f"{m.group(1)}:{port}{m.group(3)}"
     if new_url == url:
@@ -1653,6 +1657,9 @@ def op_edit(agent: str, provider_id: str, request: dict[str, Any]) -> list[dict[
         if agent == "codex" and _sync_codex_live_auth(
                 {"id": provider_id, "settings": new_settings}):
             _run_cli_quiet(["proxy", "-a", agent, "enable"], secrets)
+        # The re-add can put the global worker port back into the live stub.
+        # New sessions must enter the same request router as existing ones.
+        _point_stub_at_shim(agent)
     return op_list(agent)
 
 
@@ -2978,7 +2985,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="aisc-cc-provider")
     parser.add_argument("op", choices=["list", "add", "edit", "switch", "delete",
                                        "usage", "fetch-models", "catalog-sync",
-                                       "shim-heal", "templates"])
+                                       "shim-heal", "templates", "routing"])
     parser.add_argument("--agent", default=None, choices=list(AGENTS),
                         help="agent (required for every op except usage)")
     parser.add_argument("--id", default=None, help="provider id (add/edit/delete)")
@@ -3109,7 +3116,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     request: dict[str, Any] = {}
-    if args.op in ("add", "edit"):
+    if args.op in ("add", "edit", "routing"):
         raw = sys.stdin.read()
         if raw.strip():
             try:
@@ -3128,6 +3135,15 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
 
     try:
+        if args.op == "routing":
+            sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+            import model_routes
+            try:
+                result = model_routes.control(args.agent, request)
+            except (ValueError, KeyError, OSError, sqlite3.Error) as exc:
+                raise AdapterError(ERR_BAD_REQUEST, str(exc)) from exc
+            print(json.dumps({**_envelope(args.op, True), "routing": result}))
+            return 0
         if args.op == "list":
             providers = op_list(args.agent, reveal_id=args.reveal_id)
         elif args.op == "add":
@@ -3141,6 +3157,11 @@ def main(argv: list[str] | None = None) -> int:
             if not args.id:
                 raise AdapterError(ERR_BAD_REQUEST, "switch requires --id")
             providers = op_switch(args.agent, args.id)
+            # A manual "pin direct" also exits per-model routing. Keep saved rules.
+            sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+            import model_routes
+            if model_routes.routing(args.agent):
+                model_routes.control(args.agent, {"action": "mode", "mode": "direct"})
         else:
             if not args.id:
                 raise AdapterError(ERR_BAD_REQUEST, "delete requires --id")

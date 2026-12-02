@@ -418,6 +418,19 @@ export const ccSwitchTemplates = (workspace: string, runtimeId: string, agent: s
   invoke<CcSwitchTemplatesResult>("cc_switch_templates",
     { workspace, runtimeId, agent });
 
+export interface ModelRoutingSettings {
+  mode: "routing" | "direct";
+  active: boolean;
+  providers: { id: string; name: string; models: string[] }[];
+  rules: Record<string, string[]>;
+}
+export interface ModelRoutingQuestion {
+  id: string; agent: "claude" | "codex"; model: string;
+  preferred: string; alternate: string; session: string;
+}
+export const ccSwitchRouting = <T>(workspace: string, runtimeId: string, agent: string, request: object) =>
+  invoke<T>("cc_switch_routing", { workspace, runtimeId, agent, request });
+
 export const ccSwitchAdd = (
   workspace: string, runtimeId: string, agent: string, request: CcSwitchRequest,
 ) => invoke<CcSwitchProvidersResult>("cc_switch_add", { workspace, runtimeId, agent, request });
