@@ -32,9 +32,12 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import uuid
+from contextlib import ExitStack, closing, contextmanager
+from functools import wraps
 from pathlib import Path
 from typing import Any, Optional
 
@@ -317,6 +320,18 @@ def op_usage(since_epoch_s: float) -> dict[str, Any]:
     }
 
 
+def _selected_codex_provider(config, row_id):
+    providers = config.get("model_providers")
+    if not isinstance(providers, dict) or row_id == _OFFICIAL_ROW_ID["codex"]:
+        return {}
+    selected = config.get("model_provider")
+    if selected is not None:
+        return providers.get(selected, {})
+    if row_id in providers:
+        return providers[row_id]
+    return next(iter(providers.values())) if len(providers) == 1 else {}
+
+
 def _codex_provider_fields(settings: dict[str, Any], pid: str) -> dict[str, str]:
     """base_url/model from the provider TOML; api_key: the row's OWN TOML
     ``api_key`` line first. Live probe 2026-09-12 (手测 r4#4) disproved the
@@ -336,14 +351,12 @@ def _codex_provider_fields(settings: dict[str, Any], pid: str) -> dict[str, str]
         except Exception:
             toml = {}
     fields["model"] = str(toml.get("model") or "")
-    providers = toml.get("model_providers")
-    if isinstance(providers, dict):
-        entry = providers.get(pid) or next(iter(providers.values()), None)
-        if isinstance(entry, dict):
-            fields["base_url"] = str(entry.get("base_url") or "")
-            key = str(entry.get("api_key") or "")
-            if key and key != "PROXY_MANAGED":
-                fields["api_key"] = key
+    entry = _selected_codex_provider(toml, pid)
+    if isinstance(entry, dict):
+        fields["base_url"] = str(entry.get("base_url") or "")
+        key = str(entry.get("api_key") or "")
+        if key and key != "PROXY_MANAGED":
+            fields["api_key"] = key
     if not fields["api_key"]:
         auth = settings.get("auth")
         if isinstance(auth, dict) and auth.get("OPENAI_API_KEY"):
@@ -1342,6 +1355,43 @@ def op_list(agent: str, reveal_id: str | None = None) -> list[dict[str, Any]]:
             for row in read_snapshot(agent)]
 
 
+def _catalog_generation(conn):
+    return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _advance_catalog_generation(conn):
+    conn.execute(f"PRAGMA user_version = {(_catalog_generation(conn) + 1) % (2**31)}")
+
+
+@contextmanager
+def _catalog_transaction(*, advance=False):
+    # A separate SQLite file works across processes and does not hold the
+    # daemon's provider database locked while cc-switch itself needs to write.
+    path = _codex_config_dir() / ".aisc-catalog-lock.sqlite"
+    try:
+        with closing(sqlite3.connect(path, timeout=60)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+            finally:
+                if advance:
+                    _advance_catalog_generation(conn)
+                conn.commit()
+    except sqlite3.Error as exc:
+        raise AdapterError(ERR_SNAPSHOT, f"Codex catalog coordination failed: {exc}") from exc
+
+
+def _serialize_codex_mutation(operation):
+    @wraps(operation)
+    def run(agent, *args, **kwargs):
+        if agent != "codex":
+            return operation(agent, *args, **kwargs)
+        with _catalog_transaction(advance=True):
+            return operation(agent, *args, **kwargs)
+    return run
+
+
+@_serialize_codex_mutation
 def op_add(agent: str, request: dict[str, Any]) -> list[dict[str, Any]]:
     provider_id = str(request.get("id") or "").strip()
     if not provider_id or not re.match(r"^[a-z0-9][a-z0-9\-_]{0,63}$", provider_id):
@@ -1520,6 +1570,7 @@ def _merge_patch(
     return result
 
 
+@_serialize_codex_mutation
 def op_edit(agent: str, provider_id: str, request: dict[str, Any]) -> list[dict[str, Any]]:
     snapshot = read_snapshot(agent)
     row = next((r for r in snapshot if r["id"] == provider_id), None)
@@ -1960,46 +2011,32 @@ def _codex_neutral_catalog_entry(model: str, context_window: int, priority: int,
     return entry
 
 
-def _codex_catalog_key_value(config_text: str) -> Optional[str]:
-    for line in config_text.splitlines():
-        m = re.match(r'^\s*model_catalog_json\s*=\s*"([^"]+)"', line)
-        if m:
-            return m.group(1)
-    return None
-
-
-def _set_codex_catalog_key(config_text: str, new_value: Optional[str],
-                           *, force: bool = False) -> str:
-    """Set/remove OUR catalog key (top-level). Ownership rule (mirrors
-    cc-switch's): a foreign value (cc-switch's managed file or a user path)
-    is never touched; removal only ever drops our own filename.
-    PP r6: force=True (provider switch / catalog-sync) retargets a foreign
-    value — it is a stale list bound to the PREVIOUS provider."""
-    current = _codex_catalog_key_value(config_text)
-    if (current is not None
-            and Path(current).name != _CODEX_CATALOG_FILENAME
-            and not force):
-        return config_text
-    key_line_re = re.compile(r"^\s*model_catalog_json\s*=")
-    out: list[str] = []
-    inserted = False
-    for line in config_text.splitlines():
-        if key_line_re.match(line):
-            if new_value is not None and not inserted:
-                out.append(f'model_catalog_json = "{new_value}"')
-                inserted = True
+def _set_catalog_option(text: str, key: str, value: str | int | None) -> str:
+    """Change one TOML root scalar. Validate the edit to protect nested tables,
+    quoted keys, comments and multiline strings containing assignment-like text."""
+    config = tomllib.loads(text)
+    if config.get(key) == value:
+        return text
+    replacement = ""
+    if value is not None:
+        replacement = f"{key} = {json.dumps(value, ensure_ascii=False)}\n"
+    if key not in config:
+        return replacement + text
+    if value is None:
+        del config[key]
+    else:
+        config[key] = value
+    lines = text.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if line.partition("=")[0].strip() not in (key, f'"{key}"', f"'{key}'"):
             continue
-        out.append(line)
-        # top-level only: insert right before the first table header
-        if new_value is not None and not inserted and line.strip().startswith("["):
-            out.insert(len(out) - 1, f'model_catalog_json = "{new_value}"')
-            inserted = True
-    if new_value is not None and not inserted:
-        out.append(f'model_catalog_json = "{new_value}"')
-    result = "\n".join(out)
-    if config_text.endswith("\n") and new_value is not None:
-        result += "\n"
-    return result
+        candidate = "".join([*lines[:i], replacement, *lines[i + 1:]])
+        try:
+            if tomllib.loads(candidate) == config:
+                return candidate
+        except tomllib.TOMLDecodeError:
+            continue
+    raise ValueError(f"Cannot safely edit Codex option {key}")
 
 
 # --- S9: live model catalog (spike 05-live-model-catalog-spike.md) ---------
@@ -2087,12 +2124,9 @@ def _live_fetch_catalog_ids(
     # 2) the config.toml base (anthropic endpoint; stripped-root fallback)
     try:
         toml = tomllib.loads(config_text)
-        providers = toml.get("model_providers")
-        if isinstance(providers, dict):
-            for entry in providers.values():
-                if isinstance(entry, dict) and entry.get("base_url"):
-                    candidates.append(str(entry["base_url"]))
-                    break
+        entry = _selected_codex_provider(toml, (row or {}).get("id"))
+        if isinstance(entry, dict) and entry.get("base_url"):
+            candidates.append(str(entry["base_url"]))
     except Exception:
         pass
 
@@ -2116,54 +2150,114 @@ def _live_fetch_catalog_ids(
     return []
 
 
-def _restore_native_codex_catalog(config_path: Path, text: str, catalog_path: Path,
-                                  *, override_foreign: bool) -> None:
-    """Unpin the generated catalog without altering user catalogs or profile settings."""
+def _current_codex_row():
+    return next((r for r in read_snapshot("codex") if r["is_current"]), None)
+
+
+def _catalog_ownership(raw: bytes | None) -> dict | None:
+    """Return the root options owned by this catalog, or None for a user file.
+    2.2.0 had no marker. Match its complete generated ModelInfo and serializer."""
+    if raw is None:
+        return None
+    try:
+        catalog = json.loads(raw)
+        models = catalog["models"]
+        if not isinstance(models, list) or not models:
+            return None
+        for index, entry in enumerate(models):
+            levels = [item["effort"] for item in entry["supported_reasoning_levels"]]
+            # Undeclared levels used a different description for the default "high".
+            default_levels = [{"effort": "high", "description": "High reasoning effort"}]
+            if entry["supported_reasoning_levels"] == default_levels:
+                levels = []
+            expected = _codex_neutral_catalog_entry(
+                entry["slug"], entry["context_window"], 1000 + index,
+                levels, entry.get("default_reasoning_level", ""))
+            if entry != expected:
+                return None
+        if raw != (json.dumps(catalog, ensure_ascii=True, indent=2) + "\n").encode():
+            return None
+        if set(catalog) == {"models"}:
+            return {"model_context_window": models[0]["context_window"]}
+        if set(catalog) == {"models", "aisc_owned_options"}:
+            owned = catalog["aisc_owned_options"]
+            if isinstance(owned, dict):
+                return {k: v for k, v in owned.items() if k in ("model_context_window", "web_search")}
+    except (ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
+
+
+def _read_optional(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _points_to_catalog(value, path: Path) -> bool:
+    return isinstance(value, str) and (path.parent / value).resolve() == path.resolve()
+
+
+def _nested_catalog_reference(value, path: Path) -> bool:
+    if isinstance(value, dict):
+        return (_points_to_catalog(value.get("model_catalog_json"), path)
+                or any(_nested_catalog_reference(v, path) for v in value.values()))
+    if isinstance(value, list):
+        return any(_nested_catalog_reference(v, path) for v in value)
+    return False
+
+
+def _restore_native_codex_catalog(text, path, ownership):
     config = tomllib.loads(text)
-    pointer = config.get("model_catalog_json")
-    target = config_path.parent / pointer if isinstance(pointer, str) else None
-    keys = []
-    if target == catalog_path:
-        keys.append("model_catalog_json")
-        # The adapter writes the first generated model's window into config.
-        # A different value is an independent user override.
-        try:
-            catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-            window = catalog["models"][0]["context_window"]
-        except (OSError, ValueError, TypeError, KeyError, IndexError):
-            window = None
-        if window is not None and config.get("model_context_window") == window:
-            keys.append("model_context_window")
-        if config.get("web_search") == "disabled":
-            keys.append("web_search")
-    elif override_foreign and target == config_path.parent / "cc-switch-model-catalog.json":
-        # cc-switch's mapping from the preceding provider may still be pinned.
-        keys.append("model_catalog_json")
-    if keys:
-        # Keep comments, profile tables and multiline strings verbatim. Confirm
-        # that removing a candidate line removes only the intended root key.
-        lines = text.splitlines(keepends=True)
-        for key in keys:
-            del config[key]
-            for i, line in enumerate(lines):
-                if line.partition("=")[0].strip() not in (key, f'"{key}"', f"'{key}'"):
-                    continue
-                candidate = lines[:i] + lines[i + 1:]
-                try:
-                    if tomllib.loads("".join(candidate)) == config:
-                        lines = candidate
-                        break
-                except tomllib.TOMLDecodeError:
-                    continue
-            else:
-                return  # ambiguous edit: retain the valid config and its file
-        config_path.write_text("".join(lines), encoding="utf-8")
-    catalog_path.unlink(missing_ok=True)
+    if ownership is not None and _points_to_catalog(config.get("model_catalog_json"), path):
+        text = _set_catalog_option(text, "model_catalog_json", None)
+        for key, value in ownership.items():
+            if config.get(key) == value:
+                text = _set_catalog_option(text, key, None)
+    return text
+
+
+def _stage_catalog_file(stack, path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+        staged = Path(temp.name)
+        stack.callback(staged.unlink, missing_ok=True)
+        temp.write(data)
+    if path.exists():
+        staged.chmod(path.stat().st_mode & 0o777)
+    return staged
+
+
+def _commit_catalog(config, catalog, before, after, owner):
+    # Stage both files before taking the lock. Re-read the current row (all
+    # settings, even if the id stayed the same), generation and both preimages
+    # at the commit point. Publish data before its pointer; unpin before unlink.
+    with ExitStack() as stack:
+        writes = {}
+        for path, old, new in ((catalog, before[1], after[1]), (config, before[0], after[0])):
+            if old != new and new is not None:
+                writes[path] = _stage_catalog_file(stack, path, new)
+        conn = stack.enter_context(_catalog_transaction()) if owner is not None else None
+        if conn is not None and owner != (_catalog_generation(conn), _current_codex_row()):
+            return
+        if (config.is_symlink() or catalog.is_symlink()
+                or (_read_optional(config), _read_optional(catalog)) != before):
+            return
+        if conn is not None and before != after:
+            _advance_catalog_generation(conn)
+        for path, staged in writes.items():
+            staged.replace(path)
+        if before[1] is not None and after[1] is None:
+            # Editors outside the adapter can add a reference or replace the
+            # catalog while the root option is being unpinned.
+            if (_read_optional(config), _read_optional(catalog)) == (after[0], before[1]):
+                if not catalog.is_symlink() and (owner is None or owner[1] == _current_codex_row()):
+                    catalog.unlink(missing_ok=True)
 
 
 def _apply_codex_model_catalog(
     row: Optional[dict[str, Any]], *, live: bool = True,
-    override_foreign: bool = False,
+    override_foreign: bool = False, owner=None,
 ) -> None:
     """Post-switch hook: write the catalog file + point config.toml at it.
 
@@ -2195,52 +2289,60 @@ def _apply_codex_model_catalog(
     try:
         config_path = _codex_config_dir() / "config.toml"
         catalog_path = _codex_config_dir() / _CODEX_CATALOG_FILENAME
-        text = config_path.read_text(encoding="utf-8") if config_path.is_file() else ""
+        if config_path.is_symlink() or catalog_path.is_symlink():
+            return
+        raw_config, raw_catalog = _read_optional(config_path), _read_optional(catalog_path)
+        before = (raw_config, raw_catalog)
+        text = (raw_config or b"").decode("utf-8")
+        config = tomllib.loads(text)
+        own = _catalog_ownership(raw_catalog)
+        pointer = config.get("model_catalog_json")
+        mounted = _points_to_catalog(pointer, catalog_path)
+        referenced = any(_nested_catalog_reference(v, catalog_path) for v in config.values())
 
-        if row is None:
-            _restore_native_codex_catalog(config_path, text, catalog_path,
-                                          override_foreign=override_foreign)
+        if row is None or row.get("id") == _OFFICIAL_ROW_ID["codex"]:
+            # The official row's saved search preference takes precedence even
+            # if a preceding third-party catalog also claimed that option.
+            saved = ((row or {}).get("settings") or {}).get("config") or ""
+            if own and tomllib.loads(saved).get("web_search") == "disabled":
+                own.pop("web_search", None)
+            new_text = _restore_native_codex_catalog(text, catalog_path, own)
+            keep = referenced or own is None
+            after = (new_text.encode() if new_text != text else raw_config,
+                     raw_catalog if keep else None)
+            _commit_catalog(config_path, catalog_path, before, after, owner)
             return
 
-        # FULL DEFERENCE: when cc-switch's own catalog is active (user mapped
-        # models via the TUI), it owns the whole codex tail state — our window
-        # key would OVERRIDE its catalog rows (codex's with_config_overrides
-        # takes the config key over entry windows). Touch nothing.
-        # PP r6 (live report 2026-09-03): the deference protects a CATALOG
-        # BOUND TO THE PROVIDER IT WAS MAPPED UNDER. After a provider switch
-        # that foreign file is STALE (old provider's models) yet still pinned
-        # — the switch/catalog-sync paths pass override_foreign=True to take
-        # over (the db row's modelCatalog IS the TUI mapping data, so a user
-        # mapping still wins through the row). The idempotent fast path keeps
-        # deferring (same provider, the file is the user's live intent).
-        current_key = _codex_catalog_key_value(text)
-        if (current_key is not None
-                and Path(current_key).name != _CODEX_CATALOG_FILENAME
-                and not override_foreign):
+        if referenced or (raw_catalog is not None and own is None):
             return
+        if pointer is not None and not mounted:
+            upstream = config_path.parent / "cc-switch-model-catalog.json"
+            if not override_foreign or not _points_to_catalog(pointer, upstream):
+                return
+            stored_config = (row.get("settings") or {}).get("config") or ""
+            if _points_to_catalog(tomllib.loads(stored_config).get("model_catalog_json"), upstream):
+                return  # explicitly mounted by this provider, not a preceding mapping
 
         models: list[dict[str, Any]] = []
-        api_format = None
-        live_model = _codex_live_model(text)
-        if row is not None:
-            stored = row.get("settings", {}).get("modelCatalog")
-            if isinstance(stored, dict) and isinstance(stored.get("models"), list):
-                models = [
-                    m for m in stored["models"]
-                    if isinstance(m, dict) and m.get("model")
-                ]
-            try:
-                preset = _preset_provider(str(row.get("id") or ""))
-            except AdapterError:
-                preset = {}
-            if not models:
-                raw = preset.get("model_catalog")
-                if isinstance(raw, list) and raw:
-                    models = [m for m in raw if isinstance(m, dict) and m.get("model")]
-            # The router's protocol selector: the row's meta (user/TUI-written,
-            # restored by _db_merge_meta) wins over the preset declaration.
-            api_format = (row.get("meta") or {}).get("apiFormat") \
-                or preset.get("codex_api_format")
+        live_model = config.get("model")
+        stored = row.get("settings", {}).get("modelCatalog")
+        if isinstance(stored, dict) and isinstance(stored.get("models"), list):
+            models = [
+                m for m in stored["models"]
+                if isinstance(m, dict) and m.get("model")
+            ]
+        try:
+            preset = _preset_provider(str(row.get("id") or ""))
+        except AdapterError:
+            preset = {}
+        if not models:
+            raw = preset.get("model_catalog")
+            if isinstance(raw, list) and raw:
+                models = [m for m in raw if isinstance(m, dict) and m.get("model")]
+        # The router's protocol selector: the row's meta (user/TUI-written,
+        # restored by _db_merge_meta) wins over the preset declaration.
+        api_format = (row.get("meta") or {}).get("apiFormat") \
+            or preset.get("codex_api_format")
         if not models and live_model:
             models = [{"model": live_model, "contextWindow": 128_000}]
 
@@ -2262,9 +2364,7 @@ def _apply_codex_model_catalog(
             # The per-model default_reasoning_level falls back to the
             # config's model_reasoning_effort (the mapping combo's 默认等级
             # 「自动」semantics).
-            effort_m = re.search(
-                r'^\s*model_reasoning_effort\s*=\s*"([^"]+)"', text, re.M)
-            config_effort = effort_m.group(1) if effort_m else ""
+            config_effort = config.get("model_reasoning_effort", "")
             entries = [
                 _codex_neutral_catalog_entry(
                     str(m["model"]),
@@ -2277,112 +2377,33 @@ def _apply_codex_model_catalog(
                 )
                 for i, m in enumerate(models)
             ]
-            catalog_path.write_text(
-                json.dumps({"models": entries}, ensure_ascii=True, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            new_text = _set_codex_catalog_key(text, str(catalog_path),
-                                              force=override_foreign)
-            # window fallback for the no-catalog path + [1m] cleanup
-            window = int(models[0].get("contextWindow") or 128_000)
-            new_text = _set_codex_top_level_int(new_text, "model_context_window", window)
+            new_text = _set_catalog_option(text, "model_catalog_json", catalog_path.as_posix())
+            window = entries[0]["context_window"]
+            owned_options = {}
+            previously_owned = own if mounted and own else {}
+            if (config.get("model_context_window") != window
+                    or previously_owned.get("model_context_window") == window):
+                owned_options["model_context_window"] = window
+            new_text = _set_catalog_option(new_text, "model_context_window", window)
             if live_model and live_model not in slugs:
                 clean = live_model.replace("[1m]", "")
                 if clean in slugs:
-                    new_text = _set_codex_model_line(new_text, clean)
-            # cc-switch's Anthropic transform drops the web_search hosted
-            # tool — never present it as a dead tool (upstream does the same
-            # for its anthropic-profile switches).
-            if api_format == "anthropic":
-                new_text = _set_codex_top_level_str(new_text, "web_search", "disabled")
-            else:
-                new_text = _set_codex_top_level_str(new_text, "web_search", None)
+                    new_text = _set_catalog_option(new_text, "model", clean)
+            if api_format == "anthropic" and config.get("web_search") in (None, "disabled"):
+                if "web_search" not in config or previously_owned.get("web_search") == "disabled":
+                    owned_options["web_search"] = "disabled"
+                new_text = _set_catalog_option(new_text, "web_search", "disabled")
+            elif previously_owned.get("web_search") == config.get("web_search") == "disabled":
+                new_text = _set_catalog_option(new_text, "web_search", None)
+            output = {"models": entries, "aisc_owned_options": owned_options}
+            new_catalog = (json.dumps(output, ensure_ascii=True, indent=2) + "\n").encode()
         else:
-            new_text = _set_codex_catalog_key(text, None, force=override_foreign)
-            new_text = _set_codex_top_level_int(new_text, "model_context_window", None)
-            new_text = _set_codex_top_level_str(new_text, "web_search", None)
-            try:
-                catalog_path.unlink()
-            except OSError:
-                pass
-
-        if new_text != text:
-            config_path.write_text(new_text, encoding="utf-8")
-    except (OSError, ValueError, TypeError):
-        return  # best-effort by contract
-
-
-def _codex_live_model(config_text: str) -> Optional[str]:
-    for line in config_text.splitlines():
-        m = re.match(r'^\s*model\s*=\s*"([^"]+)"', line)
-        if m:
-            return m.group(1)
-    return None
-
-
-def _set_codex_model_line(config_text: str, value: str) -> str:
-    out = []
-    replaced = False
-    for line in config_text.splitlines():
-        if not replaced and re.match(r'^\s*model\s*=', line):
-            out.append(f'model = "{value}"')
-            replaced = True
-        else:
-            out.append(line)
-    return "\n".join(out)
-
-
-def _set_codex_top_level_str(config_text: str, key: str, value: Optional[str]) -> str:
-    """Set/remove a top-level string key. Only manages the sentinel values we
-    wrote ("disabled" for web_search) — anything else (a user's own setting)
-    survives untouched, mirroring cc-switch's ownership rule."""
-    key_re = re.compile(rf'^\s*{re.escape(key)}\s*=')
-    sentinel = "disabled"
-    lines = config_text.splitlines()
-    current = None
-    for line in lines:
-        m = key_re.match(line)
-        if m:
-            current = line.split("=", 1)[1].strip()
-            break
-    if current is not None and current != f'"{sentinel}"' and current != sentinel:
-        return config_text  # foreign value: not ours to touch
-    out: list[str] = []
-    inserted = False
-    for line in lines:
-        if key_re.match(line):
-            if value is not None and not inserted:
-                out.append(f'{key} = "{value}"')
-                inserted = True
-            continue
-        out.append(line)
-        if value is not None and not inserted and line.strip().startswith("["):
-            out.insert(len(out) - 1, f'{key} = "{value}"')
-            inserted = True
-    if value is not None and not inserted:
-        out.append(f'{key} = "{value}"')
-    return "\n".join(out)
-
-
-def _set_codex_top_level_int(config_text: str, key: str, value: Optional[int]) -> str:
-    """Set/remove a top-level integer key (before the first table header).
-    Unlike the catalog key this is plain config, ours to manage."""
-    key_re = re.compile(rf"^\s*{re.escape(key)}\s*=")
-    out: list[str] = []
-    inserted = False
-    for line in config_text.splitlines():
-        if key_re.match(line):
-            if value is not None and not inserted:
-                out.append(f"{key} = {value}")
-                inserted = True
-            continue
-        out.append(line)
-        if value is not None and not inserted and line.strip().startswith("["):
-            out.insert(len(out) - 1, f"{key} = {value}")
-            inserted = True
-    if value is not None and not inserted:
-        out.append(f"{key} = {value}")
-    return "\n".join(out)
+            new_text = _restore_native_codex_catalog(text, catalog_path, own)
+            new_catalog = None
+        after = (new_text.encode() if new_text != text else raw_config, new_catalog)
+        _commit_catalog(config_path, catalog_path, before, after, owner)
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return  # best-effort by contract (including an unresolvable symlink)
 
 
 def _spawn_catalog_refresh(agent: str) -> None:
@@ -2390,9 +2411,8 @@ def _spawn_catalog_refresh(agent: str) -> None:
     wrote the STATIC catalog synchronously; this spawns a detached
     catalog-sync --live that re-reads the CURRENT row and merges fresh
     /models ids (up to ~12s of network — no one is waiting on it). Re-reads
-    the current row at run time, so a provider switched again meanwhile
-    refreshes the new current (and any result for a switched-away row is
-    overwritten by that switch's own static write). Best-effort."""
+    the current row at run time and discards results invalidated by a later
+    mutation before they reach the live files. Best-effort."""
     if agent != "codex":
         return
     try:
@@ -2408,6 +2428,7 @@ def _spawn_catalog_refresh(agent: str) -> None:
         pass
 
 
+@_serialize_codex_mutation
 def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
     """Activate a provider (IDEA-4): official non-interactive `provider switch`.
 
@@ -2436,6 +2457,9 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
     if row is None:
         raise AdapterError(ERR_NOT_FOUND, f"provider not found: {provider_id}")
     if row["is_current"] and not refresh_official:
+        if agent == "codex" and provider_id == _OFFICIAL_ROW_ID["codex"]:
+            _apply_codex_model_catalog(row, live=False)
+            return op_list(agent)
         # Already active — idempotent success. BUT a previous attempt may
         # have died between the CLI switch and the post-hooks (a guard
         # failure skips the route verify AND the codex catalog/auth tail),
@@ -2463,7 +2487,8 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
                 _spawn_catalog_refresh(agent)
         return op_list(agent)
     secrets = snapshot_secrets(agent, snapshot)
-    to_official = provider_id.endswith("-official")
+    to_official = (provider_id == _OFFICIAL_ROW_ID["codex"] if agent == "codex"
+                   else provider_id.endswith("-official"))
     # D-29 (b38): the official-direct codex row must carry a non-empty
     # config so upstream can write the bearer token live; a reinstall can
     # leave it blank. Repair BEFORE the CLI reads the row.
@@ -2533,8 +2558,7 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
         # ids merge in the background. PP r6: override_foreign — a foreign
         # (TUI-written) catalog pinned in config.toml belongs to the PREVIOUS
         # provider after this point.
-        _apply_codex_model_catalog(None if to_official else row, live=False,
-                                   override_foreign=True)
+        _apply_codex_model_catalog(row, live=False, override_foreign=True)
         _spawn_catalog_refresh(agent)
     # D-20 (2.2.0 #45 refresh): refreshing the ALREADY-current official row
     # is the "reset official config" action — drop the local login so the
@@ -2545,6 +2569,7 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
     return op_list(agent)
 
 
+@_serialize_codex_mutation
 def op_delete(agent: str, provider_id: str) -> list[dict[str, Any]]:
     snapshot = read_snapshot(agent)
     row = next((r for r in snapshot if r["id"] == provider_id), None)
@@ -2941,21 +2966,18 @@ def main(argv: list[str] | None = None) -> int:
         # O4 (D-11): the base op is the FAST STATIC path (no network —
         # startup must not stall); --live adds the online /models merge and
         # is spawned detached by the switch path.
-        snapshot = read_snapshot("codex")
-        row = next((r for r in snapshot if r["is_current"]), None)
-        # PP r6: override_foreign — a foreign (TUI-written) catalog pinned in
-        # config.toml can be a PREVIOUS provider's stale list after a switch
-        # + container restart; this op's whole point is that the CURRENT
-        # provider's catalog is the one in place.
-        if row is not None and _settings_are_real("codex", row):
-            _apply_codex_model_catalog(row, live=args.live, override_foreign=True)
-            print(json.dumps(_envelope("catalog-sync", True,
-                                       provider=row["id"])))
-        else:
-            # No current provider or it's the official row — clear the
-            # catalog so codex falls back to its built-in list.
-            _apply_codex_model_catalog(None, live=args.live, override_foreign=True)
-            print(json.dumps(_envelope("catalog-sync", True, provider=None)))
+        try:
+            with _catalog_transaction() as conn:
+                generation = _catalog_generation(conn)
+                row = _current_codex_row()
+            third_party = row is not None and _settings_are_real("codex", row)
+            selected = row if row and (third_party or row["id"] == _OFFICIAL_ROW_ID["codex"]) else None
+            _apply_codex_model_catalog(selected, live=args.live, override_foreign=True,
+                                       owner=(generation, row))
+        except AdapterError as exc:
+            print(json.dumps(_envelope("catalog-sync", False, error={"code": exc.code, "message": exc.message})))
+            return 1
+        print(json.dumps(_envelope("catalog-sync", True, provider=row["id"] if third_party else None)))
         return 0
 
     if args.op == "templates":

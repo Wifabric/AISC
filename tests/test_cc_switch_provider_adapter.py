@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import tomllib
 import unittest
 from unittest import mock
 from contextlib import redirect_stdout
@@ -135,6 +136,9 @@ class AdapterTestCase(unittest.TestCase):
         self._orig_cli = A.run_cli
         A.run_cli = self.cli
         self.addCleanup(setattr, A, "run_cli", self._orig_cli)
+        # Detached workers outlive a fixture and may run an unrelated installed
+        # adapter. Record the spawn here; real subprocesses run in the CLI replay.
+        self.enterContext(mock.patch.object(A.subprocess, "Popen"))
         # The pty path uses the raw runner (no automatic cc-switch prefix);
         # route it through the same recorder.
         self._orig_raw = A.run_raw
@@ -1680,6 +1684,10 @@ class RoleEnvAndFetchModelsTests(AdapterTestCase):
         self.assertNotIn("sk-form-999999", buf.getvalue())
 
 
+# Captured with the shipped 2.2.0 adapter (206e2798) and model = "gpt-5.2".
+LEGACY_CATALOG = ROOT / "tests/fixtures/cc-switch/aisc-model-catalog-2.2.0.json"
+
+
 class OfficialCatalogTests(AdapterTestCase):
     def setUp(self):
         super().setUp()
@@ -1697,7 +1705,7 @@ class OfficialCatalogTests(AdapterTestCase):
         for name in ("my-models.json", self.managed.name):
             user_catalog = self.managed.parent / "private" / name
             user_catalog.write_text("catalog sentinel", encoding="utf-8")
-            self.managed.write_text("old adapter catalog", encoding="utf-8")
+            self.managed.write_bytes(LEGACY_CATALOG.read_bytes())
             original = (f"model_catalog_json = '{user_catalog.as_posix()}'\n"
                         'model_context_window = 900000\n')
             self.config.write_text(original, encoding="utf-8")
@@ -1706,13 +1714,14 @@ class OfficialCatalogTests(AdapterTestCase):
             self.assertEqual(user_catalog.read_text(encoding="utf-8"), "catalog sentinel")
             self.assertFalse(self.managed.exists())
 
-    def test_official_sync_drops_stale_cc_switch_pointer_without_deleting_its_file(self):
+    def test_official_sync_retains_cc_switch_pointer_without_evidence_of_ownership(self):
         upstream = self.dir / "cc-switch-model-catalog.json"
         upstream.write_text("third-party catalog", encoding="utf-8")
         self.config.write_text('model_catalog_json = "cc-switch-model-catalog.json"\n'
                                'model_context_window = 900000\n', encoding="utf-8")
         self.sync("--live")
         self.assertEqual(self.config.read_text(encoding="utf-8"),
+                         'model_catalog_json = "cc-switch-model-catalog.json"\n'
                          'model_context_window = 900000\n')
         self.assertEqual(upstream.read_text(encoding="utf-8"), "third-party catalog")
 
@@ -1721,8 +1730,7 @@ class OfficialCatalogTests(AdapterTestCase):
             'model = "gpt-5.2"\n'
             f'model_catalog_json = "{self.managed.as_posix()}"\n'
             'model_context_window = 128000\n', encoding="utf-8")
-        self.managed.write_text('{"models":[{"slug":"gpt-5.2","context_window":128000}]}',
-                                encoding="utf-8")
+        self.managed.write_bytes(LEGACY_CATALOG.read_bytes())
         for flags in ((), ("--live",), ()):
             self.sync(*flags)
             self.assertFalse(self.managed.exists())
@@ -1732,7 +1740,7 @@ class OfficialCatalogTests(AdapterTestCase):
     def test_cleaning_generated_catalog_only_removes_its_own_top_level_values(self):
         for window, expected_window in ((128000, None), (900000, 900000)):
             with self.subTest(window=window):
-                self.managed.write_text('{"models":[{"context_window":128000}]}', encoding="utf-8")
+                self.managed.write_bytes(LEGACY_CATALOG.read_bytes())
                 profile = ('[profiles.work]\nmodel_context_window = 360000\n'
                            'web_search = "cached"\nmodel_catalog_json = "custom.json"\n')
                 self.config.write_text(
@@ -1741,10 +1749,180 @@ class OfficialCatalogTests(AdapterTestCase):
                     'model_auto_compact_token_limit = 75000\n'
                     'web_search = "disabled"\n' + profile, encoding="utf-8")
                 self.sync()
-                expected = ('model_auto_compact_token_limit = 75000\n' + profile)
+                expected = ('model_auto_compact_token_limit = 75000\nweb_search = "disabled"\n' + profile)
                 if expected_window:
                     expected = f'model_context_window = {expected_window}\n' + expected
                 self.assertEqual(self.config.read_text(encoding="utf-8"), expected)
+
+    def test_custom_file_with_managed_name_survives_with_or_without_alias(self):
+        (self.dir / "private").mkdir()
+        custom = b'{"models":[{"slug":"user-owned","context_window":345678}]}'
+        for pointer in ("", "aisc-model-catalog.json", "private/../aisc-model-catalog.json"):
+            with self.subTest(pointer=pointer):
+                self.managed.write_bytes(custom)
+                doc = f'model_catalog_json = "{pointer}"\n' if pointer else ""
+                self.config.write_text(doc, encoding="utf-8")
+                self.sync("--live")
+                self.assertEqual(self.config.read_text(encoding="utf-8"), doc)
+                self.assertEqual(self.managed.read_bytes(), custom)
+
+    def test_profile_alias_keeps_legacy_and_current_catalogs(self):
+        (self.dir / "private").mkdir()
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                self.config.write_text('model = "custom"\n', encoding="utf-8")
+                A._apply_codex_model_catalog({"id": "custom"}, live=False)
+                if legacy:
+                    self.managed.write_bytes(LEGACY_CATALOG.read_bytes())
+                initial = self.managed.read_bytes()
+                profile = '[profiles.work]\nmodel_catalog_json = "private/../aisc-model-catalog.json"\n'
+                self.config.write_text('model_catalog_json = "aisc-model-catalog.json"\n' + profile,
+                                       encoding="utf-8")
+                self.sync("--live")
+                self.assertEqual(self.managed.read_bytes(), initial)
+                self.assertEqual(self.config.read_text(encoding="utf-8"), profile)
+
+    def test_only_adapter_written_search_setting_is_reverted(self):
+        for preexisting in (True, False):
+            with self.subTest(preexisting=preexisting):
+                doc = 'model = "custom"\n'
+                if preexisting:
+                    doc += 'web_search = "disabled"\n'
+                self.config.write_text(doc, encoding="utf-8")
+                row = {"id": "custom", "meta": {"apiFormat": "anthropic"}}
+                A._apply_codex_model_catalog(row, live=False)
+                self.assertEqual(tomllib.loads(self.config.read_text())["web_search"], "disabled")
+                A._apply_codex_model_catalog(row, live=False)
+                self.sync()
+                self.assertEqual(self.config.read_text(), doc)
+
+    def test_official_row_with_unused_provider_stays_native(self):
+        doc = 'model = "gpt-5.2"\n[model_providers.spare]\nbase_url = "http://localhost/spare"\n'
+        with sqlite3.connect(self.dir / "cc-switch.db") as db:
+            db.execute("update providers set settings_config=?", (json.dumps({"config": doc}),))
+        self.config.write_text(doc, encoding="utf-8")
+        with mock.patch.object(A, "_live_fetch_catalog_ids", side_effect=AssertionError):
+            self.sync("--live")
+        self.assertEqual(self.config.read_text(), doc)
+        self.assertFalse(self.managed.exists())
+
+    def test_same_provider_explicit_cc_switch_catalog_survives_restart(self):
+        doc = ('model = "chosen"\nmodel_catalog_json = "cc-switch-model-catalog.json"\n'
+               '[model_providers.custom]\nbase_url = "http://localhost"\n')
+        with sqlite3.connect(self.dir / "cc-switch.db") as db:
+            db.execute("update providers set id='custom', settings_config=?", (json.dumps({"config": doc}),))
+        self.config.write_text(doc, encoding="utf-8")
+        upstream = self.dir / "cc-switch-model-catalog.json"
+        upstream.write_text("custom", encoding="utf-8")
+        self.sync("--live")
+        self.assertEqual(self.config.read_text(), doc)
+        self.assertEqual(upstream.read_text(), "custom")
+        self.assertFalse(self.managed.exists())
+
+    def test_edit_during_staging_invalidates_cleanup_including_unlink(self):
+        self.managed.write_bytes(LEGACY_CATALOG.read_bytes())
+        self.config.write_text('model_catalog_json = "aisc-model-catalog.json"\n', encoding="utf-8")
+        stage = A._stage_catalog_file
+
+        def concurrent_edit(*args):
+            staged = stage(*args)
+            with self.config.open("a", encoding="utf-8") as f:
+                f.write("model_auto_compact_token_limit = 75000\n")
+            return staged
+
+        with mock.patch.object(A, "_stage_catalog_file", side_effect=concurrent_edit):
+            self.sync("--live")
+        self.assertEqual(tomllib.loads(self.config.read_text()), {
+            "model_catalog_json": self.managed.name, "model_auto_compact_token_limit": 75000})
+        self.assertEqual(self.managed.read_bytes(), LEGACY_CATALOG.read_bytes())
+
+    def test_late_response_with_same_id_and_live_config_observes_changed_row(self):
+        doc = '[model_providers.custom]\nbase_url = "http://localhost"\n'
+        with sqlite3.connect(self.dir / "cc-switch.db") as db:
+            db.execute("update providers set id='custom', settings_config=?",
+                       (json.dumps({"config": doc}),))
+        self.config.write_text(doc, encoding="utf-8")
+
+        def edit_row(*args):
+            with sqlite3.connect(self.dir / "cc-switch.db") as db:
+                db.execute("update providers set meta=?", ('{"apiFormat":"anthropic"}',))
+            return ["late-result"]
+
+        with mock.patch.object(A, "_live_fetch_catalog_ids", side_effect=edit_row):
+            self.sync("--live")
+        self.assertEqual(self.config.read_text(), doc)
+        self.assertFalse(self.managed.exists())
+
+    def test_late_empty_response_cannot_remove_new_catalog(self):
+        doc = '[model_providers.a]\nbase_url = "http://localhost"\n'
+        with sqlite3.connect(self.dir / "cc-switch.db") as db:
+            db.execute("update providers set id='a', settings_config=?", (json.dumps({"config": doc}),))
+        self.config.write_text(doc, encoding="utf-8")
+        self.managed.write_bytes(LEGACY_CATALOG.read_bytes())
+
+        def switch_and_sync(*args):
+            new_doc = 'model = "selected-b"\n' + doc
+            with sqlite3.connect(self.dir / "cc-switch.db") as db:
+                db.execute("update providers set id='b', settings_config=?",
+                           (json.dumps({"config": new_doc}),))
+            self.config.write_text(new_doc, encoding="utf-8")
+            self.sync()
+            return []
+
+        with mock.patch.object(A, "_live_fetch_catalog_ids", side_effect=switch_and_sync):
+            self.sync("--live")
+        self.assertEqual(tomllib.loads(self.config.read_text())["model"], "selected-b")
+        self.assertEqual(json.loads(self.managed.read_bytes())["models"][0]["slug"], "selected-b")
+
+    def test_profile_reference_added_after_unpin_cancels_unlink(self):
+        self.managed.write_bytes(LEGACY_CATALOG.read_bytes())
+        self.config.write_text('model_catalog_json = "aisc-model-catalog.json"\n', encoding="utf-8")
+        replace = Path.replace
+        profile = '[profiles.work]\nmodel_catalog_json = "./aisc-model-catalog.json"\n'
+
+        def unpin_then_reference(path, target):
+            replace(path, target)
+            if target == self.config:
+                with self.config.open("a", encoding="utf-8") as f:
+                    f.write(profile)
+
+        with mock.patch.object(Path, "replace", unpin_then_reference):
+            self.sync("--live")
+        self.assertEqual(self.config.read_text(), profile)
+        self.assertEqual(self.managed.read_bytes(), LEGACY_CATALOG.read_bytes())
+
+    def test_mutation_and_publication_share_the_same_process_lock(self):
+        # A separate SQLite connection cannot enter while either the CLI edit
+        # or an atomic publish/unlink is in progress.
+        def assert_locked():
+            with sqlite3.connect(self.dir / ".aisc-catalog-lock.sqlite", timeout=0) as db:
+                with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                    db.execute("BEGIN IMMEDIATE")
+
+        seed_provider(self.dir, "custom", {}, agent="codex")
+        with mock.patch.object(A, "_merge_patch", side_effect=lambda *a: assert_locked() or {}) as merge:
+            with mock.patch.object(A, "_cli_add"):
+                A.op_edit("codex", "custom", {"patch": {"name": "new"}})
+        merge.assert_called_once()
+        self.managed.write_bytes(LEGACY_CATALOG.read_bytes())
+        self.config.write_text('model_catalog_json = "aisc-model-catalog.json"\n', encoding="utf-8")
+        replace, unlink = Path.replace, Path.unlink
+        observed = []
+
+        def publish(path, target):
+            assert_locked()
+            observed.append("config")
+            return replace(path, target)
+
+        def remove(path, **kwargs):
+            if path == self.managed:
+                assert_locked()
+                observed.append("catalog")
+            return unlink(path, **kwargs)
+
+        with mock.patch.object(Path, "replace", publish), mock.patch.object(Path, "unlink", remove):
+            self.sync()
+        self.assertEqual(observed, ["config", "catalog"])
 
 
 class CodexModelCatalogHookTests(unittest.TestCase):
@@ -2050,7 +2228,7 @@ class CodexModelCatalogHookTests(unittest.TestCase):
             'model_catalog_json = "%s"\n\n[t]\na = 1\n'
             % (self.dir / ".codex" / A._CODEX_CATALOG_FILENAME).as_posix()
         )
-        (self.dir / ".codex" / A._CODEX_CATALOG_FILENAME).write_text("{}", encoding="utf-8")
+        (self.dir / ".codex" / A._CODEX_CATALOG_FILENAME).write_bytes(LEGACY_CATALOG.read_bytes())
         A._apply_codex_model_catalog(None)
         self.assertNotIn("model_catalog_json", self._config_text())
         self.assertFalse((self.dir / ".codex" / A._CODEX_CATALOG_FILENAME).exists())
@@ -2066,6 +2244,7 @@ class CodexModelCatalogHookTests(unittest.TestCase):
             'model_catalog_json = "%s"\n'
             % (self.dir / ".codex" / A._CODEX_CATALOG_FILENAME)
         )
+        (self.dir / ".codex" / A._CODEX_CATALOG_FILENAME).write_bytes(LEGACY_CATALOG.read_bytes())
         A._apply_codex_model_catalog({"id": "x", "settings_config": {}})
         self.assertNotIn("model_catalog_json", self._config_text())
 

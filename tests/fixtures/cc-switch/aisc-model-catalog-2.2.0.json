@@ -1,0 +1,32 @@
+{
+  "models": [
+    {
+      "slug": "gpt-5.2",
+      "display_name": "gpt-5.2",
+      "description": null,
+      "base_instructions": "You are Codex, a coding agent. You and the user share the same workspace and collaborate to achieve the user's goals.",
+      "supported_reasoning_levels": [
+        {
+          "effort": "high",
+          "description": "High reasoning effort"
+        }
+      ],
+      "shell_type": "shell_command",
+      "visibility": "list",
+      "supported_in_api": true,
+      "priority": 1000,
+      "availability_nux": null,
+      "upgrade": null,
+      "support_verbosity": false,
+      "default_verbosity": null,
+      "apply_patch_tool_type": null,
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "experimental_supported_tools": [],
+      "context_window": 128000,
+      "max_context_window": 128000
+    }
+  ]
+}
