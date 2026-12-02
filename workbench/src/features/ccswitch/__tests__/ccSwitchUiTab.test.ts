@@ -381,6 +381,21 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
+  it("keeps a default Codex relay without a display URL alongside the official card", async () => {
+    setup();
+    const snapshot = RESULT(["default", "codex-official"]);
+    snapshot.agent = "codex";
+    for (const row of snapshot.providers) {
+      Object.assign(row, { app_type: "codex", base_url: "", model: "", has_api_key: false });
+    }
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await w.get('button[aria-label="Codex"]').trigger("click");
+    await vi.waitFor(() => expect(w.findAll(".card .name").map(n => n.text())).toEqual(["官方直连", "default"]));
+    expect(w.findAll(".card")[1]!.classes()).toContain("current");
+    w.unmount();
+  });
+
   it("declining the cancel confirm sends nothing", async () => {
     setup();
     const { confirm } = await import("@tauri-apps/plugin-dialog");

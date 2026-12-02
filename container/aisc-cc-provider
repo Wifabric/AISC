@@ -493,10 +493,12 @@ def provider_view(agent: str, row: dict[str, Any],
             except (TypeError, ValueError):
                 compact_threshold = 0
     official = _official_preferences(row) if agent == "codex" else None
-    if official:
-        model = official["model"]
-        compact_threshold = official["compact"]
-        model_catalog = official["mapping"]
+    if agent == "codex" and _is_official_codex_row(row):
+        # Empty form values mean "use native". Showing inherited values here
+        # would turn them into explicit overrides on an unrelated edit.
+        model = (official or {}).get("model", "")
+        compact_threshold = (official or {}).get("compact", 0)
+        model_catalog = (official or {}).get("mapping", [])
     return {
         "id": row["id"],
         "name": row["name"],
@@ -1317,6 +1319,13 @@ def _sweep_import_artifacts(agent: str) -> None:
             if is_current:
                 sweepable = False
                 continue
+            if agent == "codex":
+                settings = json.loads(raw or "{}")
+                config = tomllib.loads(settings.get("config") or "")
+                if (set(config) - {"mcp_servers"} or settings.get("auth")
+                        or set(settings) - {"config", "auth"}):
+                    sweepable = False
+                continue
             signal = _artifact_signal(raw)
             if ("model_provider" in signal or "base_url" in signal
                     or "ANTHROPIC_BASE_URL" in signal):
@@ -1362,11 +1371,48 @@ def op_templates() -> list[dict[str, Any]]:
     return _preset_module().provider_templates_manifest()
 
 
+def _is_official_codex_row(row):
+    if not row:
+        return False
+    if row["id"] == _OFFICIAL_ROW_ID["codex"]:
+        return True
+    if row["id"] != "default":
+        return False
+    settings = row.get("settings") or {}
+    try:
+        cfg = tomllib.loads(settings.get("config") or "")
+    except (ValueError, TypeError):
+        return False
+    # Upstream imports the native config as "default". Model names, profiles
+    # and inactive provider definitions are valid parts of an official config.
+    if cfg.get("profile"):
+        profile = cfg.get("profiles", {}).get(cfg["profile"])
+        if not isinstance(profile, dict):
+            return False
+        cfg = {**cfg, **profile}
+    provider = cfg.get("model_provider", "openai")
+    definitions = cfg.get("model_providers", {})
+    auth = settings.get("auth") or {}
+    if not isinstance(definitions, dict) or not isinstance(auth, dict):
+        return False
+    return (provider == "openai" and not cfg.get("openai_base_url") and not cfg.get("base_url")
+            and not definitions.get("openai")
+            and not auth.get("OPENAI_API_KEY")
+            and ("model_provider" in cfg or not definitions))
+
+
 def op_list(agent: str, reveal_id: str | None = None) -> list[dict[str, Any]]:
     _sweep_import_artifacts(agent)
-    return [provider_view(agent, row, reveal=(reveal_id is not None
-                                              and row["id"] == reveal_id))
-            for row in read_snapshot(agent)]
+    rows = read_snapshot(agent)
+    if agent == "codex" and any(r["id"] == _OFFICIAL_ROW_ID["codex"] for r in rows):
+        legacy = next((r for r in rows if r["id"] == "default" and _is_official_codex_row(r)), None)
+        if legacy:
+            rows = [r for r in rows if r is not legacy]
+            if legacy["is_current"]:
+                for row in rows:
+                    if row["id"] == _OFFICIAL_ROW_ID["codex"]:
+                        row["is_current"] = True
+    return [provider_view(agent, row, reveal=row["id"] == reveal_id) for row in rows]
 
 
 def _catalog_generation(conn):
@@ -1595,7 +1641,7 @@ def op_edit(agent: str, provider_id: str, request: dict[str, Any]) -> list[dict[
     if not isinstance(patch, dict):
         patch = {k: v for k, v in request.items() if k != "api_key"}
     api_key = str(request.get("api_key") or "")
-    if agent == "codex" and provider_id == _OFFICIAL_ROW_ID["codex"]:
+    if agent == "codex" and _is_official_codex_row(row):
         _edit_official_models(row, patch)
         return op_list(agent)
     new_settings = _merge_patch(agent, row["settings"], provider_id, patch, api_key)
@@ -2214,7 +2260,9 @@ def _catalog_ownership(raw: bytes | None) -> dict | None:
     return None
 
 
-def _read_optional(path: Path) -> bytes | None:
+def _read_optional(path: Path | None) -> bytes | None:
+    if path is None:
+        return None
     try:
         return path.read_bytes()
     except FileNotFoundError:
@@ -2285,18 +2333,20 @@ def _commit_catalog(config, catalog, before, after, owner, *, staged_preferences
         conn = stack.enter_context(_catalog_transaction()) if owner is not None else None
         if conn is not None and owner != (_catalog_generation(conn), _current_codex_row()):
             return False
-        if (config.is_symlink() or catalog.is_symlink()
+        if (config.is_symlink() or (catalog is not None and catalog.is_symlink())
                 or (_read_optional(config), _read_optional(catalog)) != before):
             return False
-        if before[1] is not None and before[1] != after[1] and _saved_profile_uses_catalog(catalog):
+        if before[1] != after[1] and (
+                _nested_catalog_reference(tomllib.loads((before[0] or b"").decode()).get("profiles"), catalog)
+                or _saved_profile_uses_catalog(catalog)):
             return False
         if conn is not None and before != after:
             _advance_catalog_generation(conn)
         if staged_preferences is not None:
             # Save the edit intent after checking ownership, before publishing
             # its live files. Startup sync can finish an interrupted edit.
-            staged, destination = staged_preferences
-            staged.replace(destination)
+            intent, _, destination = staged_preferences
+            intent.replace(destination)
         for path, staged in writes.items():
             staged.replace(path)
         if before[1] is not None and after[1] is None:
@@ -2304,7 +2354,14 @@ def _commit_catalog(config, catalog, before, after, owner, *, staged_preferences
             # catalog while the root option is being unpinned.
             if (_read_optional(config), _read_optional(catalog)) == (after[0], before[1]):
                 if not catalog.is_symlink() and (owner is None or owner[1] == _current_codex_row()):
-                    catalog.unlink(missing_ok=True)
+                    if not _saved_profile_uses_catalog(catalog):
+                        catalog.unlink(missing_ok=True)
+        if staged_preferences is not None:
+            _, final, destination = staged_preferences
+            if final is None:
+                destination.unlink(missing_ok=True)
+            else:
+                final.replace(destination)
         return True
 
 
@@ -2365,7 +2422,7 @@ def _apply_codex_model_catalog(
         if not referenced:
             referenced = _saved_profile_uses_catalog(catalog_path)
 
-        if row is None or row.get("id") == _OFFICIAL_ROW_ID["codex"]:
+        if row is None or _is_official_codex_row(row):
             saved = tomllib.loads(((row or {}).get("settings") or {}).get("config") or "")
             new_text = _restore_native_codex_catalog(text, catalog_path, own, saved)
             keep = referenced or own is None
@@ -2481,30 +2538,85 @@ def _apply_codex_model_catalog(
 
 
 def _official_preferences(row: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    if not row or row.get("id") != _OFFICIAL_ROW_ID["codex"]:
+    if not _is_official_codex_row(row):
         return None
     # cc-switch rewrites its known provider metadata during a switch.
     # Store picker preferences alongside the workspace DB, outside that rewrite.
     try:
-        return json.loads(_db_path().with_name(_OFFICIAL_PREFS_FILENAME).read_text(encoding="utf-8"))
+        prefs = json.loads(_db_path().with_name(_OFFICIAL_PREFS_FILENAME).read_text(encoding="utf-8"))
+        if "baseline" not in prefs:
+            # The first preview stored only target values. Recover the prior
+            # root values still available from the saved official provider row.
+            saved = tomllib.loads((row.get("settings") or {}).get("config") or "")
+            keys = []
+            if prefs["model"]:
+                keys.append("model")
+            if prefs["compact"]:
+                keys.append("model_auto_compact_token_limit")
+            if prefs["mapping"]:
+                keys.extend(("model_catalog_json", "model_context_window"))
+            prefs["baseline"] = {key: saved.get(key) for key in keys}
+        return prefs
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
         raise AdapterError(ERR_CLI, "Could not read the saved official model settings.") from exc
 
 
-def _apply_official_preferences(prefs, row, owner=None, *, staged_preferences=None) -> None:
+def _save_native_official_options(row):
+    """cc-switch switches back to its saved row, even after external live edits."""
+    path = _codex_config_dir() / "config.toml"
+    try:
+        raw = _read_optional(path)
+        if raw is None or path.is_symlink():
+            return
+        text = raw.decode()
+        live = tomllib.loads(text)
+        if live.get("model_provider", "openai") != "openai":
+            return  # A proxy stub cannot supply native account settings.
+        relay_catalog = _active_relay_catalog(path.parent, live)
+        if _points_to_catalog(live.get("model_catalog_json"), relay_catalog):
+            saved = tomllib.loads((row.get("settings") or {}).get("config") or "")
+            text = _restore_native_codex_catalog(text, relay_catalog, _catalog_ownership(_read_optional(relay_catalog)), saved)
+            live = tomllib.loads(text)
+        baseline = (_official_preferences(row) or {}).get("baseline", {})
+        keys = ("model", "model_auto_compact_token_limit", "model_context_window", "model_catalog_json")
+        with closing(sqlite3.connect(_db_path(), timeout=15)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = conn.execute("SELECT id FROM providers WHERE app_type='codex' AND is_current=1").fetchone()
+            if current != (row["id"],) or _read_optional(path) != raw:
+                raise AdapterError(ERR_CLI, "The active Codex configuration changed. Retry the switch.")
+            # A legacy current row and its canonical card share the native route.
+            rows = conn.execute("SELECT id, settings_config FROM providers WHERE app_type='codex' AND id IN (?, ?)",
+                                (row["id"], _OFFICIAL_ROW_ID["codex"])).fetchall()
+            for provider_id, stored in rows:
+                settings = json.loads(stored)
+                original = settings.get("config") or ""
+                updated = original
+                for key in keys:
+                    updated = _set_catalog_option(updated, key, baseline.get(key, live.get(key)))
+                if updated != original:
+                    settings["config"] = updated
+                    conn.execute("UPDATE providers SET settings_config=? WHERE app_type='codex' AND id=?",
+                                 (json.dumps(settings, ensure_ascii=False), provider_id))
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise AdapterError(ERR_CLI, "Could not preserve native Codex model settings before switching.") from exc
+
+
+def _is_generated_official_catalog(raw):
+    try:
+        data = json.loads(raw) if raw else None
+    except ValueError:
+        return False
+    return isinstance(data, dict) and data.get("aisc_official_models") is True
+
+
+def _apply_official_preferences(prefs, row, owner=None) -> None:
     home = _codex_config_dir()
     config = home / "config.toml"
-    path = home / _OFFICIAL_CATALOG_FILENAME
-    raw_config, raw_catalog = _read_optional(config), _read_optional(path)
-    before = (raw_config, raw_catalog)
+    raw_config = _read_optional(config)
     text = (raw_config or b"").decode("utf-8")
     parsed = tomllib.loads(text)
-    if raw_catalog is not None:
-        existing = json.loads(raw_catalog)
-        if not isinstance(existing, dict) or existing.get("aisc_official_models") is not True:
-            raise AdapterError(ERR_CLI, "The official model catalog path contains a user file.")
     entries = []
     for priority, m in enumerate(prefs["mapping"]):
         entry = {**prefs["native"][m["model"]], "priority": priority}
@@ -2517,37 +2629,78 @@ def _apply_official_preferences(prefs, row, owner=None, *, staged_preferences=No
     owned = _catalog_ownership(_read_optional(relay_path))
     saved = tomllib.loads((row.get("settings") or {}).get("config") or "")
     text = _restore_native_codex_catalog(text, relay_path, owned, saved)
-    if entries:
-        text = _set_catalog_option(text, "model_catalog_json", path.as_posix())
-        # A root-level window would override the different windows in ModelInfo.
-        text = _set_catalog_option(text, "model_context_window", None)
-        output = {"models": entries, "aisc_official_models": True}
-        new_catalog = json.dumps(output, ensure_ascii=False).encode()
-    else:
-        if _points_to_catalog(parsed.get("model_catalog_json"), path):
-            text = _set_catalog_option(text, "model_catalog_json", None)
-            if "model_context_window" not in parsed and isinstance(saved.get("model_context_window"), int):
-                text = _set_catalog_option(text, "model_context_window", saved["model_context_window"])
-        referenced = any(_nested_catalog_reference(v, path) for v in parsed.values())
-        if raw_catalog is not None and not referenced:
-            referenced = _saved_profile_uses_catalog(path)
-        new_catalog = raw_catalog if referenced else None
-    text = _set_catalog_option(text, "model", prefs["model"] or None)
-    text = _set_catalog_option(text, "model_auto_compact_token_limit", prefs["compact"] or None)
-    applied = _commit_catalog(config, path, before, (text.encode(), new_catalog), owner,
-                              staged_preferences=staged_preferences)
+    parsed = tomllib.loads(text)
+    baseline = dict(prefs.get("baseline", {}))
+    targets = {}
+    if prefs["model"]:
+        targets["model"] = prefs["model"]
+    if prefs["compact"]:
+        targets["model_auto_compact_token_limit"] = prefs["compact"]
+    path = None
+    raw_catalog = new_catalog = None
+    if entries or "model_catalog_json" in baseline:
+        pointer = parsed.get("model_catalog_json")
+        path = home / _OFFICIAL_CATALOG_FILENAME
+        if isinstance(pointer, str):
+            name = Path(pointer).name
+            if (re.fullmatch(r"aisc-official-model-catalog-[0-9a-f]{64}\.json", name)
+                    and _points_to_catalog(pointer, home / name)):
+                path = home / name
+        referenced = (_nested_catalog_reference(parsed.get("profiles"), path)
+                      or _saved_profile_uses_catalog(path))
+        native_pointer = baseline.get("model_catalog_json", pointer)
+        protected = referenced or _points_to_catalog(native_pointer, path)
+        raw_catalog = _read_optional(path)
+        new_catalog = raw_catalog
+        if entries:
+            output = {"models": entries, "aisc_official_models": True}
+            new_catalog = json.dumps(output, ensure_ascii=False).encode()
+            if protected or path.name != _OFFICIAL_CATALOG_FILENAME:
+                digest = hashlib.sha256(new_catalog).hexdigest()
+                path = home / f"aisc-official-model-catalog-{digest}.json"
+                raw_catalog = _read_optional(path)
+                if raw_catalog is not None and raw_catalog != new_catalog:
+                    raise AdapterError(ERR_CLI, "The destination official catalog has unexpected contents.")
+            elif raw_catalog is not None and not _is_generated_official_catalog(raw_catalog):
+                raise AdapterError(ERR_CLI, "The official model catalog path contains a user file.")
+            targets["model_catalog_json"] = path.as_posix()
+            if any(m["context_window"] for m in prefs["mapping"]):
+                targets["model_context_window"] = None
+        elif not protected and _points_to_catalog(pointer, path) and _is_generated_official_catalog(raw_catalog):
+            new_catalog = None
+
+    # Capture the live native value exactly once when acquiring each option.
+    # Retain released values in the intent until the live config is published,
+    # so startup can finish an interrupted clear as well as an interrupted edit.
+    for key in targets:
+        baseline.setdefault(key, parsed.get(key))
+    for key, original in baseline.items():
+        text = _set_catalog_option(text, key, targets.get(key, original))
+
+    prefs_path = _db_path().with_name(_OFFICIAL_PREFS_FILENAME)
+    with ExitStack() as stack:
+        def stage(values):
+            return _stage_catalog_file(stack, prefs_path, json.dumps(values, ensure_ascii=False).encode())
+
+        state = {**prefs, "baseline": baseline}
+        final_state = {**prefs, "baseline": {key: baseline[key] for key in targets}}
+        staged = None
+        if not targets or final_state != prefs or _official_preferences(row) != prefs:
+            staged = (stage(state), stage(final_state) if targets else None, prefs_path)
+        new_config = text.encode() if text or raw_config is not None else None
+        applied = _commit_catalog(config, path, (raw_config, raw_catalog), (new_config, new_catalog),
+                                  owner, staged_preferences=staged)
     if owner is None and not applied:
         raise AdapterError(ERR_CLI, "Codex configuration changed while applying official models. Retry the edit.")
 
 
 def _edit_official_models(row: dict[str, Any], patch: dict[str, Any]) -> None:
-    view = provider_view("codex", row)
-    default = str(patch.get("model", view["model"])).strip()
-    compact = _validated_compact(patch) if "compact_threshold" in patch else view.get("compact_threshold", 0)
     prior = _official_preferences(row) or {}
+    default = str(patch.get("model", prior.get("model", ""))).strip()
+    compact = _validated_compact(patch) if "compact_threshold" in patch else prior.get("compact", 0)
     entries = prior.get("native", {})
     requested = patch.get("model_catalog")
-    mapping = view["model_catalog"]
+    mapping = prior.get("mapping", [])
     if requested is not None:
         if not isinstance(requested, dict) or not isinstance(requested.get("models"), list):
             raise AdapterError(ERR_BAD_REQUEST, "Expected a Codex model list.")
@@ -2565,23 +2718,23 @@ def _edit_official_models(row: dict[str, Any], patch: dict[str, Any]) -> None:
     if len(set(ids)) != len(ids) or (ids and default and default not in ids):
         raise AdapterError(ERR_BAD_REQUEST, "Use distinct model IDs and include the default in the display list.")
     needed = set(ids)
-    if default and default != view["model"]:
+    if default:
         needed.add(default)
-    if needed - entries.keys():
+    if needed and (requested is not None or "model" in patch):
         entries = _official_codex_models()
-    missing = needed - entries.keys()
-    if missing:
-        raise AdapterError(ERR_BAD_REQUEST, f"Model unavailable to this Codex account: {sorted(missing)[0]}")
-    prefs = {"model": default, "compact": compact, "mapping": mapping,
+        missing = needed - entries.keys()
+        if missing:
+            raise AdapterError(ERR_BAD_REQUEST, f"Model unavailable to this Codex account: {sorted(missing)[0]}")
+    prefs = {"model": default, "compact": compact, "mapping": mapping, "baseline": prior.get("baseline", {}),
              "native": {slug: entries[slug] for slug in ids}}
     try:
         prefs_path = _db_path().with_name(_OFFICIAL_PREFS_FILENAME)
-        with ExitStack() as stack:
-            staged = _stage_catalog_file(stack, prefs_path, json.dumps(prefs, ensure_ascii=False).encode())
-            current = _current_codex_row()
-            if current and current["id"] == row["id"]:
-                _apply_official_preferences(prefs, current, staged_preferences=(staged, prefs_path))
-            else:
+        current = _current_codex_row()
+        if _is_official_codex_row(current):
+            _apply_official_preferences(prefs, current)
+        else:
+            with ExitStack() as stack:
+                staged = _stage_catalog_file(stack, prefs_path, json.dumps(prefs, ensure_ascii=False).encode())
                 staged.replace(prefs_path)
     except (OSError, ValueError) as exc:
         raise AdapterError(ERR_CLI, "Could not apply official model settings. Check the Codex configuration.") from exc
@@ -2634,11 +2787,15 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
     if refresh_official:
         provider_id = _OFFICIAL_ROW_ID[agent]
     snapshot = read_snapshot(agent)
+    if agent == "codex" and provider_id == _OFFICIAL_ROW_ID["codex"]:
+        active = next((r for r in snapshot if r["is_current"]), None)
+        if _is_official_codex_row(active):
+            provider_id = active["id"]
     row = next((r for r in snapshot if r["id"] == provider_id), None)
     if row is None:
         raise AdapterError(ERR_NOT_FOUND, f"provider not found: {provider_id}")
     if row["is_current"] and not refresh_official:
-        if agent == "codex" and provider_id == _OFFICIAL_ROW_ID["codex"]:
+        if agent == "codex" and _is_official_codex_row(row):
             _apply_codex_model_catalog(row, live=False)
             return op_list(agent)
         # Already active — idempotent success. BUT a previous attempt may
@@ -2668,9 +2825,11 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
                 _spawn_catalog_refresh(agent)
         return op_list(agent)
     secrets = snapshot_secrets(agent, snapshot)
-    to_official = (provider_id == _OFFICIAL_ROW_ID["codex"] if agent == "codex"
+    to_official = (_is_official_codex_row(row) if agent == "codex"
                    else provider_id.endswith("-official"))
     previous = next((r for r in snapshot if r["is_current"]), None)
+    if agent == "codex" and _is_official_codex_row(previous) and not to_official:
+        _save_native_official_options(previous)
     # D-29 (b38): the official-direct codex row must carry a non-empty
     # config so upstream can write the bearer token live; a reinstall can
     # leave it blank. Repair BEFORE the CLI reads the row.
@@ -3076,7 +3235,7 @@ def op_fetch_models(agent: str, provider_id: str,
     if row is None:
         raise AdapterError(ERR_NOT_FOUND, f"provider not found: {provider_id}")
 
-    if agent == "codex" and provider_id == _OFFICIAL_ROW_ID["codex"]:
+    if agent == "codex" and _is_official_codex_row(row):
         try:
             ids = list(_official_codex_models())
             return {"available": True, "models": ids, "message": ""}
@@ -3238,7 +3397,7 @@ def main(argv: list[str] | None = None) -> int:
                 generation = _catalog_generation(conn)
                 row = _current_codex_row()
             third_party = row is not None and _settings_are_real("codex", row)
-            selected = row if row and (third_party or row["id"] == _OFFICIAL_ROW_ID["codex"]) else None
+            selected = row if row and (third_party or _is_official_codex_row(row)) else None
             # A restart or delayed refresh retains the current provider's live
             # TUI mapping. Only an explicit provider switch may replace it.
             _apply_codex_model_catalog(selected, live=args.live, owner=(generation, row))
