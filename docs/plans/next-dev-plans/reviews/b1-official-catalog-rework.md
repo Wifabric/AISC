@@ -17,3 +17,9 @@
 **复核材料。** 原审查回放目录为 `C:/Users/Admin/AppData/Local/Temp/aisc-b1-review-e4cae1d9-1796192117607/`。直接执行原 `replay.ps1`，对其 11 行结果另行断言。原 `cleanup-race` 拦截直接写文件，原子替换不会经过该拦截点，因此另在实际暂存与删除路径注入冲突。当前工作树的 `build/b1-rework/` 保存 `replay.log`、`assert_replay.py`、`assertions.log`、`cli.log`、`upgrade_cli.py`、`upgrade-cli.log` 和 `gates.log`。
 
 Windows 预览包使用同一真实账号选择模型并发送消息的 P2 验收待执行。
+
+## 第二次修订
+
+复审确认上述延迟查询回放通过，同时复现启动修复覆盖刚完成的官方切换、删除其他供应商已保存 profile 引用的目录、清除官方行显式窗口，以及重启时替换当前供应商的显式目录。修订将 Codex 启动时的配置修复纳入同一把写锁，写入前核对已保存 profile 引用，保留官方行显式记录的窗口，并将替换外部目录限制在用户切换供应商的操作中。
+
+四种场景均有回归断言。Windows 适配器模块 125 项通过，Linux scoped 门禁中 Python 1992 项通过、15 项跳过，612 项文件校验通过。使用原回放脚本再次运行，11 组输出断言通过。其中，对同一供应商编辑后的回放核对默认模型及压缩阈值的持久化。编辑后的选单和对话仍须通过工单 2 及 Windows P2、P3 验证。

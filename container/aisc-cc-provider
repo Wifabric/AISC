@@ -2233,12 +2233,20 @@ def _nested_catalog_reference(value, path: Path) -> bool:
     return False
 
 
-def _restore_native_codex_catalog(text, path, ownership):
+def _saved_profile_uses_catalog(path: Path) -> bool:
+    for row in read_snapshot("codex"):
+        config = tomllib.loads((row.get("settings") or {}).get("config") or "")
+        if _nested_catalog_reference(config.get("profiles"), path):
+            return True
+    return False
+
+
+def _restore_native_codex_catalog(text, path, ownership, saved=None):
     config = tomllib.loads(text)
     if ownership is not None and _points_to_catalog(config.get("model_catalog_json"), path):
         text = _set_catalog_option(text, "model_catalog_json", None)
         for key, value in ownership.items():
-            if config.get(key) == value:
+            if config.get(key) == value and (saved or {}).get(key) != value:
                 text = _set_catalog_option(text, key, None)
     return text
 
@@ -2267,6 +2275,8 @@ def _commit_catalog(config, catalog, before, after, owner, *, staged_preferences
             return False
         if (config.is_symlink() or catalog.is_symlink()
                 or (_read_optional(config), _read_optional(catalog)) != before):
+            return False
+        if before[1] is not None and before[1] != after[1] and _saved_profile_uses_catalog(catalog):
             return False
         if conn is not None and before != after:
             _advance_catalog_generation(conn)
@@ -2337,14 +2347,12 @@ def _apply_codex_model_catalog(
         pointer = config.get("model_catalog_json")
         mounted = _points_to_catalog(pointer, catalog_path)
         referenced = any(_nested_catalog_reference(v, catalog_path) for v in config.values())
+        if raw_catalog is not None and not referenced:
+            referenced = _saved_profile_uses_catalog(catalog_path)
 
         if row is None or row.get("id") == _OFFICIAL_ROW_ID["codex"]:
-            # The official row's saved search preference takes precedence even
-            # if a preceding third-party catalog also claimed that option.
-            saved = ((row or {}).get("settings") or {}).get("config") or ""
-            if own and tomllib.loads(saved).get("web_search") == "disabled":
-                own.pop("web_search", None)
-            new_text = _restore_native_codex_catalog(text, catalog_path, own)
+            saved = tomllib.loads(((row or {}).get("settings") or {}).get("config") or "")
+            new_text = _restore_native_codex_catalog(text, catalog_path, own, saved)
             keep = referenced or own is None
             after = (new_text.encode() if new_text != text else raw_config,
                      raw_catalog if keep else None)
@@ -2480,9 +2488,7 @@ def _apply_official_preferences(prefs, row, owner=None, *, staged_preferences=No
     relay_path = home / _CODEX_CATALOG_FILENAME
     owned = _catalog_ownership(_read_optional(relay_path))
     saved = tomllib.loads((row.get("settings") or {}).get("config") or "")
-    if owned and saved.get("web_search") == "disabled":
-        owned.pop("web_search", None)
-    text = _restore_native_codex_catalog(text, relay_path, owned)
+    text = _restore_native_codex_catalog(text, relay_path, owned, saved)
     if entries:
         text = _set_catalog_option(text, "model_catalog_json", path.as_posix())
         # A root-level window would override the different windows in ModelInfo.
@@ -2492,7 +2498,11 @@ def _apply_official_preferences(prefs, row, owner=None, *, staged_preferences=No
     else:
         if _points_to_catalog(parsed.get("model_catalog_json"), path):
             text = _set_catalog_option(text, "model_catalog_json", None)
+            if "model_context_window" not in parsed and isinstance(saved.get("model_context_window"), int):
+                text = _set_catalog_option(text, "model_context_window", saved["model_context_window"])
         referenced = any(_nested_catalog_reference(v, path) for v in parsed.values())
+        if raw_catalog is not None and not referenced:
+            referenced = _saved_profile_uses_catalog(path)
         new_catalog = raw_catalog if referenced else None
     text = _set_catalog_option(text, "model", prefs["model"] or None)
     text = _set_catalog_option(text, "model_auto_compact_token_limit", prefs["compact"] or None)
@@ -3179,8 +3189,10 @@ def main(argv: list[str] | None = None) -> int:
         # (when no shim ever binds the stubs settle on the direct ports —
         # the pre-shim topology, connectivity intact).
         _wait_shim_up()
-        for _agent in ("claude", "codex"):
-            _point_stub_at_shim(_agent)
+        _point_stub_at_shim("claude")
+        if (_codex_config_dir() / "config.toml").is_file():
+            with _catalog_transaction(advance=True):
+                _point_stub_at_shim("codex")
         print(json.dumps(_envelope("shim-heal", True)))
         return 0
 
@@ -3199,8 +3211,9 @@ def main(argv: list[str] | None = None) -> int:
                 row = _current_codex_row()
             third_party = row is not None and _settings_are_real("codex", row)
             selected = row if row and (third_party or row["id"] == _OFFICIAL_ROW_ID["codex"]) else None
-            _apply_codex_model_catalog(selected, live=args.live, override_foreign=True,
-                                       owner=(generation, row))
+            # A restart or delayed refresh retains the current provider's live
+            # TUI mapping. Only an explicit provider switch may replace it.
+            _apply_codex_model_catalog(selected, live=args.live, owner=(generation, row))
         except AdapterError as exc:
             print(json.dumps(_envelope("catalog-sync", False, error={"code": exc.code, "message": exc.message})))
             return 1

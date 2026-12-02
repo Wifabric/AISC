@@ -20,7 +20,7 @@ import threading
 import tomllib
 import unittest
 from unittest import mock
-from contextlib import redirect_stdout
+from contextlib import closing, contextmanager, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -192,7 +192,7 @@ class AdapterTestCase(unittest.TestCase):
 
 class SnapshotAndRedactionTests(AdapterTestCase):
     def test_official_edit_preserves_login_and_applies_mapping_on_reopen(self):
-        config = 'model = "old"\n[profiles.private]\nmodel = "inside"\n'
+        config = 'model = "old"\nmodel_context_window = 128000\n[profiles.private]\nmodel = "inside"\n'
         seed_provider(self.dir, "codex-official", {}, agent="codex", is_current=True,
                       settings={"auth": {}, "config": config})
         path = self.dir / "config.toml"
@@ -235,7 +235,8 @@ class SnapshotAndRedactionTests(AdapterTestCase):
         self.assertEqual(restored, {**native["alpha"], "priority": 0})
         patch.update(model="", compact_threshold=0, model_catalog={"models": []})
         A.op_edit("codex", "codex-official", {"patch": patch})
-        self.assertEqual(A.tomllib.loads(path.read_text()), {"profiles": {"private": {"model": "inside"}}})
+        self.assertEqual(A.tomllib.loads(path.read_text()),
+                         {"model_context_window": 128000, "profiles": {"private": {"model": "inside"}}})
         self.assertFalse(Path(cfg["model_catalog_json"]).exists())
 
     def test_fetch_official_models_uses_isolated_account_login_and_reports_lookup_failures(self):
@@ -1796,6 +1797,12 @@ class RoleEnvAndFetchModelsTests(AdapterTestCase):
 LEGACY_CATALOG = ROOT / "tests/fixtures/cc-switch/aisc-model-catalog-2.2.0.json"
 
 
+@contextmanager
+def catalog_test_db(path, **options):
+    with closing(sqlite3.connect(path, **options)) as db, db:
+        yield db
+
+
 class OfficialCatalogTests(AdapterTestCase):
     def setUp(self):
         super().setUp()
@@ -1820,7 +1827,7 @@ class OfficialCatalogTests(AdapterTestCase):
         edit(60000)
         A._apply_official_preferences(old, row, owner)
         self.assertEqual(tomllib.loads(self.config.read_text())["model_auto_compact_token_limit"], 60000)
-        with sqlite3.connect(self.dir / "cc-switch.db") as db:
+        with catalog_test_db(self.dir / "cc-switch.db") as db:
             db.execute("UPDATE providers SET is_current=0")
         self.config.write_text('model = "relay"\n')
         A._apply_official_preferences(old, row, owner)
@@ -1854,6 +1861,53 @@ class OfficialCatalogTests(AdapterTestCase):
                 A._cli_switch("codex", "relay", [])
         self.assertEqual([call.args[0] for call in cli.call_args_list],
                          [["settings", "codex-auth-preservation", "enable"]])
+
+    def test_official_sync_retains_window_explicitly_saved_in_official_row(self):
+        saved = 'model = "gpt-5.2"\nmodel_context_window = 128000\n'
+        with catalog_test_db(self.dir / "cc-switch.db") as db:
+            db.execute("UPDATE providers SET settings_config=? WHERE id='codex-official'",
+                       (json.dumps({"config": saved}),))
+        self.config.write_text(saved + 'model_catalog_json = "aisc-model-catalog.json"\n')
+        self.managed.write_bytes(LEGACY_CATALOG.read_bytes())
+        self.sync()
+        self.assertEqual(self.config.read_text(), saved)
+        self.assertFalse(self.managed.exists())
+
+    def test_inactive_saved_profile_keeps_its_generated_catalog(self):
+        seed_provider(self.dir, "previous", {}, agent="codex", settings={
+            "config": '[profiles.work]\nmodel_catalog_json = "./aisc-model-catalog.json"\n'})
+        legacy = LEGACY_CATALOG.read_bytes()
+        self.managed.write_bytes(legacy)
+        self.config.write_text('model_catalog_json = "aisc-model-catalog.json"\n')
+        self.sync()
+        self.assertNotIn("model_catalog_json", tomllib.loads(self.config.read_text()))
+        self.assertEqual(self.managed.read_bytes(), legacy)
+
+    def test_restart_preserves_live_third_party_mapping(self):
+        saved = 'model_provider = "custom"\n[model_providers.custom]\nbase_url = "http://localhost"\n'
+        with catalog_test_db(self.dir / "cc-switch.db") as db:
+            db.execute("UPDATE providers SET id='custom', settings_config=?",
+                       (json.dumps({"config": saved}),))
+        live = 'model_catalog_json = "cc-switch-model-catalog.json"\n' + saved
+        self.config.write_text(live)
+        self.sync()
+        self.sync("--live")
+        self.assertEqual(self.config.read_text(), live)
+        self.assertFalse(self.managed.exists())
+
+    def test_startup_codex_shim_repair_holds_catalog_write_lock(self):
+        self.config.write_text('model = "test"\n')
+        seen = []
+        def check_lock(agent):
+            seen.append(agent)
+            if agent == "codex":
+                with catalog_test_db(self.dir / ".aisc-catalog-lock.sqlite", timeout=0) as db:
+                    with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                        db.execute("BEGIN IMMEDIATE")
+        with mock.patch.object(A, "_wait_shim_up"), mock.patch.object(
+                A, "_point_stub_at_shim", side_effect=check_lock), redirect_stdout(io.StringIO()):
+            self.assertEqual(A.main(["shim-heal"]), 0)
+        self.assertEqual(seen, ["claude", "codex"])
 
     def test_official_sync_respects_user_catalog_and_window(self):
         self.managed.parent.joinpath("private").mkdir()
@@ -1953,7 +2007,7 @@ class OfficialCatalogTests(AdapterTestCase):
 
     def test_official_row_with_unused_provider_stays_native(self):
         doc = 'model = "gpt-5.2"\n[model_providers.spare]\nbase_url = "http://localhost/spare"\n'
-        with sqlite3.connect(self.dir / "cc-switch.db") as db:
+        with catalog_test_db(self.dir / "cc-switch.db") as db:
             db.execute("update providers set settings_config=?", (json.dumps({"config": doc}),))
         self.config.write_text(doc, encoding="utf-8")
         with mock.patch.object(A, "_live_fetch_catalog_ids", side_effect=AssertionError):
@@ -1964,7 +2018,7 @@ class OfficialCatalogTests(AdapterTestCase):
     def test_same_provider_explicit_cc_switch_catalog_survives_restart(self):
         doc = ('model = "chosen"\nmodel_catalog_json = "cc-switch-model-catalog.json"\n'
                '[model_providers.custom]\nbase_url = "http://localhost"\n')
-        with sqlite3.connect(self.dir / "cc-switch.db") as db:
+        with catalog_test_db(self.dir / "cc-switch.db") as db:
             db.execute("update providers set id='custom', settings_config=?", (json.dumps({"config": doc}),))
         self.config.write_text(doc, encoding="utf-8")
         upstream = self.dir / "cc-switch-model-catalog.json"
@@ -1993,13 +2047,13 @@ class OfficialCatalogTests(AdapterTestCase):
 
     def test_late_response_with_same_id_and_live_config_observes_changed_row(self):
         doc = '[model_providers.custom]\nbase_url = "http://localhost"\n'
-        with sqlite3.connect(self.dir / "cc-switch.db") as db:
+        with catalog_test_db(self.dir / "cc-switch.db") as db:
             db.execute("update providers set id='custom', settings_config=?",
                        (json.dumps({"config": doc}),))
         self.config.write_text(doc, encoding="utf-8")
 
         def edit_row(*args):
-            with sqlite3.connect(self.dir / "cc-switch.db") as db:
+            with catalog_test_db(self.dir / "cc-switch.db") as db:
                 db.execute("update providers set meta=?", ('{"apiFormat":"anthropic"}',))
             return ["late-result"]
 
@@ -2010,14 +2064,14 @@ class OfficialCatalogTests(AdapterTestCase):
 
     def test_late_empty_response_cannot_remove_new_catalog(self):
         doc = '[model_providers.a]\nbase_url = "http://localhost"\n'
-        with sqlite3.connect(self.dir / "cc-switch.db") as db:
+        with catalog_test_db(self.dir / "cc-switch.db") as db:
             db.execute("update providers set id='a', settings_config=?", (json.dumps({"config": doc}),))
         self.config.write_text(doc, encoding="utf-8")
         self.managed.write_bytes(LEGACY_CATALOG.read_bytes())
 
         def switch_and_sync(*args):
             new_doc = 'model = "selected-b"\n' + doc
-            with sqlite3.connect(self.dir / "cc-switch.db") as db:
+            with catalog_test_db(self.dir / "cc-switch.db") as db:
                 db.execute("update providers set id='b', settings_config=?",
                            (json.dumps({"config": new_doc}),))
             self.config.write_text(new_doc, encoding="utf-8")
@@ -2050,7 +2104,7 @@ class OfficialCatalogTests(AdapterTestCase):
         # A separate SQLite connection cannot enter while either the CLI edit
         # or an atomic publish/unlink is in progress.
         def assert_locked():
-            with sqlite3.connect(self.dir / ".aisc-catalog-lock.sqlite", timeout=0) as db:
+            with catalog_test_db(self.dir / ".aisc-catalog-lock.sqlite", timeout=0) as db:
                 with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
                     db.execute("BEGIN IMMEDIATE")
 
@@ -2089,6 +2143,9 @@ class CodexModelCatalogHookTests(unittest.TestCase):
         import os
         self._tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self._tmp.name)
+        env = mock.patch.dict(os.environ, {"CC_SWITCH_CONFIG_DIR": str(self.dir)})
+        env.start()
+        self.addCleanup(env.stop)
         os.environ["CODEX_CONFIG_DIR"] = str(self.dir / ".codex")
         (self.dir / ".codex").mkdir(parents=True)
         self.addCleanup(self._tmp.cleanup)
@@ -2126,7 +2183,7 @@ class CodexModelCatalogHookTests(unittest.TestCase):
         )
         # key injected top-level (before the first table header), absolute path
         text = self._config_text()
-        self.assertIn(f'model_catalog_json = "{self.dir / ".codex" / A._CODEX_CATALOG_FILENAME}"', text)
+        self.assertIn(f'model_catalog_json = "{(self.dir / ".codex" / A._CODEX_CATALOG_FILENAME).as_posix()}"', text)
         self.assertLess(text.index("model_catalog_json"), text.index("[model_providers"))
         # window fallback key also lands top-level; deepseek preset is
         # anthropic (S9a) → the dead web_search hosted tool is disabled
@@ -2162,7 +2219,7 @@ class CodexModelCatalogHookTests(unittest.TestCase):
         ]}), encoding="utf-8")
         self._config(
             'model = "glm-5.3"\n'
-            f'model_catalog_json = "{foreign}"\n'
+            f'model_catalog_json = "{foreign.as_posix()}"\n'
             '\n[model_providers.zhipu]\nname = "zhipu"\n'
         )
         row = {"id": "zhipu", "settings_config": {}}
@@ -2397,7 +2454,7 @@ class CodexModelCatalogHookTests(unittest.TestCase):
     def test_row_without_model_or_catalog_removes_our_stale_key(self):
         self._config(
             'model_catalog_json = "%s"\n'
-            % (self.dir / ".codex" / A._CODEX_CATALOG_FILENAME)
+            % (self.dir / ".codex" / A._CODEX_CATALOG_FILENAME).as_posix()
         )
         (self.dir / ".codex" / A._CODEX_CATALOG_FILENAME).write_bytes(LEGACY_CATALOG.read_bytes())
         A._apply_codex_model_catalog({"id": "x", "settings_config": {}})
