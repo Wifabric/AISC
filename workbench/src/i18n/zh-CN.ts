@@ -494,6 +494,8 @@ export const zhCN = {
   "ccswitch.name": "名称",
   "ccswitch.baseUrl": "Base URL",
   "ccswitch.model": "模型",
+  "ccswitch.edit.defaultModel": "默认模型",
+  "ccswitch.mapping.officialHint": "留空时显示账号的原生模型列表。添加行可自选显示的模型。上下文窗口留空时使用模型原值。保存后重开 Codex 生效。",
   "ccswitch.apiKey": "API Key",
   "ccswitch.apiKeyConfigured": "已配置——留空保存则不修改，点右侧按钮查看",
   "ccswitch.apiKeyShow": "查看 API Key",

@@ -210,7 +210,7 @@ const legacyDirect = computed(() => providers.value.find(p =>
   !p.base_url && !p.model && !p.has_api_key && !p.notes && !p.website_url &&
   !p.icon && !p.model_catalog?.length && !Object.keys(p.role_env ?? {}).length));
 const officialCard = computed(() => {
-  const canonical = providers.value.find(p => p.id === `${agent.value}-official` && !p.base_url);
+  const canonical = providers.value.find(p => p.id === `${agent.value}-official` && (agent.value === "codex" || !p.base_url));
   if (canonical && legacyDirect.value?.is_current) return { ...canonical, is_current: true };
   return canonical ?? legacyDirect.value;
 });

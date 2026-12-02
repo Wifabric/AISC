@@ -494,6 +494,8 @@ export const enUS: Record<string, string> = {
   "ccswitch.name": "Name",
   "ccswitch.baseUrl": "Base URL",
   "ccswitch.model": "Model",
+  "ccswitch.edit.defaultModel": "Default model",
+  "ccswitch.mapping.officialHint": "Leave the list empty to use your account's native models. Add rows to choose which models appear. An empty context window uses the model default. Reopen Codex to apply changes.",
   "ccswitch.apiKey": "API key",
   "ccswitch.apiKeyConfigured": "Configured — leave empty to keep; use the button to view",
   "ccswitch.apiKeyShow": "Show API key",

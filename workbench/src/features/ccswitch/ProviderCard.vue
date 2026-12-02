@@ -91,10 +91,10 @@ const actualModel = computed(() => {
         <span class="tri" aria-hidden="true">▶</span>
         {{ t("ccswitch.enableBtn") }}
       </button>
-      <template v-if="!official">
-        <button class="edit" :disabled="busy" :title="t('ccswitch.edit')" @click="emit('edit')">✎</button>
-        <button class="danger" :disabled="busy" :title="t('ccswitch.delete')" @click="emit('remove')">🗑</button>
-      </template>
+      <button v-if="!official || provider.id === 'codex-official'" class="edit"
+              :disabled="busy" :title="t('ccswitch.edit')" @click="emit('edit')">✎</button>
+      <button v-if="!official" class="danger" :disabled="busy"
+              :title="t('ccswitch.delete')" @click="emit('remove')">🗑</button>
       <button v-if="official && provider.is_current" class="edit" :disabled="busy" @click="emit('activate')">{{ t("common.refresh") }}</button>
     </span>
   </div>
