@@ -220,6 +220,7 @@ export const useRuntimeStore = defineStore("runtime", () => {
     splitTabPane: fwdFn("splitTabPane"),
     closePane: fwdFn("closePane"),
     switchAgentConnection: fwdFn("switchAgentConnection"),
+    readLegacyCodexPage: fwdFn("readLegacyCodexPage"),
     setActivePane: fwdFn("setActivePane"),
     navigatePane: fwdFn("navigatePane"),
     setSplitRatio: fwdFn("setSplitRatio"),

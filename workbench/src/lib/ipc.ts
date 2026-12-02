@@ -80,7 +80,7 @@ export const openSession = (
 // --- v2.1.8 T4: agent conversation discovery (captured, no PTY) ---
 
 export const liveSessionConversations = (workspace: string, runtimeId: string) =>
-  invoke<{ sessions: {session_id: string; agent: string; conversation_id?: string | null; native_idle?: boolean; managed_codex?: boolean; state?: string}[] }>(
+  invoke<{ sessions: {session_id: string; agent: string; conversation_id?: string | null; native_idle?: boolean; managed_codex?: boolean; legacy_openai?: boolean; state?: string}[] }>(
     "live_session_conversations", {workspace, runtimeId},
   );
 
@@ -444,6 +444,9 @@ export interface ModelRoutingQuestion {
 }
 export const ccSwitchRouting = <T>(workspace: string, runtimeId: string, agent: string, request: object) =>
   invoke<T>("cc_switch_routing", { workspace, runtimeId, agent, request });
+
+export const createCodexThread = (workspace: string, runtimeId: string, provider: string, context: string, directory?: string) =>
+  invoke<{conversation_id: string}>("create_codex_thread", { workspace, runtimeId, request: { provider, context, directory } });
 
 export const ccSwitchAdd = (
   workspace: string, runtimeId: string, agent: string, request: CcSwitchRequest,

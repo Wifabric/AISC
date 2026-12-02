@@ -216,6 +216,7 @@ pub fn run(cli_arg: Option<String>) {
             lease_supervisor_info,
             cc_switch_providers,
             cc_switch_routing,
+            runtime::create_codex_thread,
             extensions_call,
             cc_switch_templates,
             cc_switch_add,

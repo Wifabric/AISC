@@ -683,6 +683,11 @@ pub async fn cli_op_target(
             // Transport-grade failure: the cached session is suspect —
             // evict, re-spawn, retry once.
             pool.0.lock().await.remove(&key);
+            // Codex owns the new ID. A lost reply can follow a successful create,
+            // so replaying this request could create a second conversation.
+            if matches!(argv, [cmd, op, ..] if cmd == "cc-switch" && op == "new-thread") {
+                return Err(e);
+            }
             let session = match target {
                 CliTarget::Remote(t) => pooled_session(pool, t).await?,
                 CliTarget::Local(p) => pooled_local_session(pool, p).await?,

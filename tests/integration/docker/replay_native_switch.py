@@ -32,6 +32,7 @@ cli = root / "bin"
 runtime = str(uuid.uuid4())
 helper = "/product/aisc-session-wrapper"
 hits = []
+codex_inputs = []
 auth_errors = []
 claude_token = "fixture-claude-account"
 
@@ -156,6 +157,8 @@ def listen(node, port, models, tls=None):
                 assert 0 < n < len(buf)
                 raw = buf.raw[:n]
             body = json.loads(raw)
+            if agent == "codex":
+                codex_inputs.append(json.dumps(body.get("input", [])))
             bearer = self.headers.get("Authorization")
             expected = claude_token if agent == "claude" else codex_token
             is_account = bearer == "Bearer " + expected
@@ -227,7 +230,7 @@ def fixture_login(agent):
             last_refresh=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))))
 
 
-def turn(agent, node, conversation=None, previous=None, managed=True):
+def turn(agent, node, conversation=None, previous=None, managed=True, prompt="Hello from the original tab"):
     sid = str(uuid.uuid4())
     args = ["python3", helper, "open", "--runtime-id", runtime, "--session-id", sid, "--agent", agent]
     if conversation:
@@ -257,7 +260,7 @@ def turn(agent, node, conversation=None, previous=None, managed=True):
             records = json.loads(run("python3", helper, "list"))
             record = next((r for r in records if r["session_id"] == sid), {})
             if not sent and tick >= 18 and (agent == "codex" or record.get("native_idle")):
-                os.write(fd, b"Hello from the original tab")
+                os.write(fd, prompt.encode())
                 time.sleep(0.2)
                 os.write(fd, b"\r")
                 sent = True
@@ -322,7 +325,7 @@ if __name__ == "__main__":
     previous_custom = turn("codex", "B", managed=None)
     switch("codex", "official")
     fixture_login("codex")
-    legacy = turn("codex", "official", managed=False)
+    legacy = turn("codex", "official", managed=False, prompt="private-unselected-sentence selected-excerpt")
     legacy_path, = (home / ".codex/sessions").rglob(f"rollout-*-{legacy}.jsonl")
     before = hashlib.sha256(legacy_path.read_bytes()).digest()
     run("cc-switch", "settings", "codex-history", "enable")
@@ -332,8 +335,33 @@ if __name__ == "__main__":
     sid = turn("codex", "official")
     switch("codex", "pB")
     refuse_legacy(legacy)
+    before = hashlib.sha256(legacy_path.read_bytes()).digest()
+    fresh = []
+    for text in ("selected-excerpt", ""):
+        start = len(hits)
+        first_input = len(codex_inputs)
+        result = subprocess.run(["python3", "/product/aisc-cc-provider", "new-thread", "--agent", "codex"],
+                                input=json.dumps({"provider": "pB", "context": text}), text=True,
+                                capture_output=True, timeout=30)
+        envelope = json.loads(result.stdout)
+        assert envelope["ok"], envelope.get("error")
+        new_id = envelope["conversation_id"]
+        assert new_id not in [legacy, sid, *fresh] and len(hits) == start
+        fresh.append(new_id)
+        turn("codex", "B", new_id, prompt="new-thread-question")
+        sent = codex_inputs[first_input:]
+        assert any("new-thread-question" in body and "selected-excerpt" in body for body in sent) == bool(text)
+        assert all(marker not in body for body in sent for marker in ("private-unselected-sentence", "Answer official", legacy))
+        if not text:
+            assert all("selected-excerpt" not in body for body in sent)
+        assert hashlib.sha256(legacy_path.read_bytes()).digest() == before
+        print("PASS new native thread; old hash unchanged; chosen context:", bool(text))
     turn("codex", "B", sid, "official")
     switch("codex", "codex-official")
     restored = json.loads((home / ".codex/auth.json").read_text())
     assert restored["tokens"]["access_token"] == codex_token, "ordinary switch lost the official login"
     turn("codex", "official", sid, "B")
+    first_input = len(codex_inputs)
+    turn("codex", "official", legacy, "official", managed=False)
+    assert any("private-unselected-sentence" in body for body in codex_inputs[first_input:])
+    assert all("new-thread-question" not in body for body in codex_inputs[first_input:])

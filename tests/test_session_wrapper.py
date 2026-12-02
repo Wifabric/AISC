@@ -182,7 +182,7 @@ class TestList(unittest.TestCase):
     def test_codex_idle_requires_a_completed_turn_in_the_same_open_rollout(self):
         path = Path(self.tmp) / "rollout.jsonl"
         (Path(self.tmp) / "settings.json").write_text('{"unifyCodexSessionHistory": true}')
-        for provider in ("openai", "custom"):
+        for provider in ("openai", "custom", "another"):
             header = {"type": "session_meta", "payload": {"id": SID, "model_provider": provider}}
             for event in ("task_started", "task_complete"):
                 tail = {"type": "event_msg", "payload": {"type": event}}
@@ -190,10 +190,18 @@ class TestList(unittest.TestCase):
                 rec = {}
                 wrapper._observe_codex_session(rec, (SID, path), self.tmp)
                 assert rec["managed_codex"] == (provider == "custom")
+                assert bool(rec.get("legacy_openai")) == (provider == "openai")
                 assert rec["native_idle"] == (event == "task_complete")
                 rec = {}
                 wrapper._observe_codex_session(rec, (RT, path), self.tmp)
                 assert "native_idle" not in rec
+
+        (Path(self.tmp) / "settings.json").write_text('{"unifyCodexSessionHistory": false}')
+        header["payload"]["model_provider"] = "openai"
+        path.write_text(json.dumps(header) + "\n" + json.dumps(tail) + "\n")
+        rec = {}
+        wrapper._observe_codex_session(rec, (SID, path), self.tmp)
+        assert rec["managed_codex"] is False and "legacy_openai" not in rec
 
     def test_aggregates_records_skips_non_json(self):
         for sid, agent in [(SID, "claude"), ("770e8400-e29b-41d4-a716-446655440000", "bash")]:

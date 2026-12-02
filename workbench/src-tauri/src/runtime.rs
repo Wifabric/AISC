@@ -1112,6 +1112,19 @@ pub async fn cc_switch_routing(
     cc_switch_call_value(&app, &window, argv, Some(request.to_string())).await
 }
 
+#[tauri::command]
+pub async fn create_codex_thread(
+    app: AppHandle, window: tauri::WebviewWindow, workspace: String, runtime_id: String, request: Value,
+) -> Result<Value, WorkbenchError> {
+    cc_switch_validate(&runtime_id, "codex")?;
+    let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
+    let argv = cc_switch_argv("new-thread", &runtime_id, "codex", &workspace, None);
+    let result = crate::cli::run_control_input_target(&target, argv, request.to_string(),
+        PROVIDER_TIMEOUT, CancellationToken::new()).await?;
+    if let Some(error) = envelope_error(&result) { return Err(error); }
+    Ok(result.data.unwrap_or(Value::Null))
+}
+
 /// D-6.8: the add-provider template manifest (adapter `templates` op).
 #[tauri::command]
 pub async fn cc_switch_templates(
