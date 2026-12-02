@@ -80,7 +80,7 @@ export const openSession = (
 // --- v2.1.8 T4: agent conversation discovery (captured, no PTY) ---
 
 export const liveSessionConversations = (workspace: string, runtimeId: string) =>
-  invoke<{ sessions: {session_id: string; agent: string; conversation_id?: string | null}[] }>(
+  invoke<{ sessions: {session_id: string; agent: string; conversation_id?: string | null; native_idle?: boolean; managed_codex?: boolean; state?: string}[] }>(
     "live_session_conversations", {workspace, runtimeId},
   );
 
@@ -252,8 +252,21 @@ export const conversationRead = (
 export const conversationExportMarkdown = (workspace: string, conversationId: string, agent: string, title: string) =>
   invoke<string | null>("conversation_export_markdown", { workspace, conversationId, agent, title });
 
+const pausedSessionInputs = new Set<string>();
+
+/** Freeze input for just the PTYs being checked and reconnected. This also
+ * covers paste and topic sends while the provider dialog is in another tab. */
+export function pauseSessionInputs(ids: string[]): () => void {
+  for (const id of ids) pausedSessionInputs.add(id);
+  return () => {
+    for (const id of ids) pausedSessionInputs.delete(id);
+  };
+}
+
 export const writeSession = (sessionId: string, bytes: number[]) =>
-  invoke<void>("write_session", { sessionId, bytes });
+  pausedSessionInputs.has(sessionId)
+    ? Promise.reject(new Error("Session is reconnecting"))
+    : invoke<void>("write_session", { sessionId, bytes });
 
 export const resizeSession = (sessionId: string, cols: number, rows: number) =>
   invoke<void>("resize_session", { sessionId, cols, rows });

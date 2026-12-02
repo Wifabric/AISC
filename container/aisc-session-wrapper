@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import time
 from typing import Any, Dict, Optional, Tuple
@@ -199,7 +200,7 @@ def _binary_available(binary: str) -> bool:
     return shutil.which(binary) is not None
 
 
-def _codex_resume_overrides() -> list:
+def _codex_resume_overrides(home=None) -> list:
     """``-c`` overrides that pin ``codex resume`` to the ACTIVE provider.
 
     批 8 手测 (2026-09-21): the rollout records the model provider used at
@@ -212,7 +213,7 @@ def _codex_resume_overrides() -> list:
     under the switched-to provider. Absent keys mean the config stays the
     single source of truth — pass nothing rather than guess.
     """
-    home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    home = home or os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
     path = os.path.join(home, "config.toml")
     provider = None
     model = None
@@ -228,6 +229,13 @@ def _codex_resume_overrides() -> list:
         cfg = tomllib.loads(text)
         provider = cfg.get("model_provider")
         model = cfg.get("model")
+        # On cc-switch's unified official connection both openai and custom
+        # are native choices. Let resume retain the thread's recorded identity.
+        if provider == "custom" and cfg.get("model_providers", {}).get("custom") == {
+            "name": "OpenAI", "requires_openai_auth": True,
+            "supports_websockets": True, "wire_api": "responses",
+        }:
+            provider = None
     except Exception:
         # Minimal fallback: top-level ``key = "value"`` assignments before
         # any [table] section (tomllib unavailable / malformed tail).
@@ -246,7 +254,7 @@ def _codex_resume_overrides() -> list:
     return argv
 
 
-def _agent_argv(agent: str, resume_id: Optional[str], fork_session: bool = False) -> Tuple[str, list]:
+def _agent_argv(agent: str, resume_id: Optional[str], fork_session: bool = False, codex_home=None) -> Tuple[str, list]:
     """Resolve (binary, argv) for an ``open`` request.
 
     v2.1.8 T4 (design §2): ``--resume-id`` converts to the provider-native
@@ -263,7 +271,7 @@ def _agent_argv(agent: str, resume_id: Optional[str], fork_session: bool = False
         if agent == "codex":
             if fork_session:
                 raise ValueError("agent does not support --fork-session: codex")
-            return "codex", ["codex", "--no-alt-screen", "resume", resume_id] + _codex_resume_overrides()
+            return "codex", ["codex", "--no-daemon", "--no-alt-screen", "resume", resume_id] + _codex_resume_overrides(codex_home)
         raise ValueError(f"agent does not support --resume-id: {agent}")
     if agent == "bash":
         # v2.1.8 T2/D-4: the interactive shell is zsh (ghost text via
@@ -282,7 +290,9 @@ def _agent_argv(agent: str, resume_id: Optional[str], fork_session: bool = False
         # has no terminal scrollback, so widening that bar alone cannot let
         # users drag through history. Use the upstream inline mode for both
         # new and resumed sessions; do not change the user's global config.
-        return binary, [binary, "--no-alt-screen"]
+        # Each Workbench pane owns its transport and rollout. A shared
+        # background server can keep the previous route after the PTY exits.
+        return binary, [binary, "--no-daemon", "--no-alt-screen"]
     return binary, [binary]
 
 
@@ -371,7 +381,7 @@ def _cmd_open(args: argparse.Namespace) -> int:
     env["AISC_AGENT"] = args.agent
 
     try:
-        binary, argv = _agent_argv(args.agent, args.resume_id, args.fork_session)
+        binary, argv = _agent_argv(args.agent, args.resume_id, args.fork_session, env["CODEX_HOME"])
         if args.agent == "claude" and not args.resume_id and "--session-id" not in argv:
             argv += ["--session-id", args.session_id]
     except ValueError as exc:
@@ -392,6 +402,18 @@ def _cmd_open(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTTOU, signal.SIG_IGN)
     signal.signal(signal.SIGTTIN, signal.SIG_IGN)
 
+    if args.agent == "codex":
+        # A user-installed older Codex can predate the background server.
+        # Such versions already run in the foreground and reject --no-daemon.
+        try:
+            help_result = subprocess.run(
+                [binary, "--help"], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL, timeout=5,
+            )
+            if help_result.returncode == 0 and b"--no-daemon" not in help_result.stdout:
+                argv.remove("--no-daemon")
+        except subprocess.TimeoutExpired:
+            pass  # use the packaged CLI's foreground flag
     pid, old_fg = _spawn_agent_foreground(binary, argv, env)
 
     start_ticks = _read_start_ticks(pid)
@@ -453,7 +475,7 @@ def _codex_rollout_in_group(record, sessions_root):
     if not pid or not record.get("start_ticks") or not _identity_matches(pid, record["start_ticks"]):
         return None
     root = os.path.realpath(sessions_root) + "/"
-    ids = set()
+    rollouts = set()
     for name in os.listdir("/proc"):
         if not name.isdigit():
             continue
@@ -469,10 +491,38 @@ def _codex_rollout_in_group(record, sessions_root):
                 if path.startswith(root):
                     match = re.fullmatch(r"rollout-.*-([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\.jsonl", os.path.basename(path))
                     if match:
-                        ids.add(match[1].lower())
+                        rollouts.add((match[1].lower(), path))
         except OSError:
             continue
-    return next(iter(ids)) if len(ids) == 1 else None
+    return next(iter(rollouts)) if len(rollouts) == 1 else None
+
+
+def _observe_codex_session(record, live, settings_dir):
+    """Only the current open rollout can prove this pane owns a completed turn."""
+    conversation, path = live
+    record["conversation_id"] = conversation
+    limit = 256 * 1024
+    try:
+        with open(path, "rb") as stream:
+            header = json.loads(stream.readline(limit))
+            size = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, size - limit))
+            tail = stream.read(limit)
+        if header.get("type") != "session_meta" or header["payload"]["id"] != conversation:
+            return
+        provider = header["payload"].get("model_provider")
+        if not tail.endswith(b"\n"):
+            return
+        last = json.loads(tail.splitlines()[-1])
+        record["native_idle"] = last.get("type") == "event_msg" and last["payload"].get("type") == "task_complete"
+        if provider == "custom" and settings_dir:
+            with open(os.path.join(settings_dir, "settings.json"), encoding="utf-8") as f:
+                if json.load(f).get("unifyCodexSessionHistory") is True:
+                    record["managed_codex"] = True
+        elif provider and provider != "custom":
+            record["managed_codex"] = False
+    except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError):
+        return
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
@@ -487,20 +537,45 @@ def _cmd_list(args: argparse.Namespace) -> int:
             except (json.JSONDecodeError, OSError):
                 continue
             if isinstance(rec, dict):
+                if rec.get("agent") == "claude" and rec.get("state") == "running":
+                    _observe_claude_session(rec)
                 if rec.get("agent") == "codex" and rec.get("state") == "running":
                     # D-23 (b38): a resume tab stores the resumed id at spawn,
                     # but codex can mint a NEW rollout in place (`/new`). The
                     # open rollout fd is the live source of truth, so prefer it
                     # and keep the stored id only while no rollout is open
                     # (e.g. before codex creates its transcript).
-                    directory = _load_context().get("codex_config_dir")
+                    context = _load_context()
+                    directory = context.get("codex_config_dir")
                     if directory:
                         live = _codex_rollout_in_group(rec, os.path.join(directory, "sessions"))
                         if live:
-                            rec["conversation_id"] = live
+                            _observe_codex_session(rec, live, context.get("cc_switch_config_dir"))
                 records.append(rec)
     print(json.dumps(records, ensure_ascii=False))
     return 0
+
+
+def _observe_claude_session(record):
+    """Use the native interactive process's current conversation and turn status."""
+    pid = record.get("pid")
+    if not isinstance(pid, int) or not record.get("start_ticks") or not _identity_matches(pid, record["start_ticks"]):
+        return
+    root = _load_context().get("claude_config_dir")
+    if not root:
+        return
+    try:
+        with open(os.path.join(root, "sessions", f"{pid}.json"), encoding="utf-8") as f:
+            native = json.load(f)
+    except (OSError, ValueError):
+        return
+    if not isinstance(native, dict) or native.get("pid") != pid:
+        return
+    conversation = native.get("sessionId")
+    if not isinstance(conversation, str) or not _is_uuid_v4(conversation):
+        return
+    record["conversation_id"] = conversation
+    record["native_idle"] = native.get("status") == "idle"
 
 
 # ---------------------------------------------------------------------------

@@ -2372,6 +2372,23 @@ def _pin_current_route(agent: str, secrets: list[str]) -> None:
              what=f"pin {agent} provider")
 
 
+def _restore_shared_codex_config(provider_id: str) -> None:
+    """proxy disable can restore a snapshot from before unified history was enabled.
+    Reapply the official row through cc-switch with the worker now stopped.
+    Only repair the missing table, leaving explicit provider configurations alone.
+    """
+    try:
+        preferences = json.loads((_db_path().parent / "settings.json").read_text(encoding="utf-8"))
+        if preferences.get("unifyCodexSessionHistory") is not True:
+            return
+        with (_codex_config_dir() / "config.toml").open("rb") as stream:
+            config = tomllib.load(stream)
+    except (AttributeError, OSError, ValueError):
+        return
+    if "model_provider" not in config and "custom" not in config.get("model_providers", {}):
+        _cli_switch_empty_config("codex", provider_id)
+
+
 def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
     """Activate a provider (IDEA-4): official non-interactive `provider switch`.
 
@@ -2488,6 +2505,8 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
         # is unreachable cruft, only the route state needs settling.
         _run_cli_quiet(["proxy", "-a", agent, "disable"], secrets)
     if agent == "codex":
+        if to_official:
+            _restore_shared_codex_config(provider_id)
         # Interactive codex ALSO demands an auth.json before it starts — a
         # marker placeholder that never carries a secret and never touches a
         # real ChatGPT login is managed post-switch.

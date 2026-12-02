@@ -505,6 +505,12 @@ if command -v cc-switch >/dev/null 2>&1; then
             echo "⚠️  cc-switch 状态对账失败；日志: $CC_SWITCH_RECONCILE_LOG" >&2
         fi
 
+        # Use cc-switch's native shared provider for new managed conversations.
+        # Plain enable only configures future sessions (no history migration).
+        if ! cc-switch settings codex-history enable > /tmp/aisc-codex-history.log 2>&1; then
+            echo "⚠️ Codex 原生会话共享配置未启用；现有对话仍可在原供应商继续。" >&2
+        fi
+
         # S9d: regenerate the codex model catalog for the CURRENT provider.
         # The daemon/preset refresh rewrites config.toml WITHOUT our
         # model_catalog_json key — without this, a workspace restart loses
