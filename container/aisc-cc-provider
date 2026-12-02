@@ -152,9 +152,16 @@ def read_snapshot(agent: str) -> list[dict[str, Any]]:
                 conn.execute("PRAGMA busy_timeout=10000")
                 columns = {r[1] for r in conn.execute("PRAGMA table_info(providers)")}
                 category = "category" if "category" in columns else "NULL"
+                queue = "0"
+                if "in_failover_queue" in columns and conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='proxy_config'"
+                ).fetchone() and any(r[1] == "auto_failover_enabled"
+                                     for r in conn.execute("PRAGMA table_info(proxy_config)")):
+                    queue = ("in_failover_queue AND EXISTS(SELECT 1 FROM proxy_config pc "
+                             "WHERE pc.app_type=providers.app_type AND pc.auto_failover_enabled=1)")
                 rows = conn.execute(
                     "SELECT id, name, settings_config, is_current, sort_index, meta, "
-                    f"notes, website_url, icon, icon_color, {category} "
+                    f"notes, website_url, icon, icon_color, {category}, {queue} "
                     "FROM providers WHERE app_type = ? ORDER BY sort_index, id",
                     (agent,),
                 ).fetchall()
@@ -171,7 +178,7 @@ def read_snapshot(agent: str) -> list[dict[str, Any]]:
             ERR_SNAPSHOT, f"snapshot query failed: {last_exc}") from last_exc
 
     snapshot: list[dict[str, Any]] = []
-    for pid, name, raw, is_current, sort_index, raw_meta, notes, website, icon, icon_color, category in rows:
+    for pid, name, raw, is_current, sort_index, raw_meta, notes, website, icon, icon_color, category, queued in rows:
         try:
             settings = json.loads(raw) if raw else {}
         except json.JSONDecodeError:
@@ -184,6 +191,7 @@ def read_snapshot(agent: str) -> list[dict[str, Any]]:
             {
                 "id": str(pid),
                 "category": str(category or ""),
+                "queued": bool(queued),
                 "name": str(name or pid),
                 "settings": settings if isinstance(settings, dict) else {},
                 "is_current": bool(is_current),
@@ -3549,6 +3557,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise AdapterError(ERR_BAD_REQUEST, str(exc)) from exc
             print(json.dumps({**_envelope(args.op, True), "routing": result}))
             return 0
+        if args.op in ("edit", "delete", "switch"):
+            sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+            import model_routes
+            model_routes.invalidate(args.agent)
         if args.op == "list":
             providers = op_list(args.agent, reveal_id=args.reveal_id)
         elif args.op == "add":
@@ -3565,8 +3577,7 @@ def main(argv: list[str] | None = None) -> int:
             # A manual "pin direct" also exits per-model routing. Keep saved rules.
             sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
             import model_routes
-            if model_routes.routing(args.agent):
-                model_routes.control(args.agent, {"action": "mode", "mode": "direct"})
+            model_routes.pin_direct(args.agent)
         else:
             if not args.id:
                 raise AdapterError(ERR_BAD_REQUEST, "delete requires --id")

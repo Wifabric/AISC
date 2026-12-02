@@ -103,3 +103,59 @@ def test_native_retry_identity_scopes_the_same_input_to_one_conversation():
     assert key != shim.turn_identity("claude", {"x-claude-code-session-id": "two"}, "/v1/messages", payload)[1]
     assert key != shim.turn_identity("claude", {}, "/v1/messages", dict(payload, messages=[]))[1]
     assert shim.turn_identity("codex", {}, "/v1/responses", {"model": "m"})[1] is None
+
+
+def test_aggregate_default_and_enabled_catalog(tmp_path, monkeypatch):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    providers = {
+        pid: (dict(id=pid, name=pid, is_current=pid == "current", **settings), ["m"])
+        for pid, settings in [
+            ("saved", {}), ("queue", {"queue_enabled": True}), ("current", {}),
+            ("override", {"aggregate_policy": "enabled"}),
+            ("disabled", {"aggregate_policy": "disabled", "queue_enabled": True}),
+        ]
+    }
+    monkeypatch.setattr(routes, "catalog", lambda agent: (providers, True))
+    assert routes.control("codex", {})["mode"] == "aggregate"
+    assert list(routes.aggregate_providers("codex")) == ["current", "queue", "override"]
+    routes.pin_direct("codex")
+    assert routes.policy("codex")[0] == "direct"
+    assert routes.policy("claude")[0] == "aggregate"
+
+
+def test_model_choice_requires_a_concrete_offered_model(configured):
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(routes.wait_for_decision, "codex", "m", "", "", "", lambda: True,
+                          timeout=4, options=["x", "y"])
+        deadline = time.monotonic() + 3
+        while not (pending := routes.control("claude", {"action": "pending"})["pending"]):
+            assert time.monotonic() < deadline
+            time.sleep(.02)
+        question, = pending
+        assert question["options"] == ["x", "y"]
+        answer = {"action": "decide", "id": question["id"], "decision": "confirm"}
+        for invalid in [answer, {**answer, "model": "z"}]:
+            with pytest.raises(routes.RouteError):
+                routes.control("codex", invalid)
+        with pytest.raises(routes.RouteError):
+            routes.control("claude", {**answer, "model": "x"})
+        routes.control("codex", {**answer, "model": "y"})
+        assert job.result() == "y"
+        with pytest.raises(routes.RouteError):
+            routes.control("codex", {**answer, "model": "x"})
+
+
+def test_invalidated_policy_cannot_resume_after_switching_back(configured):
+    original = routes.policy("codex")
+    routes.pin_direct("codex")
+    routes.control("codex", {"action": "mode", "mode": "routing"})
+    new = routes.policy("codex")
+    assert new[0] == original[0] and new[1] > original[1]
+
+
+@pytest.mark.parametrize("connected", [True, False])
+def test_timed_out_or_disconnected_choice_cannot_be_approved(configured, connected):
+    result = routes.wait_for_decision("codex", "m", "", "", "", lambda: connected,
+                                      timeout=.02, options=["x"])
+    assert not result
+    assert not routes.control("codex", {"action": "pending"})["pending"]
