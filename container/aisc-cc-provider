@@ -2358,6 +2358,20 @@ def _spawn_catalog_refresh(agent: str) -> None:
         pass
 
 
+def _pin_current_route(agent: str, secrets: list[str]) -> None:
+    """A manual provider choice must override a queue previously enabled in the TUI."""
+    db = sqlite3.connect(f"file:{_db_path().as_posix()}?mode=ro", uri=True, timeout=10)
+    try:
+        row = db.execute(
+            "SELECT auto_failover_enabled FROM proxy_config WHERE app_type = ?", (agent,)
+        ).fetchone()
+    finally:
+        db.close()
+    if row and row[0]:
+        _cli(["failover", "-a", agent, "disable"], secrets=secrets,
+             what=f"pin {agent} provider")
+
+
 def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
     """Activate a provider (IDEA-4): official non-interactive `provider switch`.
 
@@ -2385,6 +2399,8 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
     row = next((r for r in snapshot if r["id"] == provider_id), None)
     if row is None:
         raise AdapterError(ERR_NOT_FOUND, f"provider not found: {provider_id}")
+    secrets = snapshot_secrets(agent, snapshot)
+    _pin_current_route(agent, secrets)
     if row["is_current"] and not refresh_official:
         # Already active — idempotent success. BUT a previous attempt may
         # have died between the CLI switch and the post-hooks (a guard
@@ -2412,7 +2428,6 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
                 _apply_codex_model_catalog(row, live=False)
                 _spawn_catalog_refresh(agent)
         return op_list(agent)
-    secrets = snapshot_secrets(agent, snapshot)
     to_official = provider_id.endswith("-official")
     # D-29 (b38): the official-direct codex row must carry a non-empty
     # config so upstream can write the bearer token live; a reinstall can

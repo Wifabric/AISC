@@ -48,6 +48,7 @@ def create_db(dir_path: Path):
         "sort_index INTEGER, notes TEXT, icon TEXT, icon_color TEXT, meta TEXT, "
         "is_current INTEGER, in_failover_queue INTEGER)"
     )
+    conn.execute("CREATE TABLE proxy_config (app_type TEXT PRIMARY KEY, auto_failover_enabled INTEGER)")
     conn.commit()
     conn.close()
 
@@ -767,6 +768,17 @@ class RouteGuardTests(AdapterTestCase):
 
 
 class SwitchTests(AdapterTestCase):
+    def test_manual_switch_disables_an_existing_failover_queue(self):
+        seed_provider(self.dir, "a", CLAUDE_ENV, is_current=True)
+        seed_provider(self.dir, "b", {"ANTHROPIC_BASE_URL": "https://b"})
+        with sqlite3.connect(self.dir / "cc-switch.db") as db:
+            db.execute("INSERT INTO proxy_config VALUES ('claude', 1)")
+        db.close()
+        self.cli.fail_on["failover -a claude disable"] = "cannot disable automatic failover"
+        with self.assertRaisesRegex(A.AdapterError, "cannot disable"):
+            A.op_switch("claude", "b")
+        self.assertFalse(any("switch" in call.args for call in self.cli.calls))
+
     def test_switch_runs_cli_switch_and_returns_snapshot(self):
         seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)
         seed_provider(self.dir, "zhipu", {"ANTHROPIC_BASE_URL": "https://z"})

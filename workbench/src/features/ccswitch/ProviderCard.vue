@@ -36,9 +36,6 @@ const glyph = computed(() => props.provider.icon && !brand.value
   ? props.provider.icon
   : displayName.value.trim().charAt(0).toUpperCase());
 const glyphColor = computed(() => props.provider.icon_color || "");
-/** PP r3: the current provider has no 停用 button — switching happens by
- * enabling another entry (or the official one). */
-const startable = computed(() => !props.provider.is_current);
 /** 手测 r5#3 (2026-09-12): hot-swap makes the effective model invisible in
  * the CLI (it displays its startup name forever) — the CURRENT card states
  * what requests actually run on: the primary slot (claude role env) or the
@@ -85,7 +82,7 @@ const actualModel = computed(() => {
       <span v-if="actualModel" class="actual">{{ t("ccswitch.actualModel") }}：{{ actualModel }}</span>
     </span>
     <span class="actions" @click.stop @keydown.stop>
-      <button v-if="startable" class="start" :disabled="busy"
+      <button v-if="!official || !provider.is_current" class="start" :disabled="busy"
               :title="official ? t('ccswitch.cancelProxyHint') : t('ccswitch.activateHint')"
               @click="emit('activate')">
         <span class="tri" aria-hidden="true">▶</span>
