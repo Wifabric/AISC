@@ -2208,6 +2208,14 @@ def _nested_catalog_reference(value, path: Path) -> bool:
     return False
 
 
+def _saved_profile_uses_catalog(path: Path) -> bool:
+    for row in read_snapshot("codex"):
+        config = tomllib.loads((row.get("settings") or {}).get("config") or "")
+        if _nested_catalog_reference(config.get("profiles"), path):
+            return True
+    return False
+
+
 def _restore_native_codex_catalog(text, path, ownership):
     config = tomllib.loads(text)
     if ownership is not None and _points_to_catalog(config.get("model_catalog_json"), path):
@@ -2242,6 +2250,8 @@ def _commit_catalog(config, catalog, before, after, owner):
             return
         if (config.is_symlink() or catalog.is_symlink()
                 or (_read_optional(config), _read_optional(catalog)) != before):
+            return
+        if before[1] is not None and before[1] != after[1] and _saved_profile_uses_catalog(catalog):
             return
         if conn is not None and before != after:
             _advance_catalog_generation(conn)
@@ -2299,13 +2309,13 @@ def _apply_codex_model_catalog(
         pointer = config.get("model_catalog_json")
         mounted = _points_to_catalog(pointer, catalog_path)
         referenced = any(_nested_catalog_reference(v, catalog_path) for v in config.values())
+        if raw_catalog is not None and not referenced:
+            referenced = _saved_profile_uses_catalog(catalog_path)
 
         if row is None or row.get("id") == _OFFICIAL_ROW_ID["codex"]:
-            # The official row's saved search preference takes precedence even
-            # if a preceding third-party catalog also claimed that option.
-            saved = ((row or {}).get("settings") or {}).get("config") or ""
-            if own and tomllib.loads(saved).get("web_search") == "disabled":
-                own.pop("web_search", None)
+            saved = tomllib.loads(((row or {}).get("settings") or {}).get("config") or "")
+            if own:
+                own = {key: value for key, value in own.items() if saved.get(key) != value}
             new_text = _restore_native_codex_catalog(text, catalog_path, own)
             keep = referenced or own is None
             after = (new_text.encode() if new_text != text else raw_config,
@@ -2952,8 +2962,10 @@ def main(argv: list[str] | None = None) -> int:
         # (when no shim ever binds the stubs settle on the direct ports —
         # the pre-shim topology, connectivity intact).
         _wait_shim_up()
-        for _agent in ("claude", "codex"):
-            _point_stub_at_shim(_agent)
+        _point_stub_at_shim("claude")
+        if (_codex_config_dir() / "config.toml").is_file():
+            with _catalog_transaction(advance=True):
+                _point_stub_at_shim("codex")
         print(json.dumps(_envelope("shim-heal", True)))
         return 0
 
@@ -2972,8 +2984,9 @@ def main(argv: list[str] | None = None) -> int:
                 row = _current_codex_row()
             third_party = row is not None and _settings_are_real("codex", row)
             selected = row if row and (third_party or row["id"] == _OFFICIAL_ROW_ID["codex"]) else None
-            _apply_codex_model_catalog(selected, live=args.live, override_foreign=True,
-                                       owner=(generation, row))
+            # A restart or delayed refresh retains the current provider's live
+            # TUI mapping. Only an explicit provider switch may replace it.
+            _apply_codex_model_catalog(selected, live=args.live, owner=(generation, row))
         except AdapterError as exc:
             print(json.dumps(_envelope("catalog-sync", False, error={"code": exc.code, "message": exc.message})))
             return 1
