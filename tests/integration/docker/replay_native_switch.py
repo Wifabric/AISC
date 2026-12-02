@@ -334,5 +334,6 @@ if __name__ == "__main__":
     refuse_legacy(legacy)
     turn("codex", "B", sid, "official")
     switch("codex", "codex-official")
-    fixture_login("codex")
+    restored = json.loads((home / ".codex/auth.json").read_text())
+    assert restored["tokens"]["access_token"] == codex_token, "ordinary switch lost the official login"
     turn("codex", "official", sid, "B")
