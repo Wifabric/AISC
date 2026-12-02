@@ -1102,6 +1102,16 @@ pub async fn cc_switch_providers(
     cc_switch_call(&app, &window, argv, None).await
 }
 
+#[tauri::command]
+pub async fn cc_switch_routing(
+    app: AppHandle, window: tauri::WebviewWindow, workspace: String,
+    runtime_id: String, agent: String, request: Value,
+) -> Result<Value, WorkbenchError> {
+    cc_switch_validate(&runtime_id, &agent)?;
+    let argv = cc_switch_argv("routing", &runtime_id, &agent, &workspace, None);
+    cc_switch_call_value(&app, &window, argv, Some(request.to_string())).await
+}
+
 /// D-6.8: the add-provider template manifest (adapter `templates` op).
 #[tauri::command]
 pub async fn cc_switch_templates(

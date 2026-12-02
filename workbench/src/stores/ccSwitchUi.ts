@@ -242,6 +242,8 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
   }
 
   return {
+    routing: <T>(ws: string, rt: string, a: CcSwitchAgent, request: object) =>
+      ipc.ccSwitchRouting<T>(ws, rt, a, request),
     agent, providers, loading, busy, busyOp, error, errorDetail, fetchedModels,
     templatesSource,
     templates, loadTemplates,

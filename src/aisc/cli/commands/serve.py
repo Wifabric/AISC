@@ -261,7 +261,7 @@ _SERVE_SESSION_OPS = frozenset({"terminate", "list"})
 #: application/cc_switch_provider._OPS; anything else (bare TUI, future
 #: subcommands) stays denied — default-deny keeps the serial op loop safe.
 _SERVE_CC_SWITCH_OPS = frozenset({
-    "list", "add", "edit", "switch", "delete", "fetch-models", "templates",
+    "list", "add", "edit", "switch", "delete", "fetch-models", "templates", "routing",
 })
 # b10 (#3 终局): "templates" was added to _OPS in 2.1.12 (D-6.8) but this
 # mirror was never updated — every workbench-side manifest fetch was

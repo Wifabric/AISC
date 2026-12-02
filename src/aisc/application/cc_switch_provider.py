@@ -21,7 +21,7 @@ from aisc.domain.models import CliError, RuntimeExitCode
 PROTOCOL = "aisc.cc-switch-provider/v1"
 _ADAPTER_PATH = "/usr/local/bin/aisc-cc-provider"
 _AGENTS = ("claude", "codex")
-_OPS = ("list", "add", "edit", "switch", "delete", "fetch-models", "templates")
+_OPS = ("list", "add", "edit", "switch", "delete", "fetch-models", "templates", "routing")
 
 
 def _validate(runtime_id: str, agent: str, op: str) -> None:
@@ -159,6 +159,16 @@ def list_providers(runtime_id: str, agent: str, workspace: Optional[str], execut
     )
     return {"agent": agent, "providers": envelope.get("providers") or [],
             "operation_id": envelope.get("operation_id")}
+
+
+def model_routing(runtime_id: str, agent: str, workspace: Optional[str],
+                  request: Dict[str, Any], executor: Any = None) -> Dict[str, Any]:
+    from pathlib import Path
+    from aisc.application.data_root import workspace_state_dir
+
+    _validate(runtime_id, agent, "routing")
+    root = workspace_state_dir(Path(workspace or ".").resolve())
+    return _exec_adapter(runtime_id, root, executor, "routing", agent, None, request)["routing"]
 
 
 def list_templates(runtime_id: str, agent: str, workspace: Optional[str],
