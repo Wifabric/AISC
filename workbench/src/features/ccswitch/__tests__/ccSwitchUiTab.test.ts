@@ -65,9 +65,9 @@ function resultWithOfficial(): CcSwitchProvidersResult {
  * the official-direct guard reads matter here. */
 function setTabState(s: ReturnType<typeof useRuntimeStore>, state: "idle" | "running"): void {
   s.tabs = [{
-    tabId: "tab-1", agent: "bash", title: "bash", sessionId: "sess-1",
+    tabId: "tab-1", agent: "claude", title: "Claude", sessionId: "sess-1",
     sessionState: state, exit: null, savedTabId: null,
-    tree: { paneId: "pane-1", sessionType: "bash" },
+    tree: { kind: "pane", paneId: "pane-1", sessionType: "claude" },
     activePaneId: "pane-1",
     panes: { "pane-1": { sessionId: "sess-1", sessionState: state, exit: null } },
   } as never];
@@ -358,7 +358,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     // Card 0 is the pinned official-direct entry.
     await w.findAll(".card")[0]!.find("button.start").trigger("click");
     await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(message).mock.calls[0]![0]).toContain("先关闭所有标签");
+    expect(vi.mocked(message).mock.calls[0]![0]).toContain("Claude Code");
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
     w.unmount();
   });
@@ -383,16 +383,43 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
-  it("guards every provider switch — a third-party switch with tabs open is blocked (b43)", async () => {
+  it("selects a fixed third-party provider while the conversation stays open", async () => {
     const s = setup();
     setTabState(s, "running");
-    const { message } = await import("@tauri-apps/plugin-dialog");
-    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(RESULT(["deepseek", "zhipu"]));
+    const tab = s.tabs[0]!;
+    const snapshot = RESULT(["zhipu", "deepseek"]);
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(snapshot);
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
     await w.findAll(".card")[1]!.find("button.start").trigger("click");
-    await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
-    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledWith(s.workspace, s.runtimeId, "claude", "zhipu"));
+    expect(s.tabs[0]).toBe(tab);
+    expect(tab.sessionState).toBe("running");
+    w.unmount();
+  });
+
+  it("can pin the already current provider when a failover queue was enabled", async () => {
+    const s = setup();
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(RESULT(["deepseek", "zhipu"]));
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(2));
+    await w.get(".card.current button.start").trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledWith(s.workspace, s.runtimeId, "claude", "deepseek"));
+    w.unmount();
+  });
+
+  it("keeps unrelated engine tabs open when selecting an official provider", async () => {
+    const s = setup();
+    setTabState(s, "running");
+    const tab = s.tabs[0]!;
+    tab.tree = { kind: "pane", paneId: "pane-1", sessionType: "codex" };
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(resultWithOfficial());
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(resultWithOfficial());
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(3));
+    await w.findAll(".card")[0]!.get("button.start").trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledWith(s.workspace, s.runtimeId, "claude", "official"));
+    expect(s.tabs[0]?.sessionState).toBe("running");
     w.unmount();
   });
 

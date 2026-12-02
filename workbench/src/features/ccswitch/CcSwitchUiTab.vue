@@ -29,6 +29,7 @@ const ui = useCcSwitchUiStore();
 // storeToRefs keeps the reactive link (plain destructuring would break it).
 import ProviderEditPage from "./ProviderEditPage.vue";
 import ProviderCard from "./ProviderCard.vue";
+import { findLeaf } from "../../stores/paneTree";
 const { agent, providers, loading, busyOp, error } = storeToRefs(ui);
 
 // PP (D-12): the dedicated editor view replaces the popover workflow.
@@ -54,12 +55,11 @@ async function saveFromEditPage(
 // O4 (D-11): scoping — mutating ops (add/edit/switch/delete) stay mutually
 // exclusive; `fetch` is a read-only query and no longer freezes the panel.
 const mutating = computed(() => busyOp.value !== "" && busyOp.value !== "fetch");
-// D-30: switching/refreshing to official direct re-applies the route config
-// that already-running CLIs loaded at startup — every open tab must be closed
-// first. "Open" matches the history layout's definition (non-idle).
-const openTabCount = computed(
-  () => store.tabs.filter((tab) => tab.sessionState !== "idle").length,
-);
+const hasLiveAgentPane = computed(() => store.tabs.some(tab =>
+  Object.entries(tab.panes).some(([id, pane]) =>
+    findLeaf(tab.tree, id)?.sessionType === agent.value &&
+    ["starting", "running", "closing"].includes(pane.sessionState))));
+
 // O4: an honest switch progress read-out — the op is one docker exec with no
 // step events, so show a live elapsed counter instead of a fake stepper.
 // 手测 r2: the progress card rides the GLOBAL toast (kind=progress, sticky,
@@ -148,11 +148,10 @@ let rowFlashTimer: number | null = null;
 
 async function activate(p: CcSwitchProvider): Promise<void> {
   const direct = p === officialCard.value;
-  if (mutating.value || (p.is_current && !direct)) return;
-  if (openTabCount.value > 0) {
-    // D-30 (b43 扩): running tabs still hold the route config they started with,
-    // so block the switch/refresh and ask the user to close all tabs first.
-    await message(t("ccswitch.closeTabsBeforeSwitch"), {
+  if (mutating.value) return;
+  if (hasLiveAgentPane.value && (direct || officialCard.value?.is_current)) {
+    // Crossing the native login boundary changes the CLI transport at startup.
+    await message(t("ccswitch.closeTabsBeforeSwitch", { agent: agent.value === "codex" ? "Codex" : "Claude Code" }), {
       title: direct ? t("ccswitch.officialDirect") : (p.name || p.id),
       kind: "warning",
     });
