@@ -1727,6 +1727,31 @@ class OfficialCatalogTests(AdapterTestCase):
         self.assertNotIn("model_catalog_json", tomllib.loads(self.config.read_text()))
         self.assertEqual(self.managed.read_bytes(), legacy)
 
+    def test_destination_gets_a_catalog_while_an_inactive_profile_retains_its_copy(self):
+        legacy = LEGACY_CATALOG.read_bytes()
+        self.managed.write_bytes(legacy)
+        seed_provider(self.dir, "prior", {}, agent="codex", settings={
+            "config": '[profiles.work]\nmodel_catalog_json = "./aisc-model-catalog.json"\n'})
+        doc = ('model = "destination-model"\nmodel_provider = "destination"\n'
+               '[model_providers.destination]\nbase_url = "http://localhost"\n')
+        seed_provider(self.dir, "destination", {}, agent="codex", settings={"config": doc})
+        with catalog_test_db(self.dir / "cc-switch.db") as db:
+            db.execute("UPDATE providers SET is_current = (id = 'destination')")
+        self.config.write_text(doc)
+        self.sync()
+        mounted = Path(tomllib.loads(self.config.read_text())["model_catalog_json"])
+        self.assertNotEqual(mounted, self.managed)
+        self.assertEqual([m["slug"] for m in json.loads(mounted.read_bytes())["models"]],
+                         ["destination-model"])
+        self.sync("--live")
+        self.assertEqual(Path(tomllib.loads(self.config.read_text())["model_catalog_json"]), mounted)
+        self.assertEqual(self.managed.read_bytes(), legacy)
+        with catalog_test_db(self.dir / "cc-switch.db") as db:
+            db.execute("UPDATE providers SET is_current = (id = 'codex-official')")
+        self.sync()
+        self.assertNotIn("model_catalog_json", tomllib.loads(self.config.read_text()))
+        self.assertEqual(self.managed.read_bytes(), legacy)
+
     def test_restart_preserves_live_third_party_mapping(self):
         saved = 'model_provider = "custom"\n[model_providers.custom]\nbase_url = "http://localhost"\n'
         with catalog_test_db(self.dir / "cc-switch.db") as db:
