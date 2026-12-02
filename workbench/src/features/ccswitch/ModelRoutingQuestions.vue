@@ -36,12 +36,12 @@ watch([live, () => store.workspace, () => store.runtimeId], () => {
 }, {immediate: true});
 onBeforeUnmount(() => { generation++; clearTimeout(timer); });
 
-async function decide(q: ModelRoutingQuestion, decision: "confirm" | "cancel") {
+async function decide(q: ModelRoutingQuestion, decision: "confirm" | "cancel", model?: string) {
   const token = generation;
   deciding.value = q.id;
   error.value = "";
   try {
-    await ui.routing(store.workspace!, store.runtimeId!, q.agent, {action: "decide", id: q.id, decision});
+    await ui.routing(store.workspace!, store.runtimeId!, q.agent, {action: "decide", id: q.id, decision, model});
     if (token === generation) pending.value = pending.value.filter(item => item.id !== q.id);
   } catch (e) {
     if (token === generation) error.value = (e as Error)?.message ?? String(e);
@@ -54,8 +54,10 @@ async function decide(q: ModelRoutingQuestion, decision: "confirm" | "cancel") {
 <template>
   <aside v-if="pending.length" class="questions" aria-live="polite">
     <section v-for="q in pending" :key="q.id">
-      <p>{{ t("ccswitch.routingQuestion", q) }}</p>
-      <button :disabled="!!deciding" @click="decide(q, 'confirm')">{{ t("ccswitch.routingConfirm") }}</button>
+      <p>{{ t(q.options?.length ? "ccswitch.chooseOtherModel" : "ccswitch.routingQuestion", q) }}</p>
+      <button v-for="model in q.options" :key="model" :disabled="!!deciding"
+        @click="decide(q, 'confirm', model)">{{ model }}</button>
+      <button v-if="!q.options?.length" :disabled="!!deciding" @click="decide(q, 'confirm')">{{ t("ccswitch.routingConfirm") }}</button>
       <button :disabled="!!deciding" @click="decide(q, 'cancel')">{{ t("ccswitch.routingCancel") }}</button>
     </section>
     <p v-if="error" role="alert">{{ error }}</p>

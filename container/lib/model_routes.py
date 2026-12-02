@@ -36,15 +36,41 @@ def state():
         db.execute("""CREATE TABLE IF NOT EXISTS confirmation(id TEXT PRIMARY KEY, scope TEXT,
                       agent TEXT, model TEXT, preferred TEXT, alternate TEXT, session TEXT,
                       expires REAL, decision TEXT)""")
+        db.execute("CREATE TABLE IF NOT EXISTS revision(agent TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+        # Separate table keeps B4 confirmations readable across upgrades.
+        db.execute("CREATE TABLE IF NOT EXISTS model_choice(id TEXT PRIMARY KEY, options TEXT, selected TEXT)")
         yield db
 
 
-def routing(agent):
+def policy(agent):
     path = state_path()
     if not path or not path.exists():
-        return False
+        return "aggregate", 0
     with state() as db:
-        return db.execute("SELECT 1 FROM mode WHERE agent=? AND value='routing'", (agent,)).fetchone() is not None
+        row = db.execute("""SELECT (SELECT value FROM mode WHERE agent=?),
+                            (SELECT value FROM revision WHERE agent=?)""", (agent, agent)).fetchone()
+        return row[0] or "aggregate", row[1] or 0
+
+
+def routing(agent):
+    return policy(agent)[0] == "routing"
+
+
+def changed(db, agent):
+    db.execute("""INSERT INTO revision VALUES(?,1) ON CONFLICT(agent)
+                  DO UPDATE SET value=value+1""", (agent,))
+    db.execute("UPDATE confirmation SET decision='cancel' WHERE agent=?", (agent,))
+
+
+def invalidate(agent):
+    with state() as db:
+        changed(db, agent)
+
+
+def pin_direct(agent):
+    with state() as db:
+        db.execute("INSERT OR REPLACE INTO mode VALUES(?, 'direct')", (agent,))
+        changed(db, agent)
 
 
 @lru_cache(maxsize=1)
@@ -82,8 +108,24 @@ def catalog(agent):
         models = sorted({re.sub(r"\[1m\]$", "", m, flags=re.I) for m in models if m})
         if agent == "claude":
             view["key_env"] = next(k for k in api["_CLAUDE_SECRET_KEYS"] if settings["env"].get(k))
+        view["queue_enabled"] = bool(row.get("queued"))
+        view["aggregate_policy"] = meta.get("aiscAggregatePolicy", "inherit")
         result[row["id"]] = (view, models)
     return result, active
+
+
+def eligible(view):
+    setting = view.get("aggregate_policy", "inherit")
+    return (view.get("is_current") or setting == "enabled"
+            or (setting == "inherit" and view.get("queue_enabled", False)))
+
+
+def aggregate_providers(agent):
+    providers, active = catalog(agent)
+    if not active:
+        raise RouteError("Aggregate routing requires an active third-party connection")
+    return dict(sorted(((pid, entry) for pid, entry in providers.items() if eligible(entry[0])),
+                       key=lambda item: not item[1][0]["is_current"]))
 
 
 def rules(db, agent):
@@ -123,14 +165,22 @@ def control(agent, request):
     scope = socket.gethostname()
     with state() as db:
         if action == "pending":
-            rows = db.execute("""SELECT id,agent,model,preferred,alternate,session FROM confirmation
+            rows = db.execute("""SELECT c.id,agent,model,preferred,alternate,session,options FROM confirmation c
+                                 LEFT JOIN model_choice USING(id)
                                  WHERE scope=? AND decision IS NULL AND expires>? ORDER BY expires""",
                               (scope, time.time()))
-            return {"pending": [dict(r) for r in rows]}
+            return {"pending": [{**dict(r), "options": json.loads(r["options"] or "[]")} for r in rows]}
         if action == "decide":
             decision = request.get("decision")
             if decision not in ("confirm", "cancel"):
                 raise RouteError("Invalid decision")
+            key = request.get("id")
+            choice = db.execute("SELECT options FROM model_choice WHERE id=?", (key,)).fetchone()
+            if choice and decision == "confirm":
+                selected = request.get("model")
+                if selected not in json.loads(choice[0]):
+                    raise RouteError("Select one of the offered models")
+                db.execute("UPDATE model_choice SET selected=? WHERE id=?", (selected, key))
             count = db.execute("""UPDATE confirmation SET decision=? WHERE id=? AND agent=?
                                   AND scope=? AND decision IS NULL AND expires>?""",
                                (decision, request.get("id"), agent, scope, time.time())).rowcount
@@ -147,30 +197,40 @@ def control(agent, request):
                    for p in targets) or len(set(targets)) != len(targets):
                 raise RouteError("Each allowed provider must offer the selected model")
             db.execute("INSERT OR REPLACE INTO rule VALUES(?,?,?)", (agent, model, json.dumps(targets)))
+        elif action == "eligibility":
+            pid, setting = request.get("provider"), request.get("policy")
+            if pid not in providers or setting not in ("inherit", "enabled", "disabled"):
+                raise RouteError("Invalid aggregate provider setting")
+            adapter()["_db_merge_meta"](agent, pid, {"aiscAggregatePolicy": setting})
+            changed(db, agent)
+            providers, active = catalog(agent)
         elif action not in ("get", "mode"):
             raise RouteError("Unknown routing operation")
         if action in ("save", "mode"):
             mode = request.get("mode")
-            if mode not in ("direct", "routing"):
+            if mode not in ("direct", "routing", "aggregate"):
                 raise RouteError("Invalid routing mode")
             if mode == "routing" and (not active or not rules(db, agent)):
                 raise RouteError("Activate a third-party provider and save a model preference first")
-            if mode == "routing":
+            if mode in ("routing", "aggregate") and active:
                 check_entrypoint(agent)
+            if mode == "direct" and active:
+                api = adapter()
+                current = next((row for row in api["read_snapshot"](agent) if row["is_current"]), None)
+                if current:
+                    api["op_switch"](agent, current["id"])
             db.execute("INSERT OR REPLACE INTO mode VALUES(?,?)", (agent, mode))
-            # Any visible question was issued under the old policy.
-            if action == "save" and mode == "routing":
-                db.execute("UPDATE confirmation SET decision='cancel' WHERE agent=? AND scope=? AND model=?",
-                           (agent, scope, model))
-            else:
-                db.execute("UPDATE confirmation SET decision='cancel' WHERE agent=? AND scope=?", (agent, scope))
+            changed(db, agent)
         mode = db.execute("SELECT value FROM mode WHERE agent=?", (agent,)).fetchone()
-        return {"mode": mode[0] if mode else "direct", "active": active, "rules": rules(db, agent),
-                "providers": [{"id": pid, "name": view["name"], "models": models}
+        return {"mode": mode[0] if mode else "aggregate", "active": active, "rules": rules(db, agent),
+                "providers": [{"id": pid, "name": view["name"], "models": models,
+                               "current": bool(view.get("is_current")), "enabled": bool(eligible(view)),
+                               "queue_enabled": bool(view.get("queue_enabled")),
+                               "policy": view.get("aggregate_policy", "inherit")}
                               for pid, (view, models) in providers.items()]}
 
 
-def wait_for_decision(agent, model, preferred, alternate, session, connected, timeout=100):
+def wait_for_decision(agent, model, preferred, alternate, session, connected, timeout=100, options=()):
     """The request body stays on its HTTP handler's stack, never in the database."""
     key = str(uuid.uuid4())
     # Keep only a UUID suffix for disambiguating concurrent native conversations.
@@ -178,17 +238,24 @@ def wait_for_decision(agent, model, preferred, alternate, session, connected, ti
     label = session_id.group()[-8:] if session_id else key[:8]
     with state() as db:
         db.execute("DELETE FROM confirmation WHERE expires<=?", (time.time(),))
+        db.execute("DELETE FROM model_choice WHERE id NOT IN (SELECT id FROM confirmation)")
+        if options:
+            db.execute("INSERT INTO model_choice VALUES(?,?,NULL)", (key, json.dumps(options)))
         db.execute("INSERT INTO confirmation VALUES(?,?,?,?,?,?,?,?,NULL)",
                    (key, socket.gethostname(), agent, model, preferred, alternate, label, time.time()+timeout))
     try:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline and connected():
             with state() as db:
-                row = db.execute("SELECT decision FROM confirmation WHERE id=?", (key,)).fetchone()
+                row = db.execute("""SELECT decision,selected FROM confirmation
+                                    LEFT JOIN model_choice USING(id) WHERE id=?""", (key,)).fetchone()
             if not row or row[0]:
-                return bool(row and row[0] == "confirm" and connected())
+                if row and row[0] == "confirm" and connected():
+                    return row[1] if options else True
+                return False
             time.sleep(0.2)
         return False
     finally:
         with state() as db:
             db.execute("DELETE FROM confirmation WHERE id=?", (key,))
+            db.execute("DELETE FROM model_choice WHERE id=?", (key,))

@@ -48,7 +48,26 @@ function save() {
     <summary>{{ t("ccswitch.modelRouting") }}</summary>
     <div v-if="error" role="alert">{{ error }}</div>
     <template v-if="settings">
-      <p>{{ t(settings.mode === "routing" ? "ccswitch.routingOn" : "ccswitch.routingOff") }}</p>
+      <p>{{ t(settings.mode === "aggregate" ? "ccswitch.aggregateOn" :
+        settings.mode === "routing" ? "ccswitch.routingOn" : "ccswitch.routingOff") }}</p>
+      <button v-if="settings.mode !== 'aggregate'" :disabled="busy" @click="update({action:'mode', mode:'aggregate'})">
+        {{ t("ccswitch.aggregateUse") }}
+      </button>
+      <button v-if="settings.mode !== 'routing' && Object.keys(settings.rules).length" :disabled="busy || !settings.active"
+        @click="update({action:'mode', mode:'routing'})">{{ t("ccswitch.routingUse") }}</button>
+      <fieldset v-if="settings.providers.length" :disabled="busy">
+        <legend>{{ t("ccswitch.aggregateProviders") }}</legend>
+        <label v-for="p in settings.providers" :key="p.id">
+          {{ p.name }}
+          <span v-if="p.current">{{ t("ccswitch.aggregateCurrent") }}</span>
+          <select v-else :value="p.policy" @change="update({action:'eligibility', provider:p.id,
+            policy:($event.target as HTMLSelectElement).value})">
+            <option value="inherit">{{ t(p.queue_enabled ? "ccswitch.queueEnabled" : "ccswitch.queueDisabled") }}</option>
+            <option value="enabled">{{ t("ccswitch.aggregateEnable") }}</option>
+            <option value="disabled">{{ t("ccswitch.aggregateDisable") }}</option>
+          </select>
+        </label>
+      </fieldset>
       <p v-if="!settings.active">{{ t("ccswitch.routingActivate") }}</p>
       <p v-if="agent === 'codex' && providers.some(p => p.base_url && !settings?.providers.some(row => row.id === p.id))">
         {{ t("ccswitch.routingOwnKey") }}
@@ -71,7 +90,7 @@ function save() {
         </fieldset>
         <button :disabled="!preferred" @click="save">{{ t("ccswitch.routingSave") }}</button>
       </fieldset>
-      <button v-if="settings.mode === 'routing'" :disabled="busy" @click="update({action:'mode', mode:'direct'})">
+      <button v-if="settings.mode !== 'direct'" :disabled="busy" @click="update({action:'mode', mode:'direct'})">
         {{ t("ccswitch.routingDirect") }}
       </button>
     </template>
