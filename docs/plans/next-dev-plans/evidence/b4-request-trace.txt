@@ -1,0 +1,80 @@
+Windows Workbench model-routing controls
+UI saved claude pA pB
+UI saved claude pB pA
+UI questions [ 'claude · 65bc2c07 · demo-model。pB 在回复前失败，仅将本次请求发送给 pA？\n\n仅本次切换取消' ]
+UI questions [ 'claude · 65bc2c07 · demo-model。pB 在回复前失败，仅将本次请求发送给 pA？\n\n仅本次切换取消' ]
+UI saved codex pA pB
+UI saved codex pB pA
+UI questions [ 'codex · b1370a2c · demo-model。pB 在回复前失败，仅将本次请求发送给 pA？\n\n仅本次切换取消' ]
+UI questions [ 'codex · b1370a2c · demo-model。pB 在回复前失败，仅将本次请求发送给 pA？\n\n仅本次切换取消' ]
+UI questions [
+  'claude · b82fd1e0 · demo-model。pB 在回复前失败，仅将本次请求发送给 pA？\n\n仅本次切换取消',
+  'claude · 9a90c49f · demo-model。pB 在回复前失败，仅将本次请求发送给 pA？\n\n仅本次切换取消'
+]
+UI questions [ 'claude · 9a90c49f · demo-model。pB 在回复前失败，仅将本次请求发送给 pA？\n\n仅本次切换取消' ]
+UI questions [
+  'codex · bb9f944d · demo-model。pB 在回复前失败，仅将本次请求发送给 pA？\n\n仅本次切换取消',
+  'codex · 1b0f51f9 · demo-model。pB 在回复前失败，仅将本次请求发送给 pA？\n\n仅本次切换取消'
+]
+UI questions [ 'codex · 1b0f51f9 · demo-model。pB 在回复前失败，仅将本次请求发送给 pA？\n\n仅本次切换取消' ]
+GUI PASS
+
+Network-isolated packaged clients and loopback receipt order
+VERSION cc-switch cc-switch 5.11.4
+VERSION codex codex-cli 0.172.0
+VERSION claude 2.1.332 (Claude Code)
+WAIT claude-A
+RECEIVED ('A', '/v1/messages?beta=true', 'demo-model')
+OK claude 156 A
+WAIT claude-B
+RECEIVED ('B', '/v1/messages?beta=true', 'demo-model')
+OK claude 156 B
+RECEIVED ('B', '/v1/messages?beta=true', 'demo-model')
+DECISION claude 156 3 ['B'] ('4247e47a-3c16-4d3d-9722-ccf065bc2c07', True, 'API Error: 400 Fallback cancelled or expired')
+RECEIVED ('B', '/v1/messages?beta=true', 'demo-model')
+RECEIVED ('A', '/v1/messages?beta=true', 'demo-model')
+DECISION claude 156 4 ['B', 'A'] ('4247e47a-3c16-4d3d-9722-ccf065bc2c07', False, 'Answer A')
+RECEIVED ('B', '/v1/messages?beta=true', 'demo-model')
+RECEIVED ('B', '/v1/messages?beta=true', 'demo-model')
+CUT claude 156 ('4247e47a-3c16-4d3d-9722-ccf065bc2c07', True, 'API Error: 400 The response stream was interrupted; this request was not replayed') ['B']
+WAIT codex-A
+RECEIVED ('A', '/v1/responses', 'demo-model')
+OK codex 366 A
+WAIT codex-B
+RECEIVED ('B', '/v1/responses', 'demo-model')
+OK codex 366 B
+RECEIVED ('B', '/v1/responses', 'demo-model')
+DECISION codex 366 3 ['B'] failed
+RECEIVED ('B', '/v1/responses', 'demo-model')
+RECEIVED ('A', '/v1/responses', 'demo-model')
+DECISION codex 366 4 ['B', 'A'] completed
+RECEIVED ('B', '/v1/responses', 'demo-model')
+RECEIVED ('B', '/v1/responses', 'demo-model')
+CUT codex 366 failed ['B']
+RECEIVED ('B', '/v1/messages?beta=true', 'demo-model')
+RECEIVED ('B', '/v1/messages?beta=true', 'demo-model')
+RECEIVED ('A', '/v1/messages?beta=true', 'demo-model')
+ISOLATED claude ['B', 'B', 'A']
+PARALLEL codex 702
+PARALLEL codex 704
+RECEIVED ('B', '/v1/responses', 'demo-model')
+RECEIVED ('B', '/v1/responses', 'demo-model')
+RECEIVED ('A', '/v1/responses', 'demo-model')
+ISOLATED codex ['B', 'B', 'A']
+READY
+
+Workbench PTY: switch model within each native conversation
+claude 1893 first ('a35b1eda-3491-4700-9447-1de1e3139a2c', False, 'Answer B')
+claude 1893 second ('a35b1eda-3491-4700-9447-1de1e3139a2c', False, 'Answer A')
+CODEX 01a235aa-aeb0-7ce0-bfa9-69e53d157392 None
+codex 1954 first completed
+CODEX 01a235aa-aeb0-7ce0-bfa9-69e53d157392 None
+codex 1954 second completed
+RECEIVED ('B', '/v1/messages?beta=true', 'demo-model')
+RECEIVED ('A', '/v1/messages?beta=true', 'qa-second-model')
+RECEIVED ('B', '/v1/responses', 'demo-model')
+RECEIVED ('A', '/v1/responses', 'qa-second-model')
+
+Claude validation and inference requests on A (last PTY run)
+A /v1/messages?beta=true qa-second-model stream False
+A /v1/messages?beta=true qa-second-model stream True
