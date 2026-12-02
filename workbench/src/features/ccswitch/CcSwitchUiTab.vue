@@ -205,12 +205,19 @@ const hasRuntime = computed(() => Boolean(store.runtimeId && store.workspace));
 
 // Older images can expose the upstream's automatic "default" import alongside
 // the canonical direct route. Only collapse a bare, uncustomized placeholder.
-const legacyDirect = computed(() => providers.value.find(p =>
-  p.id === "default" && (!p.name || p.name.toLowerCase() === "default") &&
-  !p.base_url && !p.model && !p.has_api_key && !p.notes && !p.website_url &&
-  !p.icon && !p.model_catalog?.length && !Object.keys(p.role_env ?? {}).length));
+const canonicalDirect = computed(() => providers.value.find(p =>
+  p.id === `${agent.value}-official` && (agent.value === "codex" || !p.base_url)));
+const legacyDirect = computed(() => {
+  // The adapter has checked the stored Codex route and collapsed any alias.
+  // A remaining "default" can have an explicit relay with no display URL.
+  if (agent.value === "codex" && canonicalDirect.value) return undefined;
+  return providers.value.find(p =>
+    p.id === "default" && (!p.name || p.name.toLowerCase() === "default") &&
+    !p.base_url && !p.model && !p.has_api_key && !p.notes && !p.website_url &&
+    !p.icon && !p.model_catalog?.length && !Object.keys(p.role_env ?? {}).length);
+});
 const officialCard = computed(() => {
-  const canonical = providers.value.find(p => p.id === `${agent.value}-official` && !p.base_url);
+  const canonical = canonicalDirect.value;
   if (canonical && legacyDirect.value?.is_current) return { ...canonical, is_current: true };
   return canonical ?? legacyDirect.value;
 });

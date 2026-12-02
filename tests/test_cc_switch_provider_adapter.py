@@ -192,6 +192,115 @@ class AdapterTestCase(unittest.TestCase):
 
 
 class SnapshotAndRedactionTests(AdapterTestCase):
+    def test_official_edit_preserves_login_and_applies_mapping_on_reopen(self):
+        config = 'model = "old"\nmodel_context_window = 128000\n[profiles.private]\nmodel = "inside"\n'
+        seed_provider(self.dir, "codex-official", {}, agent="codex", is_current=True,
+                      settings={"auth": {}, "config": config})
+        path = self.dir / "config.toml"
+        path.write_text(config)
+        login = self.dir / "auth.json"
+        login.write_text('{"tokens":{"access_token":"test-account"}}')
+        native = {"alpha": {"slug": "alpha", "display_name": "Alpha", "visibility": "list",
+                             "base_instructions": "native instructions", "context_window": 90000}}
+        patch = {"model": "alpha", "compact_threshold": 54000, "model_catalog": {
+            "models": [{"model": "alpha", "display_name": "Work", "contextWindow": 75000}]}}
+        with mock.patch.object(A, "_official_codex_models", return_value=native):
+            A.op_edit("codex", "codex-official", {"patch": patch})
+        saved = A.op_list("codex")[0]
+        self.assertEqual((saved["is_current"], saved["model"], saved["compact_threshold"]),
+                         (True, "alpha", 54000))
+        self.assertEqual(saved["model_catalog"], [{"model": "alpha", "display_name": "Work",
+                                                   "context_window": 75000}])
+        for restart in (False, True):
+            if restart:
+                path.write_text(config)
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(A.main(["catalog-sync", "--live"]), 0)
+            cfg = A.tomllib.loads(path.read_text())
+            self.assertEqual(cfg["model"], "alpha")
+            self.assertEqual(cfg["profiles"]["private"]["model"], "inside")
+            self.assertNotIn("model_provider", cfg)
+            self.assertEqual(cfg["model_auto_compact_token_limit"], 54000)
+            rows = json.loads(Path(cfg["model_catalog_json"]).read_text())["models"]
+            self.assertEqual([(m["slug"], m["display_name"], m["context_window"],
+                               m["base_instructions"]) for m in rows],
+                             [("alpha", "Work", 75000, "native instructions")])
+        self.assertEqual(login.read_text(), '{"tokens":{"access_token":"test-account"}}')
+        self.assertEqual(self.cli.calls, [])
+
+        # Removing the label and window uses fresh native ModelInfo.
+        patch["model_catalog"]["models"][0].update(display_name="", contextWindow=0)
+        with mock.patch.object(A, "_official_codex_models", return_value=native):
+            A.op_edit("codex", "codex-official", {"patch": patch})
+        restored = json.loads(Path(cfg["model_catalog_json"]).read_text())["models"][0]
+        self.assertEqual(restored, {**native["alpha"], "priority": 0})
+        patch.update(model="", compact_threshold=0, model_catalog={"models": []})
+        A.op_edit("codex", "codex-official", {"patch": patch})
+        self.assertEqual(A.tomllib.loads(path.read_text()),
+                         {"model": "old", "model_context_window": 128000, "profiles": {"private": {"model": "inside"}}})
+        self.assertFalse(Path(cfg["model_catalog_json"]).exists())
+
+    def test_fetch_official_models_uses_isolated_account_login_and_reports_lookup_failures(self):
+        seed_provider(self.dir, "codex-official", {}, agent="codex", is_current=True,
+                      settings={"auth": {}, "config": 'model = "old-default"\n'})
+        def fetch():
+            return A.op_fetch_models("codex", "codex-official")
+
+        self.assertFalse(fetch()["available"])
+        tokens = {"access_token": "fixture", "refresh_token": "rotate-secret"}
+        login = self.dir / "auth.json"
+        login.write_text(json.dumps({"tokens": tokens}))
+
+        def native_picker(probe, env):
+            self.assertNotEqual(probe, self.dir)
+            self.assertEqual(env["CODEX_CONFIG_DIR"], str(probe))
+            self.assertNotIn("OPENAI_API_KEY", env)
+            auth = json.loads((probe / "auth.json").read_text())
+            self.assertEqual(auth["tokens"], {**tokens, "refresh_token": ""})
+            return {"account-model": {"slug": "account-model"}}
+
+        with mock.patch.object(A, "_native_picker_models", side_effect=native_picker):
+            self.assertEqual(fetch()["models"], ["account-model"])
+        with mock.patch.object(A, "_native_picker_models", side_effect=FileNotFoundError):
+            self.assertFalse(fetch()["available"])
+        self.assertEqual(json.loads(login.read_text())["tokens"], tokens)
+        self.assertEqual(self.cli.calls, [])
+
+    def test_native_picker_uses_visible_pages_and_requires_a_fresh_remote_cache(self):
+        pages = [
+            {"id": 1, "result": {}},
+            {"method": "configWarning", "params": {}},
+            {"id": 2, "result": {"data": [{"id": "b"}], "nextCursor": "page-2"}},
+            {"id": 3, "result": {"data": [{"id": "a"}], "nextCursor": None}},
+        ]
+        with mock.patch.object(subprocess, "Popen") as popen:
+            server = popen.return_value.__enter__.return_value
+            server.stdout = iter(json.dumps(message) for message in pages)
+            # With no cache Codex can still report built-in model IDs.
+            with self.assertRaises(FileNotFoundError):
+                A._native_picker_models(self.dir, {})
+            (self.dir / "models_cache.json").write_text(json.dumps({
+                "models": [{"slug": "a"}, {"slug": "hidden"}, {"slug": "b"}]}))
+            server.stdout = iter(json.dumps(message) for message in pages)
+            selected = A._native_picker_models(self.dir, {})
+            self.assertEqual(list(selected), ["b", "a"])
+            sent = [json.loads(call.args[0]) for call in server.stdin.write.call_args_list[-4:]]
+            self.assertEqual(sent[-1]["params"]["cursor"], "page-2")
+            self.assertEqual(popen.call_args.args[0][-2:], ["codex", "app-server"])
+
+    def test_inactive_official_edit_does_not_change_active_provider_or_accept_unknown_default(self):
+        seed_provider(self.dir, "codex-official", {}, agent="codex",
+                      settings={"auth": {}, "config": 'model = "old"\n'})
+        cfg = self.dir / "config.toml"
+        cfg.write_text('model = "relay"\n')
+        native = {"a": {"slug": "a", "display_name": "A"}}
+        with mock.patch.object(A, "_official_codex_models", return_value=native):
+            with self.assertRaises(A.AdapterError):
+                A.op_edit("codex", "codex-official", {"patch": {"model": "unknown"}})
+            saved = A.op_edit("codex", "codex-official", {"patch": {"model": "a"}})
+        self.assertEqual(saved[0]["model"], "a")
+        self.assertEqual(cfg.read_text(), 'model = "relay"\n')
+
     def test_list_masks_keys_and_never_emits_secrets(self):
         seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)
         seed_provider(self.dir, "bare", {"ANTHROPIC_BASE_URL": "https://x"})
@@ -1717,6 +1826,199 @@ class OfficialCatalogTests(AdapterTestCase):
     def sync(self, *flags):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(A.main(["catalog-sync", *flags]), 0)
+
+    def test_official_background_sync_cannot_undo_a_new_edit_or_provider_switch(self):
+        def edit(value):
+            A.op_edit("codex", "codex-official", {"patch": {"compact_threshold": value}})
+
+        edit(50000)
+        row = A._current_codex_row()
+        with A._catalog_transaction() as conn:
+            owner = (A._catalog_generation(conn), row)
+        old = A._official_preferences(row)
+        edit(60000)
+        A._apply_official_preferences(old, row, owner)
+        self.assertEqual(tomllib.loads(self.config.read_text())["model_auto_compact_token_limit"], 60000)
+        with catalog_test_db(self.dir / "cc-switch.db") as db:
+            db.execute("UPDATE providers SET is_current=0")
+        self.config.write_text('model = "relay"\n')
+        A._apply_official_preferences(old, row, owner)
+        self.assertEqual(self.config.read_text(), 'model = "relay"\n')
+
+    def test_restart_finishes_interrupted_official_edit_without_replacing_a_user_file(self):
+        edit = {"patch": {"compact_threshold": 42000}}
+        path = self.dir / A._OFFICIAL_CATALOG_FILENAME
+        path.write_text("[]")
+        # A threshold-only edit has no dependency on the catalog destination.
+        with mock.patch.object(A, "_official_codex_models", return_value={"x": {"slug": "x"}}):
+            with self.assertRaisesRegex(A.AdapterError, "user file"):
+                A.op_edit("codex", "codex-official", {"model_catalog": {"models": [{"model": "x"}]}})
+        self.assertEqual(path.read_text(), "[]")
+        self.assertIsNone(A._official_preferences(A._current_codex_row()))
+        replace = Path.replace
+
+        def interrupt(path, target):
+            if target == self.config:
+                raise OSError("interrupted before config commit")
+            return replace(path, target)
+
+        with mock.patch.object(Path, "replace", interrupt), self.assertRaises(A.AdapterError):
+            A.op_edit("codex", "codex-official", edit)
+        self.sync()
+        self.assertEqual(tomllib.loads(self.config.read_text())["model_auto_compact_token_limit"], 42000)
+
+    def test_partial_edits_restore_live_native_options_then_release_ownership(self):
+        native = {"model": "external", "model_context_window": 10000,
+                  "model_auto_compact_token_limit": 8000, "model_catalog_json": "mine.json"}
+        def write(values):
+            self.config.write_text("".join(f"{k} = {json.dumps(v)}\n" for k, v in values.items()))
+        def read():
+            return tomllib.loads(self.config.read_text())
+        def edit(**patch):
+            A.op_edit("codex", "codex-official", {"patch": patch})
+
+        write(native)
+        edit(compact_threshold=5000)
+        self.assertEqual(read(), {**native, "model_auto_compact_token_limit": 5000})
+        write({**read(), "model": "later"})
+        self.sync()
+        self.assertEqual(read()["model"], "later")
+        with mock.patch.object(A, "_official_codex_models", return_value={"one": {"slug": "one"}}):
+            edit(model="one", model_catalog={"models": [{"model": "one"}]})
+            self.assertEqual(read()["model_context_window"], 10000)
+            edit(model_catalog={"models": [{"model": "one", "contextWindow": 9000}]})
+            self.assertNotIn("model_context_window", read())
+            edit(model_catalog={"models": []})
+        self.assertEqual(read(), {**native, "model": "one", "model_auto_compact_token_limit": 5000})
+        edit(model="", compact_threshold=0)
+        self.assertEqual(read(), {**native, "model": "later"})
+        self.assertIsNone(A._official_preferences(A._current_codex_row()))
+        later = {**native, "model": "new", "model_auto_compact_token_limit": 1234}
+        write(later)
+        self.sync("--live")
+        self.assertEqual(read(), later)
+
+    def test_switch_saves_native_options_without_baking_in_the_official_overlay(self):
+        self.config.write_text('model = "native"\nmodel_catalog_json = "private.json"\n')
+        with mock.patch.object(A, "_official_codex_models", return_value={"one": {"slug": "one"}}):
+            A.op_edit("codex", "codex-official", {"model": "one", "model_catalog": {"models": [{"model": "one"}]}})
+        row = A._current_codex_row()
+        A._save_native_official_options(row)
+        self.assertEqual(tomllib.loads(stored_settings(self.dir, row["id"], "codex")["config"]),
+                         {"model": "native", "model_catalog_json": "private.json"})
+        A.op_edit("codex", "codex-official", {"model": "", "model_catalog": {"models": []}})
+        self.config.write_text('model = "later"\nmodel_auto_compact_token_limit = 15000\n')
+        A._save_native_official_options(row)
+        self.assertEqual(tomllib.loads(stored_settings(self.dir, row["id"], "codex")["config"]),
+                         {"model": "later", "model_auto_compact_token_limit": 15000})
+
+    def test_account_change_rejects_cached_mapping_and_unchanged_default(self):
+        def edit(**patch):
+            A.op_edit("codex", "codex-official", {"patch": patch})
+        first = {"one": {"slug": "one"}}
+        second = {"two": {"slug": "two"}}
+        with mock.patch.object(A, "_official_codex_models", return_value=first):
+            edit(model="one", model_catalog={"models": [{"model": "one"}]})
+        original = self.config.read_bytes()
+        with mock.patch.object(A, "_official_codex_models", return_value=second):
+            for changes in ({"model": "one", "model_catalog": {"models": []}},
+                            {"model": "", "model_catalog": {"models": [{"model": "one"}]}}):
+                with self.assertRaisesRegex(A.AdapterError, "unavailable.*one"):
+                    edit(**changes)
+                self.assertEqual(self.config.read_bytes(), original)
+            edit(model="two", model_catalog={"models": [{"model": "two"}]})
+
+    def test_legacy_active_official_account_is_edited_without_switch_or_login_reset(self):
+        with catalog_test_db(self.dir / "cc-switch.db") as db:
+            db.execute("UPDATE providers SET is_current=0")
+        cfg = 'model = "native"\nmodel_provider = "openai"\n'
+        seed_provider(self.dir, "default", {}, agent="codex", is_current=True,
+                      settings={"config": cfg, "auth": {"tokens": {"access_token": "fixture"}}})
+        self.config.write_text(cfg)
+        auth = self.dir / "auth.json"
+        auth.write_text('{"tokens":{"access_token":"fixture"}}')
+        rows = A.op_edit("codex", "codex-official", {"compact_threshold": 6000})
+        self.assertEqual([(r["id"], r["is_current"]) for r in rows], [("codex-official", True)])
+        self.assertEqual(A._current_codex_row()["id"], "default")
+        self.config.write_text(cfg)
+        self.sync()
+        self.assertEqual(tomllib.loads(self.config.read_text())["model_auto_compact_token_limit"], 6000)
+        self.assertEqual(auth.read_text(), '{"tokens":{"access_token":"fixture"}}')
+        self.assertEqual(self.cli.calls, [])
+        for relay_config in ('model_provider="relay"\n', 'openai_base_url="https://relay.test"\n',
+                             '[model_providers.default]\nbase_url="https://relay.test"\n'):
+            with catalog_test_db(self.dir / "cc-switch.db") as db:
+                db.execute("UPDATE providers SET settings_config=? WHERE id='default'",
+                           (json.dumps({"config": relay_config}),))
+            self.config.write_text(relay_config)
+            rows = A.op_edit("codex", "codex-official", {"compact_threshold": 7000})
+            self.assertEqual({r["id"]: r["is_current"] for r in rows}, {"default": True, "codex-official": False})
+            self.assertEqual(self.config.read_text(), relay_config)
+
+    def test_profile_bound_official_catalog_gets_independent_active_list(self):
+        path = self.dir / A._OFFICIAL_CATALOG_FILENAME
+        profile = f'[profiles.work]\nmodel_catalog_json = "{path.name}"\n'
+        first = {"model": "one", "display_name": "First"}
+        second = {**first, "display_name": "Second"}
+        def edit(entry):
+            A.op_edit("codex", "codex-official", {"model_catalog": {"models": [entry] if entry else []}})
+        with mock.patch.object(A, "_official_codex_models", return_value={"one": {"slug": "one"}}):
+            edit(first)
+            initial = path.read_bytes()
+            self.config.write_text(self.config.read_text() + profile)
+            edit(second)
+            cfg = tomllib.loads(self.config.read_text())
+            active = Path(cfg["model_catalog_json"])
+            self.assertNotEqual(active, path)
+            self.assertEqual(json.loads(active.read_bytes())["models"][0]["display_name"], "Second")
+            self.assertEqual(path.read_bytes(), initial)
+            seed_provider(self.dir, "relay", {}, agent="codex", settings={
+                "config": f'[profiles.saved]\nmodel_catalog_json = "{active.name}"\n'})
+            saved = active.read_bytes()
+            self.config.write_text(self.config.read_text().replace(profile, ""))
+            edit({**first, "display_name": "Third"})
+            self.sync()
+            current = Path(tomllib.loads(self.config.read_text())["model_catalog_json"])
+            self.assertEqual(json.loads(current.read_bytes())["models"][0]["display_name"], "Third")
+            self.assertEqual(active.read_bytes(), saved)
+            edit(None)
+            self.assertEqual(active.read_bytes(), saved)
+            self.assertEqual(path.read_bytes(), initial)
+            self.assertNotIn("model_catalog_json", tomllib.loads(self.config.read_text()))
+
+    def test_profile_added_during_official_catalog_staging_prevents_replacement(self):
+        def edit(label):
+            A.op_edit("codex", "codex-official", {
+                "model_catalog": {"models": [{"model": "one", "display_name": label}]}})
+        with mock.patch.object(A, "_official_codex_models", return_value={"one": {"slug": "one"}}):
+            edit("First")
+            catalog = Path(tomllib.loads(self.config.read_text())["model_catalog_json"])
+            before = catalog.read_bytes()
+            stage_file = A._stage_catalog_file
+
+            def add_profile(stack, path, data):
+                staged = stage_file(stack, path, data)
+                if path == catalog:
+                    seed_provider(self.dir, "new-relay", {}, agent="codex", settings={
+                        "config": f'[profiles.saved]\nmodel_catalog_json = "{catalog.name}"\n'})
+                return staged
+
+            with mock.patch.object(A, "_stage_catalog_file", add_profile):
+                with self.assertRaisesRegex(A.AdapterError, "Retry the edit"):
+                    edit("Second")
+            self.assertEqual(catalog.read_bytes(), before)
+            self.assertEqual(A._official_preferences(A._current_codex_row())["mapping"][0]["display_name"], "First")
+            edit("Second")
+            self.assertNotEqual(tomllib.loads(self.config.read_text())["model_catalog_json"], str(catalog))
+            self.assertEqual(catalog.read_bytes(), before)
+
+    def test_preservation_failure_prevents_the_destructive_cli_switch(self):
+        (self.dir / "auth.json").write_text('{"tokens":{"access_token":"fixture"}}')
+        with mock.patch.object(A, "_cli", side_effect=A.AdapterError(A.ERR_CLI, "preservation failed")) as cli:
+            with self.assertRaisesRegex(A.AdapterError, "preservation failed"):
+                A._cli_switch("codex", "relay", [])
+        self.assertEqual([call.args[0] for call in cli.call_args_list],
+                         [["settings", "codex-auth-preservation", "enable"]])
 
     def test_official_sync_retains_window_explicitly_saved_in_official_row(self):
         saved = 'model = "gpt-5.2"\nmodel_context_window = 128000\n'

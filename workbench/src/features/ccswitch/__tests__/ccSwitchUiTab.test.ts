@@ -81,6 +81,52 @@ beforeEach(() => {
 });
 
 describe("CcSwitchUiTab (Stage 8e)", () => {
+  it("edits the official Codex picker from its card without connection fields or a switch", async () => {
+    setup();
+    const snapshot = RESULT(["codex-official"]);
+    snapshot.agent = "codex";
+    Object.assign(snapshot.providers[0]!, { app_type: "codex", base_url: "https://standby.example.test", has_api_key: false });
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
+    const saved = structuredClone(snapshot);
+    Object.assign(saved.providers[0]!, {
+      model: "account-model", compact_threshold: 45000,
+      model_catalog: [{ model: "account-model", display_name: "Review", context_window: 60000 }],
+    });
+    vi.mocked(ipc.ccSwitchEdit).mockResolvedValue(saved);
+    vi.mocked(ipc.ccSwitchFetchModels).mockResolvedValue({
+      available: true, models: ["account-model"], message: "",
+    });
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await w.get('button[aria-label="Codex"]').trigger("click");
+    await vi.waitFor(() => expect(w.get(".card .name").text()).toBe("官方直连"));
+    await w.get(".card button[title='编辑']").trigger("click");
+    expect(w.find('input[type="password"]').exists()).toBe(false);
+    expect(w.text()).not.toContain("Base URL");
+    await w.findAll("button").find(b => b.text().includes("拉取模型列表"))!.trigger("click");
+    await vi.waitFor(() => expect(w.get("#pp-cat-candidates option").attributes("value")).toBe("account-model"));
+    await w.get('input[list="pp-cat-candidates"]').setValue("account-model");
+    await w.get(".mapping button.link").trigger("click");
+    const cells = w.findAll(".cat-row input");
+    await cells[0]!.setValue("account-model");
+    await cells[1]!.setValue("Review");
+    await cells[2]!.setValue("60000");
+    await w.get('input[inputmode="numeric"]').setValue("45000");
+    await w.get(".edit-page .head .primary").trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchEdit).toHaveBeenCalled());
+    expect(vi.mocked(ipc.ccSwitchEdit).mock.calls[0]!.slice(3)).toEqual([
+      "codex-official", { patch: { model: "account-model", compact_threshold: 45000,
+        model_catalog: { models: [{ model: "account-model", display_name: "Review", contextWindow: 60000 }] },
+      } },
+    ]);
+    await vi.waitFor(() => expect(w.find(".edit-page").exists()).toBe(false));
+    await w.get(".card button[title='编辑']").trigger("click");
+    expect(w.findAll<HTMLInputElement>(".cat-row input").map(cell => cell.element.value))
+      .toEqual(["account-model", "Review", "60000"]);
+    expect(w.get<HTMLInputElement>('input[inputmode="numeric"]').element.value).toBe("45000");
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
   it("loads the secret-free snapshot on mount (mask, current marker)", async () => {
     setup();
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
@@ -332,6 +378,21 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     expect(cards[0]!.classes()).toContain("current");
     const custom = cards.find(card => card.get(".name").text() === "My relay");
     expect(custom?.find("button.edit").exists()).toBe(true);
+    w.unmount();
+  });
+
+  it("keeps a default Codex relay without a display URL alongside the official card", async () => {
+    setup();
+    const snapshot = RESULT(["default", "codex-official"]);
+    snapshot.agent = "codex";
+    for (const row of snapshot.providers) {
+      Object.assign(row, { app_type: "codex", base_url: "", model: "", has_api_key: false });
+    }
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await w.get('button[aria-label="Codex"]').trigger("click");
+    await vi.waitFor(() => expect(w.findAll(".card .name").map(n => n.text())).toEqual(["官方直连", "default"]));
+    expect(w.findAll(".card")[1]!.classes()).toContain("current");
     w.unmount();
   });
 

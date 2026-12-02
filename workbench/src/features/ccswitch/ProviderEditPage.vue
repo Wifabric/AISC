@@ -32,6 +32,7 @@ const props = defineProps<{
   busyOp?: string;
 }>();
 const busyOp = computed(() => props.busyOp ?? "");
+const official = computed(() => props.agent === "codex" && props.provider?.id === "codex-official");
 const emit = defineEmits<{
   (e: "save", request: import("../../types").CcSwitchRequest, editingId: string | null): void;
   (e: "back"): void;
@@ -247,6 +248,7 @@ const adding = computed(() => props.provider === null);
 /** Anything typed vs the entry snapshot? Drives the back-confirmation. */
 const dirty = ref(false);
 function touch(): void { dirty.value = true; }
+watch(catalog, touch, { deep: true });
 
 async function onBack(): Promise<void> {
   if (dirty.value) {
@@ -257,6 +259,15 @@ async function onBack(): Promise<void> {
 }
 
 function buildRequest(): import("../../types").CcSwitchRequest {
+  if (official.value) {
+    return { patch: {
+      model: modelField.value.trim(),
+      compact_threshold: parsedCompact.value,
+      model_catalog: { models: catalog.value.map(m => ({
+        model: m.model.trim(), contextWindow: m.context_window, display_name: m.display_name.trim(),
+      })) },
+    } };
+  }
   const extras = {
     api_format: form.apiFormat,
     notes: form.notes.trim(),
@@ -341,7 +352,7 @@ function buildRequest(): import("../../types").CcSwitchRequest {
 function onSave(): void {
   if (adding.value && addMode.value === "custom" && !form.id.trim()) return;
   if (adding.value && addMode.value === "custom" && !form.baseUrl.trim()) return;
-  if (!adding.value && !form.baseUrl.trim()) return;
+  if (!adding.value && !official.value && !form.baseUrl.trim()) return;
   if (adding.value && addMode.value === "preset" && rowIdError.value) return;
   emit("save", buildRequest(), adding.value ? null : props.provider!.id);
 }
@@ -363,7 +374,7 @@ function onSave(): void {
          because the store error only rendered on the list view. -->
     <p v-if="uiStore.error" class="save-error" role="alert">{{ uiStore.error }}</p>
 
-    <div class="tiers" role="tablist">
+    <div v-if="!official" class="tiers" role="tablist">
       <button role="tab" :aria-selected="tier === 'simple'"
               :class="{ on: tier === 'simple' }" @click="tier = 'simple'">
         {{ t("ccswitch.edit.tierSimple") }}
@@ -430,15 +441,15 @@ function onSave(): void {
         <input v-model="form.id" :placeholder="form.preset" @input="touch" />
       </label>
       <template v-if="!adding || addMode === 'custom'">
-      <label class="field"><span>{{ t("ccswitch.name") }}</span>
+      <label v-if="!official" class="field"><span>{{ t("ccswitch.name") }}</span>
         <input v-model="form.name" @input="touch" /></label>
-      <label class="field"><span>{{ t("ccswitch.baseUrl") }}</span>
+      <label v-if="!official" class="field"><span>{{ t("ccswitch.baseUrl") }}</span>
         <input v-model="form.baseUrl" @input="touch" /></label>
       <label v-if="agent === 'codex'" class="field">
-        <span>{{ t("ccswitch.model") }}</span>
-        <input v-model="modelField" @input="touch" /></label>
+        <span>{{ official ? t("ccswitch.edit.defaultModel") : t("ccswitch.model") }}</span>
+        <input v-model="modelField" :list="official ? 'pp-cat-candidates' : undefined" @input="touch" /></label>
       </template>
-      <label class="field"><span>{{ t("ccswitch.apiKey") }}</span>
+      <label v-if="!official" class="field"><span>{{ t("ccswitch.apiKey") }}</span>
         <span class="key-row">
           <input v-model="form.apiKey" :type="keyVisible ? 'text' : 'password'"
                  autocomplete="off" :placeholder="keyPlaceholder" @input="touch" />
@@ -462,10 +473,10 @@ function onSave(): void {
       <p v-if="keyPrefixWarn" class="key-prefix-warn" role="alert">
         ⚠ {{ t("ccswitch.edit.keyPrefixWarn", { prefix: keyPrefixWarn }) }}
       </p>
-      <p class="hint">{{ t("ccswitch.secretHint") }}</p>
+      <p v-if="!official" class="hint">{{ t("ccswitch.secretHint") }}</p>
 
-      <template v-if="tier === 'advanced'">
-        <label class="field">
+      <template v-if="official || tier === 'advanced'">
+        <label v-if="!official" class="field">
           <span>{{ t("ccswitch.edit.apiFormat") }}</span>
           <select v-model="form.apiFormat" @change="onApiFormatChange">
             <option value="anthropic">{{ t("ccswitch.edit.fmtAnthropic") }}</option>
@@ -473,7 +484,7 @@ function onSave(): void {
             <option value="openai_responses">{{ t("ccswitch.edit.fmtResponses") }}</option>
           </select>
         </label>
-        <p v-if="form.apiFormat !== 'anthropic'" class="hint">
+        <p v-if="!official && form.apiFormat !== 'anthropic'" class="hint">
           {{ t("ccswitch.edit.formatRouteHint") }}
         </p>
 
@@ -499,6 +510,7 @@ function onSave(): void {
         </div>
         <ModelMappingEditor
           :agent="agent"
+          :official="official"
           :roles="roles"
           :role-slots="roleSlots"
           :catalog="catalog"

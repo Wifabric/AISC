@@ -18,6 +18,7 @@ import ReasoningLevelsCombo from "./ReasoningLevelsCombo.vue";
 const { t } = useI18n();
 const props = defineProps<{
   agent: "claude" | "codex";
+  official?: boolean;
   /** claude: the five role-env slots (v-model style, mutated in place). */
   roles?: Record<string, string>;
   /** claude: role-slot metadata (key/label/[1m] eligibility). */
@@ -54,7 +55,7 @@ function addCatalogRow(): void {
   (props.catalog ?? []).push({
     // b10 (user ruling): GLM/codesome-era models are 1M-class; 128000 was
     // codex's unknown-model fallback, not a sane default for a NEW row.
-    model: "", display_name: "", context_window: 1000000,
+    model: "", display_name: "", context_window: props.official ? 0 : 1000000,
     reasoning_levels: [], default_reasoning_level: "",
   });
 }
@@ -120,15 +121,15 @@ function toggleOneM(key: string): void {
   </div>
 
   <!-- codex: three-column catalog editor -->
-  <div v-else class="mapping" role="group" :aria-label="t('ccswitch.mapping.title')">
-    <p class="hint">{{ t("ccswitch.mapping.codexHint") }}</p>
-    <p class="hint">{{ t("ccswitch.mapping.levelsHint") }}</p>
+  <div v-else class="mapping" :class="{ official }" role="group" :aria-label="t('ccswitch.mapping.title')">
+    <p class="hint">{{ official ? t("ccswitch.mapping.officialHint") : t("ccswitch.mapping.codexHint") }}</p>
+    <p v-if="!official" class="hint">{{ t("ccswitch.mapping.levelsHint") }}</p>
     <div class="cat-head">
       <span>{{ t("ccswitch.mapping.colModel") }}</span>
       <span>{{ t("ccswitch.mapping.colName") }}</span>
       <span>{{ t("ccswitch.mapping.colWindow") }}</span>
-      <span>{{ t("ccswitch.mapping.colLevels") }}</span>
-      <span>{{ t("ccswitch.mapping.colDefault") }}</span>
+      <span v-if="!official">{{ t("ccswitch.mapping.colLevels") }}</span>
+      <span v-if="!official">{{ t("ccswitch.mapping.colDefault") }}</span>
       <span></span>
     </div>
     <div v-for="(row, i) in catalog" :key="i" class="cat-row">
@@ -140,17 +141,17 @@ function toggleOneM(key: string): void {
       <input v-model="row.display_name" :placeholder="t('ccswitch.mapping.namePh')" />
       <input
         type="number" min="1000" step="1000"
-        :value="row.context_window || 1000000"
-        @input="row.context_window = Number(($event.target as HTMLInputElement).value) || 1000000"
+        :value="row.context_window || (official ? '' : 1000000)"
+        @input="row.context_window = Number(($event.target as HTMLInputElement).value) || (official ? 0 : 1000000)"
       />
       <!-- D-7: cc-switch desktop parity — the per-model level set is a
            searchable checkbox dropdown (multi-select), plus the row's
            default level ("自动" = follow the config default). -->
-      <ReasoningLevelsCombo
+      <ReasoningLevelsCombo v-if="!official"
         :model-value="row.reasoning_levels ?? []"
         @update:model-value="(v) => { row.reasoning_levels = v; onLevelsChanged(row); }"
       />
-      <select :value="row.default_reasoning_level ?? ''"
+      <select v-if="!official" :value="row.default_reasoning_level ?? ''"
               :disabled="!(row.reasoning_levels ?? []).length"
               @change="row.default_reasoning_level = ($event.target as HTMLSelectElement).value">
         <option value="">{{ t("ccswitch.mapping.defaultAuto") }}</option>
@@ -196,6 +197,7 @@ input {
  * cell; the 30px button + borders was 32px of the same disease. Border-box
  * everything in the grid and let tracks own the geometry. */
 .cat-row input { box-sizing: border-box; min-width: 0; }
+.official .cat-head, .official .cat-row { grid-template-columns: 1fr 1fr 92px 30px; }
 input[type="number"] { width: 100%; }
 .cat-head { display: grid; grid-template-columns: 1fr 0.7fr 92px 1.9fr 84px 30px; gap: var(--space-2);
   align-items: center; font-size: var(--font-xs); color: var(--text-faint); }
