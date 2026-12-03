@@ -38,6 +38,11 @@ function basename(p: string): string {
   return parts[parts.length - 1] || p;
 }
 
+function openEnteredWorkspace(): void {
+  const machine = target.value?.kind === "remote" ? target.value.machine?.name : null;
+  store.selectRecentWorkspace(store.workspace.trim(), machine);
+}
+
 // --- (⑦a) cap the recents at 8, inline expand/collapse ---
 const RECENT_CAP = 8;
 const expanded = ref(false);
@@ -367,7 +372,7 @@ async function confirmForget(): Promise<void> {
         v-model="store.workspace"
         class="workspace"
         :placeholder="t('picker.placeholder')"
-        @keyup.enter="store.runPreflight()"
+        @keyup.enter="openEnteredWorkspace()"
       />
       <!-- F2-B: local keeps the native dialog; remote opens the fs.list
            browse popover (pinned at the remote $HOME). -->
@@ -376,7 +381,7 @@ async function confirmForget(): Promise<void> {
         :title="target?.kind === 'remote' ? t('picker.browseRemoteHint') : undefined"
         @click="onBrowse()"
       >{{ t("picker.browse") }}</button>
-      <button class="ui-button primary" :disabled="!store.workspace.trim()" @click="store.runPreflight()">{{ t("picker.next") }}</button>
+      <button class="ui-button primary" :disabled="!store.workspace.trim()" @click="openEnteredWorkspace()">{{ t("picker.next") }}</button>
     </div>
     <!-- v2.1.13 zip-restore: local target only (remote data roots are not
          importable — the export itself has no remote leg either). -->

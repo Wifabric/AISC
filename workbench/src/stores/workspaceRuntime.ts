@@ -1134,14 +1134,20 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
    * spurious-conflicting with the default image. */
   function selectRecentWorkspace(path: string, machineName?: string | null) {
     const rec = (deps.getHistory()?.workspaces ?? []).find((w) =>
-      w.path === path && (w.machine_name ?? null) === (machineName ?? null));
-    if (rec) {
-      if (rec.runtime) {
-        launch.value.image = rec.runtime.image;
-        launch.value.network = rec.runtime.network as LaunchConfig["network"];
-        launch.value.scope = rec.runtime.scope as LaunchConfig["scope"];
-        lastRuntimeRef.value = rec.runtime;
-      }
+      sameWorkspace(w.path, path) && (w.machine_name ?? null) === (machineName ?? null));
+    if (rec?.runtime) {
+      launch.value.image = rec.runtime.image;
+      launch.value.network = rec.runtime.network as LaunchConfig["network"];
+      launch.value.scope = rec.runtime.scope as LaunchConfig["scope"];
+      lastRuntimeRef.value = rec.runtime;
+    } else {
+      launch.value = { ...DEFAULT_LAUNCH };
+      lastRuntimeRef.value = null;
+    }
+    // Locally built preview installers can pin their matching runtime without
+    // changing the shared latest tag or the image on a remote machine.
+    if (!machineName && launch.value.image === DEFAULT_LAUNCH.image && import.meta.env.VITE_AISC_PREVIEW_IMAGE) {
+      launch.value.image = import.meta.env.VITE_AISC_PREVIEW_IMAGE;
     }
     workspace.value = path;
     void runPreflight();

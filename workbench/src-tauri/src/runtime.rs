@@ -113,6 +113,12 @@ fn is_legacy_update_check_rejection(error: &WorkbenchError) -> bool {
         && detail.contains("argument extensions_command: invalid choice: 'updates-check'")
 }
 
+fn legacy_proxy_list(env: &crate::cli::Envelope, argv: &[String]) -> bool {
+    argv.iter().take(3).map(String::as_str).eq(["network", "nodes", "list"])
+        && env.errors.iter().any(|e| e.code == "AISC_ERR_USAGE"
+            && e.message.split_whitespace().last() == Some("--value="))
+}
+
 fn update_check_fallback_path(
     target: &crate::cli::CliTarget,
     explicit: bool,
@@ -897,7 +903,22 @@ async fn cc_switch_call_value_with_timeout(
             let env = crate::cli::run_control_target(
                 &target, argv, timeout, CancellationToken::new(),
             ).await.map_err(|e| map_old_cli_source_unsupported(command_op.as_deref(), e))?;
-            if argv_for_recovery.first().map(String::as_str) == Some("extensions") {
+            if legacy_proxy_list(&env, &argv_for_recovery) {
+                let path = update_check_fallback_path(&target,
+                    crate::cli::explicit_cli_path(app, None).is_some(),
+                    crate::cli::sidecar_candidate());
+                if let Some(path) = path {
+                    let replacement = crate::cli::run_control_target(
+                        &crate::cli::CliTarget::Local(path.clone()), argv_for_recovery,
+                        timeout, CancellationToken::new(),
+                    ).await?;
+                    let healed = replacement.errors.is_empty() && replacement.meta.exit_code == 0
+                        && replacement.data.as_ref().and_then(|d| d.get("groups")).is_some_and(Value::is_object);
+                    Ok((replacement, healed.then_some(path)))
+                } else {
+                    Ok((env, None))
+                }
+            } else if argv_for_recovery.first().map(String::as_str) == Some("extensions") {
                 recover_update_check(
                     &target, &argv_for_recovery, env,
                     crate::cli::explicit_cli_path(app, None).is_some(),
@@ -2391,6 +2412,18 @@ mod tests {
     #[test]
     fn extensions_ops_include_updates_check() {
         assert!(EXTENSIONS_OPS.contains(&"updates-check"));
+    }
+
+    #[test]
+    fn legacy_proxy_recovery_only_retries_the_read_only_list() {
+        let env: crate::cli::Envelope = serde_json::from_value(serde_json::json!({
+            "meta": {"protocol":"aisc.cli/v1", "command":"network", "exit_code":2},
+            "errors":[{"code":"AISC_ERR_USAGE","message":"无法识别的参数: --value="}]
+        })).unwrap();
+        let mut argv = ["network","nodes","list"].map(String::from);
+        assert!(legacy_proxy_list(&env, &argv));
+        argv[2] = "select".into();
+        assert!(!legacy_proxy_list(&env, &argv));
     }
 
     #[test]
