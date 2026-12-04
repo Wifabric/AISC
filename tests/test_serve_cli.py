@@ -101,6 +101,47 @@ class CliOpInProcessTests(unittest.TestCase):
             self.assertNotIn("cannot run over serve",
                              env["errors"][0]["message"])
 
+    def test_cc_switch_workbench_ops_all_pass_the_gate(self) -> None:
+        """D-12 R1: the Workbench drives every provider-data-plane op over the
+        pooled serve for remote workspaces (runtime.rs cc_switch_argv + the
+        ccSwitchUi store). Each one the UI can reach must pass the gate; the
+        preview.3 hand test failed on `routing` because the remote CLI was an
+        older build. Expected ops are pinned from the Workbench call sites,
+        not from the application module (no tautology)."""
+        workbench_ops = (
+            "list", "add", "edit", "switch", "delete", "fetch-models",
+            "templates", "routing", "new-thread",
+        )
+        for op in workbench_ops:
+            frame = self._run({"argv": ["cc-switch", op]})
+            env = frame["envelope"]
+            self.assertNotIn(
+                "cannot run over serve", env["errors"][0]["message"], op)
+
+    def test_cc_switch_gate_tracks_the_application_op_contract(self) -> None:
+        """The allowlist must be DERIVED from
+        ``application.cc_switch_provider._OPS``, not a hand-maintained copy:
+        b10 (templates) and preview.3 (routing/new-thread) were both mirror
+        drift. Adding an op to the data-plane contract must be enough — the
+        sentinel op below is allowed by the gate without editing serve.py."""
+        import importlib
+
+        from aisc.application import cc_switch_provider as provider
+
+        original = provider._OPS
+        sentinel = "r1-sentinel-op"
+        try:
+            provider._OPS = (*original, sentinel)
+            importlib.reload(srv)
+            self.assertIn(sentinel, srv._SERVE_CC_SWITCH_OPS)
+            frame = self._run({"argv": ["cc-switch", sentinel]})
+            self.assertNotIn(
+                "cannot run over serve",
+                frame["envelope"]["errors"][0]["message"])
+        finally:
+            provider._OPS = original
+            importlib.reload(srv)
+
     def test_events_and_help_flags_rejected(self) -> None:
         for bad in (["doctor", "--events"], ["ps", "-h"], ["ps", "--help"]):
             frame = self._run({"argv": bad})
