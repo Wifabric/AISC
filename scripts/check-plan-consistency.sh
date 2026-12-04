@@ -19,6 +19,12 @@ if [ -z "$readme" ]; then
 fi
 plan_dir="$(dirname "$readme")"
 
+# 1.5. plan README 必须有「状态：阶段 N」行（version-cycle 续跑固定点）
+if ! grep -qE '^\*\*状态：阶段 [1-6]' "$readme"; then
+  echo "MISSING status: $readme 缺「**状态：阶段 N（…）**」行"
+  bad=$((bad + 1))
+fi
+
 while IFS= read -r batch; do
   ev="$(find "$plan_dir/owners" -name "${batch}.evidence.md" -print -quit 2>/dev/null)"
   if [ -z "$ev" ]; then
