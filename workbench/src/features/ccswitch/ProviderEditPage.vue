@@ -286,6 +286,7 @@ function buildRequest(): import("../../types").CcSwitchRequest {
       // the template baseline (this was H2, the "first save lost the
       // mapping" root cause).
       return { mode: "simple", id: form.id.trim() || form.preset, provider: form.preset,
+               name: form.name.trim() || undefined,
                base_url: form.baseUrl.trim() || undefined,
                api_key: form.apiKey || undefined,
                // D-7: the dropdown is authoritative for the wire format —
@@ -413,6 +414,14 @@ function onSave(): void {
           <p v-if="uiStore.templatesSource === 'fallback'" class="hint warn">
             {{ t("ccswitch.edit.templateFallback") }}
           </p>
+          <!-- R6: the display name is an instance-level field, not a
+               brand constant — same-brand rows stay distinguishable on the
+               cards (placeholder shows the template's default). -->
+          <label class="field">
+            <span>{{ t("ccswitch.name") }}</span>
+            <input v-model="form.name" :placeholder="selectedTemplate.name"
+                   @input="touch" spellcheck="false" />
+          </label>
           <!-- D-6: preset-mode row id — prefilled, editable for
                multi-instance setups (codesome-v3-lite / -max). -->
           <label class="field">
