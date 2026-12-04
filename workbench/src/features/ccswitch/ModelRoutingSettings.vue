@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useCcSwitchUiStore, type CcSwitchAgent } from "../../stores/ccSwitchUi";
 import type { ModelRoutingSettings } from "../../lib/ipc";
@@ -17,6 +17,19 @@ const busy = ref(false);
 const error = ref("");
 const models = computed(() => [...new Set(settings.value?.providers.flatMap(p => p.models))].sort());
 const choices = computed(() => settings.value?.providers.filter(p => p.models.includes(model.value)) ?? []);
+// R4 (#3): direct / routing / aggregate is one global single-select PER
+// engine — the segmented control is always visible, not folded away.
+const MODES = ["direct", "routing", "aggregate"] as const;
+type Mode = typeof MODES[number];
+const MODE_LABELS: Record<Mode, string> = {
+  direct: "ccswitch.mode.direct",
+  routing: "ccswitch.mode.routing",
+  aggregate: "ccswitch.mode.aggregate",
+};
+const canRouting = computed(() => Boolean(settings.value?.active && Object.keys(settings.value?.rules ?? {}).length));
+function setMode(mode: Mode) {
+  if (settings.value?.mode !== mode) void update({action: "mode", mode});
+}
 
 function selectModel() {
   const saved = settings.value?.rules[model.value] ?? [];
@@ -37,6 +50,9 @@ async function update(request: object) {
   }
 }
 watch([open, () => props.providers], () => { if (open.value) void update({action: "get"}); });
+// The mode read-out is always on screen, so load it on mount (the fold no
+// longer gates the initial fetch).
+onMounted(() => { void update({action: "get"}); });
 function save() {
   const allowed = backups.value.filter(id => id !== preferred.value && choices.value.some(p => p.id === id));
   void update({action: "save", mode: "routing", model: model.value, targets: [preferred.value, ...allowed]});
@@ -44,17 +60,24 @@ function save() {
 </script>
 
 <template>
+  <div class="mode-switch" role="radiogroup" :aria-label="t('ccswitch.modelRouting')">
+    <button
+      v-for="m in MODES"
+      :key="m"
+      type="button"
+      role="radio"
+      :aria-checked="settings?.mode === m"
+      :class="{ active: settings?.mode === m }"
+      :disabled="busy || !settings || (m === 'routing' && !canRouting)"
+      @click="setMode(m)"
+    >{{ t(MODE_LABELS[m]) }}</button>
+  </div>
   <details class="routing" @toggle="open = ($event.target as HTMLDetailsElement).open">
     <summary>{{ t("ccswitch.modelRouting") }}</summary>
     <div v-if="error" role="alert">{{ error }}</div>
     <template v-if="settings">
       <p>{{ t(settings.mode === "aggregate" ? "ccswitch.aggregateOn" :
         settings.mode === "routing" ? "ccswitch.routingOn" : "ccswitch.routingOff") }}</p>
-      <button v-if="settings.mode !== 'aggregate'" :disabled="busy" @click="update({action:'mode', mode:'aggregate'})">
-        {{ t("ccswitch.aggregateUse") }}
-      </button>
-      <button v-if="settings.mode !== 'routing' && Object.keys(settings.rules).length" :disabled="busy || !settings.active"
-        @click="update({action:'mode', mode:'routing'})">{{ t("ccswitch.routingUse") }}</button>
       <fieldset v-if="settings.providers.length" :disabled="busy">
         <legend>{{ t("ccswitch.aggregateProviders") }}</legend>
         <label v-for="p in settings.providers" :key="p.id">
@@ -90,14 +113,24 @@ function save() {
         </fieldset>
         <button :disabled="!preferred" @click="save">{{ t("ccswitch.routingSave") }}</button>
       </fieldset>
-      <button v-if="settings.mode !== 'direct'" :disabled="busy" @click="update({action:'mode', mode:'direct'})">
-        {{ t("ccswitch.routingDirect") }}
-      </button>
     </template>
   </details>
 </template>
 
 <style scoped>
+.mode-switch {
+  display: inline-flex; align-self: flex-start; gap: 2px;
+  margin: var(--space-1) var(--space-2) 0; padding: 3px;
+  background: var(--surface-2); border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-md);
+}
+.mode-switch button {
+  background: none; border: none; border-radius: var(--radius-sm);
+  padding: 3px 12px; color: var(--text-faint); cursor: pointer;
+}
+.mode-switch button:hover:not(:disabled) { color: var(--text-2); background: var(--surface-hover); }
+.mode-switch button.active { background: var(--accent-soft); color: var(--accent); }
+.mode-switch button:disabled { opacity: 0.45; cursor: default; }
 .routing { padding: var(--space-2); color: var(--text-2); }
 summary { cursor: pointer; }
 fieldset { display: grid; gap: var(--space-2); border: 0; padding: var(--space-1); }
