@@ -16,7 +16,9 @@ const backups = ref<string[]>([]);
 const busy = ref(false);
 const error = ref("");
 const models = computed(() => [...new Set(settings.value?.providers.flatMap(p => p.models))].sort());
-const choices = computed(() => settings.value?.providers.filter(p => p.models.includes(model.value)) ?? []);
+// R5 (#3): routing/aggregate "enabled" = membership of the CURRENT mode's
+// candidate pool. Preferred/backup pickers must only offer those instances.
+const choices = computed(() => settings.value?.providers.filter(p => p.enabled && p.models.includes(model.value)) ?? []);
 // R4 (#3): direct / routing / aggregate is one global single-select PER
 // engine — the segmented control is always visible, not folded away.
 const MODES = ["direct", "routing", "aggregate"] as const;
@@ -29,6 +31,14 @@ const MODE_LABELS: Record<Mode, string> = {
 const canRouting = computed(() => Boolean(settings.value?.active && Object.keys(settings.value?.rules ?? {}).length));
 function setMode(mode: Mode) {
   if (settings.value?.mode !== mode) void update({action: "mode", mode});
+}
+// R5 (#3): routing/aggregate enable is a multi-select candidate pool; the
+// pool lives per mode, so toggling here never touches the other mode.
+function toggleEligibility(provider: { id: string }, event: Event) {
+  const mode = settings.value?.mode;
+  if (mode !== "routing" && mode !== "aggregate") return;
+  void update({action: "eligibility", mode, provider: provider.id,
+    policy: (event.target as HTMLInputElement).checked ? "enabled" : "disabled"});
 }
 
 function selectModel() {
@@ -54,6 +64,7 @@ watch([open, () => props.providers], () => { if (open.value) void update({action
 // longer gates the initial fetch).
 onMounted(() => { void update({action: "get"}); });
 function save() {
+  if (!choices.value.some(p => p.id === preferred.value)) return;
   const allowed = backups.value.filter(id => id !== preferred.value && choices.value.some(p => p.id === id));
   void update({action: "save", mode: "routing", model: model.value, targets: [preferred.value, ...allowed]});
 }
@@ -78,17 +89,17 @@ function save() {
     <template v-if="settings">
       <p>{{ t(settings.mode === "aggregate" ? "ccswitch.aggregateOn" :
         settings.mode === "routing" ? "ccswitch.routingOn" : "ccswitch.routingOff") }}</p>
-      <fieldset v-if="settings.providers.length" :disabled="busy">
-        <legend>{{ t("ccswitch.aggregateProviders") }}</legend>
+      <fieldset v-if="settings.providers.length && settings.mode !== 'direct'"
+        class="candidates" :disabled="busy">
+        <legend>{{ t(settings.mode === "routing"
+          ? "ccswitch.routingCandidates" : "ccswitch.aggregateProviders") }}</legend>
         <label v-for="p in settings.providers" :key="p.id">
-          {{ p.name }}
-          <span v-if="p.current">{{ t("ccswitch.aggregateCurrent") }}</span>
-          <select v-else :value="p.policy" @change="update({action:'eligibility', provider:p.id,
-            policy:($event.target as HTMLSelectElement).value})">
-            <option value="inherit">{{ t(p.queue_enabled ? "ccswitch.queueEnabled" : "ccswitch.queueDisabled") }}</option>
-            <option value="enabled">{{ t("ccswitch.aggregateEnable") }}</option>
-            <option value="disabled">{{ t("ccswitch.aggregateDisable") }}</option>
-          </select>
+          <template v-if="p.current">{{ p.name }}
+            <span>{{ t("ccswitch.aggregateCurrent") }}</span></template>
+          <template v-else>
+            <input type="checkbox" :checked="p.enabled"
+              @change="toggleEligibility(p, $event)" />{{ p.name }}
+          </template>
         </label>
       </fieldset>
       <p v-if="!settings.active">{{ t("ccswitch.routingActivate") }}</p>
@@ -100,18 +111,20 @@ function save() {
           <select v-model="model" @change="selectModel"><option v-for="m in models" :key="m">{{ m }}</option></select>
         </label>
         <label>{{ t("ccswitch.routingPreferred") }}
-          <select v-model="preferred">
+          <select v-model="preferred" class="preferred">
             <option value="" disabled>—</option>
             <option v-for="p in choices" :key="p.id" :value="p.id">{{ p.name }}</option>
           </select>
         </label>
-        <fieldset>
+        <fieldset class="backups">
           <legend>{{ t("ccswitch.routingBackups") }}</legend>
           <label v-for="p in choices.filter(p => p.id !== preferred)" :key="p.id">
             <input v-model="backups" type="checkbox" :value="p.id" />{{ p.name }}
           </label>
         </fieldset>
-        <button :disabled="!preferred" @click="save">{{ t("ccswitch.routingSave") }}</button>
+        <button class="save-routing"
+          :disabled="!preferred || !choices.some(p => p.id === preferred)"
+          @click="save">{{ t("ccswitch.routingSave") }}</button>
       </fieldset>
     </template>
   </details>
