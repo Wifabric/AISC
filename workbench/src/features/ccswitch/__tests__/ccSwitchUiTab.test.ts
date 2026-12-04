@@ -23,6 +23,7 @@ vi.mock("../../../lib/ipc", () => ({
   ccSwitchSwitch: vi.fn(),
   ccSwitchDelete: vi.fn(),
   ccSwitchFetchModels: vi.fn(),
+  ccSwitchRouting: vi.fn(),
   getProviderStatus: vi.fn(),
   liveSessionConversations: vi.fn(),
   conversationRead: vi.fn(),
@@ -945,6 +946,80 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     // flashId targets the row id ("deepseek"), present until the 1.3s timer.
     await vi.waitFor(() =>
       expect(w.findAll(".card").some((r) => r.classes().includes("flash"))).toBe(true));
+    w.unmount();
+  });
+});
+
+/** R4: the per-engine r4 fixture — the settings snapshot the routing IPC
+ * returns for one agent. `mode` is the persisted global single-select that
+ * the segmented control must surface and switch. */
+function ROUTING(mode: "direct" | "routing" | "aggregate") {
+  return {
+    mode,
+    active: true,
+    providers: [{
+      id: "deepseek", name: "deepseek", models: ["m1"], current: true,
+      enabled: true, queue_enabled: true, policy: "inherit" as const,
+    }],
+    rules: { m1: ["deepseek"] },
+  };
+}
+
+describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
+  it("shows the three modes as an always-visible segmented control and switches mode", async () => {
+    setup();
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(
+      async (_ws, _rt, _agent, request) =>
+        ROUTING((request as { mode?: "direct" | "routing" | "aggregate" }).mode ?? "direct"),
+    );
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(
+      w.findAll(".mode-switch button")[0]?.attributes("aria-checked")).toBe("true"));
+
+    // The control is lifted OUT of the <details> fold — always visible.
+    expect(w.find("details .mode-switch").exists()).toBe(false);
+    const segs = w.findAll(".mode-switch button");
+    expect(segs.map((b) => b.text())).toEqual(["直连", "路由", "聚合"]);
+    expect(segs[0]!.attributes("aria-checked")).toBe("true");
+    expect(segs[1]!.attributes("aria-checked")).toBe("false");
+
+    await segs[1]!.trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
+      { action: "mode", mode: "routing" },
+    ));
+    await vi.waitFor(() =>
+      expect(w.findAll(".mode-switch button")[1]!.attributes("aria-checked")).toBe("true"));
+    w.unmount();
+  });
+
+  it("keeps an independent global selection per engine (Claude / Codex)", async () => {
+    setup();
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(
+      async (_ws, _rt, agent, request) => {
+        const r = request as { action?: string; mode?: "direct" | "routing" | "aggregate" };
+        if (r.action === "mode") return ROUTING(r.mode!);
+        return ROUTING(agent === "codex" ? "aggregate" : "direct");
+      },
+    );
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() =>
+      expect(w.findAll(".mode-switch button")[0]!.attributes("aria-checked")).toBe("true"));
+
+    // Codex was persisted in aggregate mode independently of Claude.
+    await w.findAll(".agent-toggle button")[1]!.trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenCalledWith(
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "codex", { action: "get" },
+    ));
+    await vi.waitFor(() =>
+      expect(w.findAll(".mode-switch button")[2]!.attributes("aria-checked")).toBe("true"));
+
+    // Switching Codex to direct must be addressed to the codex engine only.
+    await w.findAll(".mode-switch button")[0]!.trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "codex",
+      { action: "mode", mode: "direct" },
+    ));
     w.unmount();
   });
 });
