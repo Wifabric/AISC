@@ -54,3 +54,9 @@ P4、P9 的官方直连场景请分别使用 Claude Code 和新版工作区新�
 |---|---|---|---|
 | P12 | Windows Workbench 打开 Provider 配置页：确认直连/路由/聚合分段控件在折叠块之外常驻可见；在 Claude 与 Codex 间切换引擎，分别切换三种模式后切回 | 分段控件不展开折叠块即可见，当前模式高亮；每个引擎的模式选择独立保留；切回后高亮仍是该引擎上次所选 | NOT RUN（Windows 安装版待手测）；自动化回归见 [R4 证据](r4.evidence.md) |
 
+## 2.2.1 修复批次补充手测（R6 同品牌多实例与可编辑名）
+
+| 编号 | 环境、操作 | 预期与取证 | 当前结果 |
+|---|---|---|---|
+| P13 | Windows Workbench 打开 Provider 配置页：用同一模板（如 Codesome V3）连续添加两个实例，行 ID 分别填 `codesome-v3-lite` / `codesome-v3-max`，名称分别填「Codesome Lite」「Codesome Max」后保存；再编辑第一张卡改名 | 两张卡同时存在且分别显示各自名称，同品牌不混淆；行 ID 仍唯一（重复会被拦）；改名保存后卡片立即显示新名称，重开面板后保留 | NOT RUN（Windows 安装版待手测）；自动化回归见 [R6 证据](r6.evidence.md) |
+

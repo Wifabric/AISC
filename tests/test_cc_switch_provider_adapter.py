@@ -418,6 +418,30 @@ class AddTests(AdapterTestCase):
         # Envelope snapshot never carries the secret.
         self.assertNotIn("sk-new-secret-777", json.dumps(providers))
 
+    def test_simple_add_honors_editable_display_name(self):
+        """R6: same-brand Provider instances are told apart by their name."""
+        A.op_add("claude", {"mode": "simple", "id": "codesome-v3-lite",
+                            "provider": "codesome-v3",
+                            "name": "Codesome Lite",
+                            "api_key": "sk-lite-1"})
+        add_calls = [c for c in self.cli.calls if "add" in c.args]
+        argv = add_calls[0].args
+        self.assertEqual(argv[argv.index("--name") + 1], "Codesome Lite")
+        self.assertNotIn("sk-lite-1", " ".join(argv))
+
+    def test_simple_add_falls_back_to_template_name(self):
+        A.op_add("claude", {"mode": "simple", "id": "deepseek",
+                            "provider": "deepseek", "api_key": "k"})
+        argv = [c for c in self.cli.calls if "add" in c.args][0].args
+        self.assertEqual(argv[argv.index("--name") + 1], "DeepSeek")
+
+    def test_simple_codex_add_honors_editable_display_name(self):
+        A.op_add("codex", {"mode": "simple", "id": "codesome-v3-lite",
+                           "provider": "codesome-v3",
+                           "name": "Codesome Codex Lite"})
+        argv = [c for c in self.cli.calls if "add" in c.args][0].args
+        self.assertEqual(argv[argv.index("--name") + 1], "Codesome Codex Lite")
+
     def test_custom_add_requires_base_url_and_valid_id(self):
         with self.assertRaises(A.AdapterError) as ctx:
             A.op_add("claude", {"mode": "custom", "id": "mine", "name": "Mine",

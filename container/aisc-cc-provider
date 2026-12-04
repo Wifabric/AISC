@@ -728,6 +728,12 @@ def _apply_claude_compact(env: dict[str, str], compact: int) -> None:
         env["CLAUDE_AUTO_COMPACT_WINDOW"] = str(compact)
 
 
+def _add_display_name(request: dict[str, Any], default: str) -> str:
+    """R6: the user-editable display name distinguishes same-brand instances
+    (e.g. two codesome-v3 rows). Absent/blank falls back to the template."""
+    return str(request.get("name") or "").strip() or default
+
+
 def build_add_settings(
     agent: str, request: dict[str, Any]
 ) -> tuple[str, dict[str, Any]]:
@@ -755,7 +761,7 @@ def build_add_settings(
                         env[key] = value
                 if env:
                     settings["env"] = env
-            return provider["name"], settings
+            return _add_display_name(request, provider["name"]), settings
         # custom
         env: dict[str, str] = {}
         if request.get("base_url"):
@@ -799,7 +805,7 @@ def build_add_settings(
         if isinstance(catalog, dict) and isinstance(catalog.get("models"), list) \
                 and catalog["models"]:
             settings["modelCatalog"] = catalog
-        return provider["name"], settings
+        return _add_display_name(request, provider["name"]), settings
     base_url = str(request.get("base_url") or "")
     if not base_url:
         raise AdapterError(ERR_BAD_REQUEST, "custom codex add requires base_url")

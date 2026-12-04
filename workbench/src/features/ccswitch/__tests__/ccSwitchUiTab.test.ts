@@ -174,6 +174,32 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
+  it("preset add sends the editable display name (R6 multi-instance)", async () => {
+    setup();
+    vi.mocked(ipc.ccSwitchAdd).mockResolvedValue(RESULT(["codesome-v3-lite"]));
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
+
+    await w.find("header .primary").trigger("click"); // 添加 → edit page
+    await vi.waitFor(() => expect(w.find(".edit-page").exists()).toBe(true));
+    const nameField = w.findAll(".edit-page .field")
+      .find((f) => f.find("span").exists() && f.get("span").text() === "名称");
+    expect(nameField).toBeTruthy();
+    const nameInput = nameField!.get("input");
+    expect(nameInput.attributes("placeholder")).toBe("Codesome V3");
+    await nameInput.setValue("Codesome Lite");
+    const key = w.find(".edit-page input[type='password']");
+    (key.element as HTMLInputElement).value = "sk-lite-1";
+    await key.trigger("input");
+    await w.find(".edit-page .head .primary").trigger("click");
+
+    await vi.waitFor(() => expect(ipc.ccSwitchAdd).toHaveBeenCalledTimes(1));
+    const arg = vi.mocked(ipc.ccSwitchAdd).mock.calls[0]![3];
+    expect(arg.mode).toBe("simple");
+    expect(arg.name).toBe("Codesome Lite");
+    w.unmount();
+  });
+
   it("custom add sends mode=custom with full fields (KI-7①, PP page)", async () => {
     setup();
     vi.mocked(ipc.ccSwitchAdd).mockResolvedValue(RESULT(["mine"]));
@@ -205,6 +231,44 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     expect(arg.base_url).toBe("https://example.com/api");
     expect(arg.api_key).toBe("sk-custom-secret-9");
     await vi.waitFor(() => expect(w.find(".edit-page").exists()).toBe(false));
+    w.unmount();
+  });
+
+  it("renders same-brand instances by their distinct names (R6)", async () => {
+    setup();
+    const snapshot = RESULT(["codesome-v3", "codesome-v3-lite"]);
+    snapshot.providers[0]!.name = "Codesome Main";
+    snapshot.providers[1]!.name = "Codesome Lite";
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
+    expect(w.findAll(".card .name").map((n) => n.text()))
+      .toEqual(["Codesome Main", "Codesome Lite"]);
+    w.unmount();
+  });
+
+  it("renames an instance from the editor and sends the new name (R6)", async () => {
+    setup();
+    const snapshot = RESULT(["deepseek", "zhipu"]);
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
+    const renamed = RESULT(["deepseek", "zhipu"]);
+    renamed.providers[0]!.name = "DeepSeek Pro";
+    vi.mocked(ipc.ccSwitchEdit).mockResolvedValue(renamed);
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
+
+    await w.findAll(".card")[0]!.find("button.edit").trigger("click");
+    await vi.waitFor(() => expect(w.find(".edit-page").exists()).toBe(true));
+    const nameField = w.findAll(".edit-page .field")
+      .find((f) => f.find("span").exists() && f.get("span").text() === "名称");
+    await nameField!.get("input").setValue("DeepSeek Pro");
+    await w.find(".edit-page .head .primary").trigger("click");
+
+    await vi.waitFor(() => expect(ipc.ccSwitchEdit).toHaveBeenCalledTimes(1));
+    const arg = vi.mocked(ipc.ccSwitchEdit).mock.calls[0]![4];
+    expect(arg.patch?.name).toBe("DeepSeek Pro");
+    await vi.waitFor(() =>
+      expect(w.findAll(".card .name")[0]!.text()).toBe("DeepSeek Pro"));
     w.unmount();
   });
 
