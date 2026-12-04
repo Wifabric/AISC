@@ -291,6 +291,48 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
+  it("the primary button reads 启用 (not 固定直连) in both locales (R3)", async () => {
+    setup();
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
+    for (const btn of w.findAll(".card button.start")) {
+      expect(btn.text()).toContain("启用");
+      expect(btn.text()).not.toContain("固定直连");
+    }
+    expect(w.get(".hidden-note").text()).toContain("启用");
+    expect(w.text()).not.toContain("固定直连");
+    i18n.global.locale.value = "en-US";
+    await nextTick();
+    for (const btn of w.findAll(".card button.start")) {
+      expect(btn.text()).toContain("Enable");
+      expect(btn.text()).not.toContain("Pin provider");
+    }
+    w.unmount();
+  });
+
+  it("enabling in direct mode makes exactly one provider current (mutually exclusive, highlighted) (R3)", async () => {
+    setup();
+    const switched = RESULT(["deepseek", "zhipu"]);
+    switched.providers[0]!.is_current = false;
+    switched.providers[1]!.is_current = true;
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(switched);
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
+    // Before: only deepseek is current.
+    expect(w.findAll(".card")[0]!.classes()).toContain("current");
+    expect(w.findAll(".card")[1]!.classes()).not.toContain("current");
+    // Enable zhipu — direct mode sets it as the unique current provider.
+    await w.findAll(".card")[1]!.find("button.start").trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(ipc.ccSwitchSwitch).mock.calls[0]![3]).toBe("zhipu");
+    await vi.waitFor(() => expect(w.findAll(".card")[1]!.classes()).toContain("current"));
+    const current = w.findAll(".card.current");
+    expect(current).toHaveLength(1);
+    expect(current[0]!.get(".name").text()).toBe("zhipu");
+    expect(w.findAll(".card")[0]!.classes()).not.toContain("current");
+    w.unmount();
+  });
+
   it("official entries stay visible and pin first (PP r3)", async () => {
     setup();
     const bare = RESULT(["deepseek", "claude-official"]);
