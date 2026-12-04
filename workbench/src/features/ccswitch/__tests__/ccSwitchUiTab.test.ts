@@ -1087,3 +1087,131 @@ describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
     w.unmount();
   });
 });
+
+/** R5: a stateful routing IPC fake so per-mode candidate pools, multi-select
+ * and instance-level preferences are observable through the real component. */
+function routingHarness(
+  initialMode: "direct" | "routing" | "aggregate",
+  providers: { id: string; name: string; models: string[]; current?: boolean;
+    routing?: boolean; aggregate?: boolean }[],
+) {
+  let mode = initialMode;
+  const pools = providers.map((p) => ({ ...p }));
+  const enabled = (p: typeof pools[number]) => mode === "direct"
+    ? Boolean(p.current)
+    : Boolean(p.current) || Boolean(mode === "routing" ? p.routing : p.aggregate);
+  const snapshot = () => ({
+    mode, active: true,
+    providers: pools.map((p) => ({
+      id: p.id, name: p.name, models: p.models, current: Boolean(p.current),
+      enabled: enabled(p), queue_enabled: false,
+      policy: (enabled(p) ? "enabled" : "disabled") as "enabled" | "disabled",
+    })),
+    rules: { m1: [pools[0]!.id] },
+  });
+  const fn = vi.fn(async (_ws: string, _rt: string, _agent: string, request: unknown) => {
+    const r = request as { action?: string; mode?: typeof mode;
+      provider?: string; policy?: string };
+    if (r.action === "mode") mode = r.mode!;
+    if (r.action === "eligibility") {
+      const target = pools.find((p) => p.id === r.provider)!;
+      if (r.mode === "routing") target.routing = r.policy === "enabled";
+      else target.aggregate = r.policy === "enabled";
+    }
+    return snapshot();
+  });
+  return { fn };
+}
+
+const checked = (w: ReturnType<typeof mount>) =>
+  w.findAll(".candidates input[type=checkbox]")
+    .map((b) => (b.element as HTMLInputElement).checked);
+
+describe("CcSwitchUiTab routing/aggregate candidate pool (R5)", () => {
+  it("toggles multiple providers into the routing pool without dropping the rest (R5)", async () => {
+    setup();
+    const h = routingHarness("routing", [
+      { id: "a", name: "Alpha", models: ["m1"] },
+      { id: "b", name: "Beta", models: ["m1"] },
+      { id: "cur", name: "Current", models: ["m1"], current: true },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(checked(w)).toEqual([false, false]));
+
+    await w.findAll(".candidates input[type=checkbox]")[0]!.setValue(true);
+    await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
+      { action: "eligibility", mode: "routing", provider: "a", policy: "enabled" },
+    ));
+    await vi.waitFor(() => expect(checked(w)).toEqual([true, false]));
+
+    await w.findAll(".candidates input[type=checkbox]")[1]!.setValue(true);
+    await vi.waitFor(() => expect(checked(w)).toEqual([true, true]));
+
+    // Stopping one provider must not clear the other's pool membership.
+    await w.findAll(".candidates input[type=checkbox]")[0]!.setValue(false);
+    await vi.waitFor(() => expect(checked(w)).toEqual([false, true]));
+    expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
+      { action: "eligibility", mode: "routing", provider: "a", policy: "disabled" },
+    );
+    w.unmount();
+  });
+
+  it("keeps the routing and aggregate pools independent across mode switches (R5)", async () => {
+    setup();
+    const h = routingHarness("aggregate", [
+      { id: "a", name: "Alpha", models: ["m1"], aggregate: true },
+      { id: "b", name: "Beta", models: ["m1"], routing: true },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(checked(w)).toEqual([true, false]));
+
+    // Routing pool is separate: only B is enabled there.
+    await w.findAll(".mode-switch button")[1]!.trigger("click");
+    await vi.waitFor(() => expect(checked(w)).toEqual([false, true]));
+
+    // Enabling A for routing must not write aggregate's pool.
+    await w.findAll(".candidates input[type=checkbox]")[0]!.setValue(true);
+    await vi.waitFor(() => expect(checked(w)).toEqual([true, true]));
+
+    // Back to aggregate: B is still off there, A still on.
+    await w.findAll(".mode-switch button")[2]!.trigger("click");
+    await vi.waitFor(() => expect(checked(w)).toEqual([true, false]));
+
+    // Back to routing: both remain enabled.
+    await w.findAll(".mode-switch button")[1]!.trigger("click");
+    await vi.waitFor(() => expect(checked(w)).toEqual([true, true]));
+    w.unmount();
+  });
+
+  it("offers only enabled Provider instances as routing preferred/backups (R5)", async () => {
+    setup();
+    const h = routingHarness("routing", [
+      { id: "ds-lite", name: "DeepSeek Lite", models: ["m1"], routing: true },
+      { id: "ds-max", name: "DeepSeek Max", models: ["m1"] },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.find("select.preferred").exists()).toBe(true));
+    const values = () => w.findAll("select.preferred option").map((o) => o.attributes("value"));
+    expect(values()).toEqual(["", "ds-lite"]);
+
+    // Same-brand instances: enabling the second exposes both by ROW ID.
+    await w.findAll(".candidates input[type=checkbox]")[1]!.setValue(true);
+    await vi.waitFor(() => expect(values()).toEqual(["", "ds-lite", "ds-max"]));
+    expect(w.findAll("select.preferred option").map((o) => o.text()))
+      .toEqual(["—", "DeepSeek Lite", "DeepSeek Max"]);
+
+    await w.find("select.preferred").setValue("ds-max");
+    await w.find(".backups input[type=checkbox]").setValue(true);
+    await w.find("button.save-routing").trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
+      { action: "save", mode: "routing", model: "m1", targets: ["ds-max", "ds-lite"] },
+    ));
+    w.unmount();
+  });
+});

@@ -110,12 +110,15 @@ def catalog(agent):
             view["key_env"] = next(k for k in api["_CLAUDE_SECRET_KEYS"] if settings["env"].get(k))
         view["queue_enabled"] = bool(row.get("queued"))
         view["aggregate_policy"] = meta.get("aiscAggregatePolicy", "inherit")
+        view["routing_policy"] = meta.get("aiscRoutingPolicy", "inherit")
         result[row["id"]] = (view, models)
     return result, active
 
 
-def eligible(view):
-    setting = view.get("aggregate_policy", "inherit")
+def eligible(view, mode="aggregate"):
+    """Candidate-pool membership for one mode. Routing and aggregate persist
+    separate policies (Q7b), so switching modes never clears another pool."""
+    setting = view.get(f"{mode}_policy", "inherit")
     return (view.get("is_current") or setting == "enabled"
             or (setting == "inherit" and view.get("queue_enabled", False)))
 
@@ -142,7 +145,8 @@ def candidates(agent, model):
     if not active:
         raise RouteError("Model routing requires an active third-party connection")
     return targets, {p: providers[p][0] for p in targets
-                     if p in providers and model in providers[p][1]}
+                     if p in providers and model in providers[p][1]
+                     and eligible(providers[p][0], "routing")}
 
 
 def check_entrypoint(agent):
@@ -193,15 +197,22 @@ def control(agent, request):
             targets = request.get("targets")
             if not isinstance(model, str) or not model or not isinstance(targets, list) or not targets:
                 raise RouteError("Select a model and preferred provider")
-            if any(not isinstance(p, str) or p not in providers or model not in providers[p][1]
+            if any(not isinstance(p, str) or p not in providers
+                   or model not in providers[p][1]
+                   or not eligible(providers[p][0], "routing")
                    for p in targets) or len(set(targets)) != len(targets):
-                raise RouteError("Each allowed provider must offer the selected model")
+                raise RouteError(
+                    "Each allowed provider must be enabled for routing and offer the selected model")
             db.execute("INSERT OR REPLACE INTO rule VALUES(?,?,?)", (agent, model, json.dumps(targets)))
         elif action == "eligibility":
             pid, setting = request.get("provider"), request.get("policy")
+            pool = request.get("mode", "aggregate")
+            if pool not in ("routing", "aggregate"):
+                raise RouteError("Invalid mode for the candidate pool")
             if pid not in providers or setting not in ("inherit", "enabled", "disabled"):
-                raise RouteError("Invalid aggregate provider setting")
-            adapter()["_db_merge_meta"](agent, pid, {"aiscAggregatePolicy": setting})
+                raise RouteError("Invalid candidate provider setting")
+            key = "aiscRoutingPolicy" if pool == "routing" else "aiscAggregatePolicy"
+            adapter()["_db_merge_meta"](agent, pid, {key: setting})
             changed(db, agent)
             providers, active = catalog(agent)
         elif action not in ("get", "mode"):
@@ -221,12 +232,16 @@ def control(agent, request):
                     api["op_switch"](agent, current["id"])
             db.execute("INSERT OR REPLACE INTO mode VALUES(?,?)", (agent, mode))
             changed(db, agent)
-        mode = db.execute("SELECT value FROM mode WHERE agent=?", (agent,)).fetchone()
-        return {"mode": mode[0] if mode else "aggregate", "active": active, "rules": rules(db, agent),
+        mode = (db.execute("SELECT value FROM mode WHERE agent=?", (agent,)).fetchone()
+                or ("aggregate",))[0]
+        pool = mode if mode in ("routing", "aggregate") else "aggregate"
+        return {"mode": mode, "active": active, "rules": rules(db, agent),
                 "providers": [{"id": pid, "name": view["name"], "models": models,
-                               "current": bool(view.get("is_current")), "enabled": bool(eligible(view)),
+                               "current": bool(view.get("is_current")),
+                               "enabled": bool(view.get("is_current")) if mode == "direct"
+                               else bool(eligible(view, pool)),
                                "queue_enabled": bool(view.get("queue_enabled")),
-                               "policy": view.get("aggregate_policy", "inherit")}
+                               "policy": view.get(f"{pool}_policy", "inherit")}
                               for pid, (view, models) in providers.items()]}
 
 

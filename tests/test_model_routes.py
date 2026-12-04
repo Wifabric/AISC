@@ -21,7 +21,8 @@ routes = shim.model_routes
 @pytest.fixture
 def configured(tmp_path, monkeypatch):
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
-    rows = {pid: ({"name": pid}, ["model-id"]) for pid in ["A", "B", "stored-only"]}
+    rows = {pid: ({"name": pid, "routing_policy": "enabled"}, ["model-id"])
+           for pid in ["A", "B", "stored-only"]}
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
     for agent in ("claude", "codex"):
@@ -121,6 +122,75 @@ def test_aggregate_default_and_enabled_catalog(tmp_path, monkeypatch):
     routes.pin_direct("codex")
     assert routes.policy("codex")[0] == "direct"
     assert routes.policy("claude")[0] == "aggregate"
+
+
+def _fake_adapter(rows):
+    """Observe mode-policy writes without touching the real cc-switch DB.
+
+    `catalog` is monkeypatched, so translate the persisted meta keys back to
+    the view keys the real catalog exposes."""
+    keys = {"aiscRoutingPolicy": "routing_policy",
+            "aiscAggregatePolicy": "aggregate_policy"}
+
+    def merge(_agent, pid, extra):
+        rows[pid][0].update({keys.get(k, k): v for k, v in extra.items()})
+    return {"_db_merge_meta": merge, "read_snapshot": lambda agent: [],
+            "op_switch": lambda agent, pid: None}
+
+
+def test_routing_and_aggregate_candidate_pools_are_independent(tmp_path, monkeypatch):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: (dict(id=pid, name=pid, is_current=pid == "A"), ["m"])
+            for pid in ["A", "B", "C"]}
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
+    routes.control("claude", {"action": "save", "model": "m", "mode": "routing",
+                              "targets": ["A"]})
+    routes.control("claude", {"action": "mode", "mode": "routing"})
+    # Multi-select: B and C both join the routing pool independently.
+    for pid in ("B", "C"):
+        routes.control("claude", {"action": "eligibility", "mode": "routing",
+                                  "provider": pid, "policy": "enabled"})
+    assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]} == {
+        "A": True, "B": True, "C": True}
+    # The aggregate pool starts fresh (only the current provider). Enabling C
+    # there must not disturb the routing pool.
+    routes.control("claude", {"action": "mode", "mode": "aggregate"})
+    routes.control("claude", {"action": "eligibility", "mode": "aggregate",
+                              "provider": "C", "policy": "enabled"})
+    assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]} == {
+        "A": True, "B": False, "C": True}
+    # Back to routing: B/C routing state survived the aggregate edits.
+    routes.control("claude", {"action": "mode", "mode": "routing"})
+    assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]} == {
+        "A": True, "B": True, "C": True}
+
+
+def test_routing_targets_must_be_enabled_instances(tmp_path, monkeypatch):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {
+        "lite": (dict(id="lite", name="DeepSeek", routing_policy="enabled"), ["m"]),
+        "max": (dict(id="max", name="DeepSeek", routing_policy="enabled"), ["m"]),
+    }
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
+    routes.control("claude", {"action": "eligibility", "mode": "routing",
+                              "provider": "max", "policy": "disabled"})
+    with pytest.raises(routes.RouteError):
+        routes.control("claude", {"action": "save", "mode": "routing", "model": "m",
+                                  "targets": ["max"]})
+    routes.control("claude", {"action": "eligibility", "mode": "routing",
+                              "provider": "max", "policy": "enabled"})
+    # Same display name, distinct instances: the pool keys on the row id.
+    routes.control("claude", {"action": "save", "mode": "routing", "model": "m",
+                              "targets": ["max", "lite"]})
+    assert set(routes.candidates("claude", "m")[1]) == {"lite", "max"}
+    # Disabling an instance takes it out of the live routing pool at once.
+    routes.control("claude", {"action": "eligibility", "mode": "routing",
+                              "provider": "max", "policy": "disabled"})
+    assert set(routes.candidates("claude", "m")[1]) == {"lite"}
 
 
 def test_model_choice_requires_a_concrete_offered_model(configured):
