@@ -178,6 +178,24 @@ function isIgnoredPath(relative: string): boolean {
   return relative.split("/").some((part) => ignore.has(part));
 }
 
+/** R2 (#4): Explorer listing order shared by local and remote workspaces —
+ *  directories first, then files; inside each group alphabetical. Name
+ *  comparison is case-insensitive then raw-string, mirroring the Rust
+ *  `list_workspace` comparator so a flat remote `fs.list` order renders the
+ *  same as the locally pre-sorted listing. */
+function compareWorkspaceNodes(a: WorkspaceNode, b: WorkspaceNode): number {
+  const aDir = a.kind === "dir";
+  const bDir = b.kind === "dir";
+  if (aDir !== bDir) return aDir ? -1 : 1;
+  const al = a.name.toLowerCase();
+  const bl = b.name.toLowerCase();
+  if (al < bl) return -1;
+  if (al > bl) return 1;
+  if (a.name < b.name) return -1;
+  if (a.name > b.name) return 1;
+  return 0;
+}
+
 /** 2.1.9 T4 (#28): semantic equality for one directory listing — every
  *  field the tree rows render or the projection consumes. */
 function nodesEquivalent(a: WorkspaceNode[], b: WorkspaceNode[]): boolean {
@@ -569,6 +587,7 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
       this.errors[dir] = "";
       try {
         const result = await workspaceList(this.workspace, dir, null);
+        result.nodes.sort(compareWorkspaceNodes);
         // 2.1.9 T4 (#28): identity gate — a semantically identical listing
         // keeps the previous array REFERENCE. The 1.5s poll used to swap in
         // a fresh array of fresh node objects on every silent tick, which
@@ -637,7 +656,7 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
         const existing = this.tree[dir] ?? [];
         const seen = new Set(existing.map((n) => n.relative_path));
         const fresh = result.nodes.filter((n) => !seen.has(n.relative_path));
-        this.tree[dir] = [...existing, ...fresh];
+        this.tree[dir] = [...existing, ...fresh].sort(compareWorkspaceNodes);
         this.nextCursors[dir] = result.next_cursor;
         this.truncatedDirs[dir] = result.truncated;
         this.applyChangeStates();

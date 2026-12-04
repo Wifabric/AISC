@@ -466,12 +466,13 @@ describe("workspaceExplorer nested tree + pagination", () => {
     await s.loadDir("src/lib");
 
     // Depth-first preorder matches the rendered tree: an expanded dir's
-    // children appear immediately below it (APG tree keyboard order).
+    // children appear immediately below it (APG tree keyboard order). Inside
+    // `src` the R2 grouping puts the `lib` dir before `main.ts`.
     expect(s.visibleNodes.map((n) => n.relative_path)).toEqual([
       "src",
-      "src/main.ts",
       "src/lib",
       "src/lib/file.ts",
+      "src/main.ts",
       "a.md",
     ]);
   });
@@ -561,5 +562,62 @@ describe("workspaceExplorer b19 data-root conversation push", () => {
     ]);
     await new Promise((r) => setTimeout(r, 0));
     expect(notifySpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("workspaceExplorer R2 listing order", () => {
+  // Remote SSH listings arrive in the serve `fs.list` order (flat, mixed
+  // dirs/files); local listings come pre-sorted from Rust. The store must
+  // normalize both to the same sidebar order: dirs first, then files, each
+  // group alphabetical (case-insensitive, byte tiebreak — mirrors the Rust
+  // `list_workspace` comparator so local and remote agree).
+  function node(relative_path: string, kind: "file" | "dir") {
+    return {
+      relative_path,
+      name: relative_path.split("/").pop()!,
+      kind,
+      expandable: kind === "dir",
+      artifact_badges: [],
+      change_state: "unknown",
+    };
+  }
+
+  it("groups directories before files and sorts inside each group", async () => {
+    vi.mocked(workspaceList).mockResolvedValueOnce({
+      schema_version: 1,
+      // Flat alphabetical order, as a remote listing would return it.
+      nodes: [node("a.md", "file"), node("B.md", "file"), node("docs", "dir"), node("src", "dir"), node("z.txt", "file")],
+      next_cursor: null,
+      truncated: false,
+    });
+
+    const s = useWorkspaceExplorerStore();
+    s.setWorkspace("/ws");
+    await s.loadDir("");
+
+    expect(s.rootNodes.map((n) => n.name)).toEqual(["docs", "src", "a.md", "B.md", "z.txt"]);
+  });
+
+  it("keeps the ordering when a later page is appended", async () => {
+    vi.mocked(workspaceList)
+      .mockResolvedValueOnce({
+        schema_version: 1,
+        nodes: [node("b.md", "file"), node("beta", "dir")],
+        next_cursor: "1",
+        truncated: true,
+      })
+      .mockResolvedValueOnce({
+        schema_version: 1,
+        nodes: [node("a.md", "file"), node("alpha", "dir")],
+        next_cursor: null,
+        truncated: false,
+      });
+
+    const s = useWorkspaceExplorerStore();
+    s.setWorkspace("/ws");
+    await s.loadDir("");
+    await s.loadMore("");
+
+    expect(s.rootNodes.map((n) => n.name)).toEqual(["alpha", "beta", "a.md", "b.md"]);
   });
 });
