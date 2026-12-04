@@ -1,5 +1,7 @@
 # AISC Workbench 供应商与模型设置
 
+> **#3 Provider UI 重设计（2026-12-04，D-14）**：本 SPEC 中与直连/路由/聚合模式及 Provider 卡片相关的章节，已被 [SPEC-provider-ui.md](SPEC-provider-ui.md) 取代；#51/#52 的官方模型编辑部分不变。
+
 本轮范围、行为与五张工单已确认，见[开题裁定](decisions.md)。预览包号和实际测试结果在构建、实测后填写。
 
 ## 目标和用户操作
