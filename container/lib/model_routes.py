@@ -123,6 +123,53 @@ def eligible(view, mode="aggregate"):
             or (setting == "inherit" and view.get("queue_enabled", False)))
 
 
+def official_candidates(agent):
+    """D-11 reversal: official subscription rows join the candidate pool.
+
+    The official account is still a native-login row inside cc-switch (no own
+    base_url/key), so it stays OUT of the isolated third-party worker catalog
+    (`catalog`, see the B5 security boundary). It can still be enabled as a
+    candidate exactly like a third-party Provider: its secret-free view and
+    models ride this pool. Actually dispatching a request to the native
+    official endpoint waits for cc-switch to host the account credentials — a
+    prerequisite tracked separately from this UI/aggregation change."""
+    api = adapter()
+    result = {}
+    canonical = f"{agent}-official"
+    for row in api["read_snapshot"](agent):
+        view = api["provider_view"](agent, row)
+        rid = str(row.get("id") or "")
+        official = (rid == canonical
+                    or (agent == "codex" and bool(api["_is_official_codex_row"](row)))
+                    or (rid == "default" and not view.get("base_url")
+                        and not view.get("has_api_key") and not view.get("model")
+                        and not view.get("model_catalog")))
+        if not official:
+            continue
+        meta = row.get("meta") or {}
+        view["official"] = True
+        view["queue_enabled"] = False
+        view["aggregate_policy"] = meta.get("aiscAggregatePolicy", "inherit")
+        view["routing_policy"] = meta.get("aiscRoutingPolicy", "inherit")
+        models = [view.get("model") or ""]
+        models.extend((m or {}).get("model") for m in view.get("model_catalog") or [])
+        models.extend((view.get("role_env") or {}).get(k)
+                      for k in api.get("_CLAUDE_MODEL_ROLE_KEYS", ()))
+        result[rid] = (view, sorted({re.sub(r"\[1m\]$", "", str(m), flags=re.I)
+                                     for m in models if m}))
+    if canonical in result:
+        result.pop("default", None)  # legacy alias, not a second account
+    return result
+
+
+def candidate_catalog(agent):
+    """The UI/eligibility candidate pool: dispatchable third-party rows plus
+    the official subscription rows (D-11 reversal). Runtime dispatch still
+    reads `catalog` directly."""
+    providers, active = catalog(agent)
+    return {**official_candidates(agent), **providers}, active
+
+
 def aggregate_providers(agent):
     providers, active = catalog(agent)
     if not active:
@@ -191,7 +238,7 @@ def control(agent, request):
             if not count:
                 raise RouteError("This request is no longer waiting")
             return {}
-        providers, active = catalog(agent)
+        providers, active = candidate_catalog(agent)
         if action == "save":
             model = request.get("model")
             targets = request.get("targets")
@@ -214,7 +261,7 @@ def control(agent, request):
             key = "aiscRoutingPolicy" if pool == "routing" else "aiscAggregatePolicy"
             adapter()["_db_merge_meta"](agent, pid, {key: setting})
             changed(db, agent)
-            providers, active = catalog(agent)
+            providers, active = candidate_catalog(agent)
         elif action not in ("get", "mode"):
             raise RouteError("Unknown routing operation")
         if action in ("save", "mode"):

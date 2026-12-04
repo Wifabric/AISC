@@ -3,9 +3,12 @@
  * ProviderCard (PP, D-12): the desktop-parity card row — icon + name +
  * endpoint + "current" badge, with the hover action group. PP r2: activation
  * lives on a dedicated 启用 button (cc-switch style), never the card body.
- * PP r3 (user rulings): official-direct entries (no base_url) render as a
- * pinned pseudo-card whose 启用 IS the cancel-proxy path; the current
- * provider gets NO 停用 button (to stop it, enable another/official).
+ * R7: the native official subscription renders through this SAME card (the
+ * old pinned pseudo-card is gone). `canEdit`/`canRemove` stay
+ * capability-driven for every Provider row; until cc-switch hosts official
+ * credentials, the native-login row cannot be deleted (and Claude's cannot
+ * be edited). The current provider gets NO 停用 button (to stop it, enable
+ * another Provider).
  */
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
@@ -14,8 +17,9 @@ import type { CcSwitchProvider } from "../../types";
 const { t } = useI18n();
 const props = defineProps<{
   provider: CcSwitchProvider;
-  official: boolean;
   busy: boolean;
+  canEdit: boolean;
+  canRemove: boolean;
 }>();
 const emit = defineEmits<{
   (e: "activate"): void;
@@ -31,7 +35,7 @@ const brand = computed(() =>
   props.provider.icon === "anthropic" || props.provider.icon === "openai"
     ? props.provider.icon : "");
 const displayName = computed(() =>
-  props.official ? t("ccswitch.officialDirect") : (props.provider.name || props.provider.id));
+  props.provider.name || props.provider.id);
 const glyph = computed(() => props.provider.icon && !brand.value
   ? props.provider.icon
   : displayName.value.trim().charAt(0).toUpperCase());
@@ -41,7 +45,7 @@ const glyphColor = computed(() => props.provider.icon_color || "");
  * what requests actually run on: the primary slot (claude role env) or the
  * row's model (codex). */
 const actualModel = computed(() => {
-  if (!props.provider.is_current || props.official) return "";
+  if (!props.provider.is_current) return "";
   const env = props.provider.role_env ?? {};
   return env.ANTHROPIC_MODEL || env.ANTHROPIC_DEFAULT_OPUS_MODEL
     || props.provider.model || "";
@@ -77,22 +81,19 @@ const actualModel = computed(() => {
         {{ displayName }}
         <span v-if="provider.notes" class="note" :title="provider.notes">✎</span>
       </span>
-      <span v-if="official" class="url">{{ t("ccswitch.officialDesc") }}</span>
-      <span v-else class="url" :title="provider.base_url">{{ provider.base_url }}</span>
+      <span class="url" :title="provider.base_url">{{ provider.base_url }}</span>
       <span v-if="actualModel" class="actual">{{ t("ccswitch.actualModel") }}：{{ actualModel }}</span>
     </span>
     <span class="actions" @click.stop @keydown.stop>
-      <button v-if="!official || !provider.is_current" class="start" :disabled="busy"
-              :title="official ? t('ccswitch.cancelProxyHint') : t('ccswitch.activateHint')"
+      <button class="start" :disabled="busy" :title="t('ccswitch.activateHint')"
               @click="emit('activate')">
         <span class="tri" aria-hidden="true">▶</span>
         {{ t("ccswitch.enableBtn") }}
       </button>
-      <button v-if="!official || provider.id === 'codex-official'" class="edit"
-              :disabled="busy" :title="t('ccswitch.edit')" @click="emit('edit')">✎</button>
-      <button v-if="!official" class="danger" :disabled="busy"
+      <button v-if="canEdit" class="edit" :disabled="busy"
+              :title="t('ccswitch.edit')" @click="emit('edit')">✎</button>
+      <button v-if="canRemove" class="danger" :disabled="busy"
               :title="t('ccswitch.delete')" @click="emit('remove')">🗑</button>
-      <button v-if="official && provider.is_current" class="edit" :disabled="busy" @click="emit('activate')">{{ t("common.refresh") }}</button>
     </span>
   </div>
 </template>

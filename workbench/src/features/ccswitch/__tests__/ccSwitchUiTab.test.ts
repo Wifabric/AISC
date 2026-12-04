@@ -59,16 +59,30 @@ function setup() {
   return s;
 }
 
-/** PP r3: an official-direct placeholder row (no base_url) as cc-switch
- * keeps one per agent. */
+/** R7: the native official subscription row (no base_url) as cc-switch keeps
+ * one per agent, listed first like the real adapter's sort_index. */
 function resultWithOfficial(): CcSwitchProvidersResult {
-  const r = RESULT(["deepseek", "zhipu"]);
-  r.providers.push({
-    id: "default", name: "default", app_type: "claude",
-    base_url: "", model: "", has_api_key: false, api_key_mask: "",
-    is_current: false,
-  });
-  return r;
+  return {
+    agent: "claude",
+    operation_id: "op-1",
+    providers: [
+      {
+        id: "default", name: "default", app_type: "claude",
+        base_url: "", model: "", has_api_key: false, api_key_mask: "",
+        is_current: false,
+      },
+      {
+        id: "deepseek", name: "deepseek", app_type: "claude",
+        base_url: "https://deepseek.example", model: "m",
+        has_api_key: true, api_key_mask: "****abcd", is_current: true,
+      },
+      {
+        id: "zhipu", name: "zhipu", app_type: "claude",
+        base_url: "https://zhipu.example", model: "m",
+        has_api_key: false, api_key_mask: "", is_current: false,
+      },
+    ],
+  };
 }
 
 /** D-30: put an open (non-idle) tab on the runtime store. Only the fields
@@ -96,7 +110,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     setup();
     const snapshot = RESULT(["codex-official"]);
     snapshot.agent = "codex";
-    Object.assign(snapshot.providers[0]!, { app_type: "codex", base_url: "https://standby.example.test", has_api_key: false });
+    Object.assign(snapshot.providers[0]!, { name: "Codex Official", app_type: "codex", base_url: "https://standby.example.test", has_api_key: false });
     vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
     const saved = structuredClone(snapshot);
     Object.assign(saved.providers[0]!, {
@@ -109,7 +123,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     });
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await w.get('button[aria-label="Codex"]').trigger("click");
-    await vi.waitFor(() => expect(w.get(".card .name").text()).toBe("官方直连"));
+    await vi.waitFor(() => expect(w.get(".card .name").text()).toBe("Codex Official"));
     await w.get(".card button[title='编辑']").trigger("click");
     expect(w.find('input[type="password"]').exists()).toBe(false);
     expect(w.text()).not.toContain("Base URL");
@@ -398,19 +412,28 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
-  it("official entries stay visible and pin first (PP r3)", async () => {
+  it("renders the official subscription as a normal Provider card (R7)", async () => {
     setup();
     const bare = RESULT(["deepseek", "claude-official"]);
     bare.providers[1]!.base_url = "";
     vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(bare);
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
-    // The bare row renders as the pinned official card (cc-switch parity).
+    // Same card shape and same 启用 action as the third-party row — no
+    // pinned pseudo-card and no forced 「官方直连」 label.
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
-    const first = w.findAll(".card")[0]!;
-    expect(first.text()).toContain("官方直连");
-    expect(first.text()).toContain("直连官方端点");
-    expect(first.find("button.start").exists()).toBe(true);
-    expect(first.find("button.edit").exists()).toBe(false);
+    const cards = w.findAll(".card");
+    const official = cards[1]!;
+    expect(official.get(".name").text()).toBe("claude-official");
+    expect(official.get(".url").text()).toBe("");
+    expect(official.find("button.start").exists()).toBe(true);
+    // cc-switch still hosts these credentials natively → no delete, and
+    // Claude's row has no supported edit path yet.
+    expect(official.find("button.edit").exists()).toBe(false);
+    expect(official.find("button.danger").exists()).toBe(false);
+    expect(cards[0]!.find("button.start").exists()).toBe(true);
+    expect(cards[0]!.find(".glyph").exists()).toBe(true);
+    expect(official.find(".glyph").exists()).toBe(true);
+    expect(w.text()).not.toContain("官方直连");
     expect(w.find(".hidden-note").exists()).toBe(true);
     w.unmount();
   });
@@ -421,17 +444,17 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(resultWithOfficial());
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(3));
-    // Card 0 is the pinned official-direct entry.
+    // The leading card is the native official row (bare legacy alias here).
     await w.findAll(".card")[0]!.find("button.start").trigger("click");
     const { confirm } = await import("@tauri-apps/plugin-dialog");
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledTimes(1));
-    // Pseudo target flows to the adapter, not a row id.
+    // Cancel-proxy still flows the pseudo target to the adapter.
     expect(vi.mocked(ipc.ccSwitchSwitch).mock.calls[0]![3]).toBe("official");
     const toast = useToastStore();
     await vi.waitFor(() =>
       expect(toast.toasts.map((x) => x.message).join("|"))
-        .toContain("官方直连"));
+        .toContain("default"));
     w.unmount();
   });
 
@@ -479,20 +502,41 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
+  it("re-activates the current official card idempotently, not as a login reset (R7)", async () => {
+    setup();
+    const snap = RESULT(["deepseek", "claude-official"]);
+    snap.providers[0]!.is_current = false;
+    snap.providers[1]!.base_url = "";
+    snap.providers[1]!.is_current = true;
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snap);
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(snap);
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(2));
+    // The current official card keeps the same 启用 action as any Provider;
+    // its row id (not the destructive "official" refresh target) is sent.
+    await w.findAll(".card")[1]!.get("button.start").trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchSwitch)
+      .toHaveBeenCalledWith("C:\\ws", "11111111-2222-4333-8444-555555555555",
+        "claude", "claude-official"));
+    w.unmount();
+  });
+
   it("shows one official entry alongside editable legacy configurations without URLs", async () => {
     setup();
     const snapshot = resultWithOfficial();
-    const legacy = snapshot.providers[snapshot.providers.length - 1]!;
+    // The legacy bare alias is current; the canonical row exists too.
+    const legacy = snapshot.providers[0]!;
     legacy.is_current = true;
-    snapshot.providers[0]!.is_current = false;
-    snapshot.providers.push({ ...legacy, id: "claude-official", is_current: false });
+    snapshot.providers[1]!.is_current = false;
+    snapshot.providers.push({ ...legacy, id: "claude-official", name: "Claude Official", is_current: false });
     snapshot.providers.push({ ...legacy, id: "my-relay", name: "My relay", is_current: false });
     vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(4));
     const cards = w.findAll(".card");
-    expect(cards[0]!.get(".name").text()).toBe("官方直连");
-    expect(cards[0]!.classes()).toContain("current");
+    const official = cards.find(card => card.get(".name").text() === "Claude Official")!;
+    expect(official).toBeDefined();
+    expect(official.classes()).toContain("current");
     const custom = cards.find(card => card.get(".name").text() === "My relay");
     expect(custom?.find("button.edit").exists()).toBe(true);
     w.unmount();
@@ -505,10 +549,12 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     for (const row of snapshot.providers) {
       Object.assign(row, { app_type: "codex", base_url: "", model: "", has_api_key: false });
     }
+    snapshot.providers[0]!.is_current = false;
+    snapshot.providers[1]!.is_current = true;
     vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await w.get('button[aria-label="Codex"]').trigger("click");
-    await vi.waitFor(() => expect(w.findAll(".card .name").map(n => n.text())).toEqual(["官方直连", "default"]));
+    await vi.waitFor(() => expect(w.findAll(".card .name").map(n => n.text())).toEqual(["default", "codex-official"]));
     expect(w.findAll(".card")[1]!.classes()).toContain("current");
     w.unmount();
   });
@@ -549,9 +595,9 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     const s = setup();
     setTabState(s, "running");
     const snapshot = resultWithOfficial();
-    const official = snapshot.providers[snapshot.providers.length - 1]!;
+    const official = snapshot.providers[0]!;
     official.is_current = !toOfficial;
-    snapshot.providers[0]!.is_current = toOfficial;
+    snapshot.providers[1]!.is_current = toOfficial;
     vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
     vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(snapshot);
     const tab = s.tabs[0]!;
@@ -598,8 +644,8 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     store.tabs[0]!.tree = { kind: "pane", paneId: "pane-1", sessionType: "codex" };
     Object.assign(pane, { topicId: "old-topic", openingPrompt: "private topic context" });
     const snapshot = resultWithOfficial();
-    snapshot.providers[0]!.is_current = false;
-    snapshot.providers[2]!.is_current = true;
+    snapshot.providers[1]!.is_current = false;
+    snapshot.providers[0]!.is_current = true;
     vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
     vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(snapshot);
     const live = { agent: "codex", state: "running", session_id: "sess-1", conversation_id: "legacy",
@@ -1212,6 +1258,28 @@ describe("CcSwitchUiTab routing/aggregate candidate pool (R5)", () => {
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
       { action: "save", mode: "routing", model: "m1", targets: ["ds-max", "ds-lite"] },
     ));
+    w.unmount();
+  });
+
+  it("includes the official subscription in the aggregate candidate pool (R7 / D-11 reversal)", async () => {
+    setup();
+    const h = routingHarness("aggregate", [
+      { id: "claude-official", name: "Claude Official", models: ["m1"], aggregate: true },
+      { id: "third", name: "Third", models: ["m1"] },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    // The official row is a checkbox candidate just like a third-party one.
+    await vi.waitFor(() => expect(checked(w)).toEqual([true, false]));
+    expect(w.findAll(".candidates label").map(l => l.text()))
+      .toEqual(["Claude Official", "Third"]);
+
+    await w.findAll(".candidates input[type=checkbox]")[1]!.setValue(true);
+    await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
+      { action: "eligibility", mode: "aggregate", provider: "third", policy: "enabled" },
+    ));
+    await vi.waitFor(() => expect(checked(w)).toEqual([true, true]));
     w.unmount();
   });
 });
