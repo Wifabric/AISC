@@ -502,6 +502,25 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
+  it("re-activates the current official card idempotently, not as a login reset (R7)", async () => {
+    setup();
+    const snap = RESULT(["deepseek", "claude-official"]);
+    snap.providers[0]!.is_current = false;
+    snap.providers[1]!.base_url = "";
+    snap.providers[1]!.is_current = true;
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snap);
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(snap);
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(2));
+    // The current official card keeps the same 启用 action as any Provider;
+    // its row id (not the destructive "official" refresh target) is sent.
+    await w.findAll(".card")[1]!.get("button.start").trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchSwitch)
+      .toHaveBeenCalledWith("C:\\ws", "11111111-2222-4333-8444-555555555555",
+        "claude", "claude-official"));
+    w.unmount();
+  });
+
   it("shows one official entry alongside editable legacy configurations without URLs", async () => {
     setup();
     const snapshot = resultWithOfficial();
