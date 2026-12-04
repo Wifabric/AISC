@@ -229,3 +229,45 @@ def test_timed_out_or_disconnected_choice_cannot_be_approved(configured, connect
                                       timeout=.02, options=["x"])
     assert not result
     assert not routes.control("codex", {"action": "pending"})["pending"]
+
+
+def test_official_subscription_joins_the_candidate_pool(tmp_path, monkeypatch):
+    """D-11 reversal: the official subscription row is a normal candidate.
+
+    It must show up in the aggregate/routing candidate pool returned to the UI
+    (`control`), while its subscription credentials stay OUT of the isolated
+    third-party worker catalog (the B5 security boundary)."""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    official = {
+        "id": "claude-official", "name": "Claude Official", "category": "official",
+        "queued": False, "is_current": True, "sort_index": 0,
+        "settings": {"env": {"ANTHROPIC_MODEL": "official-model",
+                             "ANTHROPIC_AUTH_TOKEN": "subscription-secret"}},
+        "meta": {}, "notes": "", "website_url": "", "icon": "anthropic", "icon_color": "",
+    }
+    third = {
+        "id": "third", "name": "Third", "category": "", "queued": False,
+        "is_current": False, "sort_index": 1,
+        "settings": {"env": {"ANTHROPIC_BASE_URL": "https://third.example",
+                             "ANTHROPIC_MODEL": "m", "ANTHROPIC_AUTH_TOKEN": "k"}},
+        "meta": {}, "notes": "", "website_url": "", "icon": "", "icon_color": "",
+    }
+    merged = []
+    api = {**routes.adapter(),
+           "read_snapshot": lambda agent: [official, third] if agent == "claude" else [],
+           "_db_merge_meta": lambda agent, pid, extra: merged.append((pid, extra))}
+    monkeypatch.setattr(routes, "adapter", lambda: api)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+
+    settings = routes.control("claude", {"action": "get"})
+    by_id = {p["id"]: p for p in settings["providers"]}
+    assert "claude-official" in by_id
+    assert by_id["claude-official"]["models"] == ["official-model"]
+    assert by_id["claude-official"]["enabled"] is True  # current → eligible
+
+    routes.control("claude", {"action": "eligibility", "mode": "aggregate",
+                              "provider": "claude-official", "policy": "enabled"})
+    assert ("claude-official", {"aiscAggregatePolicy": "enabled"}) in merged
+
+    # Subscription credentials never enter the isolated worker's catalog.
+    assert "claude-official" not in routes.catalog("claude")[0]

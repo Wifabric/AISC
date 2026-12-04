@@ -123,8 +123,9 @@ async function reload(): Promise<void> {
  * third-party route 刷新 stays a plain, non-destructive list reload. */
 async function refresh(): Promise<void> {
   if (!store.runtimeId || !store.workspace) return;
-  if (officialCard.value?.is_current) {
-    await activate(officialCard.value);
+  const current = providers.value.find((p) => p.is_current && isOfficialProvider(p));
+  if (current) {
+    await activate(current, true);
     return;
   }
   await reload();
@@ -154,39 +155,41 @@ function openAdd(): void {
   openAddPage();  // PP (D-12): dedicated page
 }
 
-// --- activate (IDEA-4 / PP r3): the dedicated 启用 button makes that
-// provider current; the official-direct card's 启用 IS the cancel-proxy
-// path (pseudo target). The current provider has no deactivate button —
-// to stop it, enable another entry (user ruling).
+// --- activate (IDEA-4 / PP r3 / R7): the dedicated 启用 button makes that
+// Provider current; the official subscription uses the same path (moving to
+// it cancels the active proxy). The current provider has no deactivate
+// button — to stop it, enable another entry (user ruling).
 /** IDEA-5 (5d): the newly-current row pulses once (visual feedback trio);
  * cleared after the keyframe so re-renders don't replay it. (The other two
  * legs — progress card and ✓ toast — ride the GLOBAL toast since 手测 r2.) */
 const flashId = ref("");
 let rowFlashTimer: number | null = null;
 
-async function activate(p: CcSwitchProvider): Promise<void> {
+async function activate(p: CcSwitchProvider, refreshOfficial = false): Promise<void> {
   if (mutating.value) return;
   activating.value = true;
   try {
-    await activateSelected(p);
+    await activateSelected(p, refreshOfficial);
   } finally {
     activating.value = false;
   }
 }
 
-async function activateSelected(p: CcSwitchProvider): Promise<void> {
+async function activateSelected(p: CcSwitchProvider, refreshOfficial: boolean): Promise<void> {
   const ws = store.workspace;
   const rt = store.runtimeId;
   const selectedAgent = agent.value;
   const view = viewGeneration;
   const sameView = () => view === viewGeneration && ws === store.workspace && rt === store.runtimeId && selectedAgent === agent.value;
-  const direct = p === officialCard.value;
-  const crossing = direct ? !p.is_current : officialCard.value?.is_current;
+  const direct = isOfficialProvider(p);
+  const crossing = direct
+    ? !p.is_current
+    : providers.value.some((x) => x.is_current && isOfficialProvider(x));
   const reconnect = crossing && hasLiveAgentPane.value;
-  if (hasLiveAgentPane.value && (direct || crossing) && !reconnect) {
+  if (hasLiveAgentPane.value && (crossing || refreshOfficial) && !reconnect) {
     // Crossing the native login boundary changes the CLI transport at startup.
     await message(t("ccswitch.closeTabsBeforeSwitch", { agent: agent.value === "codex" ? "Codex" : "Claude Code" }), {
-      title: direct ? t("ccswitch.officialDirect") : (p.name || p.id),
+      title: p.name || p.id,
       kind: "warning",
     });
     return;
@@ -198,8 +201,9 @@ async function activateSelected(p: CcSwitchProvider): Promise<void> {
   const inspectLegacy = selectedAgent === "codex" && reconnect && !direct;
   if (reconnect && !inspectLegacy && !await confirmManaged()) return;
   if (direct) {
-    // Official-direct card: enabling it cancels the active proxy
-    // (IDEA-4 round 3 semantics, relocated from the old current-row click).
+    // Enabling the official subscription cancels the active proxy (IDEA-4
+    // round 3 semantics). The current official row is idempotent like any
+    // current card; only the header 刷新 re-applies it (D-20).
     const current = providers.value.find((x) => x.is_current);
     if (current && !p.is_current && !reconnect) {
       const ok = await confirm(
@@ -208,13 +212,14 @@ async function activateSelected(p: CcSwitchProvider): Promise<void> {
     }
     // Only an explicit refresh may reset a native login. A stale list during
     // reconnect must not turn a normal switch into a credential reset.
-    target = reconnect ? `${selectedAgent}-official` : "official";
+    target = reconnect ? `${selectedAgent}-official`
+      : p.is_current && !refreshOfficial ? p.id : "official";
   } else if (!p.has_api_key) {
     const go = await confirm(t("ccswitch.noKeyConfirm", { name: p.name || p.id }));
     if (!go) return;
   }
   if (!sameView()) return;
-  if (!reconnect && hasLiveAgentPane.value && (direct || crossing)) return;
+  if (!reconnect && hasLiveAgentPane.value && (crossing || refreshOfficial)) return;
   const change = () => sameView()
     ? ui.activate(ws, rt, target, sameView) : Promise.resolve(false);
   const legacySwitch = inspectLegacy ? {
@@ -226,7 +231,8 @@ async function activateSelected(p: CcSwitchProvider): Promise<void> {
       });
       if (!choice || !sameView()) return null;
       // The destination or the current route may have changed while the user read history.
-      if (!await ui.verifyLegacyDestination(ws, rt, officialCard.value?.id, p) || !sameView()) {
+      if (!await ui.verifyLegacyDestination(ws, rt,
+        providers.value.find(isOfficialProvider)?.id, p) || !sameView()) {
         throw new Error(t("ccswitch.newStale"));
       }
       return choice;
@@ -242,7 +248,7 @@ async function activateSelected(p: CcSwitchProvider): Promise<void> {
     return;
   }
   if (ok && sameView()) {
-    const name = direct ? t("ccswitch.officialDirect") : (p.name || p.id);
+    const name = p.name || p.id;
     // 手测 r5#3: hot-swap is invisible in the CLI (it displays its startup
     // model forever) — say what requests actually run on now.
     const cur = ui.providers.find((x) => x.is_current);
@@ -271,28 +277,43 @@ async function remove(p: CcSwitchProvider): Promise<void> {
 const hasRuntime = computed(() => Boolean(store.runtimeId && store.workspace));
 
 // Older images can expose the upstream's automatic "default" import alongside
-// the canonical direct route. Only collapse a bare, uncustomized placeholder.
-const canonicalDirect = computed(() => providers.value.find(p =>
-  p.id === `${agent.value}-official` && (agent.value === "codex" || !p.base_url)));
-const legacyDirect = computed(() => {
-  // The adapter has checked the stored Codex route and collapsed any alias.
-  // A remaining "default" can have an explicit relay with no display URL.
-  if (agent.value === "codex" && canonicalDirect.value) return undefined;
-  return providers.value.find(p =>
-    p.id === "default" && (!p.name || p.name.toLowerCase() === "default") &&
+// the canonical official row. Only collapse a bare, uncustomized placeholder —
+// and only for Claude: a Codex "default" can be a real relay with no display
+// URL, which must stay a card of its own.
+function isBareDefaultRow(p: CcSwitchProvider): boolean {
+  return p.id === "default" && (!p.name || p.name.toLowerCase() === "default") &&
     !p.base_url && !p.model && !p.has_api_key && !p.notes && !p.website_url &&
-    !p.icon && !p.model_catalog?.length && !Object.keys(p.role_env ?? {}).length);
+    !p.icon && !p.model_catalog?.length && !Object.keys(p.role_env ?? {}).length;
+}
+const canonicalOfficial = computed(() => providers.value.find(p =>
+  p.id === `${agent.value}-official` && (agent.value === "codex" || !p.base_url)));
+const legacyOfficial = computed(() => {
+  if (agent.value === "codex" && canonicalOfficial.value) return undefined;
+  return providers.value.find(isBareDefaultRow);
 });
-const officialCard = computed(() => {
-  const canonical = canonicalDirect.value;
-  if (canonical && legacyDirect.value?.is_current) return { ...canonical, is_current: true };
-  return canonical ?? legacyDirect.value;
-});
+/** The native official subscription row — same card, same activation path. */
+function isOfficialProvider(p: CcSwitchProvider): boolean {
+  return p.id === `${agent.value}-official` || p === legacyOfficial.value;
+}
 const displayProviders = computed(() => {
-  const direct = officialCard.value;
-  if (!direct) return providers.value;
-  return [direct, ...providers.value.filter(p => p.id !== direct.id && p !== legacyDirect.value)];
+  const legacy = legacyOfficial.value;
+  const canonical = canonicalOfficial.value;
+  if (!legacy || !canonical) return providers.value;
+  // One native account: the legacy alias yields to the canonical row. Keep
+  // the current marker on the surviving card so direct mode still shows it.
+  return providers.value.filter(p => p !== legacy)
+    .map(p => p === canonical && legacy.is_current ? { ...p, is_current: true } : p);
 });
+// The official credentials are still native CLI files (cc-switch hosting is a
+// tracked prerequisite): the row can be activated like any Provider, but its
+// delete would drop the login row and Claude's edit would run the generic
+// delete→re-add dance. Expose only the operations the backend supports today.
+function canEdit(p: CcSwitchProvider): boolean {
+  return !isOfficialProvider(p) || p.id === "codex-official";
+}
+function canRemove(p: CcSwitchProvider): boolean {
+  return !isOfficialProvider(p);
+}
 
 onMounted(() => {
   if (hasRuntime.value) {
@@ -397,14 +418,16 @@ onBeforeUnmount(() => {
     <Transition name="swap" mode="out-in">
       <div class="cards" v-if="displayProviders.length" :key="agent">
         <!-- PP (D-12): the fully card-ified list — icon + name + endpoint +
-             current badge; hover surfaces the action group; the 启用 button
-             activates (official card = cancel-proxy, IDEA-4 r3 semantics). -->
+             current badge; hover surfaces the action group. R7: the native
+             official subscription is a normal card too, with the same 启用
+             action (its credentials stay native until cc-switch hosts them). -->
         <ProviderCard
           v-for="p in displayProviders"
           :key="p.id"
           :provider="p"
-          :official="p === officialCard"
           :busy="mutating"
+          :can-edit="canEdit(p)"
+          :can-remove="canRemove(p)"
           :class="{ flash: p.id === flashId }"
           @activate="activate(p)"
           @edit="openEditPage(p)"
