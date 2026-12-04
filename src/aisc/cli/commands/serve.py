@@ -42,6 +42,7 @@ import sys
 import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from aisc.application.cc_switch_provider import _OPS as _CC_SWITCH_PROVIDER_OPS
 from aisc.cli.output import build_envelope
 from aisc.domain.models import CliError
 
@@ -255,18 +256,15 @@ _SERVE_CLI_DENY = frozenset({
 _SERVE_SESSION_OPS = frozenset({"terminate", "list"})
 
 #: 2.1.11 P1 手测 r6: the bare `cc-switch` IS a TUI, but the workbench
-#: Provider tab drives the six ENVELOPE subcommands over serve for remote
+#: Provider tab drives the ENVELOPE subcommands over serve for remote
 #: workspaces — denying the whole command made provider management
-#: remote-impossible ('cc-switch' cannot run over serve). Allowlist mirrors
-#: application/cc_switch_provider._OPS; anything else (bare TUI, future
-#: subcommands) stays denied — default-deny keeps the serial op loop safe.
-_SERVE_CC_SWITCH_OPS = frozenset({
-    "list", "add", "edit", "switch", "delete", "fetch-models", "templates", "routing", "new-thread",
-})
-# b10 (#3 终局): "templates" was added to _OPS in 2.1.12 (D-6.8) but this
-# mirror was never updated — every workbench-side manifest fetch was
-# rejected at the serve gate and silently fell back to the builtin list
-# (exposed by the b2 degraded-display hint, chased through four rounds).
+#: remote-impossible ('cc-switch' cannot run over serve). The allowlist is
+#: DERIVED from application/cc_switch_provider._OPS: every data-plane op is
+#: a captured one-shot by design, and a hand-maintained mirror drifted twice
+#: (b10 templates, then preview.3 routing/new-thread). Anything outside the
+#: contract (bare TUI, unknown argv) stays denied — default-deny keeps the
+#: serial op loop safe.
+_SERVE_CC_SWITCH_OPS = frozenset(_CC_SWITCH_PROVIDER_OPS)
 
 
 def _op_cli(args: argparse.Namespace, payload: Dict[str, Any],

@@ -40,3 +40,9 @@ P4、P9 的官方直连场景请分别使用 Claude Code 和新版工作区新�
 | 编号 | 环境、操作 | 预期与取证 | 当前结果 |
 |---|---|---|---|
 | P10 | Windows Workbench 打开 Provider 配置页，查看卡片主按钮与页脚提示；直连模式下对非当前 Provider 点「启用」，再对另一张点「启用」 | 主按钮显示「启用」（非「固定直连」），页脚提示使用「启用」；每次点击后列表中恰有一张卡片带当前高亮，且为刚点选的 Provider，先前当前卡取消高亮 | NOT RUN（Windows 安装版待手测）；自动化回归见 [R3 证据](r3.evidence.md) |
+
+## 2.2.1 修复批次补充手测（R1 远程 Provider 面板）
+
+| 编号 | 环境、操作 | 预期与取证 | 当前结果 |
+|---|---|---|---|
+| P11 | 远端 NAS 先升级 CLI（`pip install -U aisc-cli` 或 preview.4 wheel），**重启 Workbench**；用远程 SSH 工作区打开「连接模式与供应商」，再回到本地工作区打开同一面板 | 远程打开不再出现 `'cc-switch' cannot run over serve`，Provider 列表与路由/聚合控件正常渲染；本地行为不变 | NOT RUN（需远程机器与 Windows 安装版）；自动化回归见 [R1 证据](r1.evidence.md) |
