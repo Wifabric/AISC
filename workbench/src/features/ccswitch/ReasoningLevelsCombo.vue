@@ -82,28 +82,31 @@ function close(): void {
 .box {
   width: 100%; box-sizing: border-box; text-align: left; cursor: pointer;
   display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  background: var(--surface-3); color: var(--text);
+  background: var(--surface); color: var(--text);
   border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-sm);
-  min-height: var(--control-h-sm); padding: 0 var(--space-2); font-size: var(--font-sm);
+  min-height: var(--control-h-md); padding: 0 var(--space-2); font-size: var(--font-sm);
+  transition: border-color var(--duration-fast) var(--ease),
+    box-shadow var(--duration-fast) var(--ease);
 }
+.box:hover { border-color: var(--accent); }
 .box .placeholder { color: var(--text-faint); }
 .chev { color: var(--text-faint); transition: transform var(--duration-fast) var(--ease); }
 .chev.up { transform: rotate(180deg); }
 .dd {
   position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px);
-  background: var(--surface); border: var(--border-w) solid var(--border-strong);
+  background: var(--surface-2); border: var(--border-w) solid var(--border-strong);
   border-radius: var(--radius-md); box-shadow: var(--shadow-2);
   max-height: 280px; overflow: auto; padding: 6px;
 }
 .search {
   width: 100%; box-sizing: border-box; margin-bottom: 6px;
-  background: var(--surface-3); color: var(--text);
+  background: var(--surface); color: var(--text);
   border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-sm);
-  min-height: var(--control-h-sm); padding: 0 var(--space-2); font-size: var(--font-sm);
+  min-height: var(--control-h-md); padding: 0 var(--space-2); font-size: var(--font-sm);
 }
 .opt {
   display: flex; align-items: center; gap: 8px; cursor: pointer;
-  padding: 4px 6px; border-radius: var(--radius-sm); font-size: var(--font-sm);
+  padding: 5px 6px; border-radius: var(--radius-sm); font-size: var(--font-sm);
   color: var(--text);
 }
 .opt:hover { background: var(--surface-hover); }
@@ -113,6 +116,6 @@ function close(): void {
   width: 100%; margin-top: 4px; cursor: pointer;
   background: var(--accent-soft); color: var(--accent);
   border: 1px solid var(--accent); border-radius: var(--radius-sm);
-  min-height: var(--control-h-sm); font-size: var(--font-sm); font-weight: 600;
+  min-height: var(--control-h-md); font-size: var(--font-sm); font-weight: 600;
 }
 </style>

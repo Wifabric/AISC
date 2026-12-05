@@ -1071,6 +1071,54 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
+  it("edit page keeps simple fields and appends the advanced groups on the advanced tier", async () => {
+    setup();
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(resultWithRoles());
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(1));
+    await w.findAll(".card")[0]!.find("button.edit").trigger("click");
+    await vi.waitFor(() => expect(w.find(".edit-page").exists()).toBe(true));
+
+    // Simple tier: connection fields only — no upstream format, compact
+    // watermark or mapping section.
+    const hasField = (label: string) => w.findAll(".edit-page .field")
+      .some((f) => f.find("span").exists() && f.get("span").text() === label);
+    expect(hasField("名称")).toBe(true);
+    expect(w.find(".mapping").exists()).toBe(false);
+    expect(w.find('input[inputmode="numeric"]').exists()).toBe(false);
+
+    // Advanced = simple + the three appended groups.
+    await w.findAll(".tiers button").find((b) => b.text().includes("高级模式"))!.trigger("click");
+    await vi.waitFor(() => expect(w.find(".mapping").exists()).toBe(true));
+    expect(hasField("名称")).toBe(true); // simple fields stay visible
+    expect(hasField("上游格式")).toBe(true);
+    expect(hasField("压缩阈值")).toBe(true);
+    expect(w.find('input[inputmode="numeric"]').exists()).toBe(true);
+    w.unmount();
+  });
+
+  it("official codex edit has no simple/advanced tiers (model + compact + mapping only)", async () => {
+    setup();
+    const snapshot = RESULT(["codex-official"]);
+    snapshot.agent = "codex";
+    Object.assign(snapshot.providers[0]!, {
+      name: "Codex Official", app_type: "codex", base_url: "", has_api_key: false,
+    });
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await w.get('button[aria-label="Codex"]').trigger("click");
+    await vi.waitFor(() => expect(w.get(".card .name").text()).toBe("Codex Official"));
+    await w.get(".card button[title='编辑']").trigger("click");
+    await vi.waitFor(() => expect(w.find(".edit-page").exists()).toBe(true));
+    // The official special case skips the tier control and renders the
+    // model + compact + mapping groups directly.
+    expect(w.find(".edit-page .tiers").exists()).toBe(false);
+    expect(w.find(".mapping").exists()).toBe(true);
+    expect(w.find('input[inputmode="numeric"]').exists()).toBe(true);
+    expect(w.find('input[type="password"]').exists()).toBe(false);
+    w.unmount();
+  });
+
   it("the newly-current row flashes after a switch", async () => {
     setup();
     const switched = RESULT(["zhipu", "deepseek"]); // zhipu now current

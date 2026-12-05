@@ -362,9 +362,12 @@ function onSave(): void {
 <template>
   <div class="edit-page">
     <header class="head">
-      <button class="icon" :title="t('ccswitch.edit.back')" @click="onBack">←</button>
-      <h2>{{ adding ? t("ccswitch.edit.addTitle") :
-        t("ccswitch.edit.title", { name: form.name || provider?.id }) }}</h2>
+      <button class="icon back" :title="t('ccswitch.edit.back')" @click="onBack">←</button>
+      <div class="head-titles">
+        <span class="eyebrow">{{ agent === "claude" ? "Claude" : "Codex" }}</span>
+        <h2>{{ adding ? t("ccswitch.edit.addTitle") :
+          t("ccswitch.edit.title", { name: form.name || provider?.id }) }}</h2>
+      </div>
       <span class="spacer" />
       <button class="primary" :disabled="busy" @click="onSave">
         {{ busy ? t("ccswitch.working") : t("ccswitch.edit.save") }}
@@ -375,6 +378,9 @@ function onSave(): void {
          because the store error only rendered on the list view. -->
     <p v-if="uiStore.error" class="save-error" role="alert">{{ uiStore.error }}</p>
 
+    <!-- Simple / advanced layers. Advanced is append-only (simple fields stay
+         visible, advanced groups are added below). Official subscriptions skip
+         the split entirely and render model + compact + mapping directly. -->
     <div v-if="!official" class="tiers" role="tablist">
       <button role="tab" :aria-selected="tier === 'simple'"
               :class="{ on: tier === 'simple' }" @click="tier = 'simple'">
@@ -387,8 +393,9 @@ function onSave(): void {
     </div>
 
     <div class="body">
-      <template v-if="adding">
-        <div class="tiers" role="tablist" style="padding: 0 0 6px">
+      <!-- Add flow: preset-vs-custom selector. -->
+      <section v-if="adding" class="panel add-mode">
+        <div class="tiers in-panel" role="tablist">
           <button role="tab" :aria-selected="addMode === 'preset'"
                   :class="{ on: addMode === 'preset' }" @click="addMode = 'preset'; touch()">
             {{ t("ccswitch.edit.fromPreset") }}
@@ -398,158 +405,311 @@ function onSave(): void {
             {{ t("ccswitch.edit.custom") }}
           </button>
         </div>
-        <template v-if="addMode === 'preset'">
-          <label class="field">
-            <span>{{ t("ccswitch.preset") }}</span>
-            <select v-model="form.preset" @change="onPresetChange">
-              <option v-for="tpl in templates.filter(tpl => agent !== 'codex' || tpl.id !== 'volcengine-ark')" :key="tpl.id" :value="tpl.id">
-                {{ tpl.name || tpl.id }}
-              </option>
-            </select>
-          </label>
-          <p v-if="selectedTemplate.description" class="hint">{{ selectedTemplate.description }}</p>
-          <p class="hint">{{ t("ccswitch.edit.presetHint") }}</p>
-          <!-- b2: manifest not landed yet (old image / network) — say so
-               instead of silently racing the docker exec round-trip. -->
-          <p v-if="uiStore.templatesSource === 'fallback'" class="hint warn">
-            {{ t("ccswitch.edit.templateFallback") }}
-          </p>
-          <!-- R6: the display name is an instance-level field, not a
-               brand constant — same-brand rows stay distinguishable on the
-               cards (placeholder shows the template's default). -->
-          <label class="field">
-            <span>{{ t("ccswitch.name") }}</span>
-            <input v-model="form.name" :placeholder="selectedTemplate.name"
-                   @input="touch" spellcheck="false" />
-          </label>
-          <!-- D-6: preset-mode row id — prefilled, editable for
-               multi-instance setups (codesome-v3-lite / -max). -->
-          <label class="field">
-            <span>{{ t("ccswitch.edit.rowId") }}</span>
-            <input v-model="form.id" :placeholder="selectedTemplate.id"
-                   @input="touch" spellcheck="false" />
-          </label>
-          <p v-if="rowIdError" class="hint warn" role="alert">{{ rowIdError }}</p>
-          <!-- D-6: the endpoint rides the add page again — prefilled from
-               the template, editable (the simple path honors the override). -->
-          <label class="field">
-            <span>{{ t("ccswitch.baseUrl") }}</span>
-            <input v-model="form.baseUrl" @input="onBaseUrlInput" spellcheck="false" />
-          </label>
-          <!-- D-6.2: 获取服务 rides the selected template (codesome only). -->
-          <div v-if="selectedTemplate.acquire_url" class="field">
-            <span />
-            <button type="button" class="acquire" @click="openAcquire">
-              {{ t("ccswitch.edit.acquireService") }} ↗
-            </button>
-          </div>
-        </template>
-      </template>
-      <label v-if="adding && addMode === 'custom'" class="field">
-        <span>{{ t("ccswitch.id") }}</span>
-        <input v-model="form.id" :placeholder="form.preset" @input="touch" />
-      </label>
-      <template v-if="!adding || addMode === 'custom'">
-      <label v-if="!official" class="field"><span>{{ t("ccswitch.name") }}</span>
-        <input v-model="form.name" @input="touch" /></label>
-      <label v-if="!official" class="field"><span>{{ t("ccswitch.baseUrl") }}</span>
-        <input v-model="form.baseUrl" @input="touch" /></label>
-      <label v-if="agent === 'codex'" class="field">
-        <span>{{ official ? t("ccswitch.edit.defaultModel") : t("ccswitch.model") }}</span>
-        <input v-model="modelField" :list="official ? 'pp-cat-candidates' : undefined" @input="touch" /></label>
-      </template>
-      <label v-if="!official" class="field"><span>{{ t("ccswitch.apiKey") }}</span>
-        <span class="key-row">
-          <input v-model="form.apiKey" :type="keyVisible ? 'text' : 'password'"
-                 autocomplete="off" :placeholder="keyPlaceholder" @input="touch" />
-          <button v-if="!adding && keyConfigured" type="button" class="ui-icon-button sm key-reveal"
-                  :class="{ busy: revealBusy }"
-                  :disabled="revealBusy"
-                  :aria-label="revealBusy ? t('ccswitch.revealing') : (keyVisible ? t('ccswitch.apiKeyHide') : t('ccswitch.apiKeyShow'))"
-                  :title="revealBusy ? t('ccswitch.revealing') : (keyVisible ? t('ccswitch.apiKeyHide') : t('ccswitch.apiKeyShow'))"
-                  @click="keyVisible ? (keyVisible = false) : revealApiKey()">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
-              <path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" />
-              <circle cx="8" cy="8" r="2" />
-            </svg>
-          </button>
-        </span>
-      </label>
-      <p v-if="revealError" class="hint warn" role="alert">
-        {{ t("ccswitch.apiKeyRevealFailed", { message: revealError }) }}
-      </p>
-      <!-- D-6.9: key-prefix soft check — PROMINENT warn, never blocks. -->
-      <p v-if="keyPrefixWarn" class="key-prefix-warn" role="alert">
-        ⚠ {{ t("ccswitch.edit.keyPrefixWarn", { prefix: keyPrefixWarn }) }}
-      </p>
-      <p v-if="!official" class="hint">{{ t("ccswitch.secretHint") }}</p>
+      </section>
 
-      <template v-if="official || tier === 'advanced'">
-        <label v-if="!official" class="field">
-          <span>{{ t("ccswitch.edit.apiFormat") }}</span>
-          <select v-model="form.apiFormat" @change="onApiFormatChange">
-            <option value="anthropic">{{ t("ccswitch.edit.fmtAnthropic") }}</option>
-            <option value="openai_chat">{{ t("ccswitch.edit.fmtChat") }}</option>
-            <option value="openai_responses">{{ t("ccswitch.edit.fmtResponses") }}</option>
+      <!-- Preset add: template picker + identity + endpoint + acquire CTA. -->
+      <section v-if="adding && addMode === 'preset'" class="panel">
+        <label class="field">
+          <span>{{ t("ccswitch.preset") }}</span>
+          <select v-model="form.preset" @change="onPresetChange">
+            <option v-for="tpl in templates.filter(tpl => agent !== 'codex' || tpl.id !== 'volcengine-ark')" :key="tpl.id" :value="tpl.id">
+              {{ tpl.name || tpl.id }}
+            </option>
           </select>
         </label>
-        <p v-if="!official && form.apiFormat !== 'anthropic'" class="hint">
-          {{ t("ccswitch.edit.formatRouteHint") }}
+        <p v-if="selectedTemplate.description" class="hint">{{ selectedTemplate.description }}</p>
+        <p class="hint">{{ t("ccswitch.edit.presetHint") }}</p>
+        <!-- b2: manifest not landed yet (old image / network) — say so
+             instead of silently racing the docker exec round-trip. -->
+        <p v-if="uiStore.templatesSource === 'fallback'" class="hint warn">
+          {{ t("ccswitch.edit.templateFallback") }}
         </p>
-
-        <!-- D-7: auto-compact watermark (thinking levels live per mapping
-             row — cc-switch desktop parity). -->
+        <!-- R6: the display name is an instance-level field, not a brand
+             constant — same-brand rows stay distinguishable on the cards. -->
         <label class="field">
-          <span>{{ t("ccswitch.edit.compactThreshold") }}</span>
-          <input v-model="form.compactThreshold" inputmode="numeric"
-                 :placeholder="agent === 'codex' ? '900000' : '800000'"
+          <span>{{ t("ccswitch.name") }}</span>
+          <input v-model="form.name" :placeholder="selectedTemplate.name"
                  @input="touch" spellcheck="false" />
         </label>
-        <p class="hint">{{ t("ccswitch.edit.compactHint") }}</p>
-
-        <h3>{{ t("ccswitch.mapping.title") }}</h3>
-        <div v-if="provider || adding" class="field">
-          <button :disabled="busyOp === 'fetch' || (!provider && !form.baseUrl.trim())" @click="fetchNow">
-            {{ busyOp === "fetch" ? t("ccswitch.fetching") : t("ccswitch.fetchModels") }}
+        <!-- D-6: preset-mode row id — prefilled, editable for multi-instance
+             setups (codesome-v3-lite / -max). -->
+        <label class="field">
+          <span>{{ t("ccswitch.edit.rowId") }}</span>
+          <input v-model="form.id" :placeholder="selectedTemplate.id"
+                 @input="touch" spellcheck="false" />
+        </label>
+        <p v-if="rowIdError" class="hint warn" role="alert">{{ rowIdError }}</p>
+        <!-- D-6: the endpoint rides the add page again — prefilled from the
+             template, editable (the simple path honors the override). -->
+        <label class="field">
+          <span>{{ t("ccswitch.baseUrl") }}</span>
+          <input v-model="form.baseUrl" @input="onBaseUrlInput" spellcheck="false" />
+        </label>
+        <!-- D-6.2: 获取服务 rides the selected template (codesome only). -->
+        <div v-if="selectedTemplate.acquire_url" class="field">
+          <span />
+          <button type="button" class="acquire" @click="openAcquire">
+            {{ t("ccswitch.edit.acquireService") }} ↗
           </button>
-          <p v-if="fetched" class="hint" :class="{ warn: !fetched.ok }">
-            {{ fetched.ok ? t("ccswitch.fetchDone", { n: fetched.n })
-              : t("ccswitch.fetchFailed", { message: fetched.message }) }}
-          </p>
         </div>
-        <ModelMappingEditor
-          :agent="agent"
-          :official="official"
-          :roles="roles"
-          :role-slots="roleSlots"
-          :catalog="catalog"
-          :candidates="candidates"
-        />
-        <!-- b7 (user verdict, T3-1): the mapping layer is editable AND
-             saved in template mode too — cc-switch parity. The b2 gate
-             (hide + "not saved" hint) is reverted. -->
+      </section>
 
-        <!-- Manual-test #2 (2026-09-06): the「其它信息」section (notes /
-             website / icon / icon color) is retired from the form per user
-             request. The form fields + save passthrough stay — editing an
-             existing provider that already has extras keeps its values
-             instead of silently wiping them; new providers save empty
-             extras and the provider card falls back to its default badge. -->
+      <!-- Custom add: identity id. -->
+      <section v-if="adding && addMode === 'custom'" class="panel">
+        <label class="field">
+          <span>{{ t("ccswitch.id") }}</span>
+          <input v-model="form.id" :placeholder="form.preset" @input="touch" />
+        </label>
+      </section>
+
+      <!-- Identity / endpoint (edit and custom add; preset add owns these in
+           the preset panel above). -->
+      <section v-if="!adding || addMode === 'custom'" class="panel">
+        <label v-if="!official" class="field"><span>{{ t("ccswitch.name") }}</span>
+          <input v-model="form.name" @input="touch" /></label>
+        <label v-if="!official" class="field"><span>{{ t("ccswitch.baseUrl") }}</span>
+          <input v-model="form.baseUrl" @input="touch" /></label>
+        <label v-if="agent === 'codex'" class="field">
+          <span>{{ official ? t("ccswitch.edit.defaultModel") : t("ccswitch.model") }}</span>
+          <input v-model="modelField" :list="official ? 'pp-cat-candidates' : undefined" @input="touch" /></label>
+      </section>
+
+      <!-- Secret: rendered in every non-official flow (including preset add). -->
+      <section v-if="!official" class="panel">
+        <label class="field"><span>{{ t("ccswitch.apiKey") }}</span>
+          <span class="key-row">
+            <input v-model="form.apiKey" :type="keyVisible ? 'text' : 'password'"
+                   autocomplete="off" :placeholder="keyPlaceholder" @input="touch" />
+            <button v-if="!adding && keyConfigured" type="button" class="ui-icon-button sm key-reveal"
+                    :class="{ busy: revealBusy }"
+                    :disabled="revealBusy"
+                    :aria-label="revealBusy ? t('ccswitch.revealing') : (keyVisible ? t('ccswitch.apiKeyHide') : t('ccswitch.apiKeyShow'))"
+                    :title="revealBusy ? t('ccswitch.revealing') : (keyVisible ? t('ccswitch.apiKeyHide') : t('ccswitch.apiKeyShow'))"
+                    @click="keyVisible ? (keyVisible = false) : revealApiKey()">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                <path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" />
+                <circle cx="8" cy="8" r="2" />
+              </svg>
+            </button>
+          </span>
+        </label>
+        <p v-if="revealError" class="hint warn" role="alert">
+          {{ t("ccswitch.apiKeyRevealFailed", { message: revealError }) }}
+        </p>
+        <!-- D-6.9: key-prefix soft check — PROMINENT warn, never blocks. -->
+        <p v-if="keyPrefixWarn" class="key-prefix-warn" role="alert">
+          ⚠ {{ t("ccswitch.edit.keyPrefixWarn", { prefix: keyPrefixWarn }) }}
+        </p>
+        <p class="hint">{{ t("ccswitch.secretHint") }}</p>
+      </section>
+
+      <!-- Advanced (and the official special case): append-only groups in the
+           spec order — upstream format → compact threshold → model mapping. -->
+      <template v-if="official || tier === 'advanced'">
+        <section v-if="!official" class="panel">
+          <label class="field">
+            <span>{{ t("ccswitch.edit.apiFormat") }}</span>
+            <select v-model="form.apiFormat" @change="onApiFormatChange">
+              <option value="anthropic">{{ t("ccswitch.edit.fmtAnthropic") }}</option>
+              <option value="openai_chat">{{ t("ccswitch.edit.fmtChat") }}</option>
+              <option value="openai_responses">{{ t("ccswitch.edit.fmtResponses") }}</option>
+            </select>
+          </label>
+          <p v-if="form.apiFormat !== 'anthropic'" class="hint">
+            {{ t("ccswitch.edit.formatRouteHint") }}
+          </p>
+        </section>
+
+        <section class="panel">
+          <!-- D-7: auto-compact watermark (thinking levels live per mapping
+               row — cc-switch desktop parity). -->
+          <label class="field">
+            <span>{{ t("ccswitch.edit.compactThreshold") }}</span>
+            <input v-model="form.compactThreshold" inputmode="numeric"
+                   :placeholder="agent === 'codex' ? '900000' : '800000'"
+                   @input="touch" spellcheck="false" />
+          </label>
+          <p class="hint">{{ t("ccswitch.edit.compactHint") }}</p>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h3 class="panel-title">{{ t("ccswitch.mapping.title") }}</h3>
+          </div>
+          <div v-if="provider || adding" class="field">
+            <button class="fetch-btn" :disabled="busyOp === 'fetch' || (!provider && !form.baseUrl.trim())" @click="fetchNow">
+              {{ busyOp === "fetch" ? t("ccswitch.fetching") : t("ccswitch.fetchModels") }}
+            </button>
+            <p v-if="fetched" class="hint" :class="{ warn: !fetched.ok }">
+              {{ fetched.ok ? t("ccswitch.fetchDone", { n: fetched.n })
+                : t("ccswitch.fetchFailed", { message: fetched.message }) }}
+            </p>
+          </div>
+          <ModelMappingEditor
+            :agent="agent"
+            :official="official"
+            :roles="roles"
+            :role-slots="roleSlots"
+            :catalog="catalog"
+            :candidates="candidates"
+          />
+          <!-- b7 (user verdict, T3-1): the mapping layer is editable AND
+               saved in template mode too — cc-switch parity. -->
+
+          <!-- Manual-test #2 (2026-09-06): the「其它信息」section (notes /
+               website / icon / icon color) is retired from the form per user
+               request. The form fields + save passthrough stay — editing an
+               existing provider that already has extras keeps its values
+               instead of silently wiping them; new providers save empty
+               extras and the provider card falls back to its default badge. -->
+        </section>
       </template>
     </div>
   </div>
 </template>
 
 <style scoped>
-.edit-page { display: flex; flex-direction: column; height: 100%; overflow: auto; }
-/* 2.1.11 P1: key field — input stays FULL width (aligned with the fields
- * above); the reveal button floats inside the right edge (manual-test r2:
- * the flex row squeezed the input shorter than its siblings).
- * Manual-test r4: `.key-row` IS a `.field > span`, so the generic
- * `.field > span { width: 90px; flex: none }` label rule (specificity
- * 0,1,1) overrides any plain `.key-row` sizing (0,1,0) — r2/r3 fixes kept
- * losing to it and the row stayed pinned at 90px. Match the specificity
- * and opt out of every label property explicitly. */
+.edit-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: auto;
+  background: var(--surface);
+  color: var(--text);
+}
+.head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-2);
+  border-bottom: var(--border-w) solid var(--border);
+}
+.head-titles { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.eyebrow {
+  font-size: var(--font-xs);
+  color: var(--text-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+}
+.head h2 { font-size: var(--font-md); font-weight: 600; margin: 0; color: var(--text); }
+.spacer { flex: 1; }
+
+/* Segmented control (shadcn-style track + raised selected segment). */
+.tiers {
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 2px;
+  margin: var(--space-3) var(--space-4) 0;
+  padding: 3px;
+  background: var(--surface-3);
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-md);
+}
+.tiers button {
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-muted);
+  min-height: calc(var(--control-h-sm) - 2px);
+  padding: 0 var(--space-4);
+  font-size: var(--font-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease),
+    box-shadow var(--duration-fast) var(--ease);
+}
+.tiers button:hover { color: var(--text-2); }
+.tiers button.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent), var(--shadow-soft);
+}
+/* In-panel variant (add flow preset/custom). */
+.tiers.in-panel { display: flex; align-self: stretch; margin: 0; }
+.tiers.in-panel button { flex: 1; }
+
+.save-error {
+  margin: var(--space-3) var(--space-4) 0;
+  padding: var(--space-1) var(--space-2);
+  background: var(--error-bg);
+  color: var(--error-fg);
+  border: var(--border-w) solid var(--error-border);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-sm);
+}
+
+/* Grouped panels: the edit page is a stack of cards, not one long form. */
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4) var(--space-6);
+}
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface-2);
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-soft);
+}
+.panel-head { display: flex; align-items: center; gap: var(--space-2); }
+.panel-title {
+  margin: 0;
+  font-size: var(--font-xs);
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.field { display: flex; align-items: center; gap: var(--space-3); }
+.field > span { width: 96px; font-size: var(--font-sm); color: var(--text-2); flex: none; }
+input, select {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  background: var(--surface);
+  color: var(--text);
+  border: var(--border-w) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  min-height: var(--control-h-md);
+  padding: 0 var(--space-2);
+  font-size: var(--font-sm);
+  transition: border-color var(--duration-fast) var(--ease),
+    box-shadow var(--duration-fast) var(--ease);
+}
+input:focus, select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.hint { font-size: var(--font-xs); color: var(--text-faint); margin: 0; }
+/* r3: failure hints (reveal error + fetch unavailable) must stand out. */
+.hint.warn { color: var(--error-fg); }
+/* D-6.9: the prefix warn must be UNMISSABLE (user ruling) — solid warn
+ * surface with a border, not a faint gray hint row. */
+.key-prefix-warn {
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border: 1px solid var(--warn-fg);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-sm);
+  font-weight: 600;
+}
+
+/* 2.1.11 P1: key field — input stays FULL width; the reveal button floats
+ * inside the right edge. `.key-row` IS a `.field > span`, so opt out of the
+ * label sizing explicitly (same specificity as the label rule). */
 .field > span.key-row {
   position: relative;
   display: block;
@@ -564,67 +724,70 @@ function onSave(): void {
   top: 50%;
   transform: translateY(-50%);
 }
-/* Manual-test r5 #2: the reveal is a full CLI→docker-exec→adapter round
- * trip (~1-3s); without a busy affordance the button reads as ignored. */
+/* Manual-test r5 #2: the reveal is a full round trip (~1-3s); without a busy
+ * affordance the button reads as ignored. */
 .key-reveal.busy { opacity: 0.45; animation: key-reveal-pulse 1s ease-in-out infinite; }
 @keyframes key-reveal-pulse { 50% { opacity: 0.15; } }
-.head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
-.head h2 { font-size: var(--font-md); margin: 0; }
-.spacer { flex: 1; }
-.tiers { display: flex; gap: 6px; padding: 0 14px 8px; }
-/* PP r2 (user ruling): rounded-rect segments, not pill ellipses. */
-.tiers button {
-  border: var(--border-w) solid var(--border); border-radius: var(--radius-md);
-  background: none; color: var(--text-muted); padding: 4px 16px; cursor: pointer;
-  font-size: var(--font-sm);
-}
-.tiers button.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
-.save-error {
-  margin: 0 14px 8px; padding: var(--space-1) var(--space-2);
-  background: var(--error-bg); color: var(--error-fg);
-  border-radius: var(--radius-sm); font-size: var(--font-sm);
-}
-.body { padding: 4px 14px 16px; display: flex; flex-direction: column; gap: 8px; }
-.body h3 { font-size: var(--font-sm); color: var(--text-faint); margin: 12px 0 0;
-  text-transform: uppercase; letter-spacing: 0.5px; }
-.field { display: flex; align-items: center; gap: 8px; }
-.field > span { width: 90px; font-size: var(--font-sm); color: var(--text-2); flex: none; }
-input, select {
-  flex: 1; background: var(--surface-3); color: var(--text);
-  border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-sm);
-  min-height: var(--control-h-sm); padding: 0 var(--space-2); font-size: var(--font-sm);
-}
-.hint { font-size: var(--font-xs); color: var(--text-faint); margin: 0; }
-/* r3: failure hints (reveal error + fetch unavailable) must stand out —
- * `.warn` was referenced before but had no rule (rendered plain gray). */
-.hint.warn { color: var(--error-fg); }
-/* D-6.9: the prefix warn must be UNMISSABLE (user ruling) — solid warn
- * surface with a border, not a faint gray hint row. */
-.key-prefix-warn {
-  margin: 0;
-  padding: var(--space-1) var(--space-2);
-  background: var(--warn-bg);
-  color: var(--warn-fg);
-  border: 1px solid var(--warn-fg);
-  border-radius: var(--radius-sm);
-  font-size: var(--font-sm);
-  font-weight: 600;
-}
+
 /* D-6.2: 获取服务 — sponsor-placed CTA (codesome only), no sponsor label. */
 button.acquire {
   background: var(--accent-soft);
   color: var(--accent);
   border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
-  min-height: var(--control-h-sm);
+  min-height: var(--control-h-md);
   padding: 0 var(--space-3);
+  font-size: var(--font-sm);
   font-weight: 600;
 }
-button { cursor: pointer; }
-button.primary { background: var(--accent); border: none; color: var(--accent-fg);
-  min-height: var(--control-h-sm); padding: 0 var(--space-4); border-radius: var(--radius-sm);
-  font-weight: 600; }
+button { cursor: pointer; font-family: inherit; }
+button.primary {
+  background: var(--accent);
+  border: none;
+  color: var(--accent-fg);
+  min-height: var(--control-h-md);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-sm);
+  font-weight: 600;
+  transition: background-color var(--duration-fast) var(--ease),
+    opacity var(--duration-fast) var(--ease);
+}
+button.primary:hover:not(:disabled) { background: var(--accent-hover); }
 button.primary:disabled { opacity: 0.5; cursor: default; }
-button.icon { background: none; border: none; color: var(--text-muted); font-size: var(--font-md); padding: 2px 6px; }
-button.icon.on { background: var(--accent-soft); border-radius: var(--radius-sm); color: var(--accent); }
+button.icon {
+  width: var(--control-h-md);
+  height: var(--control-h-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-3);
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: var(--font-md);
+  padding: 0;
+  transition: background-color var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease),
+    border-color var(--duration-fast) var(--ease);
+}
+button.icon:hover { background: var(--surface-hover); color: var(--text); border-color: var(--border-strong); }
+/* Secondary action (fetch models) — always-visible outline button. */
+button.fetch-btn {
+  flex: none;
+  min-height: var(--control-h-md);
+  padding: 0 var(--space-3);
+  background: var(--surface-3);
+  color: var(--text);
+  border: var(--border-w) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-sm);
+  font-weight: 600;
+  transition: background-color var(--duration-fast) var(--ease),
+    border-color var(--duration-fast) var(--ease),
+    opacity var(--duration-fast) var(--ease);
+}
+button.fetch-btn:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--accent); }
+button.fetch-btn:disabled { opacity: 0.5; cursor: default; }
+button.icon.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 </style>
