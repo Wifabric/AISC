@@ -109,6 +109,8 @@
 
 随 R10 实施顺带改正 `GLOSSARY.md`「供应商」定义（→「配置实例：品牌 + 凭据 + 可编辑名，官方订阅与第三方同权」，见 D-14）。
 
+**U-13 · R10-2「卡片顺序=回退链」后端不支持（待裁定）**　实施调查确认 adapter 无法持久全局顺序：routing op 无 reorder、DB `sort_index` 可读不可写、`aggregate_providers` 强制 current 排第一、`mode=routing` 硬性要求 per-model rules 非空。D-18 的 UI 层简化无法纯前端落地，R10-2 标 blocked（详见 [BLOCKED.md](BLOCKED.md)）。二选一：**(A)** 补后端 reorder op + 全局链语义（#3 扩到后端；本容器无 Docker，无法验证容器内 adapter）；**(B)** 撤回 D-18 简化、保留 per-model 路由并 shadcn 化（#3 回到纯前端视觉，推荐）。
+
 ## 已知缺口（挂账/KI-N）索引（2026-12-05）
 
 代码注释用「挂账/KI-N」标记的已知缺口与设计折衷，集中在此供诊断命中（避免重走代码链路）。新增「挂账/KI-N」标记时同步补一行。
