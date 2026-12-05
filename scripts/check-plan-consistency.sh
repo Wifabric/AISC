@@ -39,9 +39,18 @@ tauri_ver="$(grep -oE '"version": "[^"]+"' workbench/src-tauri/tauri.conf.json |
 if [ -z "$tauri_ver" ]; then
   echo 'check-plan-consistency: 无法解析 tauri.conf.json 版本'
   bad=$((bad + 1))
-elif [ -n "$handtest" ] && ! grep -qF "$tauri_ver" "$handtest"; then
-  echo "DRIFT: HANDTEST 产物来源未提到当前版本 $tauri_ver"
+elif [ -n "$handtest" ] && ! grep -E '^\| 版本与测试范围 \|' "$handtest" | grep -qF "$tauri_ver"; then
+  echo "DRIFT: HANDTEST「版本与测试范围」未等于当前版本 $tauri_ver"
   bad=$((bad + 1))
+fi
+
+# 2.5. HANDTEST P 编号不得重复（retro 落实：R1/R4 各自编 P11 冲突）
+if [ -n "$handtest" ]; then
+  dupes="$(grep -oE '\| P[0-9]+ ' "$handtest" | grep -oE 'P[0-9]+' | sort | uniq -d | tr '\n' ' ')"
+  if [ -n "$dupes" ]; then
+    echo "DUPLICATE: HANDTEST P 编号重复: $dupes"
+    bad=$((bad + 1))
+  fi
 fi
 
 # 3. 残留/locked worktree 告警（不判红，仅提示 implement-spec 收尾清理）
