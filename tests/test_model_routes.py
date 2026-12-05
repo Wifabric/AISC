@@ -31,10 +31,12 @@ def configured(tmp_path, monkeypatch):
     return rows
 
 
-def test_model_id_and_allowlist_are_rechecked(configured):
-    assert set(routes.candidates("claude", "model-id")[1]) == {"A", "B"}
+def test_model_id_and_eligibility_are_rechecked(configured):
+    # D-19: the chain is every routing-eligible provider that offers the model,
+    # not the legacy per-model `rule` allowlist (saved here as ["B", "A"]).
+    assert set(routes.candidates("claude", "model-id")[1]) == {"A", "B", "stored-only"}
     configured["A"][1].clear()
-    assert set(routes.candidates("claude", "model-id")[1]) == {"B"}
+    assert set(routes.candidates("claude", "model-id")[1]) == {"B", "stored-only"}
     with pytest.raises(routes.RouteError):
         routes.candidates("claude", "display name")
     with pytest.raises(routes.RouteError):
@@ -42,6 +44,7 @@ def test_model_id_and_allowlist_are_rechecked(configured):
     routes.control("claude", {"action": "mode", "mode": "direct"})
     assert not routes.routing("claude")
     assert routes.routing("codex")
+    # The legacy rule is still persisted for the settings payload.
     assert routes.control("claude", {})["rules"]["model-id"] == ["B", "A"]
 
 
@@ -118,7 +121,10 @@ def test_aggregate_default_and_enabled_catalog(tmp_path, monkeypatch):
     }
     monkeypatch.setattr(routes, "catalog", lambda agent: (providers, True))
     assert routes.control("codex", {})["mode"] == "aggregate"
-    assert list(routes.aggregate_providers("codex")) == ["current", "queue", "override"]
+    # D-19: the user's card order is the fallback priority; `is_current` no
+    # longer forces itself to the front. The mocked catalog's insertion order
+    # (queue, current, override) is the default global order.
+    assert list(routes.aggregate_providers("codex")) == ["queue", "current", "override"]
     routes.pin_direct("codex")
     assert routes.policy("codex")[0] == "direct"
     assert routes.policy("claude")[0] == "aggregate"
@@ -300,3 +306,59 @@ def test_disabled_policy_stops_the_current_provider_from_the_pool(tmp_path, monk
     direct = {p["id"]: p for p in routes.control("claude", {})["providers"]}
     assert direct["cur"]["current"] is True
     assert direct["cur"]["enabled"] is True
+
+
+def _ordered_rows(tmp_path, monkeypatch):
+    """Three third-party rows, all routing+aggregate eligible for model `m`."""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: (dict(id=pid, name=pid, is_current=pid == "A",
+                       routing_policy="enabled", aggregate_policy="enabled"), ["m"])
+            for pid in ["A", "B", "C"]}
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
+    return rows
+
+
+def test_reorder_persists_and_control_returns_list_order(tmp_path, monkeypatch):
+    _ordered_rows(tmp_path, monkeypatch)
+    routes.control("claude", {"action": "reorder", "order": ["C", "A", "B"]})
+    assert [p["id"] for p in routes.control("claude", {})["providers"]] == ["C", "A", "B"]
+    # A fresh connection/read still sees the persisted order.
+    assert [p["id"] for p in routes.control("claude", {"action": "get"})["providers"]] == ["C", "A", "B"]
+    # Invalid members are rejected and leave the stored order intact.
+    with pytest.raises(routes.RouteError):
+        routes.control("claude", {"action": "reorder", "order": ["A", "A"]})
+    with pytest.raises(routes.RouteError):
+        routes.control("claude", {"action": "reorder", "order": ["Z"]})
+    assert [p["id"] for p in routes.control("claude", {})["providers"]] == ["C", "A", "B"]
+
+
+def test_aggregate_providers_follow_user_order_not_current(tmp_path, monkeypatch):
+    _ordered_rows(tmp_path, monkeypatch)
+    assert list(routes.aggregate_providers("claude")) == ["A", "B", "C"]
+    routes.control("claude", {"action": "reorder", "order": ["C", "B", "A"]})
+    assert list(routes.aggregate_providers("claude")) == ["C", "B", "A"]
+
+
+def test_routing_candidates_follow_global_order_not_per_model_rules(tmp_path, monkeypatch):
+    rows = _ordered_rows(tmp_path, monkeypatch)
+    # A per-model rule says B then A, but the fallback chain is the global order.
+    routes.control("claude", {"action": "save", "mode": "routing", "model": "m",
+                              "targets": ["B", "A"]})
+    routes.control("claude", {"action": "reorder", "order": ["A", "C", "B"]})
+    targets, providers = routes.candidates("claude", "m")
+    assert targets == ["A", "C", "B"]
+    assert list(providers) == ["A", "C", "B"]
+    # A provider that does not offer the model is dropped from the chain.
+    rows["C"][1].clear()
+    assert routes.candidates("claude", "m")[0] == ["A", "B"]
+
+
+def test_routing_mode_needs_only_active_ordered_candidates(tmp_path, monkeypatch):
+    _ordered_rows(tmp_path, monkeypatch)
+    # No per-model `save` (empty rule table) — active + ordered candidates suffice.
+    routes.control("claude", {"action": "mode", "mode": "routing"})
+    settings = routes.control("claude", {})
+    assert settings["mode"] == "routing"
+    assert settings["rules"] == {}

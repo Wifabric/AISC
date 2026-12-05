@@ -37,6 +37,10 @@ def state():
                       agent TEXT, model TEXT, preferred TEXT, alternate TEXT, session TEXT,
                       expires REAL, decision TEXT)""")
         db.execute("CREATE TABLE IF NOT EXISTS revision(agent TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+        # D-19: one global fallback order per agent, shared by routing and
+        # aggregate. Rows absent here fall back to the catalog's own order.
+        db.execute("""CREATE TABLE IF NOT EXISTS provider_order(agent TEXT, seq INTEGER,
+                      pid TEXT, PRIMARY KEY(agent, pid))""")
         # Separate table keeps B4 confirmations readable across upgrades.
         db.execute("CREATE TABLE IF NOT EXISTS model_choice(id TEXT PRIMARY KEY, options TEXT, selected TEXT)")
         yield db
@@ -173,12 +177,30 @@ def candidate_catalog(agent):
     return {**official_candidates(agent), **providers}, active
 
 
+def _ordered_items(db, agent, providers):
+    """Apply the agent's global fallback order to a provider mapping.
+
+    Providers missing from `provider_order` (e.g. newly added rows) keep the
+    catalog's own order after the explicitly ordered ones."""
+    used = set()
+    items = []
+    for row in db.execute("SELECT pid FROM provider_order WHERE agent=? ORDER BY seq",
+                          (agent,)):
+        pid = row[0]
+        if pid in providers and pid not in used:
+            items.append((pid, providers[pid]))
+            used.add(pid)
+    items.extend((pid, entry) for pid, entry in providers.items() if pid not in used)
+    return items
+
+
 def aggregate_providers(agent):
     providers, active = catalog(agent)
     if not active:
         raise RouteError("Aggregate routing requires an active third-party connection")
-    return dict(sorted(((pid, entry) for pid, entry in providers.items() if eligible(entry[0])),
-                       key=lambda item: not item[1][0]["is_current"]))
+    pool = {pid: entry for pid, entry in providers.items() if eligible(entry[0])}
+    with state() as db:
+        return dict(_ordered_items(db, agent, pool))
 
 
 def rules(db, agent):
@@ -187,16 +209,18 @@ def rules(db, agent):
 
 
 def candidates(agent, model):
-    with state() as db:
-        targets = rules(db, agent).get(model, [])
-    if not targets:
-        raise RouteError("Choose a preferred provider for this model in Workbench settings")
+    """Ordered fallback chain for one model: the global order ∩ routing-eligible
+    providers that offer it. The per-model `rule` table is no longer consulted
+    (D-19: card order is the chain)."""
     providers, active = catalog(agent)
     if not active:
         raise RouteError("Model routing requires an active third-party connection")
-    return targets, {p: providers[p][0] for p in targets
-                     if p in providers and model in providers[p][1]
-                     and eligible(providers[p][0], "routing")}
+    with state() as db:
+        chain = [pid for pid, (view, models) in _ordered_items(db, agent, providers)
+                 if model in models and eligible(view, "routing")]
+    if not chain:
+        raise RouteError("Choose a preferred provider for this model in Workbench settings")
+    return chain, {pid: providers[pid][0] for pid in chain}
 
 
 def check_entrypoint(agent):
@@ -265,14 +289,31 @@ def control(agent, request):
             adapter()["_db_merge_meta"](agent, pid, {key: setting})
             changed(db, agent)
             providers, active = candidate_catalog(agent)
+        elif action == "reorder":
+            order = request.get("order")
+            if (not isinstance(order, list) or not order
+                    or any(not isinstance(pid, str) for pid in order)
+                    or len(set(order)) != len(order)
+                    or any(pid not in providers for pid in order)):
+                raise RouteError("Provide a unique order drawn from the candidate providers")
+            db.execute("DELETE FROM provider_order WHERE agent=?", (agent,))
+            db.executemany("INSERT INTO provider_order VALUES(?,?,?)",
+                           [(agent, seq, pid) for seq, pid in enumerate(order)])
+            changed(db, agent)
         elif action not in ("get", "mode"):
             raise RouteError("Unknown routing operation")
         if action in ("save", "mode"):
             mode = request.get("mode")
             if mode not in ("direct", "routing", "aggregate"):
                 raise RouteError("Invalid routing mode")
-            if mode == "routing" and (not active or not rules(db, agent)):
-                raise RouteError("Activate a third-party provider and save a model preference first")
+            if mode == "routing":
+                # D-19: routing only needs an active third-party provider that
+                # is enabled for routing; per-model preferences are gone.
+                third = {pid: entry for pid, entry in providers.items()
+                         if not entry[0].get("official")}
+                if not active or not any(eligible(v, "routing") and models
+                                         for v, models in third.values()):
+                    raise RouteError("Activate a third-party provider and enable it for routing")
             if mode in ("routing", "aggregate") and active:
                 check_entrypoint(agent)
             if mode == "direct" and active:
@@ -292,7 +333,7 @@ def control(agent, request):
                                else bool(eligible(view, pool)),
                                "queue_enabled": bool(view.get("queue_enabled")),
                                "policy": view.get(f"{pool}_policy", "inherit")}
-                              for pid, (view, models) in providers.items()]}
+                              for pid, (view, models) in _ordered_items(db, agent, providers)]}
 
 
 def wait_for_decision(agent, model, preferred, alternate, session, connected, timeout=100, options=()):
