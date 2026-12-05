@@ -39,7 +39,10 @@ const { agent, providers, loading, busyOp, error } = storeToRefs(ui);
 // 误1 (#3): 启用 semantics follow the active mode. The routing panel owns the
 // snapshot (mode + per-pool eligibility); it emits every refresh so the card
 // click can branch without a second source of truth.
-type RoutingPanel = { toggleCandidate: (id: string) => Promise<void> };
+type RoutingPanel = {
+  toggleCandidate: (id: string) => Promise<void>;
+  reorder: (order: string[]) => Promise<void>;
+};
 const routingSettings = ref<RoutingSettings>();
 const routingRef = ref<RoutingPanel | null>(null);
 function onRoutingSettings(s: RoutingSettings | undefined): void {
@@ -55,6 +58,41 @@ async function resolveRoutingMode(): Promise<"direct" | "routing" | "aggregate">
     }
   }
   return routingSettings.value?.mode ?? "direct";
+}
+
+// R10-2: card order is the routing/aggregate fallback chain. The snapshot's
+// provider list is already in the backend's global order; dragging a card
+// persists that order through the panel (the snapshot owner).
+const dragId = ref<string | null>(null);
+function snapshotOrder(): string[] {
+  return (routingSettings.value?.providers ?? []).map((p) => p.id);
+}
+function onReorderStart(id: string): void {
+  dragId.value = id;
+}
+function onReorderEnd(): void {
+  dragId.value = null;
+}
+async function onReorderDrop(targetId: string): Promise<void> {
+  const from = dragId.value;
+  dragId.value = null;
+  if (!from || from === targetId) return;
+  const order = snapshotOrder();
+  const fromIndex = order.indexOf(from);
+  const targetIndex = order.indexOf(targetId);
+  if (fromIndex < 0 || targetIndex < 0) return;
+  order.splice(fromIndex, 1);
+  // Moving down lands after the target; moving up lands before it.
+  order.splice(order.indexOf(targetId) + (fromIndex < targetIndex ? 1 : 0), 0, from);
+  await routingRef.value?.reorder(order);
+}
+async function moveCard(id: string, direction: -1 | 1): Promise<void> {
+  const order = snapshotOrder();
+  const index = order.indexOf(id);
+  const swap = index + direction;
+  if (index < 0 || swap < 0 || swap >= order.length) return;
+  [order[index], order[swap]] = [order[swap]!, order[index]!];
+  await routingRef.value?.reorder(order);
 }
 
 // PP (D-12): the dedicated editor view replaces the popover workflow.
@@ -334,14 +372,27 @@ const legacyOfficial = computed(() => {
 function isOfficialProvider(p: CcSwitchProvider): boolean {
   return p.id === `${agent.value}-official` || p === legacyOfficial.value;
 }
+const snapshotIndex = computed(() => {
+  const order = new Map<string, number>();
+  (routingSettings.value?.providers ?? []).forEach((p, i) => order.set(p.id, i));
+  return order;
+});
 const displayProviders = computed(() => {
   const legacy = legacyOfficial.value;
   const canonical = canonicalOfficial.value;
-  if (!legacy || !canonical) return providers.value;
-  // One native account: the legacy alias yields to the canonical row. Keep
-  // the current marker on the surviving card so direct mode still shows it.
-  return providers.value.filter(p => p !== legacy)
-    .map(p => p === canonical && legacy.is_current ? { ...p, is_current: true } : p);
+  const base = (!legacy || !canonical)
+    ? providers.value
+    // One native account: the legacy alias yields to the canonical row. Keep
+    // the current marker on the surviving card so direct mode still shows it.
+    : providers.value.filter(p => p !== legacy)
+      .map(p => p === canonical && legacy.is_current ? { ...p, is_current: true } : p);
+  // R10-2: the routing snapshot is the single source of truth for order —
+  // the backend returns its providers in the global fallback order. The
+  // store's first-seen `orderSeq` no longer decides the fallback chain.
+  if (!snapshotIndex.value.size) return base;
+  return [...base].sort((a, b) =>
+    (snapshotIndex.value.get(a.id) ?? Number.MAX_SAFE_INTEGER)
+    - (snapshotIndex.value.get(b.id) ?? Number.MAX_SAFE_INTEGER));
 });
 // R10-1: the list highlight follows the active connection mode. Direct marks
 // the unique current row; routing/aggregate mark candidate-pool membership
@@ -349,13 +400,12 @@ const displayProviders = computed(() => {
 const routingMode = computed<"direct" | "routing" | "aggregate">(
   () => routingSettings.value?.mode ?? "direct");
 const candidateRanks = computed(() => {
-  const rows = new Map(
-    (routingSettings.value?.providers ?? []).map((r) => [r.id, r] as const),
-  );
+  // Rank = the enabled provider's position in the snapshot's global order,
+  // i.e. its fallback priority (1 = first provider to try).
   const ranks = new Map<string, number>();
   let rank = 0;
-  for (const p of displayProviders.value) {
-    if (rows.get(p.id)?.enabled) ranks.set(p.id, ++rank);
+  for (const row of routingSettings.value?.providers ?? []) {
+    if (row.enabled) ranks.set(row.id, ++rank);
   }
   return ranks;
 });
@@ -488,10 +538,15 @@ onBeforeUnmount(() => {
           :mode="routingMode"
           :enabled="candidateRanks.has(p.id)"
           :rank="candidateRanks.get(p.id) ?? null"
+          :reorderable="routingMode !== 'direct'"
           :class="{ flash: p.id === flashId }"
           @activate="activate(p)"
           @edit="openEditPage(p)"
           @remove="remove(p)"
+          @reorder-start="onReorderStart(p.id)"
+          @reorder-drop="onReorderDrop(p.id)"
+          @reorder-end="onReorderEnd"
+          @move="moveCard(p.id, $event)"
         />
       </div>
       <p v-else-if="loading" class="empty" :key="`loading-${agent}`">

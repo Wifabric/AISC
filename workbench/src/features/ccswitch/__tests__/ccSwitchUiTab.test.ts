@@ -1165,7 +1165,7 @@ describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
 });
 
 /** R5: a stateful routing IPC fake so per-mode candidate pools, multi-select
- * and instance-level preferences are observable through the real component. */
+ * and the global fallback order are observable through the real component. */
 function routingHarness(
   initialMode: "direct" | "routing" | "aggregate",
   providers: { id: string; name: string; models: string[]; current?: boolean;
@@ -1187,51 +1187,57 @@ function routingHarness(
   });
   const fn = vi.fn(async (_ws: string, _rt: string, _agent: string, request: unknown) => {
     const r = request as { action?: string; mode?: typeof mode;
-      provider?: string; policy?: string };
+      provider?: string; policy?: string; order?: string[] };
     if (r.action === "mode") mode = r.mode!;
     if (r.action === "eligibility") {
       const target = pools.find((p) => p.id === r.provider)!;
       if (r.mode === "routing") target.routing = r.policy === "enabled";
       else target.aggregate = r.policy === "enabled";
     }
+    if (r.action === "reorder" && r.order) {
+      // Persist the global fallback order exactly like the backend does.
+      pools.sort((a, b) => r.order!.indexOf(a.id) - r.order!.indexOf(b.id));
+    }
     return snapshot();
   });
   return { fn };
 }
 
-const checked = (w: ReturnType<typeof mount>) =>
-  w.findAll(".candidates input[type=checkbox]")
-    .map((b) => (b.element as HTMLInputElement).checked);
+const cardNamed = (w: ReturnType<typeof mount>, name: string) =>
+  w.findAll(".card").find((c) => c.get(".name").text() === name)!;
 
 describe("CcSwitchUiTab routing/aggregate candidate pool (R5)", () => {
-  it("toggles multiple providers into the routing pool without dropping the rest (R5)", async () => {
+  it("toggles multiple providers into the routing pool via their cards (R5/R10-2)", async () => {
     setup();
     const h = routingHarness("routing", [
       { id: "a", name: "Alpha", models: ["m1"] },
       { id: "b", name: "Beta", models: ["m1"] },
-      { id: "cur", name: "Current", models: ["m1"], current: true },
     ]);
     vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(RESULT(["a", "b"]));
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
-    await vi.waitFor(() => expect(checked(w)).toEqual([false, false]));
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
+    await vi.waitFor(() => expect(
+      w.findAll(".mode-switch button")[1]!.attributes("aria-checked")).toBe("true"));
 
-    await w.findAll(".candidates input[type=checkbox]")[0]!.setValue(true);
+    await cardNamed(w, "a").find("button.start").trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
       { action: "eligibility", mode: "routing", provider: "a", policy: "enabled" },
     ));
-    await vi.waitFor(() => expect(checked(w)).toEqual([true, false]));
+    await vi.waitFor(() => expect(cardNamed(w, "a").find(".badge.enabled").exists()).toBe(true));
 
-    await w.findAll(".candidates input[type=checkbox]")[1]!.setValue(true);
-    await vi.waitFor(() => expect(checked(w)).toEqual([true, true]));
+    await cardNamed(w, "b").find("button.start").trigger("click");
+    await vi.waitFor(() => expect(cardNamed(w, "b").find(".badge.enabled").exists()).toBe(true));
 
     // Stopping one provider must not clear the other's pool membership.
-    await w.findAll(".candidates input[type=checkbox]")[0]!.setValue(false);
-    await vi.waitFor(() => expect(checked(w)).toEqual([false, true]));
-    expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
+    await cardNamed(w, "a").find("button.start").trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
       { action: "eligibility", mode: "routing", provider: "a", policy: "disabled" },
-    );
+    ));
+    await vi.waitFor(() => expect(cardNamed(w, "a").find(".badge.enabled").exists()).toBe(false));
+    expect(cardNamed(w, "b").find(".badge.enabled").exists()).toBe(true);
     w.unmount();
   });
 
@@ -1242,52 +1248,25 @@ describe("CcSwitchUiTab routing/aggregate candidate pool (R5)", () => {
       { id: "b", name: "Beta", models: ["m1"], routing: true },
     ]);
     vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(RESULT(["a", "b"]));
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
-    await vi.waitFor(() => expect(checked(w)).toEqual([true, false]));
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
+    await vi.waitFor(() => expect(cardNamed(w, "a").find(".badge.enabled").exists()).toBe(true));
+    expect(cardNamed(w, "b").find(".badge.enabled").exists()).toBe(false);
 
     // Routing pool is separate: only B is enabled there.
     await w.findAll(".mode-switch button")[1]!.trigger("click");
-    await vi.waitFor(() => expect(checked(w)).toEqual([false, true]));
+    await vi.waitFor(() => expect(cardNamed(w, "b").find(".badge.enabled").exists()).toBe(true));
+    expect(cardNamed(w, "a").find(".badge.enabled").exists()).toBe(false);
 
     // Enabling A for routing must not write aggregate's pool.
-    await w.findAll(".candidates input[type=checkbox]")[0]!.setValue(true);
-    await vi.waitFor(() => expect(checked(w)).toEqual([true, true]));
+    await cardNamed(w, "a").find("button.start").trigger("click");
+    await vi.waitFor(() => expect(cardNamed(w, "a").find(".badge.enabled").exists()).toBe(true));
 
     // Back to aggregate: B is still off there, A still on.
     await w.findAll(".mode-switch button")[2]!.trigger("click");
-    await vi.waitFor(() => expect(checked(w)).toEqual([true, false]));
-
-    // Back to routing: both remain enabled.
-    await w.findAll(".mode-switch button")[1]!.trigger("click");
-    await vi.waitFor(() => expect(checked(w)).toEqual([true, true]));
-    w.unmount();
-  });
-
-  it("offers only enabled Provider instances as routing preferred/backups (R5)", async () => {
-    setup();
-    const h = routingHarness("routing", [
-      { id: "ds-lite", name: "DeepSeek Lite", models: ["m1"], routing: true },
-      { id: "ds-max", name: "DeepSeek Max", models: ["m1"] },
-    ]);
-    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
-    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
-    await vi.waitFor(() => expect(w.find("select.preferred").exists()).toBe(true));
-    const values = () => w.findAll("select.preferred option").map((o) => o.attributes("value"));
-    expect(values()).toEqual(["", "ds-lite"]);
-
-    // Same-brand instances: enabling the second exposes both by ROW ID.
-    await w.findAll(".candidates input[type=checkbox]")[1]!.setValue(true);
-    await vi.waitFor(() => expect(values()).toEqual(["", "ds-lite", "ds-max"]));
-    expect(w.findAll("select.preferred option").map((o) => o.text()))
-      .toEqual(["—", "DeepSeek Lite", "DeepSeek Max"]);
-
-    await w.find("select.preferred").setValue("ds-max");
-    await w.find(".backups input[type=checkbox]").setValue(true);
-    await w.find("button.save-routing").trigger("click");
-    await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
-      "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "save", mode: "routing", model: "m1", targets: ["ds-max", "ds-lite"] },
-    ));
+    await vi.waitFor(() => expect(cardNamed(w, "a").find(".badge.enabled").exists()).toBe(true));
+    expect(cardNamed(w, "b").find(".badge.enabled").exists()).toBe(false);
     w.unmount();
   });
 
@@ -1298,23 +1277,25 @@ describe("CcSwitchUiTab routing/aggregate candidate pool (R5)", () => {
       { id: "third", name: "Third", models: ["m1"] },
     ]);
     vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(
+      RESULT(["claude-official", "third"]));
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
-    // The official row is a checkbox candidate just like a third-party one.
-    await vi.waitFor(() => expect(checked(w)).toEqual([true, false]));
-    expect(w.findAll(".candidates label").map(l => l.text()))
-      .toEqual(["Claude Official", "Third"]);
+    // The official row carries the same 已启用 marker as any candidate.
+    await vi.waitFor(() => expect(
+      cardNamed(w, "claude-official").find(".badge.enabled").exists()).toBe(true));
 
-    await w.findAll(".candidates input[type=checkbox]")[1]!.setValue(true);
+    await cardNamed(w, "third").find("button.start").trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
       { action: "eligibility", mode: "aggregate", provider: "third", policy: "enabled" },
     ));
-    await vi.waitFor(() => expect(checked(w)).toEqual([true, true]));
+    await vi.waitFor(() => expect(
+      cardNamed(w, "third").find(".badge.enabled").exists()).toBe(true));
     w.unmount();
   });
 });
 
-describe("CcSwitchUiTab card enable follows the active mode (review 误1/误2)", () => {
+describe("CcSwitchUiTab card enable follows the active mode (review 误1)", () => {
   it("card 启用 toggles the routing/aggregate candidate pool instead of current (误1)", async () => {
     setup();
     const h = routingHarness("routing", [
@@ -1327,8 +1308,7 @@ describe("CcSwitchUiTab card enable follows the active mode (review 误1/误2)",
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
     await vi.waitFor(() => expect(
       w.findAll(".mode-switch button")[1]!.attributes("aria-checked")).toBe("true"));
-    const alpha = () => w.findAll(".card")
-      .find((c) => c.get(".name").text() === "alpha")!;
+    const alpha = () => cardNamed(w, "alpha");
 
     // Routing mode: enabling Alpha writes its routing pool membership.
     await alpha().find("button.start").trigger("click");
@@ -1337,7 +1317,7 @@ describe("CcSwitchUiTab card enable follows the active mode (review 误1/误2)",
       { action: "eligibility", mode: "routing", provider: "alpha", policy: "enabled" },
     ));
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(checked(w)).toEqual([true, true]));
+    await vi.waitFor(() => expect(alpha().find(".badge.enabled").exists()).toBe(true));
 
     // Aggregate mode: the same card writes the aggregate pool, never current.
     await w.findAll(".mode-switch button")[2]!.trigger("click");
@@ -1352,24 +1332,19 @@ describe("CcSwitchUiTab card enable follows the active mode (review 误1/误2)",
     w.unmount();
   });
 
-  it("only exposes the routing preferred/backups editor in routing mode (误2)", async () => {
+  it("removes the per-model routing editor and aggregate candidate pool (R10-2)", async () => {
     setup();
-    const h = routingHarness("aggregate", [
-      { id: "alpha", name: "Alpha", models: ["m1"], aggregate: true },
+    const h = routingHarness("routing", [
+      { id: "alpha", name: "Alpha", models: ["m1"], routing: true },
     ]);
     vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(
-      w.findAll(".mode-switch button")[2]!.attributes("aria-checked")).toBe("true"));
-    // Aggregate mode must not offer the routing edit (save() hardcodes routing).
+      w.findAll(".mode-switch button")[1]!.attributes("aria-checked")).toBe("true"));
+    expect(w.find("details.routing").exists()).toBe(false);
     expect(w.find("select.preferred").exists()).toBe(false);
     expect(w.find("button.save-routing").exists()).toBe(false);
-
-    await w.findAll(".mode-switch button")[1]!.trigger("click");
-    await vi.waitFor(() => expect(
-      w.findAll(".mode-switch button")[1]!.attributes("aria-checked")).toBe("true"));
-    expect(w.find("select.preferred").exists()).toBe(true);
-    expect(w.find("button.save-routing").exists()).toBe(true);
+    expect(w.find(".candidates").exists()).toBe(false);
     w.unmount();
   });
 });
@@ -1389,8 +1364,7 @@ describe("CcSwitchUiTab list-view highlight (R10-1)", () => {
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(3));
     await vi.waitFor(() => expect(
       w.findAll(".mode-switch button")[1]!.attributes("aria-checked")).toBe("true"));
-    const card = (name: string) =>
-      w.findAll(".card").find((c) => c.get(".name").text() === name)!;
+    const card = (name: string) => cardNamed(w, name);
 
     // Routing mode highlights candidate-pool membership, not cc-switch current.
     await vi.waitFor(() => expect(card("alpha").find(".rank").exists()).toBe(true));
@@ -1404,6 +1378,87 @@ describe("CcSwitchUiTab list-view highlight (R10-1)", () => {
     // A card outside the pool is dimmed and carries no 已启用 badge.
     expect(card("beta").classes()).toContain("dim");
     expect(card("beta").find(".badge.enabled").exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("renders cards in the routing snapshot order, not the store's first-seen order (R10-2)", async () => {
+    setup();
+    const h = routingHarness("aggregate", [
+      { id: "alpha", name: "Alpha", models: ["m1"], aggregate: true },
+      { id: "beta", name: "Beta", models: ["m1"] },
+      { id: "gamma", name: "Gamma", models: ["m1"] },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    // The store sees a different first-seen order; the snapshot wins.
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(
+      RESULT(["gamma", "alpha", "beta"]));
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(3));
+    await vi.waitFor(() => expect(
+      w.findAll(".mode-switch button")[2]!.attributes("aria-checked")).toBe("true"));
+    expect(w.findAll(".card .name").map((n) => n.text()))
+      .toEqual(["alpha", "beta", "gamma"]);
+    w.unmount();
+  });
+});
+
+describe("CcSwitchUiTab drag reorder (R10-2)", () => {
+  it("dragging a card onto another persists the new global fallback order", async () => {
+    setup();
+    const h = routingHarness("routing", [
+      { id: "alpha", name: "Alpha", models: ["m1"], routing: true },
+      { id: "beta", name: "Beta", models: ["m1"], routing: true },
+      { id: "gamma", name: "Gamma", models: ["m1"] },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(
+      RESULT(["alpha", "beta", "gamma"]));
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(3));
+    await vi.waitFor(() => expect(
+      cardNamed(w, "alpha").find(".drag-handle").exists()).toBe(true));
+
+    // Drag Alpha (first) onto Gamma (last): it lands after Gamma.
+    await cardNamed(w, "alpha").find(".drag-handle").trigger("dragstart");
+    await cardNamed(w, "gamma").trigger("dragover");
+    await cardNamed(w, "gamma").trigger("drop");
+    await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
+      { action: "reorder", order: ["beta", "gamma", "alpha"] },
+    ));
+    await vi.waitFor(() => expect(w.findAll(".card .name").map((n) => n.text()))
+      .toEqual(["beta", "gamma", "alpha"]));
+
+    // Reopening the tab fetches the persisted order from the snapshot.
+    w.unmount();
+    const w2 = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w2.findAll(".card .name").map((n) => n.text()))
+      .toEqual(["beta", "gamma", "alpha"]));
+    w2.unmount();
+  });
+
+  it("moves a card with the accessible control and persists the order", async () => {
+    setup();
+    const h = routingHarness("routing", [
+      { id: "alpha", name: "Alpha", models: ["m1"], routing: true },
+      { id: "beta", name: "Beta", models: ["m1"], routing: true },
+      { id: "gamma", name: "Gamma", models: ["m1"] },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(
+      RESULT(["alpha", "beta", "gamma"]));
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(3));
+    await vi.waitFor(() => expect(
+      cardNamed(w, "gamma").find(".move.up").exists()).toBe(true));
+
+    await cardNamed(w, "gamma").find(".move.up").trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
+      { action: "reorder", order: ["alpha", "gamma", "beta"] },
+    ));
+    await vi.waitFor(() => expect(w.findAll(".card .name").map((n) => n.text()))
+      .toEqual(["alpha", "gamma", "beta"]));
     w.unmount();
   });
 });

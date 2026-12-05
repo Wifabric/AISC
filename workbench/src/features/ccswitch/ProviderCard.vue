@@ -10,6 +10,8 @@
  * credentials, the native-login row cannot be deleted (and Claude's cannot
  * be edited). The current provider gets NO 停用 button (to stop it, enable
  * another Provider).
+ * R10-2: routing/aggregate expose a left ⋮⋮ drag handle (HTML5 drag) plus
+ * ▲/▼ buttons for touch/keyboard — the card list order IS the fallback chain.
  */
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
@@ -27,11 +29,17 @@ const props = withDefaults(defineProps<{
   mode?: "direct" | "routing" | "aggregate";
   enabled?: boolean;
   rank?: number | null;
-}>(), { mode: "direct", enabled: false, rank: null });
+  /** R10-2: routing/aggregate only — dragging/keyboard reorders the list. */
+  reorderable?: boolean;
+}>(), { mode: "direct", enabled: false, rank: null, reorderable: false });
 const emit = defineEmits<{
   (e: "activate"): void;
   (e: "edit"): void;
   (e: "remove"): void;
+  (e: "reorder-start"): void;
+  (e: "reorder-drop"): void;
+  (e: "reorder-end"): void;
+  (e: "move", direction: -1 | 1): void;
 }>();
 
 const isDirect = computed(() => props.mode === "direct");
@@ -61,6 +69,15 @@ const actualModel = computed(() => {
   return env.ANTHROPIC_MODEL || env.ANTHROPIC_DEFAULT_OPUS_MODEL
     || props.provider.model || "";
 });
+
+/** R10-2: Firefox only starts a drag when dataTransfer carries data. */
+function onDragStart(event: DragEvent): void {
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", props.provider.id);
+  }
+  emit("reorder-start");
+}
 </script>
 
 <template>
@@ -71,7 +88,29 @@ const actualModel = computed(() => {
          enabled: !isDirect && isActive,
          dim: !isDirect && !isActive,
        }"
-       :title="isDirect && provider.is_current ? t('ccswitch.currentHint') : undefined">
+       :title="isDirect && provider.is_current ? t('ccswitch.currentHint') : undefined"
+       @dragover.prevent
+       @drop.prevent="reorderable && emit('reorder-drop')">
+    <!-- R10-2: left ⋮⋮ handle for HTML5 drag; ▲/▼ remain reachable by touch
+         and keyboard (the handle also answers ArrowUp/ArrowDown). -->
+    <span v-if="reorderable" class="handle-group" @click.stop @keydown.stop>
+      <button class="drag-handle" type="button" :draggable="!busy"
+              aria-keyshortcuts="ArrowUp ArrowDown"
+              :title="t('ccswitch.modelRouting')"
+              :aria-label="`${displayName} ⋮⋮`"
+              @dragstart.stop="onDragStart($event)"
+              @dragend.stop="emit('reorder-end')"
+              @keydown.up.prevent.stop="emit('move', -1)"
+              @keydown.down.prevent.stop="emit('move', 1)">⋮⋮</button>
+      <span class="move-col">
+        <button class="move up" type="button" :disabled="busy"
+                :aria-label="`${displayName} ▲`"
+                @click.stop="emit('move', -1)">▲</button>
+        <button class="move down" type="button" :disabled="busy"
+                :aria-label="`${displayName} ▼`"
+                @click.stop="emit('move', 1)">▼</button>
+      </span>
+    </span>
     <span v-if="!isDirect" class="rank" :class="{ dim: !isActive }" aria-hidden="true">
       {{ isActive && rank ? rank : "—" }}
     </span>
@@ -138,6 +177,30 @@ const actualModel = computed(() => {
 .card:hover, .card:focus-within { border-color: var(--accent); }
 .card.current, .card.enabled { border-color: var(--accent); background: var(--accent-soft); }
 .card.dim { opacity: 0.62; }
+/* R10-2: the reorder affordance sits left of the rank. */
+.handle-group {
+  flex: none; display: inline-flex; align-items: center; gap: 1px;
+  color: var(--text-faint);
+}
+.drag-handle {
+  padding: 0 2px; background: none; border: none; cursor: grab;
+  color: inherit; font-size: var(--font-md); line-height: 1;
+  letter-spacing: -1px;
+}
+.drag-handle:active { cursor: grabbing; }
+.drag-handle:focus-visible, .move:focus-visible {
+  outline: none; box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.move-col { display: inline-flex; flex-direction: column; gap: 1px; }
+.move {
+  width: 15px; height: 13px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--surface-3); color: var(--text-muted);
+  border: var(--border-w) solid var(--border); border-radius: var(--radius-sm);
+  font-size: 8px; line-height: 1; cursor: pointer;
+}
+.move:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }
+.move:disabled { opacity: 0.45; cursor: default; }
 .rank {
   flex: none; width: 20px; height: 20px;
   display: inline-flex; align-items: center; justify-content: center;
