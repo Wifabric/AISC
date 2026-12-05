@@ -70,3 +70,7 @@
 
 - **U-11 · cc-switch 官方订阅凭据托管**（#3/R7 残留）　R7 已把官方订阅在 UI 与聚合候选层与第三方同权（D-11 反转），但真实请求派发到官方端点仍需 cc-switch 托管账号凭据。去向：下一版开题，接通 cc-switch 官方订阅托管（凭据存储 + 派发）。
 - **U-12 · 远端 pooled serve 版本/mtime 驱逐**（#1/R1 残留）　远端 Workbench 的 pooled serve 无 mtime/版本驱逐，换盘上 CLI 不会换已在跑的进程，需人工重启。去向：下一版开题，Rust 面加版本/mtime 驱逐（本容器无 cargo，未纳入本票）。
+
+## 预览发布（2026-12-05）
+
+**D-15 · preview.4 版本号裁定**　修复批次（#1/#4/#3 + code-review 当期修）完成后发布 preview.4：Workbench 版本 `2.2.1-preview.3 → 2.2.1-preview.4`（`workbench/src-tauri/tauri.conf.json`）；CLI 线不动（`0.3.2`，独立定版）。注：2.2.1 的 preview.1/2/3 为本地构建、未 bump 版本事实源、未打 tag，本 preview.4 是首个 2.2.1 git tag。
