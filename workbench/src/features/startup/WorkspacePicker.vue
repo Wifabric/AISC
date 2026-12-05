@@ -15,11 +15,10 @@ import { useRuntimeStore } from "../../stores/runtime";
 import { useWorkspacesStore } from "../../stores/workspaces";
 import { useSettingsStore } from "../../stores/settings";
 import type { ForgetPreview } from "../../types";
-import type { RemoteBrowseResult } from "../../lib/ipc";
 import ForgetConfirmDialog from "./ForgetConfirmDialog.vue";
 import InvalidPathDialog from "./InvalidPathDialog.vue";
-import { buildSearchMatcher } from "../../lib/search";
 import { configuredMachineName } from "../../lib/workspaceMachines";
+import DirBrowser from "../../components/DirBrowser.vue";
 
 const { t } = useI18n();
 const store = useRuntimeStore();
@@ -162,17 +161,12 @@ async function onInvalidExport(): Promise<void> {
 }
 
 
-// --- F2-B: remote directory browser (fs.list over the pooled serve
-// channel, starting at remote home and navigating every root returned by
-// fs.roots). Explorer mental model
-// (field feedback): click selects, DOUBLE-click descends, the button
-// confirms the selection. ---
-const browse = ref<RemoteBrowseResult | null>(null);
-const browseSelected = ref<string | null>(null);
-// Field #4/#5: hidden-dotdir toggle + fuzzy search over the current page
-// (the S5 matcher — substring > subsequence, /re/ explicit regex).
-const browseShowHidden = ref(false);
-const browseQuery = ref("");
+// --- F2-B: remote directory browser. The chrome (search / hidden toggle /
+// breadcrumbs / pick) now lives in the shared DirBrowser component
+// (preview.5 R9); the picker keeps only the state + adapter that bind it to
+// the workspace input. ---
+const browseOpen = ref(false);
+const browseInitial = ref<string | undefined>(undefined);
 
 function isRemoteAbsolutePath(path: string): boolean {
   return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
@@ -182,87 +176,22 @@ function onBrowse(): void {
   if (target.value?.kind === "remote") {
     // Start where the input points when it already names a remote path.
     const cur = store.workspace.trim();
-    void openBrowse(isRemoteAbsolutePath(cur) ? cur : undefined);
+    browseInitial.value = isRemoteAbsolutePath(cur) ? cur : undefined;
+    browseOpen.value = true;
   } else {
     store.pickWorkspace();
   }
 }
-async function openBrowse(start?: string): Promise<void> {
-  const r = await wsStore.browseRemote(start, browseShowHidden.value);
-  if (r) {
-    browse.value = r;
-    browseSelected.value = null;
-    browseQuery.value = "";
-  }
-}
-async function loadBrowse(path: string): Promise<void> {
-  if (!browse.value) return;
-  const r = await wsStore.browseRemote(path, browseShowHidden.value);
-  if (r) {
-    browse.value = r;
-    browseSelected.value = null;
-    browseQuery.value = "";
-  }
-}
-function toggleBrowseHidden(): void {
-  browseShowHidden.value = !browseShowHidden.value;
-  if (browse.value) void loadBrowse(browse.value.cwd);
-}
-function browseSelect(name: string): void {
-  browseSelected.value = browseSelected.value === name ? null : name;
-}
-function browseInto(name: string): void {
-  if (!browse.value) return;
-  void loadBrowse(`${browse.value.cwd.replace(/\/+$/, "")}/${name}`);
-}
-function browseUp(): void {
-  if (!browse.value) return;
-  const { cwd, root } = browse.value;
-  if (cwd === root) return;
-  const rel = cwd.slice(root.length).replace(/^\/+|\/+$/g, "");
-  const parts = rel.split("/").filter(Boolean);
-  parts.pop();
-  void loadBrowse(parts.length ? `${root.replace(/\/+$/, "")}/${parts.join("/")}` : root);
-}
-const browseVisible = computed(() => {
-  const matcher = buildSearchMatcher(browseQuery.value);
-  if (!browse.value) return [];
-  if (!matcher) return browse.value.entries;
-  return [...browse.value.entries]
-    .map((e) => ({ e, rank: matcher(e.name.toLowerCase()) }))
-    .filter((x) => x.rank > 0)
-    .sort((a, b) => b.rank - a.rank || a.e.name.localeCompare(b.e.name))
-    .map((x) => x.e);
-});
 
-const browseCrumbs = computed(() => {
-  if (!browse.value) return [] as { label: string; path: string }[];
-  const { cwd, root } = browse.value;
-  const rel = cwd.slice(root.length).replace(/^\/+|\/+$/g, "");
-  const segs = rel ? rel.split("/").filter(Boolean) : [];
-  const rootLabel = root === "/" ? "/" : (root.split("/").filter(Boolean).pop() ?? "/");
-  const out = [{ label: rootLabel, path: root }];
-  let acc = root.replace(/\/+$/, "");
-  for (const s of segs) {
-    acc += `/${s}`;
-    out.push({ label: s, path: acc });
-  }
-  return out;
-});
-/** The absolute path the confirm button would commit: the selected child
- *  when one is highlighted, else the current directory. */
-const browseChoice = computed(() => {
-  if (!browse.value) return "";
-  const { cwd, root } = browse.value;
-  return browseSelected.value
-    ? `${cwd.replace(/\/+$/, "")}/${browseSelected.value}`
-    : cwd === root
-      ? root
-      : cwd;
-});
-function chooseBrowse(): void {
-  if (browse.value) store.workspace = browseChoice.value;
-  browse.value = null;
+async function listRemote(path: string | undefined, includeHidden: boolean) {
+  const r = await wsStore.browseRemote(path, includeHidden);
+  if (!r) throw new Error(wsStore.browseError ?? "browse failed");
+  return r;
+}
+
+function onBrowseChoose(path: string): void {
+  store.workspace = path;
+  browseOpen.value = false;
 }
 
 // --- (⑦b) context menu: forget this workspace ---
@@ -518,72 +447,14 @@ async function confirmForget(): Promise<void> {
       @clear="onInvalidClear"
       @export="onInvalidExport"
     />
-    <!-- F2-B: remote directory browser — click selects, double-click
-         descends (explorer mental model); dirs only, dotfiles hidden. -->
-    <div v-if="browse" class="browse-overlay" @mousedown="browse = null">
-      <div class="browse" role="dialog" aria-modal="true" :aria-label="t('picker.browse')" @mousedown.stop>
-        <div class="browse-head">
-          <select
-            v-if="(browse.roots?.length ?? 0) > 1"
-            class="browse-roots"
-            :aria-label="t('picker.browseDialog.roots')"
-            :value="browse.root"
-            @change="loadBrowse(($event.target as HTMLSelectElement).value)"
-          >
-            <option v-for="root in browse.roots" :key="root.path" :value="root.path">
-              {{ root.name }}
-            </option>
-          </select>
-          <span class="crumbs">
-            <template v-for="c in browseCrumbs" :key="c.path">
-              <button class="crumb" @click="loadBrowse(c.path)">{{ c.label }}</button>
-            </template>
-          </span>
-          <input
-            v-model="browseQuery"
-            class="browse-search"
-            type="search"
-            :placeholder="t('picker.browseDialog.searchPlaceholder')"
-          />
-          <button
-            class="ui-button quiet"
-            :title="browseShowHidden ? t('picker.browseDialog.hideHidden') : t('picker.browseDialog.showHidden')"
-            @click="toggleBrowseHidden"
-          >{{ browseShowHidden ? "●" : "◌" }}</button>
-          <button class="ui-button quiet" :disabled="browse.cwd === browse.root" @click="browseUp">↑</button>
-          <button
-            class="ui-button quiet"
-            :title="t('picker.browseDialog.refresh')"
-            @click="loadBrowse(browse.cwd)"
-          >↻</button>
-        </div>
-        <div class="browse-list">
-          <p v-if="wsStore.browseBusy" class="hint">{{ t("picker.browseDialog.loading") }}</p>
-          <p v-else-if="wsStore.browseError" class="forget-error" role="alert">{{ wsStore.browseError }}</p>
-          <p v-else-if="!browse.entries.length" class="hint">{{ t("picker.browseDialog.empty") }}</p>
-          <p v-else-if="!browseVisible.length" class="hint">{{ t("picker.browseDialog.noMatches") }}</p>
-          <div
-            v-for="e in browseVisible" :key="e.name"
-            class="browse-item"
-            :class="{ selected: browseSelected === e.name }"
-            role="button" tabindex="0"
-            @click="browseSelect(e.name)"
-            @dblclick="browseInto(e.name)"
-            @keyup.enter="browseInto(e.name)"
-          >
-            <span class="bi-arrow" aria-hidden="true">▸</span>
-            <span class="bi-name">{{ e.name }}</span>
-          </div>
-        </div>
-        <div class="browse-foot">
-          <span class="browse-path">{{ browseChoice }}</span>
-          <div class="browse-actions">
-            <button class="ui-button" @click="browse = null">{{ t("picker.browseDialog.cancel") }}</button>
-            <button class="ui-button primary" :disabled="!browseChoice" @click="chooseBrowse">{{ t("picker.browseDialog.choose") }}</button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <!-- F2-B: remote directory browser (shared DirBrowser, preview.5 R9). -->
+    <DirBrowser
+      v-if="browseOpen"
+      :list="listRemote"
+      :initial="browseInitial"
+      @confirm="onBrowseChoose"
+      @close="browseOpen = false"
+    />
   </div>
 </template>
 
@@ -675,70 +546,4 @@ async function confirmForget(): Promise<void> {
 .ctx-item.danger { color: var(--error-fg); }
 .ctx-item:focus-visible { outline: var(--focus-ring-width) solid var(--focus); outline-offset: calc(-1 * var(--focus-ring-offset)); }
 .forget-error { color: var(--error-fg); font-size: var(--font-sm); margin: 0; max-width: 560px; }
-
-/* --- F2-B: remote browse popover (field-redesign: dirs-only rows with a
-       chevron, clear selection state, explorer interactions) --- */
-.browse-overlay {
-  position: fixed; inset: 0; z-index: 90; background: var(--scrim, rgba(0, 0, 0, 0.4));
-  display: flex; align-items: center; justify-content: center;
-}
-.browse {
-  width: 640px; max-width: 92vw;
-  /* Field r2 #1: a FIXED body height — the listing scrolls inside; without
-     it the flex child's min-height:auto grows past the dialog (hidden-dir
-     listings overflowed the screen). */
-  height: min(600px, 72vh);
-  display: flex; flex-direction: column;
-  background: var(--surface); border: var(--border-w) solid var(--border-strong);
-  border-radius: var(--radius-md); box-shadow: var(--shadow-menu);
-}
-.browse-head {
-  display: flex; align-items: center; gap: var(--space-2);
-  padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border);
-}
-.crumbs { display: flex; flex-wrap: wrap; gap: 2px; flex: 1; min-width: 0; }
-.browse-roots {
-  flex: none; max-width: 84px; padding: 3px var(--space-1);
-  background: var(--surface); color: var(--text);
-  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
-  font-size: var(--font-sm);
-}
-.browse-roots:focus-visible { outline: var(--focus-ring-width) solid var(--focus); outline-offset: calc(-1 * var(--focus-ring-offset)); }
-.browse-search {
-  flex: none; width: 140px; padding: 3px var(--space-2);
-  background: var(--surface); color: var(--text);
-  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
-  font-size: var(--font-sm);
-}
-.browse-search:focus-visible { outline: var(--focus-ring-width) solid var(--focus); outline-offset: calc(-1 * var(--focus-ring-offset)); }
-.crumb {
-  background: none; border: none; cursor: pointer; padding: 2px 4px;
-  color: var(--accent); font-family: var(--font-mono); font-size: var(--font-sm);
-  border-radius: var(--radius-sm);
-}
-.crumb:hover { background: var(--surface-hover); }
-.browse-list { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-2); }
-.browse-item {
-  display: flex; align-items: center; gap: var(--space-2); width: 100%;
-  text-align: left; padding: 7px var(--space-2);
-  border: none; border-radius: var(--radius-sm);
-  background: none; color: var(--text); font-size: var(--font-md, var(--font-sm));
-  cursor: pointer; user-select: none;
-}
-.browse-item:hover, .browse-item:focus-visible { background: var(--surface-hover); }
-.browse-item.selected {
-  background: var(--accent-soft);
-  outline: 1px solid var(--accent);
-}
-.bi-arrow { flex: none; color: var(--accent); font-size: var(--font-sm); }
-.bi-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.browse-foot {
-  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
-  padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border);
-}
-.browse-path {
-  font-family: var(--font-mono); font-size: var(--font-sm); color: var(--text-2);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0;
-}
-.browse-actions { display: flex; gap: var(--space-2); flex: none; }
 </style>

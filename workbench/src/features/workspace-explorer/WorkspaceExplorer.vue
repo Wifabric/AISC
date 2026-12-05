@@ -33,10 +33,15 @@ import HostToolsServicePanel from "./HostToolsServicePanel.vue";
 import ConversationsPane from "./ConversationsPane.vue";
 import TypeIcon from "./TypeIcon.vue";
 import type { WorkspaceNode } from "../../types";
+import DirBrowser from "../../components/DirBrowser.vue";
+import { useSettingsStore } from "../../stores/settings";
+import { useWorkspacesStore } from "../../stores/workspaces";
 
 const { t } = useI18n();
 const explorer = useWorkspaceExplorerStore();
 const runtime = useRuntimeStore();
+const settings = useSettingsStore();
+const wsStore = useWorkspacesStore();
 
 const selectedPaths = ref<string[]>([]);
 const selectionAnchor = ref<string | null>(null);
@@ -499,15 +504,12 @@ function onMovePointerDown(node: WorkspaceNode, event: PointerEvent) {
 }
 onBeforeUnmount(() => cancelPointerMove?.());
 const moveSource = ref<string | null>(null);
-const moveDestination = ref("");
-async function browseDestination(dir: string) {
-  moveDestination.value = dir;
-  await explorer.loadDir(dir);
-}
+const revealBrowseOpen = ref(false);
+const revealBrowseInitial = ref<string | undefined>(undefined);
+
 function beginMove(path: string) {
   menu.value = null;
   moveSource.value = path;
-  void browseDestination("");
 }
 async function moveTo(source: string | null, dir: string) {
   if (!source || source === dir || dir.startsWith(source + "/") || parentOf(source) === dir) return;
@@ -517,6 +519,36 @@ async function moveTo(source: string | null, dir: string) {
   } catch (error) {
     flash(errorI18nKey(error), undefined, "warn");
   }
+}
+function onMoveConfirm(dir: string) {
+  if (moveSource.value == null) return;
+  const source = moveSource.value;
+  moveSource.value = null;
+  void moveTo(source, dir);
+}
+
+/** Workspace-relative directory page for the move dialog ("" = root).
+ *  Listing goes through the explorer store (store-routed per the layer
+ *  contract): loadDir populates `tree[dir]`, which the page reads. */
+async function listWorkspaceDir(path: string | undefined, includeHidden: boolean) {
+  const dir = path ?? "";
+  await explorer.loadDir(dir);
+  if (explorer.errors[dir]) throw new Error(explorer.errors[dir]);
+  const nodes = explorer.tree[dir] ?? [];
+  return {
+    cwd: dir,
+    root: "",
+    entries: nodes
+      .filter((n) => n.kind === "dir" && (includeHidden || !n.name.startsWith(".")))
+      .map((n) => ({ name: n.name, isDir: true })),
+  };
+}
+
+/** Absolute remote directory page for the remote "show in file manager". */
+async function listRemoteDir(path: string | undefined, includeHidden: boolean) {
+  const r = await wsStore.browseRemote(path, includeHidden);
+  if (!r) throw new Error(wsStore.browseError ?? "browse failed");
+  return r;
 }
 
 function onDragStart(node: WorkspaceNode, e: DragEvent) {
@@ -847,6 +879,15 @@ async function openFromMenu(target: MenuTarget) {
 async function revealFromMenu(target: MenuTarget) {
   menu.value = null;
   if (target.kind !== "file" && target.kind !== "dir") return;
+  if (settings.target?.kind === "remote" && explorer.workspace) {
+    // Remote workspace has no local OS file manager for its path; open the
+    // shared remote directory browser at the target's parent (preview.5 R9).
+    const parent = parentOf(target.relativePath);
+    const base = explorer.workspace.replace(/\/+$/, "");
+    revealBrowseInitial.value = parent ? `${base}/${parent}` : base;
+    revealBrowseOpen.value = true;
+    return;
+  }
   await explorer.revealFile(target.relativePath);
 }
 
@@ -1425,20 +1466,23 @@ function onTreeKeydown(e: KeyboardEvent) {
     <!-- Click-away backdrop: closes the menu without selecting a tree row. -->
     <div v-if="menu" class="explorer-menu-backdrop" @mousedown="menu = null" @contextmenu.prevent="menu = null" />
 
-    <div v-if="moveSource" class="explorer-dialog-backdrop" @keydown.esc="moveSource = null">
-      <section class="explorer-dialog" role="dialog" aria-modal="true" :aria-label="t('explorer.menu.move')">
-        <h3>{{ t("explorer.menu.move") }} · {{ moveSource }}</h3>
-        <p>/{{ moveDestination }}</p>
-        <button v-if="moveDestination" @click="browseDestination(parentOf(moveDestination))">..</button>
-        <ul class="explorer-dialog-list">
-          <li v-for="dir in (explorer.tree[moveDestination] ?? []).filter(n => n.kind === 'dir' && n.relative_path !== moveSource)" :key="dir.relative_path">
-            <button @click="browseDestination(dir.relative_path)">{{ dir.name }}/</button>
-          </li>
-        </ul>
-        <button class="ui-button" @click="moveSource = null">{{ t("common.cancel") }}</button>
-        <button class="ui-button" :disabled="parentOf(moveSource) === moveDestination" @click="moveTo(moveSource, moveDestination)">{{ t("explorer.menu.move") }}</button>
-      </section>
-    </div>
+    <DirBrowser
+      v-if="moveSource"
+      :title="t('explorer.menu.move')"
+      :initial="''"
+      :list="listWorkspaceDir"
+      :confirm-label="t('explorer.menu.move')"
+      @confirm="onMoveConfirm"
+      @close="moveSource = null"
+    />
+    <DirBrowser
+      v-if="revealBrowseOpen"
+      :title="t('explorer.reveal')"
+      :initial="revealBrowseInitial"
+      :list="listRemoteDir"
+      :pick="false"
+      @close="revealBrowseOpen = false"
+    />
     <div v-if="pendingDelete" class="explorer-dialog-backdrop" @mousedown.stop>
       <div class="explorer-dialog" role="dialog" aria-modal="true" :aria-label="t('explorer.batch.deleteTitle')" data-testid="explorer-delete-dialog">
         <p>{{ t("explorer.batch.deleteConfirm", { count: pendingDelete.paths.length }) }}</p>
