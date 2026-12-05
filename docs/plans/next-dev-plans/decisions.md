@@ -74,3 +74,40 @@
 ## 预览发布（2026-12-05）
 
 **D-15 · preview.4 版本号裁定**　修复批次（#1/#4/#3 + code-review 当期修）完成后发布 preview.4：Workbench 版本 `2.2.1-preview.3 → 2.2.1-preview.4`（`workbench/src-tauri/tauri.conf.json`）；CLI 线不动（`0.3.2`，独立定版）。注：2.2.1 的 preview.1/2/3 为本地构建、未 bump 版本事实源、未打 tag，本 preview.4 是首个 2.2.1 git tag。
+
+## preview.4 实测裁定（2026-12-05）
+
+**D-16 · preview.4 实测问题分流**　主开发安装 preview.4 实测，三条结果（见 [HANDTEST](HANDTEST.md)「preview.4 实测结果」）：
+
+| # | 问题 | 判定 | 去向 |
+|---|---|---|---|
+| 1 | 更新后重建镜像 `aisc-handtest:2.2.1-preview.2-c0799f96`，构建完成但「启动」仍灰，阻断手测 | 小修（预检/image 刷新） | 当期诊断修复 → preview.5 |
+| 2 | 远程 SSH 右键「在文件管理器中打开」与悬停文件夹弹窗 ≠ 主页选择工作区 UI | 大问题，裁定当期调 | 当期调整（统一 UI）→ preview.5 |
+| 3 | 供应商/连接模式 UI 视觉不理想 | 大问题，裁定当期调视觉 | 当期再调视觉（shadcn）→ preview.5 |
+
+#1/#2/#3 均进 preview.5 修复批次。#3 的 shadcn 视觉重做与 #2 的文件/文件夹选择 UI 统一范围待定后实施，功能项 P10/P12/P13/P14/P15 随重做一并验收。
+
+## preview.5 修复批次流程裁定（2026-12-05）
+
+**D-17 · preview.5 修复批次流程**　本批次含 #1/#2/#3 三票，主开发裁定拆两路（seams.md「批次启动流程选择」）：
+
+| 票 | 内容 | 流程 | 跳过的 seam | 保留的 seam |
+|---|---|---|---|---|
+| R8 = #1 | 灰按钮自动重建 | 自定义（小修） | grill/to-spec/to-tickets | 实施 + code-review + HANDTEST |
+| R9 = #2 | 文件管理器选择 UI 统一 | 自定义（小修） | grill/to-spec/to-tickets | 实施 + code-review + HANDTEST |
+| R10 = #3 | shadcn 视觉重做 | Matt | 无 | grill → to-spec → to-tickets → implement-spec |
+
+判据：#1 为 KI-4 挂账的 bug 修复，不改共享契约/不加范围/不引依赖；#2 为 UI 一致性、不改契约/不引依赖；#3 引新依赖(shadcn) + 改共享契约(#3 SPEC UI 层) + 加范围，非小修。SPEC 对 #1/#2 降级为「Preview.5 修复简记」（见 SPEC.md）。
+
+
+## 已知缺口（挂账/KI-N）索引（2026-12-05）
+
+代码注释用「挂账/KI-N」标记的已知缺口与设计折衷，集中在此供诊断命中（避免重走代码链路）。新增「挂账/KI-N」标记时同步补一行。
+
+| 标记 | 位置 | 含义 | 状态 |
+|---|---|---|---|
+| KI-4 容器随镜像同步更新 | `src/aisc/application/runtime.py` 等 | 重建镜像后旧容器 image_id 变更→冲突，需删旧建新 | 已解决（R8 自动重建） |
+| KI-6 Docker 路径回退 | `src/aisc/adapters/docker_.py` | 每用户「Install for me」布局不在 PATH，直接终端 CLI 看不到运行中引擎 | 已解决（补回退路径） |
+| KI-7① `--mode` 默认 None | `src/aisc/cli/main.py` | argparse 真值默认会覆盖 stdin 的 `mode:"custom"` | 已解决（默认 None） |
+| 挂账① transport split | `src/aisc/application/network_subscription.py` | Rust(reqwest) 下载器把 body+userinfo 交 Python 持久化 | 设计折衷，保留 |
+| 挂账② node-name 回退 | `src/aisc/application/network_subscription.py` | 无 userinfo header 的机场把套餐事实伪装成假节点，需扫描原文回退 | 回退方案，保留 |

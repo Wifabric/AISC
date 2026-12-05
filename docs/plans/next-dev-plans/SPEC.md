@@ -26,3 +26,12 @@
 ## 交付边界
 
 本轮截止到用户亲自确认最后一个 preview 通过，周五开会决定是否进入 final。会议材料要标明预览版本、提交、安装包与摘要、测试结论、遗留问题。独立 CLI 正式发布、final 标签与正式 Release 留待另行裁定。使用 version-cycle 中遇到的问题记入本项目的 [流程观察](BLOCKED.md)，供会上讨论。
+
+## Preview.5 修复简记（自定义流程，2026-12-05）
+
+本批两处小修走自定义流程（跳开题/计划 seam，保留实施 + code-review + HANDTEST，见 D-17）：
+
+- **#1 灰按钮（R8）**：重建镜像后预检把「image updated」冲突判为 `resolve_conflict`，启动按钮灰且无恢复入口。修复为启动时对「仅 image 更新」的冲突自动删旧建新（`src/aisc/application/runtime.py`）。
+- **#2 文件管理器选择 UI 统一（R9）**：远程 SSH 下右键「在文件管理器中打开」与悬停文件夹弹窗，和主页选择工作区的 UI 不一致，统一为同一套选择 UI。
+
+#3（shadcn 视觉重做）非小修，单独走 Matt，见 SPEC-provider-ui.md。
