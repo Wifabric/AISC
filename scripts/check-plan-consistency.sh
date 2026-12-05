@@ -25,6 +25,15 @@ if ! grep -qE '^\*\*状态：阶段 [1-6]' "$readme"; then
   bad=$((bad + 1))
 fi
 
+# 1.6. 修复批次必须有「批次流程裁定」（retro 落实：漏选流程直接实现被主开发抓出）
+if grep -qE '^\*\*状态：阶段 [1-6].*修复批次' "$readme"; then
+  dec="$(find "$plan_dir" -maxdepth 1 -name decisions.md -print -quit 2>/dev/null)"
+  if [ -z "$dec" ] || ! grep -qF '批次流程裁定' "$dec"; then
+    echo "MISSING flow-ruling: 状态行含「修复批次」但 decisions.md 缺「批次流程裁定」"
+    bad=$((bad + 1))
+  fi
+fi
+
 while IFS= read -r batch; do
   ev="$(find "$plan_dir/owners" -name "${batch}.evidence.md" -print -quit 2>/dev/null)"
   if [ -z "$ev" ]; then
