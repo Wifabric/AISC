@@ -6,8 +6,8 @@
 
 | 项目 | 记录 |
 |---|---|
-| 版本与测试范围 | 2.2.1-preview.3，包含 preview.2 全部功能及启动镜像、旧 CLI 与代理面板修复。 |
-| Windows x64 安装器 | [本地安装包](../../../../preview-2.2.1-preview.3/AISC-Workbench-2.2.1-preview.3-setup.exe) · [SHA-256](../../../../preview-2.2.1-preview.3/AISC-Workbench-2.2.1-preview.3-setup.exe.sha256) |
+| 版本与测试范围 | 2.2.1-preview.4，含 preview.3 全部功能及修复批次（#1/#4/#3 Provider UI 重设计）。 |
+| Windows x64 安装器 | 待 CI 构建（打 `v2.2.1-preview.4` tag 后填安装包与 SHA-256） |
 | 先测升级反馈 | 打开原工作区，预检是否自动选择本次预览镜像。在新的 Codex 终端检查版本。在「网络与用量」重新打开代理节点，确认能看到策略组并选择节点。[诊断及修复记录](preview-3-local.md) |
 | 安装与用户验收 | 用户已启动 preview.2。preview.3 的全新安装、从 2.2.0 升级和真实账号验收待完成。 |
 
