@@ -15,7 +15,7 @@
  */
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import type { CcSwitchProvider } from "../../types";
+import type { CcSwitchProvider, RoutingMode } from "../../types";
 
 const { t } = useI18n();
 const props = withDefaults(defineProps<{
@@ -26,7 +26,7 @@ const props = withDefaults(defineProps<{
   /** R10-1: highlight follows the active connection mode. Direct marks the
    * unique current row; routing/aggregate mark candidate-pool membership and
    * the fallback order number. Pure presentation — activation is unchanged. */
-  mode?: "direct" | "routing" | "aggregate";
+  mode?: RoutingMode;
   enabled?: boolean;
   rank?: number | null;
   /** R10-2: routing/aggregate only — dragging/keyboard reorders the list. */
@@ -96,8 +96,8 @@ function onDragStart(event: DragEvent): void {
     <span v-if="reorderable" class="handle-group" @click.stop @keydown.stop>
       <button class="drag-handle" type="button" :draggable="!busy"
               aria-keyshortcuts="ArrowUp ArrowDown"
-              :title="t('ccswitch.modelRouting')"
-              :aria-label="`${displayName} ⋮⋮`"
+              :title="t('ccswitch.reorderHandle')"
+              :aria-label="`${displayName} · ${t('ccswitch.reorderHandle')}`"
               @dragstart.stop="onDragStart($event)"
               @dragend.stop="emit('reorder-end')"
               @keydown.up.prevent.stop="emit('move', -1)"
@@ -111,7 +111,8 @@ function onDragStart(event: DragEvent): void {
                 @click.stop="emit('move', 1)">▼</button>
       </span>
     </span>
-    <span v-if="!isDirect" class="rank" :class="{ dim: !isActive }" aria-hidden="true">
+    <span v-if="!isDirect" class="rank" :class="{ dim: !isActive }"
+          :aria-label="isActive && rank ? t('ccswitch.fallbackRank', { rank }) : undefined">
       {{ isActive && rank ? rank : "—" }}
     </span>
     <span class="glyph" :style="glyphColor ? { color: glyphColor } : {}" aria-hidden="true">

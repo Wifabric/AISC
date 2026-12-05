@@ -111,7 +111,7 @@
 
 **U-13 · R10-2「卡片顺序=回退链」后端不支持（待裁定）**　实施调查确认 adapter 无法持久全局顺序：routing op 无 reorder、DB `sort_index` 可读不可写、`aggregate_providers` 强制 current 排第一、`mode=routing` 硬性要求 per-model rules 非空。D-18 的 UI 层简化无法纯前端落地，R10-2 标 blocked（详见 [BLOCKED.md](BLOCKED.md)）。二选一：**(A)** 补后端 reorder op + 全局链语义（#3 扩到后端；本容器无 Docker，无法验证容器内 adapter）；**(B)** 撤回 D-18 简化、保留 per-model 路由并 shadcn 化（#3 回到纯前端视觉，推荐）。**已裁定：A，见 D-19。**
 
-**D-19 · R10-2 补后端 reorder op + 全局有序回退链（U-13 裁定 A）**　主开发裁定保留 D-18 的「卡片顺序=回退链」，补后端支持（不撤回简化）。#3/R10 从纯前端视觉升级为**前端 + 后端语义变更**。后端改动：`container/lib/model_routes.py` 增 `action:"reorder"`（写 `sort_index`，经 `aisc-cc-provider` 新 helper）、`aggregate_providers` 与 routing `candidates` 改按全局有序链、`mode=routing` 放宽 rules 非空、shim `_aggregate`/`_dispatch` 按序回退；补 `tests/test_model_routes.py`。本容器无 Docker，容器内 adapter 运行时验证转真机 HANDTEST。
+**D-19 · R10-2 补后端 reorder op + 全局有序回退链（U-13 裁定 A）**　主开发裁定保留 D-18 的「卡片顺序=回退链」，补后端支持（不撤回简化）。#3/R10 从纯前端视觉升级为**前端 + 后端语义变更**。后端改动：`container/lib/model_routes.py` 增 `action:"reorder"`（routes DB 新建 `provider_order` 表，隔离于 `sort_index`，避免扰动 preset 排序）、`aggregate_providers` 与 routing `candidates` 改按全局有序链、`mode=routing` 放宽 rules 非空；aggregate 全链自动回退；routing 仍 2 级（preferred→alternate + 询问确认，D-8）；补 `tests/test_model_routes.py`。本容器无 Docker，容器内 adapter 运行时验证转真机 HANDTEST。
 
 ## 已知缺口（挂账/KI-N）索引（2026-12-05）
 

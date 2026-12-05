@@ -1243,8 +1243,12 @@ function routingHarness(
       else target.aggregate = r.policy === "enabled";
     }
     if (r.action === "reorder" && r.order) {
-      // Persist the global fallback order exactly like the backend does.
-      pools.sort((a, b) => r.order!.indexOf(a.id) - r.order!.indexOf(b.id));
+      // Mirror the backend `_ordered_items` seam: listed ids in that order,
+      // then any id missing from the list appended in catalog order (a bare
+      // `indexOf` would sort unlisted providers to the front at -1).
+      const rank = new Map(r.order.map((id, i) => [id, i]));
+      const tail = r.order.length;
+      pools.sort((a, b) => (rank.get(a.id) ?? tail) - (rank.get(b.id) ?? tail));
     }
     return snapshot();
   });

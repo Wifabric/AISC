@@ -219,7 +219,7 @@ def candidates(agent, model):
         chain = [pid for pid, (view, models) in _ordered_items(db, agent, providers)
                  if model in models and eligible(view, "routing")]
     if not chain:
-        raise RouteError("Choose a preferred provider for this model in Workbench settings")
+        raise RouteError("No enabled provider offers this model")
     return chain, {pid: providers[pid][0] for pid in chain}
 
 
@@ -290,6 +290,10 @@ def control(agent, request):
             changed(db, agent)
             providers, active = candidate_catalog(agent)
         elif action == "reorder":
+            # Lenient by design: `order` may cover only part of the candidate
+            # pool. `_ordered_items` appends any provider not listed here (e.g.
+            # a newly added one) after the explicitly ordered ones in catalog
+            # order, so a partial list never drops providers from the chain.
             order = request.get("order")
             if (not isinstance(order, list) or not order
                     or any(not isinstance(pid, str) for pid in order)
@@ -309,10 +313,11 @@ def control(agent, request):
             if mode == "routing":
                 # D-19: routing only needs an active third-party provider that
                 # is enabled for routing; per-model preferences are gone.
-                third = {pid: entry for pid, entry in providers.items()
-                         if not entry[0].get("official")}
-                if not active or not any(eligible(v, "routing") and models
-                                         for v, models in third.values()):
+                # `catalog` already excludes official rows, so reuse it instead
+                # of re-deriving an official filter here.
+                third, _ = catalog(agent)
+                if not active or not any(eligible(view, "routing") and models
+                                         for view, models in third.values()):
                     raise RouteError("Activate a third-party provider and enable it for routing")
             if mode in ("routing", "aggregate") and active:
                 check_entrypoint(agent)

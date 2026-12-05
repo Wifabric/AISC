@@ -9,7 +9,7 @@ import { onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useCcSwitchUiStore, type CcSwitchAgent } from "../../stores/ccSwitchUi";
 import type { ModelRoutingSettings } from "../../lib/ipc";
-import type { CcSwitchProvider } from "../../types";
+import type { CcSwitchProvider, RoutingMode } from "../../types";
 
 const props = defineProps<{ workspace: string; runtimeId: string; agent: CcSwitchAgent; providers: CcSwitchProvider[] }>();
 const emit = defineEmits<{ settings: [ModelRoutingSettings | undefined] }>();
@@ -20,8 +20,8 @@ const busy = ref(false);
 const error = ref("");
 // R4 (#3): direct / routing / aggregate is one global single-select PER
 // engine — the segmented control is always visible, not folded away.
-const MODES = ["direct", "routing", "aggregate"] as const;
-type Mode = typeof MODES[number];
+const MODES: readonly RoutingMode[] = ["direct", "routing", "aggregate"];
+type Mode = RoutingMode;
 const MODE_LABELS: Record<Mode, string> = {
   direct: "ccswitch.mode.direct",
   routing: "ccswitch.mode.routing",

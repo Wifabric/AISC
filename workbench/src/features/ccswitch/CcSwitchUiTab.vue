@@ -17,7 +17,7 @@ import { confirm, message } from "@tauri-apps/plugin-dialog";
 import { useRuntimeStore } from "../../stores/runtime";
 import { useCcSwitchUiStore } from "../../stores/ccSwitchUi";
 import { useToastStore } from "../../stores/toast";
-import type { CcSwitchProvider, CcSwitchRequest } from "../../types";
+import type { CcSwitchProvider, CcSwitchRequest, RoutingMode } from "../../types";
 
 const props = withDefaults(defineProps<{ visible?: boolean }>(), { visible: true });
 
@@ -48,7 +48,7 @@ const routingRef = ref<RoutingPanel | null>(null);
 function onRoutingSettings(s: RoutingSettings | undefined): void {
   routingSettings.value = s;
 }
-async function resolveRoutingMode(): Promise<"direct" | "routing" | "aggregate"> {
+async function resolveRoutingMode(): Promise<RoutingMode> {
   if (!routingSettings.value && store.runtimeId && store.workspace) {
     try {
       routingSettings.value = await ui.routing<RoutingSettings>(
@@ -64,9 +64,6 @@ async function resolveRoutingMode(): Promise<"direct" | "routing" | "aggregate">
 // provider list is already in the backend's global order; dragging a card
 // persists that order through the panel (the snapshot owner).
 const dragId = ref<string | null>(null);
-function snapshotOrder(): string[] {
-  return (routingSettings.value?.providers ?? []).map((p) => p.id);
-}
 function onReorderStart(id: string): void {
   dragId.value = id;
 }
@@ -372,11 +369,24 @@ const legacyOfficial = computed(() => {
 function isOfficialProvider(p: CcSwitchProvider): boolean {
   return p.id === `${agent.value}-official` || p === legacyOfficial.value;
 }
-const snapshotIndex = computed(() => {
-  const order = new Map<string, number>();
-  (routingSettings.value?.providers ?? []).forEach((p, i) => order.set(p.id, i));
-  return order;
+// R10-2: one traversal over the routing snapshot feeds the display order,
+// the id→index sort key and the fallback rank (enabled rows only).
+const snapshotMeta = computed(() => {
+  const order: string[] = [];
+  const index = new Map<string, number>();
+  const ranks = new Map<string, number>();
+  let rank = 0;
+  for (const p of routingSettings.value?.providers ?? []) {
+    index.set(p.id, order.length);
+    order.push(p.id);
+    if (p.enabled) ranks.set(p.id, ++rank);
+  }
+  return { order, index, ranks };
 });
+/** A copy so drag handlers can splice without mutating the snapshot. */
+function snapshotOrder(): string[] {
+  return [...snapshotMeta.value.order];
+}
 const displayProviders = computed(() => {
   const legacy = legacyOfficial.value;
   const canonical = canonicalOfficial.value;
@@ -389,26 +399,16 @@ const displayProviders = computed(() => {
   // R10-2: the routing snapshot is the single source of truth for order —
   // the backend returns its providers in the global fallback order. The
   // store's first-seen `orderSeq` no longer decides the fallback chain.
-  if (!snapshotIndex.value.size) return base;
+  if (!snapshotMeta.value.index.size) return base;
   return [...base].sort((a, b) =>
-    (snapshotIndex.value.get(a.id) ?? Number.MAX_SAFE_INTEGER)
-    - (snapshotIndex.value.get(b.id) ?? Number.MAX_SAFE_INTEGER));
+    (snapshotMeta.value.index.get(a.id) ?? Number.MAX_SAFE_INTEGER)
+    - (snapshotMeta.value.index.get(b.id) ?? Number.MAX_SAFE_INTEGER));
 });
 // R10-1: the list highlight follows the active connection mode. Direct marks
 // the unique current row; routing/aggregate mark candidate-pool membership
 // and the fallback rank (= card order). Purely presentational.
-const routingMode = computed<"direct" | "routing" | "aggregate">(
+const routingMode = computed<RoutingMode>(
   () => routingSettings.value?.mode ?? "direct");
-const candidateRanks = computed(() => {
-  // Rank = the enabled provider's position in the snapshot's global order,
-  // i.e. its fallback priority (1 = first provider to try).
-  const ranks = new Map<string, number>();
-  let rank = 0;
-  for (const row of routingSettings.value?.providers ?? []) {
-    if (row.enabled) ranks.set(row.id, ++rank);
-  }
-  return ranks;
-});
 // The official credentials are still native CLI files (cc-switch hosting is a
 // tracked prerequisite): the row can be activated like any Provider, but its
 // delete would drop the login row and Claude's edit would run the generic
@@ -536,8 +536,8 @@ onBeforeUnmount(() => {
           :can-edit="canEdit(p)"
           :can-remove="canRemove(p)"
           :mode="routingMode"
-          :enabled="candidateRanks.has(p.id)"
-          :rank="candidateRanks.get(p.id) ?? null"
+          :enabled="snapshotMeta.ranks.has(p.id)"
+          :rank="snapshotMeta.ranks.get(p.id) ?? null"
           :reorderable="routingMode !== 'direct'"
           :class="{ flash: p.id === flashId }"
           @activate="activate(p)"
