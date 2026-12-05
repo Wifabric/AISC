@@ -33,7 +33,29 @@ import ModelRoutingSettings from "./ModelRoutingSettings.vue";
 import LegacyCodexContext from "./LegacyCodexContext.vue";
 import type { LegacyCodexSource, LegacyCodexChoice } from "../../stores/workspaceRuntime";
 import { findLeaf } from "../../stores/paneTree";
+import type { ModelRoutingSettings as RoutingSettings } from "../../lib/ipc";
 const { agent, providers, loading, busyOp, error } = storeToRefs(ui);
+
+// 误1 (#3): 启用 semantics follow the active mode. The routing panel owns the
+// snapshot (mode + per-pool eligibility); it emits every refresh so the card
+// click can branch without a second source of truth.
+type RoutingPanel = { toggleCandidate: (id: string) => Promise<void> };
+const routingSettings = ref<RoutingSettings>();
+const routingRef = ref<RoutingPanel | null>(null);
+function onRoutingSettings(s: RoutingSettings | undefined): void {
+  routingSettings.value = s;
+}
+async function resolveRoutingMode(): Promise<"direct" | "routing" | "aggregate"> {
+  if (!routingSettings.value && store.runtimeId && store.workspace) {
+    try {
+      routingSettings.value = await ui.routing<RoutingSettings>(
+        store.workspace, store.runtimeId, agent.value, { action: "get" });
+    } catch {
+      // Fall back to direct semantics when the snapshot is unavailable.
+    }
+  }
+  return routingSettings.value?.mode ?? "direct";
+}
 
 // PP (D-12): the dedicated editor view replaces the popover workflow.
 // `undefined` = list view; `null` = add; a provider = edit.
@@ -167,6 +189,23 @@ let rowFlashTimer: number | null = null;
 
 async function activate(p: CcSwitchProvider, refreshOfficial = false): Promise<void> {
   if (mutating.value) return;
+  // 误1 (#3): SPEC Q5b — 直连 = set the unique current; routing/aggregate =
+  // toggle this Provider's candidate-pool membership, never cc-switch current.
+  // The header 刷新 path (D-20) must stay on the direct activate.
+  if (!refreshOfficial) {
+    const selectedAgent = agent.value;
+    const mode = await resolveRoutingMode();
+    if (selectedAgent !== agent.value) return;
+    if (mode !== "direct") {
+      activating.value = true;
+      try {
+        await routingRef.value?.toggleCandidate(p.id);
+      } finally {
+        activating.value = false;
+      }
+      return;
+    }
+  }
   activating.value = true;
   try {
     await activateSelected(p, refreshOfficial);
@@ -398,8 +437,9 @@ onBeforeUnmount(() => {
       </button>
     </header>
 
-    <ModelRoutingSettings v-if="hasRuntime" :key="[store.workspace, store.runtimeId, agent].join('|')"
-      :workspace="store.workspace!" :runtime-id="store.runtimeId!" :agent="agent" :providers="providers" />
+    <ModelRoutingSettings v-if="hasRuntime" ref="routingRef" :key="[store.workspace, store.runtimeId, agent].join('|')"
+      :workspace="store.workspace!" :runtime-id="store.runtimeId!" :agent="agent" :providers="providers"
+      @settings="onRoutingSettings" />
     <p v-if="!hasRuntime" class="banner warn">{{ t("ccswitch.noRuntime") }}</p>
     <div v-if="error" class="banner err" role="alert">
       <p>{{ error }}</p>

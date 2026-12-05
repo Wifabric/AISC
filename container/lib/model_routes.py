@@ -117,8 +117,11 @@ def catalog(agent):
 
 def eligible(view, mode="aggregate"):
     """Candidate-pool membership for one mode. Routing and aggregate persist
-    separate policies (Q7b), so switching modes never clears another pool."""
+    separate policies (Q7b), so switching modes never clears another pool.
+    An explicit `disabled` policy wins over `is_current` — 停用 = 移出候选."""
     setting = view.get(f"{mode}_policy", "inherit")
+    if setting == "disabled":
+        return False
     return (view.get("is_current") or setting == "enabled"
             or (setting == "inherit" and view.get("queue_enabled", False)))
 

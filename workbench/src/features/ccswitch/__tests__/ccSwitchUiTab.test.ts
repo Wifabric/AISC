@@ -1283,3 +1283,63 @@ describe("CcSwitchUiTab routing/aggregate candidate pool (R5)", () => {
     w.unmount();
   });
 });
+
+describe("CcSwitchUiTab card enable follows the active mode (review 误1/误2)", () => {
+  it("card 启用 toggles the routing/aggregate candidate pool instead of current (误1)", async () => {
+    setup();
+    const h = routingHarness("routing", [
+      { id: "beta", name: "Beta", models: ["m1"], routing: true },
+      { id: "alpha", name: "Alpha", models: ["m1"] },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(RESULT(["beta", "alpha"]));
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
+    await vi.waitFor(() => expect(
+      w.findAll(".mode-switch button")[1]!.attributes("aria-checked")).toBe("true"));
+    const alpha = () => w.findAll(".card")
+      .find((c) => c.get(".name").text() === "alpha")!;
+
+    // Routing mode: enabling Alpha writes its routing pool membership.
+    await alpha().find("button.start").trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
+      { action: "eligibility", mode: "routing", provider: "alpha", policy: "enabled" },
+    ));
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(checked(w)).toEqual([true, true]));
+
+    // Aggregate mode: the same card writes the aggregate pool, never current.
+    await w.findAll(".mode-switch button")[2]!.trigger("click");
+    await vi.waitFor(() => expect(
+      w.findAll(".mode-switch button")[2]!.attributes("aria-checked")).toBe("true"));
+    await alpha().find("button.start").trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
+      { action: "eligibility", mode: "aggregate", provider: "alpha", policy: "enabled" },
+    ));
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("only exposes the routing preferred/backups editor in routing mode (误2)", async () => {
+    setup();
+    const h = routingHarness("aggregate", [
+      { id: "alpha", name: "Alpha", models: ["m1"], aggregate: true },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(
+      w.findAll(".mode-switch button")[2]!.attributes("aria-checked")).toBe("true"));
+    // Aggregate mode must not offer the routing edit (save() hardcodes routing).
+    expect(w.find("select.preferred").exists()).toBe(false);
+    expect(w.find("button.save-routing").exists()).toBe(false);
+
+    await w.findAll(".mode-switch button")[1]!.trigger("click");
+    await vi.waitFor(() => expect(
+      w.findAll(".mode-switch button")[1]!.attributes("aria-checked")).toBe("true"));
+    expect(w.find("select.preferred").exists()).toBe(true);
+    expect(w.find("button.save-routing").exists()).toBe(true);
+    w.unmount();
+  });
+});

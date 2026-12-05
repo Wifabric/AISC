@@ -533,7 +533,7 @@ export const zhCN = {
   "ccswitch.currentHint": "当前使用的 provider",
   "ccswitch.notConfiguredHint": "未配置（需先填写 Base URL / 密钥）",
   "ccswitch.usageHint": "点击「启用」将 Provider 设为当前，请求只由它处理。",
-  "ccswitch.modelRouting": "连接模式与供应商",
+  "ccswitch.modelRouting": "连接模式与 Provider",
   "ccswitch.mode.direct": "直连",
   "ccswitch.mode.routing": "路由",
   "ccswitch.mode.aggregate": "聚合",

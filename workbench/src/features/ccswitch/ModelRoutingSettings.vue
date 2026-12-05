@@ -6,6 +6,7 @@ import type { ModelRoutingSettings } from "../../lib/ipc";
 import type { CcSwitchProvider } from "../../types";
 
 const props = defineProps<{ workspace: string; runtimeId: string; agent: CcSwitchAgent; providers: CcSwitchProvider[] }>();
+const emit = defineEmits<{ settings: [ModelRoutingSettings | undefined] }>();
 const { t } = useI18n();
 const ui = useCcSwitchUiStore();
 const open = ref(false);
@@ -34,12 +35,22 @@ function setMode(mode: Mode) {
 }
 // R5 (#3): routing/aggregate enable is a multi-select candidate pool; the
 // pool lives per mode, so toggling here never touches the other mode.
-function toggleEligibility(provider: { id: string }, event: Event) {
+function setEligibility(providerId: string, enabled: boolean): Promise<void> {
   const mode = settings.value?.mode;
-  if (mode !== "routing" && mode !== "aggregate") return;
-  void update({action: "eligibility", mode, provider: provider.id,
-    policy: (event.target as HTMLInputElement).checked ? "enabled" : "disabled"});
+  if (mode !== "routing" && mode !== "aggregate") return Promise.resolve();
+  return update({action: "eligibility", mode, provider: providerId,
+    policy: enabled ? "enabled" : "disabled"});
 }
+function toggleEligibility(provider: { id: string }, event: Event) {
+  void setEligibility(provider.id, (event.target as HTMLInputElement).checked);
+}
+// 误1 (#3): the card's 启用 button follows the mode. In routing/aggregate it
+// flips this Provider's candidate-pool membership instead of cc-switch current.
+async function toggleCandidate(providerId: string): Promise<void> {
+  const row = settings.value?.providers.find(p => p.id === providerId);
+  if (row) await setEligibility(providerId, !row.enabled);
+}
+defineExpose({ toggleCandidate });
 
 function selectModel() {
   const saved = settings.value?.rules[model.value] ?? [];
@@ -51,6 +62,7 @@ async function update(request: object) {
   error.value = "";
   try {
     settings.value = await ui.routing<ModelRoutingSettings>(props.workspace, props.runtimeId, props.agent, request);
+    emit("settings", settings.value);
     if (!models.value.includes(model.value)) model.value = models.value[0] ?? "";
     selectModel();
   } catch (e) {
@@ -64,6 +76,9 @@ watch([open, () => props.providers], () => { if (open.value) void update({action
 // longer gates the initial fetch).
 onMounted(() => { void update({action: "get"}); });
 function save() {
+  // 误2 (#3): this editor writes a routing rule; it is only valid in routing
+  // mode (aggregate providers are not routing targets).
+  if (settings.value?.mode !== "routing") return;
   if (!choices.value.some(p => p.id === preferred.value)) return;
   const allowed = backups.value.filter(id => id !== preferred.value && choices.value.some(p => p.id === id));
   void update({action: "save", mode: "routing", model: model.value, targets: [preferred.value, ...allowed]});
@@ -106,7 +121,7 @@ function save() {
       <p v-if="agent === 'codex' && providers.some(p => p.base_url && !settings?.providers.some(row => row.id === p.id))">
         {{ t("ccswitch.routingOwnKey") }}
       </p>
-      <fieldset :disabled="busy || !settings.active">
+      <fieldset v-if="settings.mode === 'routing'" :disabled="busy || !settings.active">
         <label>{{ t("ccswitch.routingModel") }}
           <select v-model="model" @change="selectModel"><option v-for="m in models" :key="m">{{ m }}</option></select>
         </label>

@@ -271,3 +271,32 @@ def test_official_subscription_joins_the_candidate_pool(tmp_path, monkeypatch):
 
     # Subscription credentials never enter the isolated worker's catalog.
     assert "claude-official" not in routes.catalog("claude")[0]
+
+
+def test_disabled_policy_stops_the_current_provider_from_the_pool(tmp_path, monkeypatch):
+    """误3: 停用 = 移出候选, even for the cc-switch current row.
+
+    `eligible()` used to OR in `is_current` unconditionally, so the current
+    Provider could never leave the routing/aggregate candidate pool."""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: (dict(id=pid, name=pid, is_current=pid == "cur"), ["m"])
+            for pid in ["cur", "other"]}
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
+
+    # The current row is eligible by default.
+    assert "cur" in routes.aggregate_providers("claude")
+    assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]}["cur"] is True
+
+    # Disabling it removes it from the pool despite `is_current`.
+    routes.control("claude", {"action": "eligibility", "mode": "aggregate",
+                              "provider": "cur", "policy": "disabled"})
+    assert "cur" not in routes.aggregate_providers("claude")
+    assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]}["cur"] is False
+
+    # Direct mode is unaffected: the same row is still the single current.
+    routes.pin_direct("claude")
+    direct = {p["id"]: p for p in routes.control("claude", {})["providers"]}
+    assert direct["cur"]["current"] is True
+    assert direct["cur"]["enabled"] is True
