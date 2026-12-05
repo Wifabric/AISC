@@ -28,7 +28,7 @@
 - 任一红即停。
 - 实现子代理跑 `bash scripts/local-gates.sh --scoped`（只测改动面）；merger 合入集成分支后跑一次全量 `bash scripts/local-gates.sh`。
 - 改 `container/`/`vendor/` 时，pre-commit 钩子自动跑 `tools/vendor-verify.sh`，checksum 漂移拦提交（`scripts/install-hooks.sh` 安装）。
-- 改 `.vue`/`.css` 必跑 `npx vitest run src/lib/__tests__/tokens.test.ts`（token 契约）；改 `src/aisc/`/`container/` 必跑对应 pytest 模块——这是子代理完成判据，不止靠全量门禁兜底。
+- 改 `.vue`/`.css` 必跑 `npx vitest run src/lib/__tests__/tokens.test.ts src/domain/__tests__/layerContract.test.ts`（token 契约 + 前端分层契约）；改 `src/aisc/`/`container/` 必跑对应 pytest 模块——这是子代理完成判据，不止靠全量门禁兜底。
 
 ## 子代理 worktree
 
