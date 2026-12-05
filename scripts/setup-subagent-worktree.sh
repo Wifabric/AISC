@@ -11,8 +11,20 @@
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-# worktree 默认在 <main>/.claude/worktrees/agent-*/ 下，主 checkout 即上三级（<main>/.claude/worktrees/agent-* → 上三级回 <main>）。
-main="${AISC_MAIN_CHECKOUT:-$(cd "$root/../../.." && pwd)}"
+# 主 checkout 用 git 自己解析：`--git-common-dir` 指向主 checkout 的 .git（worktree 下是
+# 共享的同一个 .git），其父目录即主 checkout 根。早前用固定「上三级」推断，只对
+# <main>/.claude/worktrees/agent-* 成立；worktree 放别处会解析成 / 并静默跳过所有软链。
+main="${AISC_MAIN_CHECKOUT:-}"
+if [ -z "$main" ]; then
+  common_dir="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  if [ -n "$common_dir" ]; then
+    main="$(cd "$common_dir/.." && pwd)"
+  fi
+fi
+if [ -z "$main" ]; then
+  printf '[setup] FATAL: 无法解析主 checkout（git rev-parse --git-common-dir 失败）；可设 AISC_MAIN_CHECKOUT 指定\n' >&2
+  exit 1
+fi
 integration="${1:-develop}"
 
 echo "[setup] worktree      = $root"
@@ -32,9 +44,18 @@ for rel in \
   elif [ -L "$dst" ]; then
     echo "[setup] $rel 已是 symlink"
   elif [ ! -e "$src" ]; then
-    echo "[setup] 跳过 $rel（主 checkout 无此产物）"
+    echo "[setup] 主 checkout 无此产物：$src"
+  else
+    echo "[setup] 未软链（目标已存在但不是软链）：$dst"
   fi
 done
+
+# node_modules 缺失会让子代理跑不了全量 vitest，必须响铃而不是静默跳过。
+if [ ! -e "$root/workbench/node_modules" ]; then
+  printf '[setup] FATAL: workbench/node_modules 不可用（主 checkout: %s/workbench/node_modules）\n' "$main" >&2
+  printf '        子代理无法跑 vitest。检查主 checkout 是否装过依赖，或用 AISC_MAIN_CHECKOUT 指对主 checkout。\n' >&2
+  exit 1
+fi
 
 # 2) 基点校验
 head="$(git -C "$root" rev-parse HEAD 2>/dev/null)"

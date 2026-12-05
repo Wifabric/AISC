@@ -11,6 +11,7 @@
 
 - 从 develop 切分支；命名 `<version>-bN-<topic>` 或 `<version>-<owner>-integration`。
 - 只有主开发可以合入 main。
+- 批次进行中把 `docs/plans/` 的改动提交到**集成分支**，不进 develop；否则集成分支与基线对同一份计划文件各改一版，合并时冲突或静默覆盖。
 
 ## 环境前置
 
@@ -29,6 +30,7 @@
 - 实现子代理跑 `bash scripts/local-gates.sh --scoped`（只测改动面）；merger 合入集成分支后跑一次全量 `bash scripts/local-gates.sh`。
 - 改 `container/`/`vendor/` 时，pre-commit 钩子自动跑 `tools/vendor-verify.sh`，checksum 漂移拦提交（`scripts/install-hooks.sh` 安装）。
 - 改 `.vue`/`.css` 必跑 `npx vitest run src/lib/__tests__/tokens.test.ts src/domain/__tests__/layerContract.test.ts`（token 契约 + 前端分层契约）；改 `src/aisc/`/`container/` 必跑对应 pytest 模块——这是子代理完成判据，不止靠全量门禁兜底。
+- Python 测试用 `.venv/bin/python -m pytest ...`（系统 `python3` 未装 pytest）；worktree 内也用主 checkout 的同一解释器。
 
 ## 子代理 worktree
 
