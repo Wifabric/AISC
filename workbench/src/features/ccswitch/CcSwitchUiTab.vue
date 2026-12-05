@@ -343,6 +343,22 @@ const displayProviders = computed(() => {
   return providers.value.filter(p => p !== legacy)
     .map(p => p === canonical && legacy.is_current ? { ...p, is_current: true } : p);
 });
+// R10-1: the list highlight follows the active connection mode. Direct marks
+// the unique current row; routing/aggregate mark candidate-pool membership
+// and the fallback rank (= card order). Purely presentational.
+const routingMode = computed<"direct" | "routing" | "aggregate">(
+  () => routingSettings.value?.mode ?? "direct");
+const candidateRanks = computed(() => {
+  const rows = new Map(
+    (routingSettings.value?.providers ?? []).map((r) => [r.id, r] as const),
+  );
+  const ranks = new Map<string, number>();
+  let rank = 0;
+  for (const p of displayProviders.value) {
+    if (rows.get(p.id)?.enabled) ranks.set(p.id, ++rank);
+  }
+  return ranks;
+});
 // The official credentials are still native CLI files (cc-switch hosting is a
 // tracked prerequisite): the row can be activated like any Provider, but its
 // delete would drop the login row and Claude's edit would run the generic
@@ -458,9 +474,10 @@ onBeforeUnmount(() => {
     <Transition name="swap" mode="out-in">
       <div class="cards" v-if="displayProviders.length" :key="agent">
         <!-- PP (D-12): the fully card-ified list — icon + name + endpoint +
-             current badge; hover surfaces the action group. R7: the native
-             official subscription is a normal card too, with the same 启用
-             action (its credentials stay native until cc-switch hosts them). -->
+             active badge; the action group is always visible (R10-1). R7: the
+             native official subscription is a normal card too, with the same
+             启用 action (its credentials stay native until cc-switch hosts
+             them). -->
         <ProviderCard
           v-for="p in displayProviders"
           :key="p.id"
@@ -468,6 +485,9 @@ onBeforeUnmount(() => {
           :busy="mutating"
           :can-edit="canEdit(p)"
           :can-remove="canRemove(p)"
+          :mode="routingMode"
+          :enabled="candidateRanks.has(p.id)"
+          :rank="candidateRanks.get(p.id) ?? null"
           :class="{ flash: p.id === flashId }"
           @activate="activate(p)"
           @edit="openEditPage(p)"

@@ -92,6 +92,7 @@ function save() {
       :key="m"
       type="button"
       role="radio"
+      :data-mode="m"
       :aria-checked="settings?.mode === m"
       :class="{ active: settings?.mode === m }"
       :disabled="busy || !settings || (m === 'routing' && !canRouting)"
@@ -146,18 +147,29 @@ function save() {
 </template>
 
 <style scoped>
+/* R10-1: shadcn-style segmented control — one full-width track, equal
+ * segments, the selected segment filled with the accent tint. B mode: no
+ * Tailwind/shadcn, only the semantic token palette. */
 .mode-switch {
-  display: inline-flex; align-self: flex-start; gap: 2px;
-  margin: var(--space-1) var(--space-2) 0; padding: 3px;
+  display: flex; align-self: stretch; gap: 2px;
+  margin: var(--space-2) 0 0; padding: 3px;
   background: var(--surface-2); border: var(--border-w) solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-md); box-shadow: var(--shadow-soft);
 }
 .mode-switch button {
+  flex: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: var(--control-h-sm); padding: 0 var(--space-3);
   background: none; border: none; border-radius: var(--radius-sm);
-  padding: 3px 12px; color: var(--text-faint); cursor: pointer;
+  color: var(--text-muted); font-size: var(--font-sm); cursor: pointer;
+  transition: color var(--duration-fast) var(--ease),
+              background-color var(--duration-fast) var(--ease);
 }
 .mode-switch button:hover:not(:disabled) { color: var(--text-2); background: var(--surface-hover); }
-.mode-switch button.active { background: var(--accent-soft); color: var(--accent); }
+.mode-switch button.active {
+  background: var(--accent-soft); color: var(--accent);
+  font-weight: 600; box-shadow: var(--shadow-soft);
+}
 .mode-switch button:disabled { opacity: 0.45; cursor: default; }
 .routing { padding: var(--space-2); color: var(--text-2); }
 summary { cursor: pointer; }

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 /**
  * ProviderCard (PP, D-12): the desktop-parity card row — icon + name +
- * endpoint + "current" badge, with the hover action group. PP r2: activation
- * lives on a dedicated 启用 button (cc-switch style), never the card body.
+ * endpoint + "current" badge, with the always-visible action group. PP r2:
+ * activation lives on a dedicated 启用 button (cc-switch style), never the
+ * card body.
  * R7: the native official subscription renders through this SAME card (the
  * old pinned pseudo-card is gone). `canEdit`/`canRemove` stay
  * capability-driven for every Provider row; until cc-switch hosts official
@@ -15,17 +16,27 @@ import { useI18n } from "vue-i18n";
 import type { CcSwitchProvider } from "../../types";
 
 const { t } = useI18n();
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   provider: CcSwitchProvider;
   busy: boolean;
   canEdit: boolean;
   canRemove: boolean;
-}>();
+  /** R10-1: highlight follows the active connection mode. Direct marks the
+   * unique current row; routing/aggregate mark candidate-pool membership and
+   * the fallback order number. Pure presentation — activation is unchanged. */
+  mode?: "direct" | "routing" | "aggregate";
+  enabled?: boolean;
+  rank?: number | null;
+}>(), { mode: "direct", enabled: false, rank: null });
 const emit = defineEmits<{
   (e: "activate"): void;
   (e: "edit"): void;
   (e: "remove"): void;
 }>();
+
+const isDirect = computed(() => props.mode === "direct");
+const isActive = computed(() =>
+  isDirect.value ? props.provider.is_current : props.enabled);
 
 /** Icon resolution: the db icon is a BRAND ID for the official rows
  * ('anthropic' / 'openai' — rendered as inline SVG marks, 手测 r6#2: the
@@ -53,11 +64,17 @@ const actualModel = computed(() => {
 </script>
 
 <template>
-  <!-- b11 (user request): no persistent 使用中 chip — the current card is
-       marked by the accent border/background (card.current); a title tooltip
-       keeps it discoverable. -->
-  <div class="card" :class="{ current: provider.is_current }"
-       :title="provider.is_current ? t('ccswitch.currentHint') : undefined">
+  <!-- R10-1: the active card is accent-bordered and tinted, with a 当前 badge
+       (direct) or 已启用 badge + fallback rank (routing/aggregate). -->
+  <div class="card" :class="{
+         current: isDirect && provider.is_current,
+         enabled: !isDirect && isActive,
+         dim: !isDirect && !isActive,
+       }"
+       :title="isDirect && provider.is_current ? t('ccswitch.currentHint') : undefined">
+    <span v-if="!isDirect" class="rank" :class="{ dim: !isActive }" aria-hidden="true">
+      {{ isActive && rank ? rank : "—" }}
+    </span>
     <span class="glyph" :style="glyphColor ? { color: glyphColor } : {}" aria-hidden="true">
       <!-- Claude's 8-spoke starburst mark (claude-official rows). -->
       <svg v-if="brand === 'anthropic'" width="18" height="18" viewBox="0 0 24 24"
@@ -77,14 +94,20 @@ const actualModel = computed(() => {
       <template v-else>{{ glyph }}</template>
     </span>
     <span class="meta">
-      <span class="name">
-        {{ displayName }}
-        <span v-if="provider.notes" class="note" :title="provider.notes">✎</span>
+      <span class="title-row">
+        <span class="name">
+          {{ displayName }}
+          <span v-if="provider.notes" class="note" :title="provider.notes">✎</span>
+        </span>
+        <span v-if="isDirect && provider.is_current"
+              class="badge current">{{ t("ccswitch.badge.current") }}</span>
+        <span v-else-if="!isDirect && isActive"
+              class="badge enabled">{{ t("ccswitch.badge.enabled") }}</span>
       </span>
       <span class="url" :title="provider.base_url">{{ provider.base_url }}</span>
       <span v-if="actualModel" class="actual">{{ t("ccswitch.actualModel") }}：{{ actualModel }}</span>
     </span>
-    <span class="actions" @click.stop @keydown.stop>
+    <span class="actions persistent" @click.stop @keydown.stop>
       <button class="start" :disabled="busy" :title="t('ccswitch.activateHint')"
               @click="emit('activate')">
         <span class="tri" aria-hidden="true">▶</span>
@@ -100,40 +123,56 @@ const actualModel = computed(() => {
 
 <style scoped>
 .card {
-  display: flex; align-items: center; gap: 10px;
-  padding: 10px 12px;
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   background: var(--surface-2);
   border: var(--border-w) solid var(--border);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-soft);
   transition: border-color var(--duration-normal) var(--ease),
               background-color var(--duration-normal) var(--ease);
 }
-/* PP r2 (user ruling): hover border matches the current-card highlight, and
- * the current card carries a subtle accent tint (cc-switch parity). */
+/* R10-1: the active card (current in direct, candidate in routing/aggregate)
+ * carries the accent border + tint; pool candidates outside the list are
+ * dimmed. Hover still previews the accent edge. */
 .card:hover, .card:focus-within { border-color: var(--accent); }
-.card.current { border-color: var(--accent); background: var(--accent-soft); }
+.card.current, .card.enabled { border-color: var(--accent); background: var(--accent-soft); }
+.card.dim { opacity: 0.62; }
+.rank {
+  flex: none; width: 20px; height: 20px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-sm); background: var(--surface-3);
+  color: var(--text-muted); font-size: var(--font-xs); font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.rank.dim { color: var(--text-faint); font-weight: 400; }
 .glyph {
   flex: none; width: 34px; height: 34px; border-radius: var(--radius-full);
   display: inline-flex; align-items: center; justify-content: center;
   background: var(--surface-3); color: var(--text-2); font-size: var(--font-md);
 }
 .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.name { font-size: var(--font-md); color: var(--text); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
+.title-row { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.name { flex: 0 1 auto; min-width: 0; font-size: var(--font-md); color: var(--text);
+  font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note { color: var(--text-faint); margin-left: 4px; }
+.badge {
+  flex: none; display: inline-flex; align-items: center;
+  min-height: 17px; padding: 0 6px; border-radius: var(--radius-sm);
+  font-size: var(--font-xs); font-weight: 600;
+}
+.badge.current { background: var(--accent); color: var(--accent-fg); }
+.badge.enabled { background: var(--success-soft); color: var(--success); }
 .url { font-size: var(--font-xs); color: var(--text-muted); overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
 .actual { font-size: var(--font-xs); color: var(--accent); overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-/* PP r3: rounded-rect tag, not a pill (the 50% radius read as an ellipse). */
-/* Desktop-parity hover group: actions sit on the card but only surface on
-   hover/focus (touch devices get them permanently via media query). The
-   启用 button leads, styled like the cc-switch desktop's primary action. */
-.actions { display: none; gap: 4px; }
-.card:hover .actions, .card:focus-within .actions { display: inline-flex; }
-@media (hover: none) { .actions { display: inline-flex; } }
+/* R10-1: the action group is ALWAYS visible — hover-only actions were
+   undiscoverable (and unreachable on touch/keyboard). The 启用 button leads,
+   styled like the cc-switch desktop's primary action. */
+.actions { display: inline-flex; flex: none; gap: var(--space-1); }
 .actions button {
-  min-width: 28px; min-height: 28px; padding: 0;
+  min-width: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0;
   background: var(--surface-3); color: var(--text-muted);
   border: var(--border-w) solid var(--border); border-radius: var(--radius-sm);
   cursor: pointer; font-size: var(--font-sm);

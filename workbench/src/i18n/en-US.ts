@@ -521,6 +521,8 @@ export const enUS: Record<string, string> = {
   "ccswitch.actualModel": "Active model",
   "ccswitch.switching": "Switching… {sec}s",
   "ccswitch.currentChip": "Active",
+  "ccswitch.badge.current": "Current",
+  "ccswitch.badge.enabled": "Enabled",
   "ccswitch.colStatus": "Status",
   "ccswitch.colId": "ID",
   "ccswitch.colName": "Name",

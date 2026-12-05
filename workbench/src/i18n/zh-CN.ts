@@ -521,6 +521,8 @@ export const zhCN = {
   "ccswitch.actualModel": "实际模型",
   "ccswitch.switching": "切换中… {sec}s",
   "ccswitch.currentChip": "使用中",
+  "ccswitch.badge.current": "当前",
+  "ccswitch.badge.enabled": "已启用",
   "ccswitch.colStatus": "状态",
   "ccswitch.colId": "ID",
   "ccswitch.colName": "名称",

@@ -389,6 +389,32 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
+  it("keeps the card action group permanently visible (R10-1)", async () => {
+    setup();
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
+    // 启用/编辑/删除 no longer wait for hover: every card carries the
+    // persistent action group whether or not it is the current card.
+    for (const card of w.findAll(".card")) {
+      const actions = card.find(".actions");
+      expect(actions.exists()).toBe(true);
+      expect(actions.classes()).toContain("persistent");
+      expect(card.find("button.start").exists()).toBe(true);
+    }
+    w.unmount();
+  });
+
+  it("marks the current direct card with a 当前 badge (R10-1)", async () => {
+    setup();
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
+    const cards = w.findAll(".card");
+    expect(cards[0]!.classes()).toContain("current");
+    expect(cards[0]!.find(".badge.current").text()).toBe("当前");
+    expect(cards[1]!.find(".badge.current").exists()).toBe(false);
+    w.unmount();
+  });
+
   it("enabling in direct mode makes exactly one provider current (mutually exclusive, highlighted) (R3)", async () => {
     setup();
     const switched = RESULT(["deepseek", "zhipu"]);
@@ -1090,6 +1116,10 @@ describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
     expect(w.find("details .mode-switch").exists()).toBe(false);
     const segs = w.findAll(".mode-switch button");
     expect(segs.map((b) => b.text())).toEqual(["直连", "路由", "聚合"]);
+    // R10-1: shadcn-style segmented control — each segment names its mode.
+    expect(segs.map((b) => b.attributes("data-mode")))
+      .toEqual(["direct", "routing", "aggregate"]);
+    expect(segs[0]!.classes()).toContain("active");
     expect(segs[0]!.attributes("aria-checked")).toBe("true");
     expect(segs[1]!.attributes("aria-checked")).toBe("false");
 
@@ -1340,6 +1370,40 @@ describe("CcSwitchUiTab card enable follows the active mode (review 误1/误2)",
       w.findAll(".mode-switch button")[1]!.attributes("aria-checked")).toBe("true"));
     expect(w.find("select.preferred").exists()).toBe(true);
     expect(w.find("button.save-routing").exists()).toBe(true);
+    w.unmount();
+  });
+});
+
+describe("CcSwitchUiTab list-view highlight (R10-1)", () => {
+  it("marks enabled cards with 已启用 plus their fallback rank in routing mode", async () => {
+    setup();
+    const h = routingHarness("routing", [
+      { id: "alpha", name: "Alpha", models: ["m1"], routing: true },
+      { id: "beta", name: "Beta", models: ["m1"] },
+      { id: "gamma", name: "Gamma", models: ["m1"], routing: true },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(
+      RESULT(["alpha", "beta", "gamma"]));
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(3));
+    await vi.waitFor(() => expect(
+      w.findAll(".mode-switch button")[1]!.attributes("aria-checked")).toBe("true"));
+    const card = (name: string) =>
+      w.findAll(".card").find((c) => c.get(".name").text() === name)!;
+
+    // Routing mode highlights candidate-pool membership, not cc-switch current.
+    await vi.waitFor(() => expect(card("alpha").find(".rank").exists()).toBe(true));
+    expect(card("alpha").classes()).toContain("enabled");
+    expect(card("alpha").find(".badge.enabled").text()).toBe("已启用");
+    expect(card("gamma").find(".badge.enabled").text()).toBe("已启用");
+    // The order number follows the card order = fallback priority.
+    expect(card("alpha").find(".rank").text()).toBe("1");
+    expect(card("gamma").find(".rank").text()).toBe("2");
+
+    // A card outside the pool is dimmed and carries no 已启用 badge.
+    expect(card("beta").classes()).toContain("dim");
+    expect(card("beta").find(".badge.enabled").exists()).toBe(false);
     w.unmount();
   });
 });
