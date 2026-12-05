@@ -44,3 +44,21 @@
 | test_extensions_adapter.py（1） | run_cli_injects_proxy_without_overriding_explicit_env。单测重跑时，显式代理预期为 http://explicit:1，实际为 http://127.0.0.1:7890。 |
 | test_stage_npm.py（1） | shell_rejects_bad_mirror_bytes_and_preserves_old_family。 |
 | test_workflow_contract.py（1） | yazi_distribution_payload_is_staged_not_tracked。单测重跑时 git ls-files 返回 128。 |
+
+## preview.5 #3/R10-2 视觉 SPEC 与后端冲突（2026-12-05）
+
+**状态**：blocked。R10-2 实施子代理按「验证 gate」完成事实调查后判定 **adapter 不支持持久顺序**，未提交任何代码（工作区干净）。
+
+**声明**（`SPEC-provider-ui-visual.md` / D-18）：把 per-model 首选/备份降级为「卡片顺序 = 全局回退链」，去掉独立「模型路由」编辑器与「聚合候选」池。
+
+**事实**（证据逐条）：
+- `ModelRoutingSettings.providers[]`（`workbench/src/lib/ipc.ts:434`）无顺序字段；`queue_enabled` 是「是否入池」布尔（`container/lib/model_routes.py:118`），非链位置。
+- routing op `control`（`container/lib/model_routes.py:217`）只接受 `get|mode|save|eligibility|pending|decide`，无 reorder。
+- DB `sort_index`（`container/aisc-cc-provider:164` `ORDER BY sort_index, id`）可读不可写，全仓无写路径。
+- `aggregate_providers`（`model_routes.py:176-182`）排序键 `not is_current`，current 被强制排第一，用户顺序会被覆盖。
+- routing 模式回退来自 per-model `rules`，且 `mode=routing` 硬性要求 rules 非空（`:274`）——删编辑器后 routing 无目标来源。
+- 前端 `orderSeq`（`workbench/src/stores/ccSwitchUi.ts:32`）是内存假顺序，切 agent 即清。
+
+**待裁项**：见 decisions.md U-13（补后端 vs 撤回 D-18 简化）。
+
+**影响**：r10-1 已合入的「路由/聚合 已启用 + 顺序号」徽章，在「撤回 D-18」方向下需去掉顺序号、改为仅「已启用」徽章（顺序号语义失效）。
