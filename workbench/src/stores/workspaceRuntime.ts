@@ -130,6 +130,10 @@ export const NETWORK_USAGE_TAB_ID = "network-usage-tab";
 /** Session states that have reached a terminal outcome (no live PTY). */
 export const TERMINAL_STATES: TabSessionState[] = ["exited", "failed", "disconnected"];
 
+/** b3: backend runtimeStates that mean the container is no longer up — every
+ * PTY attached to it is gone even if its Exit event never reached the UI. */
+const RUNTIME_NOT_RUNNING_STATES: RuntimeState[] = ["stopping", "stopped", "removing", "not_found"];
+
 function uuid(): string {
   return crypto.randomUUID();
 }
@@ -828,6 +832,10 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     // serialize deterministically, so the (observed_at-stripped) JSON compare
     // is a reliable value gate; identity + revision only change when
     // something actually did.
+    // b3: the backend observation is independent of the PTY Exit stream —
+    // reconcile the tab running indicator on every accepted observation, so a
+    // tab cannot keep displaying `running` after the runtime went down.
+    reconcileRunningIndicator(snap.state);
     const prev = runtimeSnapshot.value;
     if (prev !== null && snapshotSemanticallyEqual(prev, snap)) {
       freshness.value = "fresh";
@@ -1288,6 +1296,52 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
   function setActivePaneState(tab: Tab, patch: Partial<PaneRuntime>): void {
     Object.assign(activePane(tab), patch);
     syncProjection(tab);
+  }
+
+  /** b3: record ONE line when the tab's displayed state and the backend
+   * runtimeState disagree — the evidence an intermittent-stuck report needs.
+   * Observability only; reconciliation itself lives in
+   * reconcileRunningIndicator(). */
+  function logTabRuntimeMismatch(tab: Tab, paneId: string, p: PaneRuntime, backendState: RuntimeState) {
+    const leaf = findLeaf(tab.tree, paneId);
+    void ipc.logUiEvent?.(
+      "tab_runtime_mismatch",
+      "error",
+      JSON.stringify({
+        probe: "tab_runtime_mismatch",
+        workspace: workspace.value,
+        runtime_id: runtimeId.value,
+        tab: tab.tabId,
+        pane: paneId,
+        engine: leaf?.sessionType ?? tab.agent,
+        session: p.sessionId,
+        // The two sides of the mismatch (b3 observation contract).
+        display_state: p.sessionState,
+        backend_runtime_state: backendState,
+      }),
+    );
+  }
+
+  /** b3: the PTY Exit event is the authoritative terminator (03 §五.2), but an
+   * external stop (or a lost Exit event) can leave a tab showing `running`
+   * while the backend observation already reports the runtime not-running.
+   * Converge such panes to `disconnected` — the same transport_error shape
+   * prepareConversationResume uses — so the running indicator can never
+   * outlive the backend. Never auto-closes: without a real Exit reason that
+   * would be a guess (PTY normal exit keeps finalizing via onTabSessionExit). */
+  function reconcileRunningIndicator(backendState: RuntimeState) {
+    if (!RUNTIME_NOT_RUNNING_STATES.includes(backendState)) return;
+    for (const tab of tabs.value) {
+      let changed = false;
+      for (const [paneId, p] of Object.entries(tab.panes)) {
+        if (!p.sessionId || !["running", "starting"].includes(p.sessionState)) continue;
+        logTabRuntimeMismatch(tab, paneId, p, backendState);
+        p.sessionState = "disconnected";
+        p.exit = { reason: "transport_error", exitCode: null };
+        changed = true;
+      }
+      if (changed) syncProjection(tab);
+    }
   }
 
   /** The tab that owns a pane (pane id -> tab). */
