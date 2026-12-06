@@ -10,7 +10,7 @@
 
 **D-3 · U-10 文件/文件夹选择弹窗 → 纳入（本机原生 + 远端重做）**　不做完全统一；本机保留 Windows 资源管理器，远端工作区选择页单独重做。影响面：远端「选择文件/文件夹」选择页组件。验收要点：远端走重做后的工作区选择页，本机行为不变。
 
-**D-4 · U-11 cc-switch 官方订阅凭据托管 → 纳入**　官方订阅在 UI/聚合候选层已与第三方同权（2.2.1 D-11 反转），真实请求派发到官方端点仍需 cc-switch 托管账号凭据。影响面：cc-switch 适配（凭据存储 + 派发）。验收要点：官方订阅凭据由 cc-switch 托管存储，直连/路由/聚合模式下真实请求能派发到官方端点；含真机派发 HANDTEST（容器无 Docker）。
+**D-4 · U-11 cc-switch 官方订阅凭据托管 → 纳入**　官方订阅在 UI/聚合候选层已与第三方同权（2.2.1 D-11 反转），真实请求派发到官方端点仍需 cc-switch 托管账号凭据。影响面：cc-switch 适配（凭据存储 + 派发）。验收要点：官方订阅凭据由 cc-switch 托管存储，直连模式下真实请求能派发到官方端点（官方仅直连、不参与路由/聚合，见 D-20 子项 6）；含真机派发 HANDTEST（容器无 Docker）。
 
 **D-5 · V-1 连接模式/供应商 UI 视觉 shadcn 化 → 纳入**　2.2.1 已做 #3 语义重做，视觉层未重做。影响面：供应商/连接模式 UI 组件（纯前端视觉）。验收要点：视觉达标（截图对比），直连/路由/聚合三模式与「供应商实例」语义不变。
 
@@ -79,3 +79,28 @@
 2. 不在本 Linux 容器假跑 Docker 依赖的 adapter 派发 / 容器复现批次；真机验证由主开发在 Windows/Docker 环境执行。
 3. 不把 2.2.1 已归档的用户反馈当当期 bug 直接改（走反馈回路，新反馈进下一版 intake）。
 4. 不处理 CLI 0.2.0 补发、leader 交付确认等与 Workbench 主线无关的旧账（单独记账）。
+
+
+## 阶段 2 技术澄清（S2 grill，2026-12-06）
+
+对 22 个 D-N 逐条澄清技术框架与实现细节。裁定 6 项；「已定」项为纯 bug/文档，修复方向由代码事实锁定（各条附 `file:line` 证据）。
+
+### 裁定（6 项）
+
+- **D-2 机器维度**：复用 `remoteMachines` 机器 profile（`machine_name`/`machine_host`，`workbench/src-tauri/src/history.rs:104-112`、`target.rs:207-218`），把 machine 接进 reconcile/lease/registry 的 key（现纯路径哈希 `src/aisc/application/runtime.py:652-659`、`workspace_reconcile.py:169-181`、`workspace_lease_store.py:41-43`、`container_registry.py:330-356`）。边角：本地主机无 remoteMachines profile，需补「本地默认机」身份（切片内收口）。
+- **D-11 同步触发**：启动 + 打开市场全量 sync 兜底，运行时监听管理文件夹增量触发 cc-switch sync（cc-switch 无原生 watch，同步由 `container/cc_switch_skills.py:287-305` 脚本完成）。
+- **D-16 zsh pin**：改走 release 二进制（同 yazi），`versions.env` 加 `ZSH_VERSION`+checksum，接 `Dockerfile` ARG + `models.py` + `build.py`（现 zsh 为 apt 无 pin `container/Dockerfile:87-89`）。
+- **D-22 开关落点**：config.json `defaults` 加 `mount_docker_sock`（默认开），并加进 `compute_config_fingerprint`（`runtime.py:46-74`）使切换触发容器重建；非 versions.env（构建期 pin）。挂载点 `runtime.py:1183-1215`。
+- **D-17 卸载语义**：真删（从持久化状态移除、按离线定义重装）+ 新增「内置成员单独移除」（现内置卸载走 `hidden_builtin_ids` 隐藏，`extensionModules.ts:40-53`；成员 `moduleCatalog.ts:4-13` 无单独移除路径）。
+- **D-4 官方凭据托管 + 与 D-20 矛盾**：裁定**官方 = 仅直连**（修正 D-4 验收旧口径「直连/路由/聚合」，与 D-20 子项 6 对齐）；托管形态分 provider——Claude 静态 key 存 cc-switch.db、Codex OAuth token 迁移（现官方凭据读原生 auth.json：`model_routes.py:137-142`、`aisc-cc-provider:3246-3254`）。OAuth 托管可行性取决于 cc-switch 上游，落一张真机 HANDTEST 项。
+
+### 已定（纯 bug / 文档，无需再裁）
+
+- **D-19**：codex github MCP 补 `type="http"`（`default_mcp.py:179-214` 缺 type，Claude 侧 `:142` 有；`register_host_mcp.py:78-82` 同补）。
+- **D-20 子项 6**：`eligible()`/`save()`/`control()` 硬编码「官方不可路由/聚合」（现 `model_routes.py:122-130` 无检查）。
+- **D-13**：`conversation.py:714-732` 保留原始斜杠命令；Argument/原始 prompt 归入「思考与执行」（`conversationReading.ts:20-35`）。
+- **D-14**：`workspaceExplorer.ts:807-820` `loadConversations` 加 silent 模式，不置 `conversationsLoading`。
+- **D-15**：折叠状态持久化（现 `WorkRecordsView.vue:28-31` 组件局部 ref、默认全展开）。
+- **D-12**：标签 running 指示与后端 `runtimeState` 对账（`workspaceRuntime.ts:838` 后端状态独立、`1392-1401` 仅靠 PTY exit 终结）+ 运行诊断日志记录标签/后台状态。
+- **D-21**：CLI 输出绝对路径（`conversation.py:967-972` `_attachment_line` + 归一化）+ 预览链接化（现 `conversationReading.ts:48-87` 拒绝裸文件名）。
+- **D-5/6/7/8/9/10**：视觉 shadcn / 脚本收敛 / 文档，无技术决策（D-10 已落地 PROJECT_MAP §3 拆两张表）。
