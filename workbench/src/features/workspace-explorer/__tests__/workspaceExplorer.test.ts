@@ -787,6 +787,32 @@ describe("conversations store (v2.1.8 T4)", () => {
     await explorer.loadConversations(true);
     expect(explorer.conversations.map((c) => c.conversation_id)).toEqual(["a", "b"]);
   });
+
+  it("silent background refresh never flips conversationsLoading but still updates", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const { conversationList } = await import("../../../lib/ipc");
+    const explorer = useWorkspaceExplorerStore();
+    explorer.workspace = "/ws";
+    const conv = (id: string) => ({
+      conversation_id: id,
+      agent: "claude" as const,
+      title: `t-${id}`,
+      started_at: null,
+      last_at: null,
+      message_count: 1,
+      file_size: 10,
+      resumable: true,
+    });
+    let resolve!: (value: Awaited<ReturnType<typeof conversationList>>) => void;
+    vi.mocked(conversationList).mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    const pending = explorer.loadConversations(true, true);
+    expect(explorer.conversationsLoading).toBe(false);
+    resolve({ schema_version: 1, conversations: [conv("fresh")] });
+    await pending;
+    expect(explorer.conversations.map((c) => c.conversation_id)).toEqual(["fresh"]);
+    expect(explorer.conversationsLoading).toBe(false);
+  });
 });
 
 // --- b6 handtest #2/#4: providers/extensions views must not leak the
