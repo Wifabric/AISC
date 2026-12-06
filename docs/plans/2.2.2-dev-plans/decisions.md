@@ -104,3 +104,7 @@
 - **D-12**：标签 running 指示与后端 `runtimeState` 对账（`workspaceRuntime.ts:838` 后端状态独立、`1392-1401` 仅靠 PTY exit 终结）+ 运行诊断日志记录标签/后台状态。
 - **D-21**：CLI 输出绝对路径（`conversation.py:967-972` `_attachment_line` + 归一化）+ 预览链接化（现 `conversationReading.ts:48-87` 拒绝裸文件名）。
 - **D-5/6/7/8/9/10**：视觉 shadcn / 脚本收敛 / 文档，无技术决策（D-10 已落地 PROJECT_MAP §3 拆两张表）。
+
+## 批次流程裁定（阶段 3 启动，2026-12-06）
+
+主开发选定 **默认 Matt 流程**（未改选自定义/成熟流程）。15 工单（b1–b15）分 4 批次，路径 B（每工单一实现子代理、隔离 worktree 并行，merger 逐个合入集成分支）。批次 1（b1–b5）无前置先行；串行链 b8→b6、b10→b9、b11→b10、b13→b8 按 blocking edges 顺序合入。
