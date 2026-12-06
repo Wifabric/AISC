@@ -125,6 +125,10 @@
 
 > #3 是 D-19「卡片顺序=回退链」的真机首测缺陷：shim 逐请求链正确（provider_order），但「活动供应商」（cc-switch is_current / 代理兜底）选择键错。真机 adapter 派发是 r10.evidence 的 NOT RUN 项，本容器无 Docker。
 
+## preview.7 实测裁定与 final 发布（2026-12-06）
+
+**D-21 · preview.7 实测全绿，交付确认通过，进入正式发布**　主开发安装 preview.7 实测，D-20 三条修复字段级核对（P22/P23/P24）与全部手测项（P1–P24）均 PASS、无新问题（见 [HANDTEST](HANDTEST.md)「preview.7 实测结果」）。交付确认通过，转入阶段 5 正式发布：Workbench 版本 `2.2.1-preview.7 → 2.2.1`（`workbench/src-tauri/tauri.conf.json`）；CLI 线不动（`0.3.2`，独立定版）。
+
 ## 已知缺口（挂账/KI-N）索引（2026-12-05）
 
 代码注释用「挂账/KI-N」标记的已知缺口与设计折衷，集中在此供诊断命中（避免重走代码链路）。新增「挂账/KI-N」标记时同步补一行。
