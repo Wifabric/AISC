@@ -16,6 +16,8 @@
 ## 环境前置
 
 - Docker 是运行时硬前置（Workbench 靠 `docker exec` 跑工作区）。本开发容器无 Docker（嵌套容器、无 `cap_sys_admin`）时，`PROJECT_MAP.md` §3 已标「必装」并如实记 `NOT RUN`；容器复现类批次（如 b22/b23）须在真机 Docker 环境验证，不得在本容器假跑。
+- **adapter 派发判据**：容器无 Docker → 路由/聚合 adapter 派发记 `NOT RUN` → 真机 HANDTEST 兜底；「活动供应商选择/派发」类改动验收必含真机字段级 HANDTEST 项（终端下一条请求由哪家处理），容器只能覆盖 `model_routes` 单元层。
+
 
 ## 隐藏依赖（导航指针）
 
@@ -63,6 +65,7 @@
 ## 发布
 
 - 版本事实源：Workbench → `workbench/src-tauri/tauri.conf.json`；CLI → `src/aisc/VERSION`
+- **发布后验证**：全新安装 + 覆盖升级由主开发在 Windows 执行、或明确裁定跳过（容器无 Windows，不可做）。
 - 发布前门禁：`bash scripts/local-gates.sh --release`（全量门禁 + `scripts/check-release-deps.sh`：3 件离线依赖当前版 vs 最新版 + 备用镜像探活；红即停）
 - 监听 CI 构建：轮询 `gh run view <id> --json conclusion` 判 `success/failure`；别用 `gh run watch --exit-status | tail`（管道退出码被 tail 吞掉，误判成败）
 
