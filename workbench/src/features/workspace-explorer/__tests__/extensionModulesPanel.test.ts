@@ -93,4 +93,35 @@ describe("module editor", () => {
     expect(wrapper.findAll(".module-members li")).toHaveLength(1);
     wrapper.unmount();
   });
+  it("deletes a built-in module and reinstalls it from the offline definition", async () => {
+    const wrapper = render(); await flushPromises();
+    const research = () => wrapper.findAll("article.module-card").find(card => card.text().includes("科研基础"));
+    expect(research()).toBeDefined();
+    await research()!.findAll("button").find(button => button.text() === "删除定义")!.trigger("click");
+    await research()!.findAll("button").find(button => button.text() === "确认移除")!.trigger("click");
+    await flushPromises();
+    expect(research()).toBeUndefined();
+    await wrapper.get('[data-testid="module-available"]').findAll("button")[0]!.trigger("click");
+    await flushPromises();
+    expect(research()).toBeDefined();
+    expect(wrapper.find('[data-testid="module-available"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+  it("removes one built-in member without deleting the module", async () => {
+    const wrapper = render(); await flushPromises();
+    const research = () => wrapper.findAll("article.module-card").find(card => card.text().includes("科研基础"));
+    await research()!.findAll("button").find(button => button.text() === "查看／编辑")!.trigger("click");
+    await flushPromises();
+    expect(wrapper.findAll(".module-members li")).toHaveLength(2);
+    await wrapper.findAll(".module-members button")[0]!.trigger("click");
+    expect(wrapper.findAll(".module-members li")).toHaveLength(1);
+    await wrapper.get('[data-testid="module-editor"]').trigger("submit");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="module-editor"]').exists()).toBe(false);
+    expect(research()!.text()).toContain("1 个成员");
+    expect(ipc.saveExtensionModules).toHaveBeenCalledTimes(1);
+    const saved = ipc.saveExtensionModules.mock.calls[0]![1];
+    expect(saved.definitions.find((m: any) => m.id === "aisc-research-basics-v1").members).toHaveLength(1);
+    wrapper.unmount();
+  });
 });

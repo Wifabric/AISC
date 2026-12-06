@@ -31,6 +31,13 @@ const searching = ref(false);
 const searchError = ref("");
 const searched = ref<ExtensionsKind | null>(null);
 const readonly = computed(() => !!draft.value && modules.isBuiltin(draft.value.id));
+const membersChanged = computed(() => {
+  if (!draft.value || !readonly.value) return false;
+  const current = modules.modules.find(m => m.id === draft.value!.id);
+  if (!current) return false;
+  return current.members.length !== draft.value.members.length
+    || current.members.some(m => !draft.value!.members.some(x => moduleMemberKey(x) === moduleMemberKey(m)));
+});
 const localMembers = computed(() => {
   const seen = new Set<string>();
   return Object.values(EXTENSION_RECOMMENDATIONS_BY_CATEGORY).flat()
@@ -84,6 +91,10 @@ async function save() {
     return;
   }
   validation.value = "";
+  if (readonly.value) {
+    if (await modules.saveBuiltinMembers(draft.value.id, draft.value.members)) draft.value = null;
+    return;
+  }
   if (await modules.save(draft.value)) draft.value = null;
 }
 async function remove(id: string) {
@@ -110,7 +121,6 @@ onMounted(() => modules.load());
     <div class="module-actions">
       <button type="button" :disabled="modules.busy" @click="modules.load">{{ t("modules.reload") }}</button>
       <button type="button" data-testid="module-new" :disabled="!modules.document || modules.busy" @click="edit()">{{ t("modules.create") }}</button>
-      <button v-if="modules.document?.hidden_builtin_ids.length" type="button" :disabled="modules.busy" @click="modules.restoreBuiltins">{{ t("modules.restore") }}</button>
     </div>
     <p v-if="modules.error" ref="persistenceAlert" role="alert">{{ modules.error }}</p>
     <p v-if="!modules.busy && modules.document && !modules.modules.length">{{ t("modules.empty") }}</p>
@@ -123,7 +133,7 @@ onMounted(() => modules.load());
         <button type="button" :disabled="!operations.canPrepare || modules.busy" @click="operations.history(module)">{{ t("modules.history") }}</button>
         <button type="button" :disabled="modules.busy" @click="edit(module)">{{ t("modules.edit") }}</button>
         <button type="button" :disabled="modules.busy" @click="edit(module, true)">{{ t("modules.copy") }}</button>
-        <button type="button" :disabled="modules.busy" @click="deleting = module.id">{{ modules.isBuiltin(module.id) ? t("modules.hide") : t("modules.delete") }}</button>
+        <button type="button" :disabled="modules.busy" @click="deleting = module.id">{{ t("modules.delete") }}</button>
       </div>
       <div v-if="deleting === module.id" class="module-actions">
         <span>{{ t("modules.deleteNotice") }}</span>
@@ -131,6 +141,14 @@ onMounted(() => modules.load());
         <button type="button" :disabled="modules.busy" @click="deleting = null">{{ t("common.cancel") }}</button>
       </div>
     </article>
+    <section v-if="modules.availableBuiltins.length" class="module-card" data-testid="module-available">
+      <strong>{{ t("modules.availableBuiltins") }}</strong>
+      <span>{{ t("modules.availableBuiltinsHint") }}</span>
+      <div class="module-actions">
+        <button v-for="builtin in modules.availableBuiltins" :key="builtin.id" type="button" :disabled="modules.busy"
+          @click="modules.reinstall(builtin.id)">{{ t("modules.reinstall") }} · {{ builtin.name }}</button>
+      </div>
+    </section>
     <form v-if="draft" class="module-editor" data-testid="module-editor" @submit.prevent="save">
       <label>{{ t("modules.name") }}<input v-model="draft.name" data-testid="module-name" :disabled="readonly || modules.busy" maxlength="160"></label>
       <p v-if="readonly">{{ t("modules.builtinNotice") }}</p>
@@ -138,7 +156,7 @@ onMounted(() => modules.load());
       <ul class="module-members">
         <li v-for="member in draft.members" :key="moduleMemberKey(member)">
           <span>{{ member.name }} · {{ t(`extensions.tab.${member.kind}`) }}<small>{{ member.identity }} · {{ member.source_url }}</small></span>
-          <button type="button" :disabled="readonly || modules.busy" :aria-label="t('modules.removeMember', { name: member.name })"
+          <button type="button" :disabled="modules.busy" :aria-label="t('modules.removeMember', { name: member.name })"
             @click="draft.members = draft.members.filter(m => moduleMemberKey(m) !== moduleMemberKey(member))">{{ t("modules.remove") }}</button>
         </li>
       </ul>
@@ -159,7 +177,7 @@ onMounted(() => modules.load());
         </div>
       </template>
       <div class="module-actions">
-        <button v-if="!readonly" type="submit" data-testid="module-save" :disabled="modules.busy || !modules.document">{{ t("modules.save") }}</button>
+        <button v-if="!readonly || membersChanged" type="submit" data-testid="module-save" :disabled="modules.busy || !modules.document">{{ t("modules.save") }}</button>
         <button type="button" :disabled="modules.busy" @click="draft = null">{{ t("common.cancel") }}</button>
       </div>
     </form>

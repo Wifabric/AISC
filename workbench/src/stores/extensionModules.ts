@@ -8,15 +8,47 @@ export const moduleMemberKey = (member: ExtensionModuleMember) => `${member.kind
 export const copyModule = (module: ExtensionModuleDefinition): ExtensionModuleDefinition =>
   JSON.parse(JSON.stringify(module)) as ExtensionModuleDefinition;
 
+// D-17: built-ins migrate into the persisted definitions on the first built-in
+// mutation. Deleting one is then a real removal from persisted state (not a
+// hide flag), and reinstalling appends the offline catalog definition again.
+// Until that migration, `hidden_builtin_ids` still carries earlier deletions.
+export const BUILTIN_SEED_VERSION = 1;
+
+const dedupeMembers = (members: ExtensionModuleMember[]): ExtensionModuleMember[] => {
+  const seen = new Set<string>();
+  return members.filter(member => {
+    const key = moduleMemberKey(member);
+    if (seen.has(key)) return false;
+    seen.add(key); return true;
+  });
+};
+
 export const useExtensionModulesStore = defineStore("extensionModules", () => {
   const document = ref<ExtensionModuleDocument | null>(null);
   const busy = ref(false);
   const error = ref<string | null>(null);
-  const modules = computed(() => [
-    ...BUILTIN_EXTENSION_MODULES.filter(m => !document.value?.hidden_builtin_ids.includes(m.id)),
-    ...document.value?.definitions ?? [],
-  ]);
   const isBuiltin = (id: string) => BUILTIN_EXTENSION_MODULES.some(m => m.id === id);
+  const seeded = (doc: ExtensionModuleDocument | null) => doc?.builtin_seed_version === BUILTIN_SEED_VERSION;
+  const materialize = (doc: ExtensionModuleDocument): ExtensionModuleDefinition[] => {
+    if (seeded(doc)) return [...doc.definitions];
+    const definitions = [...doc.definitions];
+    const present = new Set(definitions.map(m => m.id));
+    for (const builtin of BUILTIN_EXTENSION_MODULES) {
+      if (doc.hidden_builtin_ids.includes(builtin.id) || present.has(builtin.id)) continue;
+      definitions.push(copyModule(builtin));
+      present.add(builtin.id);
+    }
+    return definitions;
+  };
+  const legacyBuiltins = computed(() => seeded(document.value)
+    ? []
+    : BUILTIN_EXTENSION_MODULES.filter(m => !document.value?.hidden_builtin_ids.includes(m.id)));
+  const modules = computed(() => [...legacyBuiltins.value, ...document.value?.definitions ?? []]);
+  const installedBuiltinIds = computed(() => new Set([
+    ...legacyBuiltins.value.map(m => m.id),
+    ...(document.value?.definitions ?? []).filter(m => isBuiltin(m.id)).map(m => m.id),
+  ]));
+  const availableBuiltins = computed(() => BUILTIN_EXTENSION_MODULES.filter(m => !installedBuiltinIds.value.has(m.id)));
   const message = (e: unknown) => {
     const err = e as { technical_detail?: string; message?: string };
     return err.technical_detail || err.message || String(e);
@@ -41,26 +73,34 @@ export const useExtensionModulesStore = defineStore("extensionModules", () => {
     if (!document.value || isBuiltin(module.id)) return false;
     const definition = copyModule(module);
     definition.name = definition.name.trim();
-    const seen = new Set<string>();
-    definition.members = definition.members.filter(m => {
-      const key = moduleMemberKey(m);
-      if (seen.has(key)) return false;
-      seen.add(key); return true;
-    });
+    definition.members = dedupeMembers(definition.members);
     return persist({ ...document.value, definitions: [
       ...document.value.definitions.filter(m => m.id !== definition.id), definition,
     ] });
   }
+  // Built-in members can be removed one by one without deleting the module.
+  async function saveBuiltinMembers(moduleId: string, members: ExtensionModuleMember[]) {
+    if (!document.value || !isBuiltin(moduleId)) return false;
+    const definitions = materialize(document.value);
+    const index = definitions.findIndex(m => m.id === moduleId);
+    if (index < 0) return false;
+    definitions[index] = { ...definitions[index]!, members: dedupeMembers(members) };
+    return persist({ ...document.value, definitions, hidden_builtin_ids: [], builtin_seed_version: BUILTIN_SEED_VERSION });
+  }
   async function remove(id: string) {
     if (!document.value) return false;
-    return persist({ ...document.value,
-      definitions: document.value.definitions.filter(m => m.id !== id),
-      hidden_builtin_ids: isBuiltin(id) ? [...new Set([...document.value.hidden_builtin_ids, id])] : document.value.hidden_builtin_ids,
-    });
+    if (!isBuiltin(id)) {
+      return persist({ ...document.value, definitions: document.value.definitions.filter(m => m.id !== id) });
+    }
+    const definitions = materialize(document.value).filter(m => m.id !== id);
+    return persist({ ...document.value, definitions, hidden_builtin_ids: [], builtin_seed_version: BUILTIN_SEED_VERSION });
   }
-  async function restoreBuiltins() {
-    if (!document.value) return false;
-    return persist({ ...document.value, hidden_builtin_ids: [] });
+  async function reinstall(id: string) {
+    const builtin = BUILTIN_EXTENSION_MODULES.find(m => m.id === id);
+    if (!document.value || !builtin) return false;
+    const definitions = materialize(document.value).filter(m => m.id !== id);
+    definitions.push(copyModule(builtin));
+    return persist({ ...document.value, definitions, hidden_builtin_ids: [], builtin_seed_version: BUILTIN_SEED_VERSION });
   }
-  return { document, modules, busy, error, load, save, remove, isBuiltin, restoreBuiltins };
+  return { document, modules, availableBuiltins, busy, error, load, save, saveBuiltinMembers, remove, reinstall, isBuiltin };
 });
