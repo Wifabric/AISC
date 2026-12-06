@@ -27,6 +27,18 @@
 > #1 为 R10「卡片顺序 = 回退链」的真机首测（容器内 `test_model_routes.py` 19 passed；真机 adapter 派发是 [r10.evidence.md](r10.evidence.md) 的 NOT RUN 项）。#2 为 svc-4 Web 服务「打开」在远端工作区的开向问题。
 
 
+## preview.6 实测结果（2026-12-06 用户）
+
+主开发安装 preview.6 实测，三条反馈（裁定 D-20：三条全小修当期，U-12 拉进当期）：
+
+| # | 观察 | 建议判定 | 去向 |
+|---|---|---|---|
+| 1 | 侧边栏供应商报错 `'cc-switch' cannot run over serve (interactive, streaming or self-referential)` | 小修（U-12 拉进当期） | serve.py 自重启 → preview.7 |
+| 2 | 工作记录刷新过程闪「加载中」动画，影响使用 | 小修 | 刷新静默 → preview.7 |
+| 3 | 本地路由/聚合未把排序1供应商当优先（codesome-v3 排序1、deepseek 排序2 均启用且 codesome-v3 可连，却未用 codesome-v3） | 小修（真机派发首测） | control() 按 provider_order + 总是 op_switch → preview.7 |
+
+> #3 是 D-19 回退链的真机首测缺陷；#1 是 R1 残留的 U-12（旧 serve 进程未驱逐）。字段级核对见 P22/P23/P24。
+
 ## 当前本地候选
 
 | 项目 | 记录 |
@@ -130,3 +142,14 @@ P4、P9 的官方直连场景请分别使用 Claude Code 和新版工作区新�
 |---|---|---|---|
 | P20 | Windows 安装版，两家第三方均已启用（侧边栏 codesome-v3 在上、deepseek 在下）。① 当前连接为**官方订阅**时，把 Codex 引擎切到「聚合」，再切到「路由」，再切回「聚合」；② 在 Codex 终端发一条消息；③ 供应商页把 deepseek 拖到 codesome-v3 之上，**不重启 CLI** 再发一条；④ 禁用排在第一的那家，再发一条 | ① 三次切换均成功，**不得出现文案**「Re-activate a third-party provider and reopen sessions using the old connection」，无错误 toast；切换后 `~/.codex/config.toml` 中 `model_provider` 的 `base_url` 端口应为 **15722**（Claude 侧 `~/.claude/settings.json` 的 `env.ANTHROPIC_BASE_URL` 端口应为 **15721**）；官方为当前连接时切换会自动把「当前」高亮搬到排序最靠前的已启用第三方卡。② 请求由 codesome-v3 处理（记录实际供应商与模型 ID）。③ 下一条即改由 deepseek 处理，无需重启终端。④ 该条由剩余那家处理；原消息不经用户确认不重发到第三家（只有两家时按路由策略报错或询问） | NOT RUN（Windows 安装版待手测）；容器内回归见 [R10 证据](r10.evidence.md) |
 | P21 | Windows 安装版，远程 SSH 工作区里起一个 HTTP 页面（如 `python -m http.server 8000`）并 `aisc-web-expose 8000`。① 服务面板悬停该服务点「打开」；② 点「复制地址」后粘到**客户端**浏览器；③ 连点两次「打开」；④ 关闭服务后重新打开 | ① 页面在**客户端**默认浏览器打开，URL host 形如 `p8000.localhost:<端口>`；被连接的服务端上**不出现**新浏览器进程/窗口；② 复制得到的地址与「打开」所用 URL **完全一致**；③ 第二次复用同一本地端口，不新起 ssh 进程；④ 隧道能重建并打开成功。同时核对本地工作区的同一操作行为不变 | NOT RUN（需远程机器 + Windows 安装版）；容器内回归见 [R10 证据](r10.evidence.md) |
+
+## preview.7 修复补充手测（D-20 三条小修）
+
+失败时保留报错原文与端口号；修复后在新 preview 复测，保留旧结论。
+
+| 编号 | 环境、操作 | 预期与取证 | 当前结果 |
+|---|---|---|---|
+| P22 | 远端 NAS 先 `pip install -U aisc-cli`（换新 CLI）后**不重启 Workbench**，直接打开远程工作区「侧边栏供应商」 | 不再报 `'cc-switch' cannot run over serve`；serve 检测到磁盘 mtime 变化后自动重启（同一 ssh 连接内下一条命令即走新代码），供应商列表与路由/聚合控件正常渲染 | NOT RUN（需远程机器 + Windows 安装版）；容器内回归见 [R1 证据](r1.evidence.md) |
+| P23 | Windows Workbench 打开工作记录面板：先看首开，再手动点刷新，再跨标签页联动刷新 | 首开可有一次加载占位；**刷新过程中列表保持可见、绝不闪「加载中…」**，拉完后一次性替换 | NOT RUN（Windows 安装版待手测）；自动化回归 `workRecords.test.ts` |
+| P24 | Windows 安装版本地连接，codesome-v3（排序1）+ deepseek（排序2）均启用。① 先在直连把当前设为 deepseek，再切聚合；② 供应商页把 deepseek 拖到排序1，再切一次聚合 | ① 切完「当前」高亮落到 codesome-v3，终端下一条请求由 codesome-v3 处理（不再沿用直连的 deepseek）；② 「当前」落到 deepseek（新的排序1）。两次 op_switch 都按 provider_order 头，不是 sort_index 序、也不沿用旧 current | NOT RUN（Windows 安装版待手测）；容器内回归 `test_model_routes.py` |
+

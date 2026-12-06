@@ -69,7 +69,7 @@
 ## 修复批次转期（下一版）
 
 - **U-11 · cc-switch 官方订阅凭据托管**（#3/R7 残留）　R7 已把官方订阅在 UI 与聚合候选层与第三方同权（D-11 反转），但真实请求派发到官方端点仍需 cc-switch 托管账号凭据。去向：下一版开题，接通 cc-switch 官方订阅托管（凭据存储 + 派发）。
-- **U-12 · 远端 pooled serve 版本/mtime 驱逐**（#1/R1 残留）　远端 Workbench 的 pooled serve 无 mtime/版本驱逐，换盘上 CLI 不会换已在跑的进程，需人工重启。去向：下一版开题，Rust 面加版本/mtime 驱逐（本容器无 cargo，未纳入本票）。
+- **U-12 · 远端 pooled serve 版本/mtime 驱逐**（#1/R1 残留）　远端 Workbench 的 pooled serve 无 mtime/版本驱逐，换盘上 CLI 不会换已在跑的进程，需人工重启。去向：**已拉进当期（D-20）→ preview.7**。实现改在 serve.py 侧自重启（mtime 探测 + os.execvp；客户端 reader 已把 mid-session re-banner 当 noise），本容器可验证；原「Rust 面」方案因容器无 cargo 降级为 Python 侧。
 
 ## 预览发布（2026-12-05）
 
@@ -112,6 +112,18 @@
 **U-13 · R10-2「卡片顺序=回退链」后端不支持（待裁定）**　实施调查确认 adapter 无法持久全局顺序：routing op 无 reorder、DB `sort_index` 可读不可写、`aggregate_providers` 强制 current 排第一、`mode=routing` 硬性要求 per-model rules 非空。D-18 的 UI 层简化无法纯前端落地，R10-2 标 blocked（详见 [BLOCKED.md](BLOCKED.md)）。二选一：**(A)** 补后端 reorder op + 全局链语义（#3 扩到后端；本容器无 Docker，无法验证容器内 adapter）；**(B)** 撤回 D-18 简化、保留 per-model 路由并 shadcn 化（#3 回到纯前端视觉，推荐）。**已裁定：A，见 D-19。**
 
 **D-19 · R10-2 补后端 reorder op + 全局有序回退链（U-13 裁定 A）**　主开发裁定保留 D-18 的「卡片顺序=回退链」，补后端支持（不撤回简化）。#3/R10 从纯前端视觉升级为**前端 + 后端语义变更**。后端改动：`container/lib/model_routes.py` 增 `action:"reorder"`（routes DB 新建 `provider_order` 表，隔离于 `sort_index`，避免扰动 preset 排序）、`aggregate_providers` 与 routing `candidates` 改按全局有序链、`mode=routing` 放宽 rules 非空；aggregate 全链自动回退；routing 仍 2 级（preferred→alternate + 询问确认，D-8）；补 `tests/test_model_routes.py`。本容器无 Docker，容器内 adapter 运行时验证转真机 HANDTEST。
+
+## preview.6 实测裁定（2026-12-06）
+
+**D-20 · preview.6 实测三条反馈全小修当期（U-12 拉进当期）**　主开发安装 preview.6 实测，三条反馈（见 [HANDTEST](HANDTEST.md)「preview.6 实测结果」），grill 裁定三条全小修当期、U-12 拉进当期，走自定义小修（跳过 grill/to-spec/to-tickets，保留 实施 + code-review + HANDTEST）：
+
+| # | 问题 | 根因 | 去向 |
+|---|---|---|---|
+| 1 | 侧边栏供应商报错 `'cc-switch' cannot run over serve (interactive, streaming or self-referential)` | U-12：远端 pooled serve 无版本/mtime 驱逐，换盘上 CLI 旧进程仍存活（旧白名单缺 routing/new-thread） | 当期修（serve.py 自重启）→ preview.7 |
+| 2 | 工作记录刷新闪「加载中」动画 | 刷新走 `load()` 置 `loading`，空态闪加载中 | 当期修（刷新静默）→ preview.7 |
+| 3 | 路由/聚合没把排序1当优先供应商 | `control()` mode 动作用 catalog（sort_index）序选 dispatchable，且 active 时跳过重指，旧 is_current 残留 | 当期修（按 provider_order + 总是 op_switch）→ preview.7 |
+
+> #3 是 D-19「卡片顺序=回退链」的真机首测缺陷：shim 逐请求链正确（provider_order），但「活动供应商」（cc-switch is_current / 代理兜底）选择键错。真机 adapter 派发是 r10.evidence 的 NOT RUN 项，本容器无 Docker。
 
 ## 已知缺口（挂账/KI-N）索引（2026-12-05）
 
