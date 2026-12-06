@@ -122,7 +122,13 @@ def catalog(agent):
 def eligible(view, mode="aggregate"):
     """Candidate-pool membership for one mode. Routing and aggregate persist
     separate policies (Q7b), so switching modes never clears another pool.
-    An explicit `disabled` policy wins over `is_current` — 停用 = 移出候选."""
+    An explicit `disabled` policy wins over `is_current` — 停用 = 移出候选.
+
+    D-4 / D-20 subitem 6: the official subscription is DIRECT-ONLY. It still
+    rides the candidate list (so the sidebar can show it) but can never be a
+    routing or aggregate member — no policy can override that."""
+    if view.get("official"):
+        return False
     setting = view.get(f"{mode}_policy", "inherit")
     if setting == "disabled":
         return False
@@ -131,15 +137,14 @@ def eligible(view, mode="aggregate"):
 
 
 def official_candidates(agent):
-    """D-11 reversal: official subscription rows join the candidate pool.
+    """Official subscription rows for display and direct-mode selection.
 
-    The official account is still a native-login row inside cc-switch (no own
-    base_url/key), so it stays OUT of the isolated third-party worker catalog
-    (`catalog`, see the B5 security boundary). It can still be enabled as a
-    candidate exactly like a third-party Provider: its secret-free view and
-    models ride this pool. Actually dispatching a request to the native
-    official endpoint waits for cc-switch to host the account credentials — a
-    prerequisite tracked separately from this UI/aggregation change."""
+    D-4 (corrected D-11 wording): official = direct-only. The row still rides
+    the UI candidate list so the sidebar can show/select it in direct mode,
+    but `eligible()` hard-blocks it from routing/aggregate. Its credentials
+    are hosted by cc-switch (`cc-switch.db`) and never enter the isolated
+    third-party worker catalog (`catalog`, see the B5 security boundary); the
+    view stays secret-free (provider_view without reveal)."""
     api = adapter()
     result = {}
     canonical = f"{agent}-official"
@@ -170,9 +175,10 @@ def official_candidates(agent):
 
 
 def candidate_catalog(agent):
-    """The UI/eligibility candidate pool: dispatchable third-party rows plus
-    the official subscription rows (D-11 reversal). Runtime dispatch still
-    reads `catalog` directly."""
+    """The UI candidate pool: dispatchable third-party rows plus the official
+    subscription rows. Official is display/direct-only (D-4), so it appears
+    here but `eligible()` never admits it to routing/aggregate. Runtime
+    routing/aggregate dispatch still reads `catalog` directly."""
     providers, active = catalog(agent)
     return {**official_candidates(agent), **providers}, active
 
@@ -271,6 +277,10 @@ def control(agent, request):
             targets = request.get("targets")
             if not isinstance(model, str) or not model or not isinstance(targets, list) or not targets:
                 raise RouteError("Select a model and preferred provider")
+            if any(isinstance(p, str) and p in providers
+                   and providers[p][0].get("official") for p in targets):
+                raise RouteError(
+                    "Official subscription is direct-only and cannot join routing")
             if any(not isinstance(p, str) or p not in providers
                    or model not in providers[p][1]
                    or not eligible(providers[p][0], "routing")
@@ -285,6 +295,9 @@ def control(agent, request):
                 raise RouteError("Invalid mode for the candidate pool")
             if pid not in providers or setting not in ("inherit", "enabled", "disabled"):
                 raise RouteError("Invalid candidate provider setting")
+            if providers[pid][0].get("official"):
+                raise RouteError(
+                    "Official subscription is direct-only and cannot join routing or aggregate")
             key = "aiscRoutingPolicy" if pool == "routing" else "aiscAggregatePolicy"
             adapter()["_db_merge_meta"](agent, pid, {key: setting})
             changed(db, agent)
@@ -345,6 +358,7 @@ def control(agent, request):
         return {"mode": mode, "active": active, "rules": rules(db, agent),
                 "providers": [{"id": pid, "name": view["name"], "models": models,
                                "current": bool(view.get("is_current")),
+                               "official": bool(view.get("official")),
                                "enabled": bool(view.get("is_current")) if mode == "direct"
                                else bool(eligible(view, pool)),
                                "queue_enabled": bool(view.get("queue_enabled")),
