@@ -245,11 +245,12 @@ def test_timed_out_or_disconnected_choice_cannot_be_approved(configured, connect
     assert not routes.control("codex", {"action": "pending"})["pending"]
 
 
-def test_official_subscription_joins_the_candidate_pool(tmp_path, monkeypatch):
-    """D-11 reversal: the official subscription row is a normal candidate.
+def test_official_subscription_is_displayed_but_direct_only(tmp_path, monkeypatch):
+    """D-4: official = direct-only.
 
-    It must show up in the aggregate/routing candidate pool returned to the UI
-    (`control`), while its subscription credentials stay OUT of the isolated
+    The official row still rides the UI candidate list (direct mode can select
+    it), but `eligible()`/`save()`/`control()` hard-block it from routing and
+    aggregate. Its subscription credentials stay OUT of the isolated
     third-party worker catalog (the B5 security boundary)."""
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
     official = {
@@ -269,6 +270,7 @@ def test_official_subscription_joins_the_candidate_pool(tmp_path, monkeypatch):
     merged = []
     api = {**routes.adapter(),
            "read_snapshot": lambda agent: [official, third] if agent == "claude" else [],
+           "op_switch": lambda agent, pid: None,
            "_db_merge_meta": lambda agent, pid, extra: merged.append((pid, extra))}
     monkeypatch.setattr(routes, "adapter", lambda: api)
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
@@ -277,11 +279,31 @@ def test_official_subscription_joins_the_candidate_pool(tmp_path, monkeypatch):
     by_id = {p["id"]: p for p in settings["providers"]}
     assert "claude-official" in by_id
     assert by_id["claude-official"]["models"] == ["official-model"]
-    assert by_id["claude-official"]["enabled"] is True  # current → eligible
+    assert by_id["claude-official"]["official"] is True
+    # The native current row is listed, but aggregate is not a home for it.
+    assert by_id["claude-official"]["enabled"] is False
+    official_view = routes.official_candidates("claude")["claude-official"][0]
+    assert not routes.eligible(official_view, "routing")
+    assert not routes.eligible(official_view, "aggregate")
+    # Credentials stay cc-switch-hosted and secret-free on the scheduling view.
+    assert "api_key" not in official_view
+    assert "subscription-secret" not in json.dumps(official_view)
 
-    routes.control("claude", {"action": "eligibility", "mode": "aggregate",
-                              "provider": "claude-official", "policy": "enabled"})
-    assert ("claude-official", {"aiscAggregatePolicy": "enabled"}) in merged
+    # Neither the eligibility toggle nor a routing rule may admit official.
+    for pool in ("routing", "aggregate"):
+        with pytest.raises(routes.RouteError):
+            routes.control("claude", {"action": "eligibility", "mode": pool,
+                                      "provider": "claude-official", "policy": "enabled"})
+    with pytest.raises(routes.RouteError):
+        routes.control("claude", {"action": "save", "mode": "routing",
+                                  "model": "official-model", "targets": ["claude-official"]})
+    assert not merged
+
+    # Direct mode still selects the official row.
+    routes.control("claude", {"action": "mode", "mode": "direct"})
+    by_id = {p["id"]: p for p in routes.control("claude", {})["providers"]}
+    assert by_id["claude-official"]["enabled"] is True
+    assert by_id["claude-official"]["current"] is True
 
     # Subscription credentials never enter the isolated worker's catalog.
     assert "claude-official" not in routes.catalog("claude")[0]
