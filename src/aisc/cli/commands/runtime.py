@@ -77,6 +77,9 @@ def cmd_runtime_preflight(
     # Resolve workspace
     ws_path = Path(workspace).resolve() if workspace else Path.cwd()
 
+    # D-22: preflight must fingerprint the same sock switch start will use.
+    mount_docker_sock = _resolve_mount_docker_sock(ws_path)
+
     # PERF P4 (D-13): SDK-backed default executor (AISC_DOCKER_EXECUTOR=cli rollback)
     exec_ = executor or default_executor()
 
@@ -93,6 +96,7 @@ def cmd_runtime_preflight(
         owner=owner,
         executor=exec_,
         registry_root=registry_root,
+        mount_docker_sock=mount_docker_sock,
     )
 
     # Convert to dict for JSON output
@@ -131,6 +135,18 @@ def _resolve_workspace_and_registry(workspace: Optional[str]) -> tuple:
     return str(ws_path), workspace_state_dir(ws_path)
 
 
+def _resolve_mount_docker_sock(workspace: Path) -> bool:
+    """D-22: read ``defaults.mount_docker_sock`` for this workspace.
+
+    Default-on: a missing or unreadable config never silently disables the
+    socket mount; only an explicit ``false`` in the user/workspace layer does.
+    """
+    from aisc.application.config_service import effective_defaults
+
+    value = effective_defaults(workspace=str(workspace)).get("mount_docker_sock")
+    return value if isinstance(value, bool) else True
+
+
 def cmd_runtime_start(
     runtime_id: str,
     workspace: Optional[str] = None,
@@ -162,6 +178,7 @@ def cmd_runtime_start(
         max_memory=max_memory,
         max_cpus=max_cpus,
         machine=machine,
+        mount_docker_sock=_resolve_mount_docker_sock(Path(ws)),
     )
     return result.to_dict()
 

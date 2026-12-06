@@ -79,13 +79,16 @@ RUN if [ "$USE_CN_MIRROR" = "1" ]; then \
 #                        2026-08-30 PTY 装置实证；Debian slim 默认不带）
 #   procps             — ps/pgrep/pkill：容器内排障必需（entrypoint 进程判活
 #                        曾因缺 pgrep 误报，2026-08-19 实测）
+#   docker.io          — D-22：工作区容器内置 docker CLI；运行时由宿主经
+#                        -v /var/run/docker.sock 透传 daemon（开关
+#                        defaults.mount_docker_sock，默认开）。
 # T8d (2.1.9 D-9): apt 无重试 → 外层 3 次重试包住（瞬时抖动兜底；镜像源
 #   本身已由 USE_CN_MIRROR 选清华）。if 条件语境天然豁免 set -e。
 RUN set -eux; \
     apt_ok=0; \
     for apt_try in 1 2 3; do \
         if apt-get update && apt-get install -y git curl tmux iptables iproute2 ca-certificates \
-                neovim ripgrep unzip procps file gh \
+                neovim ripgrep unzip procps file gh docker.io \
                 zsh zsh-autosuggestions zsh-syntax-highlighting; then \
             apt_ok=1; break; \
         fi; \

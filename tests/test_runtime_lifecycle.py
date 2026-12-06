@@ -28,6 +28,7 @@ from aisc.application.runtime import (
     _READY_COLD_TIMEOUT,
     _READY_DEFAULT_TIMEOUT,
     _registry_has_history,
+    compute_config_fingerprint,
     container_name_for,
     inspect_runtime,
     list_runtimes,
@@ -870,6 +871,96 @@ class TestReviewFixes(unittest.TestCase):
         self.assertTrue(result.ready)
         # No second container was created.
         self.assertEqual(len(ex.containers), 1)
+
+
+class TestMountDockerSock(unittest.TestCase):
+    """D-22: host docker.sock passthrough is gated by the start switch."""
+
+    SOCK = "/var/run/docker.sock:/var/run/docker.sock"
+
+    def _start_argv(self, mount_docker_sock):
+        ws = _make_workspace()
+        seen: dict = {}
+
+        class Recording(RuntimeFakeExecutor):
+            def run_captured(self, argv, *, timeout=None):
+                if argv and argv[0] == "run":
+                    seen.setdefault("argv", list(argv))
+                return super().run_captured(argv, timeout=timeout)
+
+        start_runtime(RID_A, str(ws), "super-claude:latest", "direct", "project",
+                      "workbench", executor=Recording(),
+                      registry_root=ws / ".aisc", ready_timeout=2.0,
+                      mount_docker_sock=mount_docker_sock)
+        return seen["argv"]
+
+    def test_default_mounts_host_socket(self):
+        argv = self._start_argv(True)
+        self.assertIn(self.SOCK, argv)
+
+    def test_off_omits_host_socket(self):
+        argv = self._start_argv(False)
+        self.assertNotIn(self.SOCK, argv)
+
+    def test_fingerprint_toggle_changes_identity(self):
+        with tempfile.TemporaryDirectory() as td:
+            ws = str(Path(td))
+            on = compute_config_fingerprint(
+                "super-claude:latest", "direct", "project", ws)
+            off = compute_config_fingerprint(
+                "super-claude:latest", "direct", "project", ws,
+                mount_docker_sock=False)
+        self.assertNotEqual(on, off)
+
+
+class TestMountDockerSockConfig(unittest.TestCase):
+    """D-22: config.json defaults.mount_docker_sock (default on)."""
+
+    def _write_user_config(self, xdg: str, defaults: dict) -> None:
+        cfg_dir = Path(xdg) / "aisc"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text(json.dumps({
+            "schema_version": 1, "defaults": defaults,
+        }), encoding="utf-8")
+
+    def test_schema_accepts_boolean(self):
+        from aisc.schemas.config_schema import validate_config
+        self.assertEqual(validate_config({
+            "schema_version": 1,
+            "defaults": {"mount_docker_sock": False},
+        }), [])
+
+    def test_schema_rejects_non_boolean(self):
+        from aisc.schemas.config_schema import validate_config
+        issues = validate_config({
+            "schema_version": 1,
+            "defaults": {"mount_docker_sock": "no"},
+        })
+        self.assertTrue(any(i.path == "defaults.mount_docker_sock" for i in issues))
+
+    def test_effective_defaults_on(self):
+        from aisc.application.config_service import effective_defaults
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as xdg:
+            with patch.dict(_os.environ, {"XDG_CONFIG_HOME": xdg}, clear=False):
+                defaults = effective_defaults(workspace=ws)
+            self.assertIs(defaults.get("mount_docker_sock"), True)
+
+    def test_explicit_user_false_overrides(self):
+        from aisc.application.config_service import effective_defaults
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as xdg:
+            self._write_user_config(xdg, {"mount_docker_sock": False})
+            with patch.dict(_os.environ, {"XDG_CONFIG_HOME": xdg}, clear=False):
+                defaults = effective_defaults(workspace=ws)
+            self.assertIs(defaults.get("mount_docker_sock"), False)
+
+    def test_cli_resolver_reads_config(self):
+        from aisc.cli.commands.runtime import _resolve_mount_docker_sock
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as xdg:
+            with patch.dict(_os.environ, {"XDG_CONFIG_HOME": xdg}, clear=False):
+                self.assertIs(_resolve_mount_docker_sock(Path(ws)), True)
+            self._write_user_config(xdg, {"mount_docker_sock": False})
+            with patch.dict(_os.environ, {"XDG_CONFIG_HOME": xdg}, clear=False):
+                self.assertIs(_resolve_mount_docker_sock(Path(ws)), False)
 
 
 if __name__ == "__main__":
