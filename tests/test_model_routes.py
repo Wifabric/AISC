@@ -25,6 +25,13 @@ def configured(tmp_path, monkeypatch):
            for pid in ["A", "B", "stored-only"]}
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    # D-20: mode 动作现在总是 op_switch 重指活动供应商；夹具的 catalog 是
+    # mock，真 adapter 查不到这些 provider id，这里把副作用一并 mock 掉。
+    monkeypatch.setattr(routes, "adapter", lambda: {
+        "op_switch": lambda agent, pid: None,
+        "_point_stub_at_shim": lambda agent: None,
+        "read_snapshot": lambda agent: [],
+    })
     for agent in ("claude", "codex"):
         assert not routes.routing(agent)
         routes.control(agent, {"action": "save", "model": "model-id", "mode": "routing", "targets": ["B", "A"]})
@@ -381,6 +388,7 @@ def test_switching_to_routing_or_aggregate_repoints_entrypoint_before_check(tmp_
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
     order = []
     monkeypatch.setattr(routes, "adapter", lambda: {
+        "op_switch": lambda agent, pid: None,  # D-20: mode 动作总是重指
         "_point_stub_at_shim": lambda agent: order.append(f"stub:{agent}"),
     })
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent: order.append(f"check:{agent}"))
@@ -426,3 +434,26 @@ def test_switching_with_official_current_activates_a_third_party(tmp_path, monke
     assert switched == [("codex", "A")]  # activated the first dispatchable
     assert routes.control("codex", {})["mode"] == "aggregate"
     assert order == ["stub:codex", "check:codex"]
+
+
+def test_switching_repoints_current_to_ordered_head(tmp_path, monkeypatch):
+    """preview.6 #3: 已有 current（active=True）时切 routing/aggregate，op_switch
+    必须重指到 provider_order 的 seq-0（侧边栏排序1），而不是沿用旧 current、
+    也不是 catalog 的 sort_index 序。"""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: (dict(id=pid, name=pid, is_current=pid == "A",
+                       routing_policy="enabled", aggregate_policy="enabled"), ["m"])
+            for pid in ["A", "B", "C"]}
+    monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    switched = []
+    monkeypatch.setattr(routes, "adapter", lambda: {
+        "op_switch": lambda agent, pid: switched.append((agent, pid)),
+        "_point_stub_at_shim": lambda agent: None,
+    })
+    # 侧边栏顺序 C 第一；catalog（sort_index）序和 current 都指向 A。
+    routes.control("codex", {"action": "reorder", "order": ["C", "B", "A"]})
+    routes.control("codex", {"action": "mode", "mode": "aggregate"})
+    # 落到 provider_order 头 C，而非 current A / catalog 头 A。
+    assert switched == [("codex", "C")]

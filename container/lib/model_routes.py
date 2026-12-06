@@ -321,10 +321,13 @@ def control(agent, request):
                         "Activate a third-party provider and enable it for routing"
                         if mode == "routing"
                         else "Aggregate routing requires an active third-party connection")
-                if not active:
-                    # 官方订阅为当前：激活第一个可派发第三方（完整 op_switch，
-                    # 置 is_current + 入口改指 shim），否则链无活动路由可派。
-                    adapter()["op_switch"](agent, dispatchable[0])
+                # D-20: 活动供应商 = 侧边栏排序头（provider_order seq-0），
+                # 不是 catalog 的 sort_index 序；且无论是否已有 current 都要
+                # 重指，否则直连遗留的旧 is_current 会继续被 cc-switch 代理
+                # 当作活动供应商，与侧边栏排序1分叉。
+                ordered = [pid for pid, _ in _ordered_items(
+                    db, agent, {pid: third[pid] for pid in dispatchable})]
+                adapter()["op_switch"](agent, ordered[0])
                 # preview.5 手测：入口必须指到 shim。_point_stub_at_shim 幂等
                 # 改指入口、无副作用；op_switch 之后再调只是兜底，不重挂。
                 adapter()["_point_stub_at_shim"](agent)
