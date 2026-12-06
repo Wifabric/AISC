@@ -804,6 +804,8 @@ export interface ExtensionModuleDocument {
   revision: number;
   definitions: ExtensionModuleDefinition[];
   hidden_builtin_ids: string[];
+  // D-17: set once built-ins have migrated into `definitions` (persisted).
+  builtin_seed_version?: number;
 }
 export const loadExtensionModules = () => invoke<ExtensionModuleDocument>("load_extension_modules");
 export const saveExtensionModules = (expectedRevision: number, document: ExtensionModuleDocument) =>

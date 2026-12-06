@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { useExtensionModulesStore } from "../extensionModules";
+import { BUILTIN_SEED_VERSION, useExtensionModulesStore } from "../extensionModules";
 import type { ExtensionModuleDocument } from "../../lib/ipc";
 const ipc = vi.hoisted(() => ({ loadExtensionModules: vi.fn(), saveExtensionModules: vi.fn(), extensionsCall: vi.fn() }));
 vi.mock("../../lib/ipc", () => ipc);
@@ -18,17 +18,45 @@ beforeEach(() => {
   });
 });
 describe("module definitions", () => {
-  it("ships online research and development defaults without installing them and can hide/restore", async () => {
+  it("ships offline research and development defaults without installing them", async () => {
     const store = useExtensionModulesStore(); await store.load();
     expect(store.modules.map(m => m.name)).toEqual(["科研基础", "开发基础"]);
     expect(store.modules.flatMap(m => m.members)).toHaveLength(4);
-    const id = store.modules[0]!.id;
-    expect(store.isBuiltin(id)).toBe(true);
-    await store.remove(id);
-    expect(store.modules).toHaveLength(1);
-    await store.restoreBuiltins();
-    expect(store.modules).toHaveLength(2);
+    expect(store.availableBuiltins).toHaveLength(0);
+    expect(store.isBuiltin(store.modules[0]!.id)).toBe(true);
     expect(ipc.extensionsCall).not.toHaveBeenCalled();
+  });
+  it("deletes a built-in from persisted state and reinstalls it from the offline definition", async () => {
+    const store = useExtensionModulesStore(); await store.load();
+    const id = store.modules[0]!.id;
+    expect(await store.remove(id)).toBe(true);
+    expect(store.modules.map(m => m.id)).not.toContain(id);
+    // true delete: the definition is gone from persisted state, not hidden.
+    expect(disk.definitions.map(m => m.id)).not.toContain(id);
+    expect(disk.builtin_seed_version).toBe(BUILTIN_SEED_VERSION);
+    expect(disk.hidden_builtin_ids).toEqual([]);
+    expect(store.availableBuiltins.map(m => m.id)).toContain(id);
+    // a fresh store reads the deletion back; the catalog default does not reappear.
+    setActivePinia(createPinia());
+    const reloaded = useExtensionModulesStore(); await reloaded.load();
+    expect(reloaded.modules.map(m => m.id)).not.toContain(id);
+    expect(reloaded.availableBuiltins.map(m => m.id)).toContain(id);
+    // reinstall appends the offline catalog definition again.
+    expect(await reloaded.reinstall(id)).toBe(true);
+    expect(reloaded.modules.find(m => m.id === id)?.members).toHaveLength(2);
+    expect(disk.definitions.find(m => m.id === id)?.members).toHaveLength(2);
+    expect(reloaded.availableBuiltins).toHaveLength(0);
+  });
+  it("removes one built-in member without deleting the module", async () => {
+    const store = useExtensionModulesStore(); await store.load();
+    const builtin = store.modules[0]!;
+    expect(await store.saveBuiltinMembers(builtin.id, builtin.members.slice(1))).toBe(true);
+    expect(store.modules.find(m => m.id === builtin.id)?.members).toHaveLength(1);
+    expect(disk.definitions.find(m => m.id === builtin.id)?.members).toHaveLength(1);
+    // sibling defaults were materialized alongside; the module list is unchanged.
+    expect(store.modules).toHaveLength(2);
+    // the persisted built-in starts from the offline definition, not a catalog refresh.
+    expect(disk.builtin_seed_version).toBe(BUILTIN_SEED_VERSION);
   });
   it("deduplicates, persists across store recreation, and deletes only definitions", async () => {
     let store = useExtensionModulesStore(); await store.load();
