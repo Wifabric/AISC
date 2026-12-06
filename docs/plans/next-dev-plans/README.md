@@ -2,7 +2,7 @@
 
 五张工单已集成。本地 Windows 当前候选为 **2.2.1-preview.3**，修复了上版用户试用时遇到的启动镜像选择和代理面板问题。旧 Codex 官方对话可在确认后另开，只带入用户选择的上下文。默认聚合使用已启用的第三方 API，ChatGPT 和 Claude 订阅账号通过手动直连使用。
 
-**状态：阶段 4（preview.6 已打 v2.2.1-preview.6 tag；待 Windows 手测 P20/P21（两条修复）+ P19 + P10–P15 + P17/P18 与交付确认）**　2026-12-06 两条 preview.5 手测修复（#1 路由/聚合回退链 / #2 远程 web 服务开向）当期修复 → preview.6。详见[实测裁定](decisions.md)。
+**状态：阶段 4（preview.7 已打 v2.2.1-preview.7 tag；待 Windows 手测 P22/P23/P24（D-20 三条）+ P20/P21 + P19 + P10–P15 + P17/P18 与交付确认）**　2026-12-06 D-20 裁定 preview.6 三条反馈全小修当期（#1 路由/聚合活动供应商按 provider_order / #2 工作记录刷新静默 / #3 远端 serve 自重启，U-12 拉进当期）→ preview.7。详见[实测裁定](decisions.md)。
 
 基线为 develop 的 206e2798。本目录暂用 next，版本号待定。
 
