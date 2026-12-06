@@ -65,8 +65,8 @@ def install():
                       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1")
     for archive, suffix, name in [
         ("cc-switch-cli-v5.11.4-linux-x64-musl.tar.gz", "cc-switch", "cc-switch"),
-        ("claude-code-linux-x64-2.1.332.tgz", "/claude", "claude"),
-        ("codex-linux-x64-0.172.0-linux-x64.tgz", "/bin/codex", "codex"),
+        ("claude-code-linux-x64-2.1.337.tgz", "/claude", "claude"),
+        ("codex-linux-x64-0.174.0-linux-x64.tgz", "/bin/codex", "codex"),
     ]:
         dest = cli / (name if name == "cc-switch" else name + "-real")
         with tarfile.open(Path("/bundle") / archive) as tar, dest.open("wb") as output:
