@@ -1,6 +1,6 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 3（批次启动）**
+**状态：阶段 3（批次完成，门禁全绿，待合入 develop）**
 
 ## 目标
 
@@ -22,10 +22,10 @@ Workbench 2.2.2（PATCH），共 20 项 D-1…D-22：8 悬账/WRITEBACK + 11 反
 
 | 批次 | 切片 | 标题 | blocking edges | 流程 | 状态 |
 |---|---|---|---|---|---|
-| 1 | implementation | b1–b5 独立修复（D-19、D-13/14/15/21、D-12、D-18、D-3） | 无 | （阶段 3 选） | 未启动 |
-| 2 | implementation | b6–b8 后端契约（D-2、D-11、D-22） | b8 等 b6 | （阶段 3 选） | 未启动 |
-| 3 | implementation | b9–b11 供应商域（D-4、D-20、D-5） | b10 等 b9，b11 等 b10 | （阶段 3 选） | 未启动 |
-| 4 | implementation | b12–b15 扩展/内嵌/脚本/文档（D-17、D-16、D-6、D-7/8） | b13 等 b8 | （阶段 3 选） | 未启动 |
+| 1 | implementation | b1–b5 独立修复（D-19、D-13/14/15/21、D-12、D-18、D-3） | 无 | Matt | 已完成 |
+| 2 | implementation | b6–b8 后端契约（D-2、D-11、D-22） | b8 等 b6 | Matt | 已完成 |
+| 3 | implementation | b9–b11 供应商域（D-4、D-20、D-5） | b10 等 b9，b11 等 b10 | Matt | 已完成 |
+| 4 | implementation | b12–b15 扩展/内嵌/脚本/文档（D-17、D-16、D-6、D-7/8） | b13 等 b8 | Matt | 已完成 |
 
 ## 共享写冲突检查
 
