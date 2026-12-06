@@ -40,6 +40,7 @@ import os
 import signal
 import sys
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from aisc.application.cc_switch_provider import _OPS as _CC_SWITCH_PROVIDER_OPS
@@ -473,6 +474,38 @@ def _cli_version() -> str:
     return __version__
 
 
+def _installed_pkg_mtime() -> float:
+    """mtime of the running ``aisc`` package's ``__init__.py`` (0 on failure).
+
+    U-12: ``pip install -U`` rewrites every package file on disk, so this
+    jumps even when the version string is unchanged (the CLI line is
+    independently versioned). The serve loop compares it to a boot snapshot
+    to detect a disk upgrade and shed stale code without a manual restart.
+    """
+    import aisc
+    try:
+        return os.stat(aisc.__file__).st_mtime
+    except (OSError, AttributeError):
+        return 0.0
+
+
+def _reexec_serve() -> None:
+    """Re-exec the serve entry point with the same argv (same stdio).
+
+    ``os.execvp`` re-resolves ``argv[0]`` on PATH, so the freshly installed
+    console script — and the ``aisc`` package it imports — is picked up. The
+    Rust reader already ignores a mid-session re-banner (serve.rs treats a
+    second ``ready`` as noise), so this reads as a harmless re-handshake.
+    Never returns on success.
+    """
+    try:
+        os.execvp(sys.argv[0], sys.argv)
+    except OSError:
+        # argv[0] not on PATH (tests / unusual spawn): keep serving stale
+        # code rather than crash the op loop.
+        pass
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     """Entry point. Only ``--stdio`` is supported — the TCP transport needs
     its own security ruling (D-7) and does not exist."""
@@ -492,6 +525,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return _serve_loop(sys.stdin, sys.stdout)
 
 
+#: Seconds the serve idles between staleness probes when no frame is in
+#: flight (U-12). One stat + select per window is negligible for a control
+#: plane; keeps the first post-upgrade command on new code.
+_STALE_POLL_SECONDS = 1.0
+
+
 def _read_stdin_line(stdin: Any) -> str:
     """Read one serve frame as UTF-8, bypassing a locale TextIO wrapper.
 
@@ -506,6 +545,37 @@ def _read_stdin_line(stdin: Any) -> str:
         return stdin.readline()
     raw = buffer.readline()
     return raw.decode("utf-8")
+
+
+def _maybe_reexec_stale(boot_mtime: float) -> bool:
+    """Re-exec the serve when a disk upgrade is detected (U-12).
+
+    Returns True when a re-exec was attempted (installed package newer than
+    the boot snapshot), False otherwise. ``_reexec_serve`` never returns on
+    success, so True here means execvp failed — the caller should stop
+    re-attempting until the next upgrade.
+    """
+    if _installed_pkg_mtime() > boot_mtime:
+        _reexec_serve()
+        return True
+    return False
+
+
+def _spawn_stale_watcher(boot_mtime: float, stop: Dict[str, Any]) -> None:
+    """U-12: a daemon thread re-execs the serve if a disk upgrade lands while
+    the main loop is blocked in ``readline``. (Select+readline would corrupt
+    the buffered reader's already-read-ahead lines; a background thread leaves
+    the read path untouched. Replacing the process from another thread is safe
+    — exec is process-wide.)"""
+    def watch() -> None:
+        while not stop["flag"]:
+            time.sleep(_STALE_POLL_SECONDS)
+            if stop["flag"]:
+                return
+            if _maybe_reexec_stale(boot_mtime):
+                return  # re-exec'd, or execvp failed — either way stop
+
+    threading.Thread(target=watch, daemon=True, name="serve-stale-watcher").start()
 
 
 def _serve_loop(stdin: Any, stdout: Any) -> int:
@@ -532,6 +602,13 @@ def _serve_loop(stdin: Any, stdout: Any) -> int:
         "cli_version": __version__,
         "home": os.path.expanduser("~"),
     })
+
+    boot_mtime = _installed_pkg_mtime()
+    # U-12: watch for a disk upgrade in the background, so a pip install -U
+    # during idle is re-exec'd BEFORE the next command — the main loop blocks
+    # in readline and can't detect it itself. The client's reader ignores the
+    # re-banner.
+    _spawn_stale_watcher(boot_mtime, stop)
 
     while not stop["flag"]:
         line = _read_stdin_line(stdin)
