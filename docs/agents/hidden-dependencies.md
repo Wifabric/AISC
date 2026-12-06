@@ -1,6 +1,6 @@
 # AISC 隐藏依赖（子代理 brief 只指这里）
 
-> 三类容易「想当然找错位置」的依赖，一次写清；子代理 brief 用指针指向本页，不重复粘贴。
+> 六类容易「想当然找错位置」的依赖，一次写清；子代理 brief 用指针指向本页，不重复粘贴。
 
 ## 1. 会话 transcript 数据根（不在工作区）
 
@@ -33,3 +33,12 @@
   - **预览**：transcript markdown（`readConversationPage` 读回的 `message.text`）。
   - **markdown 导入**（`import_conversation_markdown`）：识别导出时写入的隐藏 turn 标记后，按 turn 边界重建 provider-native 记录（b29 / D-21）；**无标记的外部 md** 才走 b17 单条 user turn 兜底。
 - 改「渲染一致」先确认来源是 transcript markdown；有标记的导入按 turn 重建，不是单条 user turn。
+
+## 6. 工作区身份（三处并存、两套口径）
+
+- 工作区身份**无单一事实源**，三处并存；改 D-2（引入 host/machine 维度）要三处一起改，别只改一处：
+  - **Python reconcile/lease/registry —— 纯路径哈希**：`src/aisc/application/runtime.py:652-659` `workspace_key_for()` = `sha256(路径)`；碰撞检测 `workspace_reconcile.py:169-181`、租约 `workspace_lease_store.py:41-43`、锁 `container_registry.py:330-356` 都用这个 key。**「同路径两机碰撞」的 bug 就在这。**
+  - **Rust history —— machine-aware**：`workbench/src-tauri/src/history.rs:104-112` `workspace_record_identity_key = machine_name + "\0" + path`；`machine_name`/`machine_host` 来自用户配置 `remoteMachines`（`target.rs:207-218`）。
+  - **Rust data-root —— 纯路径哈希**：`workbench/src-tauri/src/data_root.rs:126-133` `workspace_hash_v1 = "sha256-v1:" + sha256(路径)`，镜像 Python `src/aisc/domain/data_root.py:62-81`。
+- 全仓**无自动 host 指纹**读取（无 `/etc/machine-id`、无 Windows `MachineGuid`、无 hostname 用于身份）；唯一机器区分是 `remoteMachines` 用户配置，且只覆盖远端 SSH——本地主机无 profile。
+- 改 D-2 的正确姿势：让 reconcile/lease/registry 复用 history 的 machine 维度（或统一三处），不新造第四套口径。
