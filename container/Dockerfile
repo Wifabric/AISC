@@ -74,7 +74,8 @@ RUN if [ "$USE_CN_MIRROR" = "1" ]; then \
 #   iptables/iproute2  — Mihomo TUN auto-route 操纵 iptables 与路由表所必需
 #   ca-certificates    — mihomo/geodata 经 https 下载所需
 #   neovim/ripgrep    — v2.1.8 T2 Bash 体验增强（编辑器/快速搜索）
-#   zsh 三件套         — Workbench 交互 shell + 幽灵文本 + 语法高亮（2.1.8 D-4）
+#   zsh 插件           — 幽灵文本 + 语法高亮（2.1.8 D-4）；zsh 本体见下方
+#                        release 二进制段（D-16/b13，不在 apt 安装）
 #   file               — yazi mime 探测硬依赖（缺失时所有预览永远 "Loading..."，
 #                        2026-08-30 PTY 装置实证；Debian slim 默认不带）
 #   procps             — ps/pgrep/pkill：容器内排障必需（entrypoint 进程判活
@@ -88,13 +89,19 @@ RUN set -eux; \
     apt_ok=0; \
     for apt_try in 1 2 3; do \
         if apt-get update && apt-get install -y git curl tmux iptables iproute2 ca-certificates \
-                neovim ripgrep unzip procps file gh docker.io \
-                zsh zsh-autosuggestions zsh-syntax-highlighting; then \
+                neovim ripgrep unzip procps file gh docker.io; then \
             apt_ok=1; break; \
         fi; \
         echo "⚠️  apt 第 ${apt_try} 次失败，重试..."; sleep 3; \
     done; \
     [ "$apt_ok" = "1" ] || { echo "❌ apt 安装失败（连续 3 次；可检查网络，或 --build-arg USE_CN_MIRROR=0 切官方源重试）"; exit 1; }; \
+    # D-16 (b13): zsh 本体改走 release 二进制（见下方 zsh 段）。这里只取两个
+    # zsh 插件的文件；apt-get download 不解析依赖，故不会拉入未 pin 的
+    # Debian zsh。dpkg -x 只解包，不执行安装脚本。
+    mkdir -p /tmp/zsh-plugins; cd /tmp/zsh-plugins; \
+    apt-get download zsh-autosuggestions zsh-syntax-highlighting; \
+    for deb in *.deb; do dpkg -x "$deb" /; done; \
+    cd /; rm -rf /tmp/zsh-plugins; \
     rm -rf /var/lib/apt/lists/*
 
 # ==========================================
@@ -608,6 +615,53 @@ RUN set -eux; \
     chmod +x /usr/local/bin/cc-switch-real; \
     rm -f /tmp/ccs.tar.gz; \
     /usr/local/bin/cc-switch-real --version
+
+# ==========================================
+# D-16 (b13): zsh 静态 release 二进制（romkatv/zsh-bin，下载模式同 yazi）
+#   官方 zsh 只发布源码、无预编译 release；该仓提供静态、可重定位的
+#   release 二进制。解压到 /usr/local 后 /usr/local/bin/zsh 先于 apt 路径，
+#   PATH 上的 `zsh` 即为 pin 版本。checksum/size 与 versions.env 同源。
+# ==========================================
+ARG ZSH_VERSION=5.8
+ARG ZSH_RELEASE=v6.1.1
+ARG ZSH_X86_64_SHA256=6df668fb6e9a12874e0d80518d582f2e99e512d4a4532fa73d938360aaddc838
+ARG ZSH_X86_64_BYTES=3754574
+ARG ZSH_ARM64_SHA256=5caca77bcdaa218ec12e79f2e65c53c39058e0ed4f4f299991d18a800ca7c06d
+ARG ZSH_ARM64_BYTES=3732818
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+        amd64) zsh_arch=x86_64; zsh_sha="${ZSH_X86_64_SHA256}"; zsh_bytes="${ZSH_X86_64_BYTES}" ;; \
+        arm64|aarch64) zsh_arch=aarch64; zsh_sha="${ZSH_ARM64_SHA256}"; zsh_bytes="${ZSH_ARM64_BYTES}" ;; \
+        *) echo "unsupported arch $arch for zsh"; exit 1 ;; \
+    esac; \
+    zsh_asset="zsh-${ZSH_VERSION}-linux-${zsh_arch}.tar.gz"; \
+    zsh_preset="/tmp/dl/${zsh_asset}"; \
+    if [ -f "$zsh_preset" ]; then \
+        echo "📦 使用本地预置 zsh: $(basename "$zsh_preset")（期望 arch: ${zsh_arch}）"; \
+        cp "$zsh_preset" /tmp/zsh.tar.gz; \
+        rm -f "$zsh_preset"; \
+    else \
+        zsh_base="https://github.com/romkatv/zsh-bin/releases/download/${ZSH_RELEASE}/${zsh_asset}"; \
+        if [ -f /opt/aisc/gh-mirrors.proxy ] && [ "$(cat /opt/aisc/gh-mirrors.proxy)" = "1" ]; then zsh_mirrors="$(tr '\n' ' ' < /opt/aisc/gh-mirrors.healthy 2>/dev/null || true)"; allow_direct=0; \
+        elif [ -n "${GH_PROXY:-}" ]; then zsh_mirrors="${GH_PROXY}"; allow_direct=0; \
+        elif [ "$USE_CN_MIRROR" = "1" ]; then zsh_mirrors="${GH_MIRRORS}"; allow_direct=0; \
+        else zsh_mirrors=""; allow_direct=1; fi; \
+        if [ "$allow_direct" = "1" ]; then set -- ""; else set -- $zsh_mirrors; fi; \
+        ok=0; \
+        for m in "$@"; do \
+            u="${m}${zsh_base}"; echo "⬇️  zsh try: $u"; \
+            if curl -fSL --http1.1 --retry 2 --retry-delay 1 --retry-all-errors \
+                    --connect-timeout 8 --max-time 300 "$u" -o /tmp/zsh.tar.gz; then ok=1; break; fi; \
+        done; \
+        [ "$ok" = "1" ] || { echo "❌ zsh 下载失败（可预置 ${zsh_asset} 到 container/downloads/ 后重建，或 --build-arg GH_PROXY=<镜像前缀>）"; exit 1; }; \
+    fi; \
+    actual_bytes="$(stat -c%s /tmp/zsh.tar.gz)"; \
+    [ "$actual_bytes" = "$zsh_bytes" ] || { echo "❌ zsh size mismatch: expected ${zsh_bytes}, got ${actual_bytes}"; exit 1; }; \
+    echo "${zsh_sha}  /tmp/zsh.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/zsh.tar.gz -C /usr/local; \
+    rm -f /tmp/zsh.tar.gz; \
+    /usr/local/bin/zsh --version
 
 # ==========================================
 # v2.1.8 T2: yazi 文件管理器（静态二进制，GitHub release，CN mirror fallback）
