@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from aisc.domain.data_root import workspace_key_from_canonical
 from aisc.domain.models import (
     CliError,
     ImageInspectResult,
@@ -649,14 +650,21 @@ def container_name_for(runtime_id: str) -> str:
     return f"aisc-wb-{runtime_id.split('-', 1)[0]}"
 
 
-def workspace_key_for(workspace: str) -> str:
-    """Return ``sha256`` hex of the canonical workspace path.
+def workspace_key_for(workspace: str, machine: Optional[str] = None) -> str:
+    """Return ``sha256`` hex of the canonical workspace path (machine-aware).
 
-    Used as ``io.aisc.workspace-key`` label and the workspace-lock filename.
-    Never the raw host path.
+    Used as ``io.aisc.workspace-key`` label, registry/lease key and the
+    workspace-lock filename. Never the raw host path.
+
+    ``machine`` is the configured ``remoteMachines`` profile identity
+    (``machine_name``/``machine_host``) the workspace is driven on. It is an
+    ADDITIVE dimension: absent/empty or the reserved ``LOCAL_MACHINE``
+    sentinel keeps the legacy path-only digest byte-identical, so a
+    single-machine workspace never changes key. A remote machine token makes
+    the same path on two machines two distinct workspaces.
     """
     canonical = str(Path(workspace).resolve())
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return workspace_key_from_canonical(canonical, machine)
 
 
 def _docker_status_to_state(status: str) -> str:
@@ -962,6 +970,7 @@ def start_runtime(
     host_mcp_url: Optional[str] = None,
     max_memory: Optional[str] = None,
     max_cpus: Optional[float] = None,
+    machine: Optional[str] = None,
 ) -> RuntimeStartResult:
     """Start a Workbench runtime per contract §5.2.
 
@@ -1032,7 +1041,7 @@ def start_runtime(
         image, network, scope, canonical_workspace,
         proxy_config_sha256=_proxy_config_sha256(network, resolved_proxy),
     )
-    ws_key = workspace_key_for(canonical_workspace)
+    ws_key = workspace_key_for(canonical_workspace, machine)
     container_name = container_name_for(runtime_id)
     reg_root = _resolve_registry_root(canonical_workspace, registry_root)
 
@@ -1456,6 +1465,7 @@ def list_runtimes(
     registry_root: Path,
     owner: Optional[str] = None,
     workspace: Optional[str] = None,
+    machine: Optional[str] = None,
 ) -> List[RuntimeSnapshot]:
     """List runtimes with registry/Docker reconciliation per contract §5.3.
 
@@ -1468,7 +1478,7 @@ def list_runtimes(
     _require_docker(executor)
 
     canonical_workspace = str(Path(workspace).resolve()) if workspace else None
-    ws_key = workspace_key_for(canonical_workspace) if canonical_workspace else None
+    ws_key = workspace_key_for(canonical_workspace, machine) if canonical_workspace else None
     observed_at = iso_now()
 
     reg_entries = list_containers(registry_root)
