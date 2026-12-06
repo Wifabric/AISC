@@ -145,6 +145,13 @@ class HttpRoundTripTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        import os
+
+        # The shim's `_relay` routes whenever CC_SWITCH_CONFIG_DIR is set (even
+        # to a non-existent path), so an inherited value would flip this
+        # direct-relay test into routing. Isolate it for the class.
+        cls._prev_cc = os.environ.pop("CC_SWITCH_CONFIG_DIR", None)
+
         seen: dict[str, str] = {}
 
         class Up(BaseHTTPRequestHandler):
@@ -180,8 +187,12 @@ class HttpRoundTripTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
+        import os
+
         cls.up.shutdown()
         cls.shim.shutdown()
+        if cls._prev_cc is not None:
+            os.environ["CC_SWITCH_CONFIG_DIR"] = cls._prev_cc
 
     def test_rewrite_and_stream(self) -> None:
         # Prime the tables cache with a mapping decision.

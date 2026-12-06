@@ -20,6 +20,8 @@ ruff: noqa: E402
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 import tempfile
 
 import pytest
@@ -73,3 +75,46 @@ def _pin_isolated_data_root():
         os.environ["AISC_DATA_ROOT"] = _ISOLATED_ROOT
     else:
         os.environ["AISC_DATA_ROOT"] = previous
+
+
+# --- docker-gated test skip (2.2.1 preview.5 retro #3) ---
+# A bare `pytest tests/` used to hang because the docker-dependent modules
+# block on the daemon socket. Skip them up-front when the daemon is absent so
+# the suite fails fast instead of timing out. Module-name based, so a new
+# docker-only module only needs its stem added here (or "docker" in its name).
+
+_DOCKER_ONLY_MODULES = frozenset({
+    "test_build_base_image",
+    "test_image_rebuild",
+    "test_image_rename",
+})
+
+
+def _docker_daemon_available() -> bool:
+    """Fast probe: docker CLI present AND `docker info` returns 0 in 5s."""
+    if shutil.which("docker") is None:
+        return False
+    try:
+        proc = subprocess.run(
+            ["docker", "info"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+        )
+        return proc.returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+
+
+_DOCKER_AVAILABLE = _docker_daemon_available()
+
+
+def pytest_collection_modifyitems(config, items):
+    if _DOCKER_AVAILABLE:
+        return
+    skip = pytest.mark.skip(reason="Docker daemon unavailable")
+    for item in items:
+        module = getattr(item, "module", None)
+        stem = (module.__name__.rsplit(".", 1)[-1]
+                if module is not None
+                else os.path.basename(str(item.fspath)).rsplit(".", 1)[0])
+        if "docker" in stem or stem in _DOCKER_ONLY_MODULES:
+            item.add_marker(skip)

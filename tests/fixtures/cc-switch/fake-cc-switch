@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Fake cc-switch for local adapter-dispatch tests (preview.5 retro #2).
+
+Mimics just enough of the real CLI for `model_route_worker.endpoint`:
+
+    cc-switch provider list --app <agent>
+        -> create the config dir (so the caller's lazy sqlite connect has a
+           parent) and exit 0. The DB row itself is written by the caller.
+
+    cc-switch proxy serve --listen-address 127.0.0.1 --listen-port 0
+        -> bind an ephemeral loopback port, print ``http://127.0.0.1:<port>``
+           to stdout (the endpoint parses this), then stay alive until the
+           endpoint terminates the worker.
+
+Not a real HTTP server: it only proves the spawn/port-handshake path. The
+actual request round-trip is exercised against the real provider in HANDTEST.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import sys
+import time
+
+
+def _provider_list() -> int:
+    # The endpoint writes a `route` row into CC_SWITCH_CONFIG_DIR/cc-switch.db
+    # right after this call — create the dir + a minimal `providers` table so
+    # its DELETE/INSERT succeed (the real `provider list` owns that schema).
+    import sqlite3
+
+    root = os.environ.get("CC_SWITCH_CONFIG_DIR")
+    if not root:
+        return 0
+    os.makedirs(root, exist_ok=True)
+    conn = sqlite3.connect(os.path.join(root, "cc-switch.db"))
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS providers("
+            "id TEXT, app_type TEXT, name TEXT, settings_config TEXT, "
+            "meta TEXT, is_current INTEGER)")
+        conn.commit()
+    finally:
+        conn.close()
+    return 0
+
+
+def _proxy_serve() -> int:
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    print(f"http://127.0.0.1:{srv.getsockname()[1]}", flush=True)
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    if argv[:2] == ["provider", "list"]:
+        return _provider_list()
+    if argv[:2] == ["proxy", "serve"]:
+        return _proxy_serve()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
