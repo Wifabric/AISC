@@ -10,6 +10,8 @@ topical plans under their own directories.
 
 ## Current active plan
 
+- Workbench 2.2.1 已正式发布（2026-12-06，tag `v2.2.1`）。Provider 配置页重设计、路由/聚合回退链、远程 SSH 体验等，经 preview.4 → preview.7 四轮真机验证，交付确认 P1–P24 全 PASS；计划已[归档](../archive/2.2.1-dev-plans/README.md)，结项 [WRITEBACK](../../WRITEBACK.md)。
+
 - Workbench 2.1.20 已正式发布。11 项用户验收、公开安装包和反馈回写见[归档交付记录](../archive/2.1.20-dev-plans/DELIVERY.md)。
 
 - 2.1.19 功能、用户验收及 Workbench 正式交付已完成，计划已[归档](../archive/2.1.19-dev-plans/README.md)。[整版交付](../archive/2.1.19-dev-plans/DELIVERY.md)记录正式下载、安装升级、用户手测、14 条反馈回写及 CLI 独立渠道状态；偶发卡死暂缓，后续事项见 [TODO](../todo.md)。
