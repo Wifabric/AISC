@@ -108,9 +108,16 @@ def test_conflicting_embedded_digest_fails_instead_of_silently_replacing_it(tmp_
 
 def test_all_non_npm_factory_pins_reach_build_argv(tmp_path):
     # Deliberately differ from defaults to catch hardcoded argv values.
-    root = build_root(tmp_path, "MIHOMO_VERSION=v1.19.34\nGEODATA_VERSION=20261028\nGEODATA_COMMIT=" + "c" * 40 + "\nYAZI_VERSION=26.9.2\n")
+    extra = ("MIHOMO_VERSION=v1.19.34\nGEODATA_VERSION=20261028\nGEODATA_COMMIT=" + "c" * 40
+             + "\nYAZI_VERSION=26.9.2\nZSH_VERSION=5.9\nZSH_RELEASE=v7.0.0"
+             + "\nZSH_X86_64_SHA256=" + "a" * 64 + "\nZSH_X86_64_BYTES=1"
+             + "\nZSH_ARM64_SHA256=" + "b" * 64 + "\nZSH_ARM64_BYTES=2\n")
+    root = build_root(tmp_path, extra)
     argv = plan_build(root, data_root=tmp_path / "user").docker_argv
-    for value in ("MIHOMO_VERSION=v1.19.34", "GEODATA_VERSION=20261028", "GEODATA_COMMIT=" + "c" * 40, "YAZI_VERSION=26.9.2"):
+    for value in ("MIHOMO_VERSION=v1.19.34", "GEODATA_VERSION=20261028", "GEODATA_COMMIT=" + "c" * 40,
+                  "YAZI_VERSION=26.9.2", "ZSH_VERSION=5.9", "ZSH_RELEASE=v7.0.0",
+                  "ZSH_X86_64_SHA256=" + "a" * 64, "ZSH_X86_64_BYTES=1",
+                  "ZSH_ARM64_SHA256=" + "b" * 64, "ZSH_ARM64_BYTES=2"):
         assert value in argv
 
 
@@ -119,7 +126,9 @@ def test_model_and_missing_env_defaults_agree(tmp_path):
     planned = plan_build(root, data_root=tmp_path / "user")
     default = BuildPlan()
     assert default.build_arg_node_image == "node:26.13.0-bookworm-slim"
-    for prefix in ("MIHOMO_VERSION=", "GEODATA_VERSION=", "GEODATA_COMMIT=", "YAZI_VERSION="):
+    for prefix in ("MIHOMO_VERSION=", "GEODATA_VERSION=", "GEODATA_COMMIT=", "YAZI_VERSION=",
+                   "ZSH_VERSION=", "ZSH_RELEASE=", "ZSH_X86_64_SHA256=", "ZSH_X86_64_BYTES=",
+                   "ZSH_ARM64_SHA256=", "ZSH_ARM64_BYTES="):
         expected = next(arg for arg in default.docker_argv if arg.startswith(prefix))
         assert expected in planned.docker_argv
 

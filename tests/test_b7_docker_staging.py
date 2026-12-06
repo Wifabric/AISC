@@ -304,11 +304,13 @@ def test_docker_defaults_are_release_pins_and_preserve_resolver_receipt():
     # Dockerfile ARGs must equal config/versions.env (SSOT); NODE_IMAGE in the
     # Dockerfile is NODE_IMAGE@NODE_IMAGE_DIGEST from versions.env.
     expected = {"NODE_IMAGE": f"{env['NODE_IMAGE']}@{env['NODE_IMAGE_DIGEST']}"}
-    for key in ("CODEX_VERSION", "CLAUDE_CODE_VERSION", "CC_SWITCH_VERSION",
-                "MIHOMO_VERSION", "YAZI_VERSION", "GEODATA_VERSION", "GEODATA_COMMIT"):
+    pinned = ("CODEX_VERSION", "CLAUDE_CODE_VERSION", "CC_SWITCH_VERSION",
+              "MIHOMO_VERSION", "YAZI_VERSION", "GEODATA_VERSION", "GEODATA_COMMIT",
+              "ZSH_VERSION", "ZSH_RELEASE", "ZSH_X86_64_SHA256", "ZSH_X86_64_BYTES",
+              "ZSH_ARM64_SHA256", "ZSH_ARM64_BYTES")
+    for key in pinned:
         expected[key] = env[key]
-    for key in ("NODE_IMAGE", "CODEX_VERSION", "CLAUDE_CODE_VERSION", "CC_SWITCH_VERSION",
-                "MIHOMO_VERSION", "YAZI_VERSION", "GEODATA_VERSION", "GEODATA_COMMIT"):
+    for key in ("NODE_IMAGE",) + pinned:
         assert f"ARG {key}={expected[key]}\n" in text
     assert 'org.aisc.cc-switch.asset-sha256="${CC_SWITCH_ASSET_SHA256}"' in text
 

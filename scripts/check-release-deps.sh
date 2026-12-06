@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # check-release-deps.sh — 发布前离线软件版本检查（D-28 / b37）
 #
-# 检查 3 件随镜像出厂的离线依赖：
-#   cc-switch（GitHub release）/ codex（npm）/ claude（npm）
+# 检查 4 件随镜像出厂的离线依赖：
+#   cc-switch（GitHub release）/ codex（npm）/ claude（npm）/ zsh（release 二进制）
 # 当前版：config/versions.env（并与 container/Dockerfile ARG 交叉校验）
 # 最新版：GitHub releases/latest + npm registry latest（镜像兜底）
 # 并逐个探活 config/gh-mirrors.txt 的备用镜像链 + 直连。
@@ -11,7 +11,7 @@
 #   bash scripts/check-release-deps.sh
 #
 # 退出码：
-#   0 = 3 件均为最新（versions.env 与 Dockerfile ARG 一致）+ 至少 1 个镜像源可达
+#   0 = 4 件均为最新（versions.env 与 Dockerfile ARG 一致）+ 至少 1 个镜像源可达
 #   1 = 存在版本差 或 版本事实源不一致 或 所有镜像源不可达（阻断发布）
 #   2 = 网络不可用，无法取得最新版（NOT RUN；不对版本下结论）
 #
@@ -98,6 +98,35 @@ resolve_cc_switch_latest() {
     return 1
 }
 
+resolve_zsh_latest() {
+    # 官方 zsh 只发布源码、无预编译 release；zsh 走 romkatv/zsh-bin 的静态
+    # release 二进制。最新版 = 最新 release 资产名里的 zsh 版本
+    # （zsh-<ver>-linux-<arch>.tar.gz），与 ZSH_VERSION 同口径。
+    local api_base="${AISC_GH_API_BASE:-https://api.github.com}" token="${AISC_GH_API_TOKEN:-}"
+    local bases=("$api_base") base url body ver auth=()
+    if [ "$api_base" = "https://api.github.com" ]; then
+        bases+=("https://gh-proxy.com/https://api.github.com")
+    fi
+    [ -n "$token" ] && auth=(-H "Authorization: Bearer $token")
+    for base in "${bases[@]}"; do
+        url="${base}/repos/romkatv/zsh-bin/releases/latest"
+        body="$(curl -fsSL --connect-timeout 8 --max-time 25 \
+            -H 'User-Agent: aisc-release-check' "${auth[@]}" "$url" 2>/dev/null)" || continue
+        ver="$(printf '%s' "$body" | python3 -c 'import json, re, sys
+try:
+    release = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(0)
+for asset in release.get("assets", []):
+    match = re.match(r"^zsh-(\d+(?:\.\d+)*)-linux-", asset.get("name", ""))
+    if match:
+        print(match.group(1))
+        break' 2>/dev/null)"
+        [ -n "$ver" ] && { printf '%s' "$ver"; return 0; }
+    done
+    return 1
+}
+
 resolve_npm_latest() {
     local pkg="$1" registry="${AISC_NPM_REGISTRY:-https://registry.npmjs.org}"
     local registries=("$registry") reg body ver
@@ -164,6 +193,7 @@ check_item() {
 check_item "cc-switch" "CC_SWITCH_VERSION" "CC_SWITCH_VERSION" resolve_cc_switch_latest
 check_item "codex"     "CODEX_VERSION"      "CODEX_VERSION"      resolve_npm_latest "@openai/codex"
 check_item "claude"    "CLAUDE_CODE_VERSION" "CLAUDE_CODE_VERSION" resolve_npm_latest "@anthropic-ai/claude-code"
+check_item "zsh"       "ZSH_VERSION"       "ZSH_VERSION"       resolve_zsh_latest
 
 printf '\n=== pin ↔ downloads ↔ checksums 一致性 ===\n'
 # 只改 pin 不 stage 会让 CI 构建在 vendor-verify 报 checksums 指向旧版
@@ -186,6 +216,27 @@ check_download() {
 check_download "cc-switch" "cc-switch-cli-$(env_val CC_SWITCH_VERSION)-linux-x64-musl.tar.gz"
 check_download "claude"    "claude-code-$(env_val CLAUDE_CODE_VERSION).tgz"
 check_download "codex"     "codex-$(env_val CODEX_VERSION).tgz"
+
+printf '\n=== zsh checksum/size pin ↔ Dockerfile ARG ===\n'
+check_arg_pair() {
+    local key="$1" cur dfv
+    cur="$(env_val "$key")"
+    dfv="$(docker_arg "$key")"
+    if [ -z "$cur" ]; then
+        red "[zsh] config/versions.env 缺 $key"
+        drift=1
+        return
+    fi
+    if [ "$dfv" != "$cur" ]; then
+        red "[zsh] $key 版本事实源不一致：versions.env=$cur Dockerfile=$dfv"
+        drift=1
+        return
+    fi
+    green "[zsh] $key 一致"
+}
+for key in ZSH_RELEASE ZSH_X86_64_SHA256 ZSH_X86_64_BYTES ZSH_ARM64_SHA256 ZSH_ARM64_BYTES; do
+    check_arg_pair "$key"
+done
 
 printf '\n=== 备用镜像联通探活（GH_MIRRORS + 直连） ===\n'
 probe() {
@@ -220,4 +271,4 @@ if [ "$mirror_ok" = 0 ]; then
     red "RELEASE DEPS: ALL MIRRORS DOWN（USE_CN_MIRROR=1 构建会失败）"
     exit 1
 fi
-green "RELEASE DEPS: OK（3 件均为最新；可达镜像源 $mirror_ok 个）"
+green "RELEASE DEPS: OK（离线依赖含 zsh 均为最新；可达镜像源 $mirror_ok 个）"
