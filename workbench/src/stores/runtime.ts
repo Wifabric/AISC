@@ -251,6 +251,7 @@ export const useRuntimeStore = defineStore("runtime", () => {
     clearProviderStatuses: fwdFn("clearProviderStatuses"),
     refreshWebServices: fwdFn("refreshWebServices"),
     openWebService: fwdFn("openWebService"),
+    resolveWebServiceUrl: fwdFn("resolveWebServiceUrl"),
     clearWebServices: fwdFn("clearWebServices"),
     selectRecentWorkspace: fwdFn("selectRecentWorkspace"),
     loadConflicts: fwdFn("loadConflicts"),

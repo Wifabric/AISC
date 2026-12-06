@@ -1051,6 +1051,19 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     }
   }
 
+  /** Resolve a service's openable URL (tunnel-local for remote) WITHOUT opening
+   * the browser — the Services panel's copy action. Null on resolution error. */
+  async function resolveWebServiceUrl(port: number): Promise<string | null> {
+    if (!runtimeId.value || !workspace.value.trim()) return null;
+    const generation = webServicesGeneration;
+    try {
+      return await ipc.runtimeServiceUrl(workspace.value.trim(), runtimeId.value, port);
+    } catch (e) {
+      if (generation === webServicesGeneration) webServicesError.value = e as WorkbenchError;
+      return null;
+    }
+  }
+
   function clearWebServices() {
     webServicesGeneration += 1;
     // Invalidation releases the old poll; its generation-guarded finally
@@ -2695,6 +2708,7 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     webServicesInFlight,
     refreshWebServices,
     openWebService,
+    resolveWebServiceUrl,
     clearWebServices,
     buildPatch,
     pickWorkspace,

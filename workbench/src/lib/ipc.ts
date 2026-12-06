@@ -393,6 +393,11 @@ export const runtimeServices = (workspace: string, runtimeId: string) =>
 export const openRuntimeServiceUrl = (workspace: string, runtimeId: string, port: number) =>
   invoke<string>("open_runtime_service_url", { workspace, runtimeId, port });
 
+/** Same backend resolution as open, but WITHOUT opening the browser — the
+ * Services panel's copy action. Remote workspaces get the tunnel-local URL. */
+export const runtimeServiceUrl = (workspace: string, runtimeId: string, port: number) =>
+  invoke<string>("runtime_service_url", { workspace, runtimeId, port });
+
 // --- runtime-lifecycle-ux Stage 2: reconcile + lease supervisor ---
 // The lease heartbeat lives Rust-side (D-RUNTIME-12); claim/release here
 // only start/stop it. The backend rejects foreign classifications

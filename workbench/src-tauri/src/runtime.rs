@@ -588,29 +588,25 @@ fn url_matches_canonical(url: &str, container_port: u16, host_port: u16) -> bool
     url == crate::web_services::build_service_url(container_port, host_port)
 }
 
-/// Open a registered runtime service URL in the user's default browser.
-///
-/// The frontend never supplies a URL string — only ids. The URL is
-/// regenerated here from a fresh `aisc runtime services` call, must belong
-/// to a currently-registered service on a ready gateway, and must
-/// byte-equal the canonical builder output (`http://p<port>.localhost:<host>/`)
-/// before anything reaches the OS. No arbitrary-URL opener exists.
-#[tauri::command]
-pub async fn open_runtime_service_url(
-    app: AppHandle,
-    window: tauri::WebviewWindow,
-    workspace: String,
-    runtime_id: String,
+/// Resolve the openable URL for a registered service. For a remote target this
+/// establishes the ssh -L tunnel and returns the tunnel's free local-port URL.
+/// Shared by open (browser) and copy (clipboard) so both hand out the same,
+/// actually-reachable URL. No arbitrary-URL opener exists.
+async fn resolve_service_url(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    workspace: &str,
+    runtime_id: &str,
     port: u16,
 ) -> Result<String, WorkbenchError> {
-    if uuid_ok(&runtime_id).is_none() {
+    if uuid_ok(runtime_id).is_none() {
         return Err(WorkbenchError::map_aisc("AISC_ERR_INVALID_RUNTIME_ID"));
     }
     if !(1024..=65535).contains(&port) {
         return Err(WorkbenchError::map_aisc("AISC_ERR_USAGE"));
     }
-    let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
-    let argv = runtime_services_argv(&runtime_id, &workspace);
+    let target = crate::target::resolve_target_for_workspace(app, window, workspace).await?;
+    let argv = runtime_services_argv(runtime_id, workspace);
     let env = run_control_target(&target, argv, SERVICES_TIMEOUT, CancellationToken::new()).await?;
     if let Some(e) = envelope_error(&env) {
         return Err(e);
@@ -631,19 +627,62 @@ pub async fn open_runtime_service_url(
         return Err(WorkbenchError::map_aisc("AISC_ERR_RUNTIME_NOT_FOUND")
             .with_detail(format!("service port {port} is not registered")));
     };
-    // R4a: a remote gateway binds the REMOTE loopback — open a same-port
-    // ssh -L forward first so the unchanged canonical URL works locally.
-    if let crate::cli::CliTarget::Remote(t) = &target {
-        let registry = app.state::<crate::tunnel::TunnelRegistry>();
-        crate::tunnel::ensure_gateway_tunnel(registry.inner(), t, payload.gateway.host_port).await?;
-    }
+    // R4a: a remote gateway binds the REMOTE loopback — open an ssh -L
+    // forward first so the canonical URL works locally. The tunnel binds a
+    // FREE local port (a local runtime's gateway may already hold the remote
+    // host-port number — both machines allocate the same 47000..47999 range
+    // independently), so the returned URL uses the tunnel's local port.
     if !url_matches_canonical(&service.url, port, payload.gateway.host_port) {
         return Err(WorkbenchError::cli_protocol().with_detail(
             "service URL does not match the canonical builder".to_string(),
         ));
     }
-    open_url_in_browser(&service.url)?;
-    Ok(service.url.clone())
+    let open_url = if let crate::cli::CliTarget::Remote(t) = &target {
+        let registry = app.state::<crate::tunnel::TunnelRegistry>();
+        let local_port =
+            crate::tunnel::ensure_gateway_tunnel(registry.inner(), t, payload.gateway.host_port)
+                .await?;
+        crate::web_services::build_service_url(port, local_port)
+    } else {
+        service.url.clone()
+    };
+    Ok(open_url)
+}
+
+/// Open a registered runtime service URL in the user's default browser.
+///
+/// The frontend never supplies a URL string — only ids. The URL is
+/// regenerated here from a fresh `aisc runtime services` call, must belong
+/// to a currently-registered service on a ready gateway, and must byte-equal
+/// the canonical builder output (`http://p<port>.localhost:<host>/`) before
+/// anything reaches the OS. For a remote target the opened URL swaps in the
+/// tunnel's free local port (same `p<port>` host prefix, so gateway routing is
+/// unchanged).
+#[tauri::command]
+pub async fn open_runtime_service_url(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    workspace: String,
+    runtime_id: String,
+    port: u16,
+) -> Result<String, WorkbenchError> {
+    let url = resolve_service_url(&app, &window, &workspace, &runtime_id, port).await?;
+    open_url_in_browser(&url)?;
+    Ok(url)
+}
+
+/// Return the openable service URL without opening the browser — the Services
+/// panel's copy action, so a remote workspace's copied URL is the tunnel-local
+/// one, not the remote host-port URL that collides locally.
+#[tauri::command]
+pub async fn runtime_service_url(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    workspace: String,
+    runtime_id: String,
+    port: u16,
+) -> Result<String, WorkbenchError> {
+    resolve_service_url(&app, &window, &workspace, &runtime_id, port).await
 }
 
 /// Hand one strictly-validated http URL to the OS default browser without

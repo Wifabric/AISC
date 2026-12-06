@@ -262,8 +262,11 @@ function serviceLabel(port: number, name: string): string {
   return name.trim() || t("sidebar.servicePort", { port });
 }
 
-/** Copy the canonical service URL (A-G11-3: same clipboard plugin everywhere). */
-async function copyServiceUrl(url: string) {
+/** Copy the openable service URL (tunnel-local for remote) via the backend
+ * resolver — A-G11-3: same clipboard plugin everywhere. */
+async function copyServiceUrl(port: number) {
+  const url = await runtime.resolveWebServiceUrl(port);
+  if (!url) return;
   try {
     await writeText(url);
     flash("explorer.status.urlCopied");
@@ -1407,7 +1410,7 @@ function onTreeKeydown(e: KeyboardEvent) {
                   type="button"
                   :aria-label="t('sidebar.copy')"
                   :title="t('sidebar.copy')"
-                  @click="copyServiceUrl(s.url)"
+                  @click="copyServiceUrl(s.port)"
                 >
                   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
                     <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
