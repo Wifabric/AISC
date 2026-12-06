@@ -310,16 +310,24 @@ def control(agent, request):
             mode = request.get("mode")
             if mode not in ("direct", "routing", "aggregate"):
                 raise RouteError("Invalid routing mode")
-            if mode == "routing":
-                # D-19: routing only needs an active third-party provider that
-                # is enabled for routing; per-model preferences are gone.
-                # `catalog` already excludes official rows, so reuse it instead
-                # of re-deriving an official filter here.
+            if mode in ("routing", "aggregate"):
+                # D-19: routing/aggregate 派发走 shim。需要至少一个可派发的
+                # 第三方（eligible + 提供模型），并且入口指到 shim。
                 third, _ = catalog(agent)
-                if not active or not any(eligible(view, "routing") and models
-                                         for view, models in third.values()):
-                    raise RouteError("Activate a third-party provider and enable it for routing")
-            if mode in ("routing", "aggregate") and active:
+                dispatchable = [pid for pid, (view, models) in third.items()
+                                if eligible(view, mode) and models]
+                if not dispatchable:
+                    raise RouteError(
+                        "Activate a third-party provider and enable it for routing"
+                        if mode == "routing"
+                        else "Aggregate routing requires an active third-party connection")
+                if not active:
+                    # 官方订阅为当前：激活第一个可派发第三方（完整 op_switch，
+                    # 置 is_current + 入口改指 shim），否则链无活动路由可派。
+                    adapter()["op_switch"](agent, dispatchable[0])
+                # preview.5 手测：入口必须指到 shim。_point_stub_at_shim 幂等
+                # 改指入口、无副作用；op_switch 之后再调只是兜底，不重挂。
+                adapter()["_point_stub_at_shim"](agent)
                 check_entrypoint(agent)
             if mode == "direct" and active:
                 api = adapter()

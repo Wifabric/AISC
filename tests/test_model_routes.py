@@ -141,7 +141,8 @@ def _fake_adapter(rows):
     def merge(_agent, pid, extra):
         rows[pid][0].update({keys.get(k, k): v for k, v in extra.items()})
     return {"_db_merge_meta": merge, "read_snapshot": lambda agent: [],
-            "op_switch": lambda agent, pid: None}
+            "op_switch": lambda agent, pid: None,
+            "_point_stub_at_shim": lambda agent: None}
 
 
 def test_routing_and_aggregate_candidate_pools_are_independent(tmp_path, monkeypatch):
@@ -362,3 +363,66 @@ def test_routing_mode_needs_only_active_ordered_candidates(tmp_path, monkeypatch
     settings = routes.control("claude", {})
     assert settings["mode"] == "routing"
     assert settings["rules"] == {}
+
+
+def test_switching_to_routing_or_aggregate_repoints_entrypoint_before_check(tmp_path, monkeypatch):
+    """preview.5 手测：直连态切 routing/aggregate 必须先改指入口到 shim
+    （_point_stub_at_shim）再 check_entrypoint，否则入口还停在 1570x 代理时
+    直接报「Re-activate a third-party provider」。
+
+    本 seam 用 mock：_point_stub_at_shim / check_entrypoint 是 adapter 副作用，
+    这里只验证控制流顺序；真实 heal（改指入口）与真机派发由 HANDTEST 真机
+    覆盖（CODING_STANDARDS「跨层测试不得 mock 被测 seam」的声明豁免）。"""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: (dict(id=pid, name=pid, is_current=pid == "A",
+                       routing_policy="enabled", aggregate_policy="enabled"), ["m"])
+            for pid in ["A", "B"]}
+    monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    order = []
+    monkeypatch.setattr(routes, "adapter", lambda: {
+        "_point_stub_at_shim": lambda agent: order.append(f"stub:{agent}"),
+    })
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: order.append(f"check:{agent}"))
+
+    routes.control("codex", {"action": "mode", "mode": "aggregate"})
+    assert routes.control("codex", {})["mode"] == "aggregate"
+    assert order == ["stub:codex", "check:codex"]  # heal BEFORE check
+
+    routes.control("codex", {"action": "mode", "mode": "routing"})
+    assert routes.control("codex", {})["mode"] == "routing"
+    assert order == ["stub:codex", "check:codex", "stub:codex", "check:codex"]
+
+
+def test_aggregate_mode_with_no_third_party_fails_fast(tmp_path, monkeypatch):
+    """无任何第三方（官方当前、无已启用第三方）切 aggregate 必须即时失败，
+    不能存下一个稍后在 aggregate_providers 才报错的 mode。"""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(routes, "candidate_catalog", lambda agent: ({}, False))
+    monkeypatch.setattr(routes, "catalog", lambda agent: ({}, False))
+    with pytest.raises(routes.RouteError):
+        routes.control("claude", {"action": "mode", "mode": "aggregate"})
+
+
+def test_switching_with_official_current_activates_a_third_party(tmp_path, monkeypatch):
+    """官方订阅为当前、但有已启用的第三方候选时，切 routing/aggregate 应
+    激活第一个可派发第三方（op_switch），而不是报
+    「Activate a third-party provider」。"""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: (dict(id=pid, name=pid, is_current=False,
+                       routing_policy="enabled", aggregate_policy="enabled"), ["m"])
+            for pid in ["A", "B"]}
+    monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, False))
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, False))
+    switched = []
+    order = []
+    monkeypatch.setattr(routes, "adapter", lambda: {
+        "op_switch": lambda agent, pid: switched.append((agent, pid)),
+        "_point_stub_at_shim": lambda agent: order.append(f"stub:{agent}"),
+    })
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: order.append(f"check:{agent}"))
+
+    routes.control("codex", {"action": "mode", "mode": "aggregate"})
+    assert switched == [("codex", "A")]  # activated the first dispatchable
+    assert routes.control("codex", {})["mode"] == "aggregate"
+    assert order == ["stub:codex", "check:codex"]
