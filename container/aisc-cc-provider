@@ -1008,6 +1008,37 @@ def _db_merge_meta(agent: str, provider_id: str, extra: dict[str, Any]) -> None:
         conn.close()
 
 
+def _db_write_settings(
+    agent: str, provider_id: str, settings: dict[str, Any]
+) -> None:
+    """Replace one row's settings_config without the delete→re-add dance.
+
+    Used for the official Claude row (subitem 7): its credentials/native
+    login must survive an edit, and the generic dance would drop the login
+    row entirely."""
+    path = _db_path()
+    conn = sqlite3.connect(path, timeout=15)
+    try:
+        conn.execute("PRAGMA busy_timeout=15000")
+        conn.execute("BEGIN IMMEDIATE")
+        count = conn.execute(
+            "UPDATE providers SET settings_config = ? WHERE id = ? AND app_type = ?",
+            (json.dumps(settings, ensure_ascii=False, separators=(",", ":")),
+             provider_id, agent),
+        ).rowcount
+        conn.commit()
+        if not count:
+            raise AdapterError(ERR_NOT_FOUND, f"provider not found: {provider_id}")
+    except sqlite3.Error as exc:
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+        raise AdapterError(ERR_CLI, f"db settings write failed: {exc}") from exc
+    finally:
+        conn.close()
+
+
 def _db_merge_row_extra(
     agent: str, provider_id: str, extra: dict[str, Any]
 ) -> None:
@@ -1662,6 +1693,9 @@ def op_edit(agent: str, provider_id: str, request: dict[str, Any]) -> list[dict[
     api_key = str(request.get("api_key") or "")
     if agent == "codex" and _is_official_codex_row(row):
         _edit_official_models(row, patch)
+        return op_list(agent)
+    if agent == "claude" and provider_id == _OFFICIAL_ROW_ID["claude"]:
+        _edit_official_claude(row, patch, api_key)
         return op_list(agent)
     new_settings = _merge_patch(agent, row["settings"], provider_id, patch, api_key)
     new_name = str(patch.get("name") or row["name"])
@@ -2714,6 +2748,48 @@ def _apply_official_preferences(prefs, row, owner=None) -> None:
                                   owner, staged_preferences=staged)
     if owner is None and not applied:
         raise AdapterError(ERR_CLI, "Codex configuration changed while applying official models. Retry the edit.")
+
+
+def _edit_official_claude(
+    row: dict[str, Any], patch: dict[str, Any], api_key: str = ""
+) -> None:
+    """Edit the native Claude subscription in place (subitem 7).
+
+    Unlike Codex, the Claude official row is not a generated catalog: its
+    role-slot env and auto-compact watermark live in settings_config. Write
+    them directly so the cc-switch login/credentials survive; when the row is
+    current, re-apply the live files through the same switch path a normal
+    provider edit uses."""
+    settings = dict(row["settings"]) if isinstance(row.get("settings"), dict) else {}
+    env = dict(settings.get("env") or {})
+    extras = patch.get("env")
+    if isinstance(extras, dict):
+        for key, value in extras.items():
+            if not isinstance(key, str):
+                continue
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = str(value)
+    if api_key:
+        env["ANTHROPIC_AUTH_TOKEN"] = api_key
+    if "compact_threshold" in patch:
+        compact = _validated_compact(patch)
+        if compact:
+            _apply_claude_compact(env, compact)
+        else:
+            env.pop("CLAUDE_AUTO_COMPACT_ENABLED", None)
+            env.pop("CLAUDE_AUTO_COMPACT_WINDOW", None)
+    settings["env"] = env
+    _db_write_settings("claude", row["id"], settings)
+    if row.get("is_current"):
+        updated = {**row, "settings": settings}
+        secrets = snapshot_secrets("claude", [updated])
+        if _settings_are_real("claude", updated):
+            _cli_switch("claude", row["id"], secrets)
+        else:
+            _cli_switch_empty_config("claude", row["id"])
+        _point_stub_at_shim("claude")
 
 
 def _edit_official_models(row: dict[str, Any], patch: dict[str, Any]) -> None:

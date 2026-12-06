@@ -31,7 +31,10 @@ const props = withDefaults(defineProps<{
   rank?: number | null;
   /** R10-2: routing/aggregate only — dragging/keyboard reorders the list. */
   reorderable?: boolean;
-}>(), { mode: "direct", enabled: false, rank: null, reorderable: false });
+  /** D-20 subitem 6: the official subscription is direct-only; its 启用
+   * button is disabled in routing/aggregate. */
+  official?: boolean;
+}>(), { mode: "direct", enabled: false, rank: null, reorderable: false, official: false });
 const emit = defineEmits<{
   (e: "activate"): void;
   (e: "edit"): void;
@@ -45,6 +48,11 @@ const emit = defineEmits<{
 const isDirect = computed(() => props.mode === "direct");
 const isActive = computed(() =>
   isDirect.value ? props.provider.is_current : props.enabled);
+const startDisabled = computed(() =>
+  props.busy || (!isDirect.value && props.official));
+const startTitle = computed(() =>
+  !isDirect.value && props.official
+    ? t("ccswitch.officialDirectOnly") : t("ccswitch.activateHint"));
 
 /** Icon resolution: the db icon is a BRAND ID for the official rows
  * ('anthropic' / 'openai' — rendered as inline SVG marks, 手测 r6#2: the
@@ -148,7 +156,7 @@ function onDragStart(event: DragEvent): void {
       <span v-if="actualModel" class="actual">{{ t("ccswitch.actualModel") }}：{{ actualModel }}</span>
     </span>
     <span class="actions persistent" @click.stop @keydown.stop>
-      <button class="start" :disabled="busy" :title="t('ccswitch.activateHint')"
+      <button class="start" :disabled="startDisabled" :title="startTitle"
               @click="emit('activate')">
         <span class="tri" aria-hidden="true">▶</span>
         {{ t("ccswitch.enableBtn") }}

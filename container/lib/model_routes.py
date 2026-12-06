@@ -41,6 +41,12 @@ def state():
         # aggregate. Rows absent here fall back to the catalog's own order.
         db.execute("""CREATE TABLE IF NOT EXISTS provider_order(agent TEXT, seq INTEGER,
                       pid TEXT, PRIMARY KEY(agent, pid))""")
+        # D-20 subitem 5: the direct-mode selection is independent of the
+        # routing/aggregate candidate pools. Save it when leaving direct so
+        # switching back restores the same provider instead of the routing
+        # head cc-switch was pointed at.
+        db.execute("""CREATE TABLE IF NOT EXISTS direct_selection(agent TEXT PRIMARY KEY,
+                      pid TEXT NOT NULL)""")
         # Separate table keeps B4 confirmations readable across upgrades.
         db.execute("CREATE TABLE IF NOT EXISTS model_choice(id TEXT PRIMARY KEY, options TEXT, selected TEXT)")
         yield db
@@ -200,6 +206,46 @@ def _ordered_items(db, agent, providers):
     return items
 
 
+def _mode_row(db, agent):
+    """The explicitly persisted mode row; None when the user never chose."""
+    row = db.execute("SELECT value FROM mode WHERE agent=?", (agent,)).fetchone()
+    return row[0] if row else None
+
+
+def _save_direct_selection(db, agent):
+    """Freeze the current direct choice before routing/aggregate takes over
+    cc-switch's `is_current` (subitem 5: the two selections stay independent)."""
+    snapshot = adapter()["read_snapshot"](agent)
+    current = next((row["id"] for row in snapshot if row["is_current"]), None)
+    if current:
+        db.execute("INSERT OR REPLACE INTO direct_selection VALUES(?,?)",
+                   (agent, current))
+
+
+def _dispatchable_ordered(db, agent, mode):
+    """Eligible third-party providers in the user's card order."""
+    third, _ = catalog(agent)
+    dispatchable = {pid: entry for pid, entry in third.items()
+                    if eligible(entry[0], mode) and entry[1]}
+    if not dispatchable:
+        return []
+    return [pid for pid, _ in _ordered_items(db, agent, dispatchable)]
+
+
+def _repoint_active_pool(db, agent, mode):
+    """D-20 subitem 8: while routing/aggregate is active, the sidebar's rank-1
+    enabled provider IS what cc-switch dispatches to. Re-point after a pool
+    membership or order change so /model and the CLI agree. No persisted row
+    means the documented default mode, aggregate."""
+    if (_mode_row(db, agent) or "aggregate") != mode:
+        return
+    ordered = _dispatchable_ordered(db, agent, mode)
+    if not ordered:
+        return
+    adapter()["op_switch"](agent, ordered[0])
+    adapter()["_point_stub_at_shim"](agent)
+
+
 def aggregate_providers(agent):
     providers, active = catalog(agent)
     if not active:
@@ -302,6 +348,9 @@ def control(agent, request):
             adapter()["_db_merge_meta"](agent, pid, {key: setting})
             changed(db, agent)
             providers, active = candidate_catalog(agent)
+            # Enabling the rank-1 provider (or disabling the current head)
+            # must move cc-switch's current to the new ordered head.
+            _repoint_active_pool(db, agent, pool)
         elif action == "reorder":
             # Lenient by design: `order` may cover only part of the candidate
             # pool. `_ordered_items` appends any provider not listed here (e.g.
@@ -317,12 +366,18 @@ def control(agent, request):
             db.executemany("INSERT INTO provider_order VALUES(?,?,?)",
                            [(agent, seq, pid) for seq, pid in enumerate(order)])
             changed(db, agent)
+            active_mode = _mode_row(db, agent) or "aggregate"
+            if active_mode in ("routing", "aggregate"):
+                _repoint_active_pool(db, agent, active_mode)
         elif action not in ("get", "mode"):
             raise RouteError("Unknown routing operation")
         if action in ("save", "mode"):
             mode = request.get("mode")
             if mode not in ("direct", "routing", "aggregate"):
                 raise RouteError("Invalid routing mode")
+            previous_mode = _mode_row(db, agent)
+            if previous_mode == "direct" and mode != "direct":
+                _save_direct_selection(db, agent)
             if mode in ("routing", "aggregate"):
                 # D-19: routing/aggregate 派发走 shim。需要至少一个可派发的
                 # 第三方（eligible + 提供模型），并且入口指到 shim。
@@ -345,11 +400,21 @@ def control(agent, request):
                 # 改指入口、无副作用；op_switch 之后再调只是兜底，不重挂。
                 adapter()["_point_stub_at_shim"](agent)
                 check_entrypoint(agent)
-            if mode == "direct" and active:
+            if mode == "direct":
+                # Restore the direct-mode choice saved when the user left it;
+                # fall back to cc-switch's current row (old behavior) when the
+                # saved provider was removed meanwhile.
                 api = adapter()
-                current = next((row for row in api["read_snapshot"](agent) if row["is_current"]), None)
-                if current:
-                    api["op_switch"](agent, current["id"])
+                snapshot = api["read_snapshot"](agent)
+                saved = db.execute(
+                    "SELECT pid FROM direct_selection WHERE agent=?", (agent,)).fetchone()
+                saved_id = saved[0] if saved else None
+                target = next((row["id"] for row in snapshot
+                               if row["id"] == saved_id), None)
+                if target is None:
+                    target = next((row["id"] for row in snapshot if row["is_current"]), None)
+                if target:
+                    api["op_switch"](agent, target)
             db.execute("INSERT OR REPLACE INTO mode VALUES(?,?)", (agent, mode))
             changed(db, agent)
         mode = (db.execute("SELECT value FROM mode WHERE agent=?", (agent,)).fetchone()

@@ -42,6 +42,8 @@ const explorer = useWorkspaceExplorerStore();
 const runtime = useRuntimeStore();
 const settings = useSettingsStore();
 const wsStore = useWorkspacesStore();
+// D-20 subitem 4: the toolbar refresh drives the Provider pane.
+const providersTab = ref<InstanceType<typeof CcSwitchUiTab> | null>(null);
 
 const selectedPaths = ref<string[]>([]);
 const selectionAnchor = ref<string | null>(null);
@@ -918,6 +920,10 @@ function onToolbarRefresh() {
     void explorer.loadConversations(true);
     return;
   }
+  if (explorer.activeKind === "providers") {
+    void providersTab.value?.refresh();
+    return;
+  }
   void explorer.refreshRoot();
 }
 
@@ -1155,7 +1161,7 @@ function onTreeKeydown(e: KeyboardEvent) {
       class="explorer-body"
       :data-testid="explorer.activeKind === 'providers' ? 'providers-view' : 'extensions-view'"
     >
-      <CcSwitchUiTab v-if="explorer.activeKind === 'providers'" :visible="true" />
+      <CcSwitchUiTab v-if="explorer.activeKind === 'providers'" ref="providersTab" :visible="true" />
       <ExtensionsView v-else />
     </div>
     <!-- 10e: cross-fade between the tree and artifacts panels (out-in). -->

@@ -479,6 +479,46 @@ class AddTests(AdapterTestCase):
         self.assertEqual(self.cli.calls, [])
 
 
+class OfficialClaudeEditTests(AdapterTestCase):
+    def test_edit_updates_role_env_in_place_and_keeps_native_login(self):
+        seed_provider(self.dir, "claude-official", {
+            "ANTHROPIC_MODEL": "old-model",
+            "ANTHROPIC_AUTH_TOKEN": "sk-native-login",
+            "KEEP_ME": "yes",
+        })
+        A.op_edit("claude", "claude-official", {"patch": {
+            "env": {"ANTHROPIC_MODEL": "new-model",
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL": "opus-new"},
+            "compact_threshold": 120000,
+        }})
+        env = stored_settings(self.dir, "claude-official")["env"]
+        self.assertEqual(env["ANTHROPIC_MODEL"], "new-model")
+        self.assertEqual(env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "opus-new")
+        # The native subscription credential and unrelated settings survive.
+        self.assertEqual(env["ANTHROPIC_AUTH_TOKEN"], "sk-native-login")
+        self.assertEqual(env["KEEP_ME"], "yes")
+        self.assertEqual(env["CLAUDE_AUTO_COMPACT_ENABLED"], "true")
+        self.assertEqual(env["CLAUDE_AUTO_COMPACT_WINDOW"], "120000")
+        # No delete -> re-add dance: the row and its login stay put.
+        self.assertIn("claude-official", [r["id"] for r in A.read_snapshot("claude")])
+        self.assertFalse(any(
+            (" add" in " ".join(c.args)) or (" delete" in " ".join(c.args))
+            for c in self.cli.calls))
+        view = A.provider_view("claude", next(
+            r for r in A.read_snapshot("claude") if r["id"] == "claude-official"))
+        self.assertEqual(view["role_env"]["ANTHROPIC_MODEL"], "new-model")
+
+        # Clearing a role slot and the compact watermark writes them out.
+        A.op_edit("claude", "claude-official", {"patch": {
+            "env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": None},
+            "compact_threshold": 0,
+        }})
+        env = stored_settings(self.dir, "claude-official")["env"]
+        self.assertNotIn("ANTHROPIC_DEFAULT_OPUS_MODEL", env)
+        self.assertNotIn("CLAUDE_AUTO_COMPACT_ENABLED", env)
+        self.assertNotIn("CLAUDE_AUTO_COMPACT_WINDOW", env)
+
+
 class EditDanceTests(AdapterTestCase):
     def _seed_two(self):
         seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)

@@ -32,7 +32,11 @@ const props = defineProps<{
   busyOp?: string;
 }>();
 const busyOp = computed(() => props.busyOp ?? "");
-const official = computed(() => props.agent === "codex" && props.provider?.id === "codex-official");
+// D-20 subitem 7: both native subscriptions are editable — Codex through
+// its generated model catalog, Claude through its role-slot env in place.
+const official = computed(() => props.agent === "codex"
+  ? props.provider?.id === "codex-official"
+  : props.provider?.id === "claude-official");
 const emit = defineEmits<{
   (e: "save", request: import("../../types").CcSwitchRequest, editingId: string | null): void;
   (e: "back"): void;
@@ -260,9 +264,16 @@ async function onBack(): Promise<void> {
 
 function buildRequest(): import("../../types").CcSwitchRequest {
   if (official.value) {
+    const base = { compact_threshold: parsedCompact.value };
+    if (props.agent === "claude") {
+      // Claude official carries its mapping as env role slots (the backend
+      // writes the row in place so the native login survives).
+      return { patch: { ...base,
+        env: Object.fromEntries(ROLE_SLOTS.map((s) => [s.key, roles[s.key] || null])) } };
+    }
     return { patch: {
       model: modelField.value.trim(),
-      compact_threshold: parsedCompact.value,
+      ...base,
       model_catalog: { models: catalog.value.map(m => ({
         model: m.model.trim(), contextWindow: m.context_window, display_name: m.display_name.trim(),
       })) },

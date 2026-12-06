@@ -440,7 +440,7 @@ export interface ModelRoutingSettings {
   mode: "aggregate" | "routing" | "direct";
   active: boolean;
   providers: { id: string; name: string; models: string[]; current: boolean; enabled: boolean;
-    queue_enabled: boolean; policy: "inherit" | "enabled" | "disabled" }[];
+    official: boolean; queue_enabled: boolean; policy: "inherit" | "enabled" | "disabled" }[];
   rules: Record<string, string[]>;
 }
 export interface ModelRoutingQuestion {
