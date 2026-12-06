@@ -595,77 +595,108 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* b11 (D-5): shadcn-style provider pane — tokenized rhythm, one segmented
+ * agent toggle, rounded banners, and a shared header CTA. Visual only; the
+ * switch/activate/reorder wiring above is untouched. */
 .ccswitch-tab {
   flex: 1; min-height: 0; min-width: 0;
   display: flex; flex-direction: column;
+  gap: var(--space-2);
   background: var(--surface);
-  overflow: auto; padding: 12px 16px;
+  overflow: auto; padding: var(--space-4);
   outline: none;
 }
-.head { display: flex; align-items: center; gap: 8px; }
+.head { display: flex; align-items: center; gap: var(--space-2); }
 .spacer { flex: 1; }
-/* PP r2 (user ruling): cc-switch-style icon chip toggle (was text pills). */
+/* PP r2: cc-switch-style icon chip toggle (was text pills). b11: unified
+ * shadcn segmented track — muted surface, raised accent-ringed active chip. */
 .agent-toggle {
-  display: inline-flex; align-items: center; gap: 2px;
+  display: inline-flex; align-items: center; gap: var(--space-1);
   padding: 3px; background: var(--surface-2);
   border: var(--border-w) solid var(--border); border-radius: var(--radius-md);
+  box-shadow: var(--shadow-soft);
 }
 .agent-toggle button {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 30px; height: 26px; padding: 0;
+  width: var(--control-h-md); height: var(--control-h-sm); padding: 0;
   background: none; border: none; border-radius: var(--radius-sm);
-  color: var(--text-faint);
+  color: var(--text-faint); cursor: pointer;
+  transition: color var(--duration-fast) var(--ease),
+    background-color var(--duration-fast) var(--ease),
+    box-shadow var(--duration-fast) var(--ease);
 }
 .agent-toggle button:hover { color: var(--text-2); background: var(--surface-hover); }
-.agent-toggle button.active { background: var(--accent-soft); color: var(--accent); }
+.agent-toggle button.active {
+  background: var(--surface-3); color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent), var(--shadow-soft);
+}
+.agent-toggle button:disabled { opacity: 0.45; cursor: default; }
 .agent-toggle button svg { display: block; }
 
-.banner { padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); font-size: var(--font-sm); }
-.banner.warn { background: var(--warn-bg); color: var(--warn-fg); }
-.banner.err { background: var(--error-bg); color: var(--error-fg); }
+.banner {
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-md); font-size: var(--font-sm);
+}
+.banner.warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-fg); }
+.banner.err { background: var(--error-bg); border-color: var(--error-border); color: var(--error-fg); }
+.banner.ok { background: var(--success-bg); border-color: var(--success); color: var(--success); }
 /* Manual-test r5 #3: the mapped message alone hid the diagnosis — render
  * the WorkbenchError.technical_detail under it when they differ. */
 .banner .banner-detail {
-  margin: 4px 0 0;
+  margin: var(--space-1) 0 0;
   font-size: var(--font-xs);
   opacity: 0.85;
   word-break: break-all;
   user-select: text;
 }
-/* S1 (⑤/A-21715): ONE grid template shared by header and rows. The last
- * track is FIXED, not auto — an auto track sizes to its own content
- * (buttons in rows vs "操作" text in the header), which desynced the 1fr
- * column and shifted everything after it (user evidence @zoom 1.5). */
-.cards {
-  display: flex; flex-direction: column; gap: 8px;
-}
+.cards { display: flex; flex-direction: column; gap: var(--space-2); }
 .cards .flash { animation: row-flash 1.3s var(--ease); }
 @keyframes row-flash {
   0% { background: var(--accent-soft); }
   100% { background: var(--surface-2); }
 }
-/* PP (D-12): the old table styles (.row/.head-row/.cur…) went with the
- * card-ification; row-flash still animates the newly-current CARD. */
-.banner.ok { background: var(--success-bg); color: var(--success); }
-.empty { color: var(--text-muted); font-size: var(--font-md); }
-button {
-  background: var(--surface-3); color: var(--text-2); border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md); padding: 4px 12px; cursor: pointer;
+/* PP (D-12): the old table styles went with the card-ification; row-flash
+ * still animates the newly-current CARD. */
+.empty {
+  margin: var(--space-8) 0;
+  color: var(--text-muted); font-size: var(--font-md);
+  text-align: center;
 }
-button:disabled { opacity: 0.45; cursor: default; }
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
-button.danger { background: var(--error-bg); color: var(--error-fg); }
+.hidden-note {
+  margin: var(--space-3) 0 0;
+  font-size: var(--font-xs); color: var(--text-faint);
+  text-align: center;
+}
+/* Header-level actions follow the shared shadcn control sizing (scoped so the
+ * icon chip toggle above keeps its compact hit area). */
+.head > button {
+  min-height: var(--control-h-md); padding: 0 var(--space-4);
+  background: var(--surface-3); color: var(--text-2);
+  border: var(--border-w) solid var(--border-strong);
+  border-radius: var(--radius-md);
+  font-size: var(--font-sm); font-weight: 600; cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease),
+    border-color var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease);
+}
+.head > button:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.head > button:disabled { opacity: 0.45; cursor: default; }
+.head > button.primary {
+  background: var(--accent); border-color: var(--accent);
+  color: var(--accent-fg); box-shadow: var(--shadow-soft);
+}
+.head > button.primary:hover:not(:disabled) { background: var(--accent-hover); color: var(--accent-fg); }
+.head > button.danger { background: var(--error-bg); color: var(--error-fg); }
 
 /* [1m] toggle rides inline at the end of the three applicable slots. */
 
 /* --- IDEA-5 (5d): the mapping section --- */
-
 .roles-title { font-size: var(--font-sm); color: var(--text-2); font-weight: 600; }
 button.ghost { background: transparent; }
 
 /* 手测 r2: switch feedback styles live in the GLOBAL ToastHost now. */
-/* PP r3/r4: agent-toggle crossfade — soft 200ms fade, no stale dim (the
- * dimmed flash read as a broken middle state). */
+/* PP r3/r4: agent-toggle crossfade — soft 200ms fade, no stale dim. */
 .swap-enter-active, .swap-leave-active {
   transition: opacity var(--duration-normal) var(--ease),
               transform var(--duration-normal) var(--ease);

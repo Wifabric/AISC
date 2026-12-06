@@ -103,31 +103,33 @@ onMounted(() => { void update({ action: "get" }); });
 </template>
 
 <style scoped>
-/* R10-1: shadcn-style segmented control — one full-width track, equal
- * segments, the selected segment filled with the accent tint. B mode: no
- * Tailwind/shadcn, only the semantic token palette. */
+/* b11 (D-5): shadcn-style segmented control — a muted track with a raised,
+ * accent-ringed selected segment. Visual only; mode wiring is unchanged. */
 .mode-switch {
   display: flex; align-self: stretch; gap: 2px;
-  margin: var(--space-2) 0 0; padding: 3px;
-  background: var(--surface-2); border: var(--border-w) solid var(--border);
-  border-radius: var(--radius-md); box-shadow: var(--shadow-soft);
+  margin: 0; padding: 3px;
+  background: var(--surface-2);
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-soft);
 }
 .mode-switch button {
   flex: 1;
   display: inline-flex; align-items: center; justify-content: center;
   min-height: var(--control-h-sm); padding: 0 var(--space-3);
   background: none; border: none; border-radius: var(--radius-sm);
-  color: var(--text-muted); font-size: var(--font-sm); cursor: pointer;
+  color: var(--text-muted); font-size: var(--font-sm); font-weight: 500; cursor: pointer;
   transition: color var(--duration-fast) var(--ease),
-              background-color var(--duration-fast) var(--ease);
+              background-color var(--duration-fast) var(--ease),
+              box-shadow var(--duration-fast) var(--ease);
 }
 .mode-switch button:hover:not(:disabled) { color: var(--text-2); background: var(--surface-hover); }
 .mode-switch button.active {
-  background: var(--accent-soft); color: var(--accent);
-  font-weight: 600; box-shadow: var(--shadow-soft);
+  background: var(--surface-3); color: var(--accent); font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--accent), var(--shadow-soft);
 }
 .mode-switch button:disabled { opacity: 0.45; cursor: default; }
-.hint { margin: var(--space-1) 0 0; color: var(--text-muted); font-size: var(--font-sm); }
+.hint { margin: 0; color: var(--text-muted); font-size: var(--font-sm); }
 .hint.err { color: var(--error-fg); }
 .hint.warn { color: var(--warn-fg); }
 </style>

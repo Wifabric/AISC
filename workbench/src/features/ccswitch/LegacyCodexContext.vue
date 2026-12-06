@@ -107,12 +107,45 @@ function editSelected() {
 </template>
 
 <style scoped>
-.context-picker { display: grid; align-content: start; gap: var(--space-2); color: var(--text-2); }
-h2, h3, p { margin: 0; }
-fieldset, .entry { display: flex; gap: var(--space-2); align-items: baseline; }
-.entry { margin-block: var(--space-1); white-space: pre-wrap; overflow-wrap: anywhere; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto; background: var(--surface-2); padding: var(--space-2); }
-button, select, textarea { font: inherit; color: var(--text-2); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-1); }
-button.primary { margin-inline-start: var(--space-2); color: var(--accent-fg); background: var(--accent); }
-button:disabled { opacity: .5; }
+/* b11 (D-5): legacy-codex context picker under the shared shadcn form look. */
+.context-picker { display: grid; align-content: start; gap: var(--space-3); color: var(--text-2); }
+h2 { margin: 0; font-size: var(--font-lg); color: var(--text); }
+h3 { margin: 0; font-size: var(--font-sm); color: var(--text-2); text-transform: uppercase; letter-spacing: 0.4px; }
+p { margin: 0; font-size: var(--font-sm); }
+fieldset {
+  display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center;
+  margin: 0; padding: var(--space-3);
+  border: var(--border-w) solid var(--border); border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+legend { padding: 0 var(--space-1); font-size: var(--font-xs); color: var(--text-muted); }
+.entry {
+  display: flex; gap: var(--space-2); align-items: baseline;
+  margin-block: var(--space-1); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+pre {
+  margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 16rem; overflow: auto;
+  background: var(--surface-2); border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-md); padding: var(--space-3); font-size: var(--font-sm);
+}
+button, select, textarea {
+  font: inherit; color: var(--text-2); background: var(--surface-3);
+  border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-md);
+  padding: 0 var(--space-3); min-height: var(--control-h-md); font-size: var(--font-sm);
+  transition: background-color var(--duration-fast) var(--ease),
+    border-color var(--duration-fast) var(--ease);
+}
+textarea {
+  min-height: calc(var(--control-h-md) * 3);
+  padding: var(--space-2) var(--space-3); resize: vertical;
+}
+button { cursor: pointer; }
+button:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); border-color: var(--accent); }
+button.primary {
+  margin-inline-start: var(--space-2); color: var(--accent-fg);
+  background: var(--accent); border-color: var(--accent); box-shadow: var(--shadow-soft);
+}
+button.primary:hover:not(:disabled) { background: var(--accent-hover); color: var(--accent-fg); }
+button:disabled { opacity: .5; cursor: default; }
 </style>

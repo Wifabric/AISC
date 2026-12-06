@@ -170,48 +170,60 @@ function onDragStart(event: DragEvent): void {
 </template>
 
 <style scoped>
+/* b11 (D-5): shadcn-style provider card — rounded-lg surface, quiet border,
+ * soft lift on hover, accent ring + tint for the active/enabled row. Pure
+ * visual; the R10 badge/rank/action semantics and class names are unchanged. */
 .card {
-  display: flex; align-items: center; gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: var(--space-3);
   background: var(--surface-2);
   border: var(--border-w) solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-soft);
   transition: border-color var(--duration-normal) var(--ease),
-              background-color var(--duration-normal) var(--ease);
+              background-color var(--duration-normal) var(--ease),
+              box-shadow var(--duration-normal) var(--ease);
 }
-/* R10-1: the active card (current in direct, candidate in routing/aggregate)
- * carries the accent border + tint; pool candidates outside the list are
- * dimmed. Hover still previews the accent edge. */
-.card:hover, .card:focus-within { border-color: var(--accent); }
-.card.current, .card.enabled { border-color: var(--accent); background: var(--accent-soft); }
+.card:hover, .card:focus-within {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-1);
+}
+.card.current, .card.enabled {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent), var(--shadow-soft);
+}
 .card.dim { opacity: 0.62; }
 /* R10-2: the reorder affordance sits left of the rank. */
 .handle-group {
-  flex: none; display: inline-flex; align-items: center; gap: 1px;
+  flex: none; display: inline-flex; align-items: center; gap: var(--space-1);
   color: var(--text-faint);
 }
 .drag-handle {
-  padding: 0 2px; background: none; border: none; cursor: grab;
+  padding: 0 var(--space-1); background: none; border: none;
+  border-radius: var(--radius-sm); cursor: grab;
   color: inherit; font-size: var(--font-md); line-height: 1;
   letter-spacing: -1px;
 }
+.drag-handle:hover { color: var(--text-2); background: var(--surface-hover); }
 .drag-handle:active { cursor: grabbing; }
 .drag-handle:focus-visible, .move:focus-visible {
   outline: none; box-shadow: 0 0 0 2px var(--accent-soft);
 }
-.move-col { display: inline-flex; flex-direction: column; gap: 1px; }
+.move-col { display: inline-flex; flex-direction: column; gap: 2px; }
 .move {
-  width: 15px; height: 13px; padding: 0;
+  width: 16px; height: 14px; padding: 0;
   display: inline-flex; align-items: center; justify-content: center;
   background: var(--surface-3); color: var(--text-muted);
   border: var(--border-w) solid var(--border); border-radius: var(--radius-sm);
   font-size: 8px; line-height: 1; cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease);
 }
 .move:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }
 .move:disabled { opacity: 0.45; cursor: default; }
 .rank {
-  flex: none; width: 20px; height: 20px;
+  flex: none; width: 22px; height: 22px;
   display: inline-flex; align-items: center; justify-content: center;
   border-radius: var(--radius-sm); background: var(--surface-3);
   color: var(--text-muted); font-size: var(--font-xs); font-weight: 700;
@@ -219,43 +231,53 @@ function onDragStart(event: DragEvent): void {
 }
 .rank.dim { color: var(--text-faint); font-weight: 400; }
 .glyph {
-  flex: none; width: 34px; height: 34px; border-radius: var(--radius-full);
+  flex: none; width: 36px; height: 36px; border-radius: var(--radius-full);
   display: inline-flex; align-items: center; justify-content: center;
-  background: var(--surface-3); color: var(--text-2); font-size: var(--font-md);
+  background: var(--surface-3); color: var(--text-2);
+  border: var(--border-w) solid var(--border);
+  font-size: var(--font-md); font-weight: 600;
 }
 .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .title-row { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
-.name { flex: 0 1 auto; min-width: 0; font-size: var(--font-md); color: var(--text);
-  font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.note { color: var(--text-faint); margin-left: 4px; }
+.name {
+  flex: 0 1 auto; min-width: 0; font-size: var(--font-base); color: var(--text);
+  font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.note { color: var(--text-faint); margin-left: var(--space-1); }
 .badge {
   flex: none; display: inline-flex; align-items: center;
-  min-height: 17px; padding: 0 6px; border-radius: var(--radius-sm);
+  min-height: 18px; padding: 0 var(--space-2); border-radius: var(--radius-sm);
   font-size: var(--font-xs); font-weight: 600;
 }
 .badge.current { background: var(--accent); color: var(--accent-fg); }
 .badge.enabled { background: var(--success-soft); color: var(--success); }
-.url { font-size: var(--font-xs); color: var(--text-muted); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.actual { font-size: var(--font-xs); color: var(--accent); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-/* R10-1: the action group is ALWAYS visible — hover-only actions were
-   undiscoverable (and unreachable on touch/keyboard). The 启用 button leads,
-   styled like the cc-switch desktop's primary action. */
+.url {
+  font-size: var(--font-xs); color: var(--text-muted); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.actual {
+  font-size: var(--font-xs); color: var(--accent); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; font-weight: 600;
+}
+/* R10-1: the action group is ALWAYS visible; 启用 leads as the primary CTA. */
 .actions { display: inline-flex; flex: none; gap: var(--space-1); }
 .actions button {
-  min-width: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0;
+  min-width: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0 var(--space-2);
   background: var(--surface-3); color: var(--text-muted);
   border: var(--border-w) solid var(--border); border-radius: var(--radius-sm);
   cursor: pointer; font-size: var(--font-sm);
+  transition: background-color var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease),
+    border-color var(--duration-fast) var(--ease);
 }
 .actions button:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }
 .actions .start {
   background: var(--accent); color: var(--accent-fg);
-  border-color: var(--accent); font-weight: 600; padding: 0 10px;
+  border-color: var(--accent); font-weight: 600;
+  box-shadow: var(--shadow-soft);
 }
-.actions .start .tri { font-size: var(--font-xs); margin-right: 4px; }
-.actions .start:hover:not(:disabled) { filter: brightness(1.15); color: var(--accent-fg); }
-.actions button.danger:hover:not(:disabled) { color: var(--error-fg); border-color: var(--error-border); }
+.actions .start .tri { font-size: var(--font-xs); margin-right: var(--space-1); }
+.actions .start:hover:not(:disabled) { background: var(--accent-hover); color: var(--accent-fg); }
+.actions button.danger:hover:not(:disabled) { color: var(--error-fg); border-color: var(--error-border); background: var(--error-bg); }
 .actions button:disabled { opacity: 0.45; cursor: default; }
 </style>
