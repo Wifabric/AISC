@@ -1,3 +1,9 @@
+# Workbench 2.2.1 正式交付（2026-12-06）
+
+preview.4 → preview.7 四轮真机验证后正式发布：tag `v2.2.1`（final），安装器 sha256 `90bfbcf354b2b5729695246e7b29071ab5303c0d7cdd2f30843e8363c43a28ed`。preview.7 交付确认 P1–P24 全 PASS；转下一版 U-9（工作区身份区分 host）/ U-10（文件选择弹窗统一）/ U-11（cc-switch 官方订阅凭据托管）。详见 [HANDTEST](docs/plans/next-dev-plans/HANDTEST.md) 与 [decisions](docs/plans/next-dev-plans/decisions.md)。
+
+以下为 2.2.1 预览迭代中的用户实测反馈（均已当期修复或转下一版）。
+
 # 2.2.1 preview.4 实测结果（2026-12-05；#2/#3 转下一版，见 HANDTEST/decisions）
 
 - [ ] handtest 镜像 `aisc-handtest:2.2.1-preview.2-c0799f96` 重新构建完成后 Workbench「启动」仍灰，手测被阻断（先诊断，属环境/流程问题，非产品反馈）。

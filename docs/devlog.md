@@ -1,5 +1,9 @@
 # AISC — 开发日志
 
+## Workbench 2.2.1 正式发布（2026-12-06）
+
+2.2.1 经 preview.4 → preview.7 四轮真机验证后正式发布：tag `v2.2.1`（final，非 prerelease，`948bee43`），安装器 `AISC-Workbench-2.2.1-setup.exe` sha256 `90bfbcf354b2b5729695246e7b29071ab5303c0d7cdd2f30843e8363c43a28ed`。preview.7 交付确认 P1–P24 全 PASS（Provider 配置页重设计 / 路由-聚合回退链 / 远程 SSH 体验 / 工作记录静默刷新 / 文件侧边栏排序 / 镜像自动重建）。离线依赖刷新 codex 0.174.0 / claude 2.1.337。发布前门禁 `local-gates.sh --release` 全绿。见[发布说明](docs/releases/v2.2.1.md)。
+
 ## Workbench 2.2.0 正式发布（2026-11-30）
 
 2.2.0 经 8 个 preview 迭代（v2.2.0-preview.1 … preview.8）真机验证后正式发布：tag `v2.2.0`（final，非 prerelease），setup.exe 434.65 MB + sha256 `e84ff6a9…7507`。preview.8 交付确认 3/3 PASS（T2 策略组可点 / T8 终端闪烁根修 / 设置导航）；发布后验证经主开发裁定跳过。离线依赖刷新 cc-switch v5.11.4 / codex 0.172.0 / claude 2.1.332。计划集已归档 `docs/archive/2.2.0-dev-plans/`，结项 WRITEBACK 见 `WRITEBACK.md`。见[发布说明](docs/releases/v2.2.0.md)。
