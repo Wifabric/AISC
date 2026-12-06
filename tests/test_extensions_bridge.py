@@ -204,6 +204,37 @@ class BridgeTests(unittest.TestCase):
         i = argv.index("/usr/local/bin/aisc-extensions-adapter")
         self.assertEqual(argv[i + 3], '["owner/repo:a,b"]')
 
+    def test_sync_management_transports_ids_and_parses_detail(self):
+        calls = []
+
+        def run_captured(argv, timeout=0.0, input_text=""):
+            calls.append({"argv": list(argv), "timeout": timeout})
+            return SimpleNamespace(
+                exit_code=0,
+                stdout=json.dumps({
+                    "schema": ext.PROTOCOL, "operation_id": "sync-op",
+                    "op": "sync-management", "ok": True,
+                    "detail": json.dumps({
+                        "added": [], "removed": ["gone"], "synced": True,
+                    }),
+                }) + "\n",
+                stderr="",
+            )
+
+        executor = SimpleNamespace(run_captured=run_captured)
+        with mock.patch.object(ext, "resolve_running_container", return_value="ct-1"):
+            data = ext.extensions_sync_management(
+                "rid", "/ws", executor, item_id="gone")
+
+        argv = calls[0]["argv"]
+        i = argv.index("/usr/local/bin/aisc-extensions-adapter")
+        self.assertEqual(argv[i + 1:i + 3], ["sync-management", "--id"])
+        self.assertEqual(argv[i + 3], "gone")
+        self.assertEqual(data["op"], "sync-management")
+        self.assertEqual(data["removed"], ["gone"])
+        self.assertTrue(data["synced"])
+        self.assertEqual(data["operation_id"], "sync-op")
+
     def test_adapter_error_maps_to_cli_error(self):
         def run_captured(argv, timeout=0.0, input_text=""):
             return SimpleNamespace(

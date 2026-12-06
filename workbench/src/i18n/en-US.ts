@@ -1046,6 +1046,7 @@ export const enUS: Record<string, string> = {
   "extensions.marketSearch": "Search skills marketplace (skills.sh)",
   "extensions.marketSearchBtn": "Search",
   "extensions.checkUpdates": "Check updates",
+  "extensions.openFolder": "Open folder",
   "extensions.updatesChecking": "Checking updates…",
   "extensions.updatesCheckFailed": "Update check failed",
   "extensions.updateAvailable": "Update available",

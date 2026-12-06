@@ -47,7 +47,7 @@ pub(crate) const LEASE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// v2.1.17 b2: `updates-check` reports only market metadata with comparable
 /// version evidence; unsupported sources remain explicit in adapter output.
-const EXTENSIONS_OPS: [&str; 30] = [
+const EXTENSIONS_OPS: [&str; 31] = [
     "module-plan", "module-step", "module-status",
     "github-auth-status", "github-auth-save", "github-auth-check",
     "list", "toggle", "delete", "skill-install", "skill-install-group",
@@ -57,6 +57,7 @@ const EXTENSIONS_OPS: [&str; 30] = [
     "skill-repos-list", "skill-repo-remove",
     "plugin-market-list", "plugin-market-add", "plugin-market-remove",
     "plugin-search", "mcp-search", "mcp-market-install", "updates-check",
+    "sync-management",
 ];
 
 /// v2.1.17 b1: group operations may probe and clone direct + two mirrors,
@@ -1128,6 +1129,9 @@ pub async fn extensions_call(
         // Adapter: up to 3 x 180s; host Docker bridge: 600s plus target lock.
         // Short reads retain PROVIDER_TIMEOUT.
         Duration::from_secs(660)
+    } else if op == "sync-management" {
+        // Folder scan + cc-switch skills sync for every managed skill.
+        Duration::from_secs(120)
     } else if op == "skill-describe" {
         // Bounded shallow probes, commit/tree discovery and one skill blob.
         Duration::from_secs(60)
@@ -2578,6 +2582,11 @@ mod tests {
         assert!(EXTENSIONS_OPS.contains(&"skill-repos-list"));
         assert!(EXTENSIONS_OPS.contains(&"skill-repo-remove"));
         assert!(EXTENSIONS_OPS.contains(&"plugin-market-remove"));
+    }
+
+    #[test]
+    fn extensions_ops_include_management_sync() {
+        assert!(EXTENSIONS_OPS.contains(&"sync-management"));
     }
 
     #[test]

@@ -495,12 +495,159 @@ fn conversation_debounce_loop(
     }
 }
 
+/// b7 / D-11: the cc-switch management folder is the single source of truth for
+/// skills. cc-switch has no native watch, so this watcher emits a debounced
+/// batch of changed skill-folder ids; the frontend then asks the container
+/// adapter to reconcile + `skills sync` (one-way into Claude/Codex).
+pub const EXTENSIONS_MANAGEMENT_CHANGED_EVENT: &str = "extensions://management-changed";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ManagementFolderChanged {
+    pub workspace: String,
+    pub ids: Vec<String>,
+    /// Overflow or a non-folder event: reconcile the whole management folder.
+    pub full: bool,
+}
+
+/// `<data-root>/workspaces/<hash>/cc-switch` and its `skills/` subtree — never
+/// the workspace. Watching the parent lets a deleted/recreated `skills/` root
+/// degrade to a full reconcile; DB/WAL writes are filtered out by path.
+fn management_paths(workspace: &Path) -> Option<(PathBuf, PathBuf)> {
+    let resolved = crate::data_root::resolve_data_root(workspace).ok()?;
+    let config_dir = resolved.workspace_dirs.get("cc-switch")?.clone();
+    let skills_root = config_dir.join("skills");
+    Some((config_dir, skills_root))
+}
+
+/// First path component under the skills root = managed skill folder name.
+fn management_skill_id(skills_root: &Path, path: &Path) -> Option<String> {
+    if !path_is_inside(skills_root, path) {
+        return None;
+    }
+    let rel = path.strip_prefix(skills_root).ok()?;
+    let first = rel.components().next()?;
+    match first {
+        std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+        _ => None,
+    }
+}
+
+struct ManagementFolderWatcher {
+    _watcher: RecommendedWatcher,
+    _handle: std::thread::JoinHandle<()>,
+    stop: Arc<Mutex<bool>>,
+}
+
+impl ManagementFolderWatcher {
+    fn start(app: AppHandle, workspace: &Path) -> Result<Option<Self>, WorkbenchError> {
+        let Some((config_dir, skills_root)) = management_paths(workspace) else {
+            return Ok(None);
+        };
+        if fs::create_dir_all(&skills_root).is_err() {
+            return Ok(None);
+        }
+        let targets = skills_root.clone();
+        let watched_root = config_dir;
+        let (raw_tx, raw_rx) = mpsc::sync_channel::<(String, bool)>(RAW_CHANNEL_CAP);
+        let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
+            let Ok(event) = res else {
+                return;
+            };
+            if !matches!(
+                event.kind,
+                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+            ) {
+                return;
+            }
+            for path in &event.paths {
+                if normalized_path_key(path) == normalized_path_key(&targets) {
+                    // The skills root itself vanished/was recreated: reconcile all.
+                    let _ = raw_tx.try_send((String::new(), true));
+                    continue;
+                }
+                if let Some(id) = management_skill_id(&targets, path) {
+                    if raw_tx.try_send((id, false)).is_err() {
+                        // Channel full: reconcile everything instead of dropping.
+                        let _ = raw_tx.try_send((String::new(), true));
+                    }
+                }
+            }
+        })
+        .map_err(|e| WorkbenchError::settings_error().with_detail(format!("notify: {e}")))?;
+        watcher
+            .watch(&watched_root, RecursiveMode::Recursive)
+            .map_err(|e| {
+                WorkbenchError::settings_error().with_detail(format!("watch: {e}"))
+            })?;
+
+        let stop = Arc::new(Mutex::new(false));
+        let stop_loop = Arc::clone(&stop);
+        let workspace_label = workspace.to_string_lossy().to_string();
+        let handle = std::thread::spawn(move || {
+            management_debounce_loop(app, workspace_label, raw_rx, stop_loop);
+        });
+        Ok(Some(ManagementFolderWatcher {
+            _watcher: watcher,
+            _handle: handle,
+            stop,
+        }))
+    }
+
+    fn dispose(&self) {
+        *self.stop.lock().unwrap() = true;
+    }
+}
+
+fn management_debounce_loop(
+    app: AppHandle,
+    workspace: String,
+    rx: mpsc::Receiver<(String, bool)>,
+    stop: Arc<Mutex<bool>>,
+) {
+    let mut pending: Option<std::time::Instant> = None;
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    let mut full = false;
+    loop {
+        if *stop.lock().unwrap() {
+            return;
+        }
+        let mut received = false;
+        while let Ok((id, overflow)) = rx.try_recv() {
+            received = true;
+            if overflow || id.is_empty() {
+                full = true;
+            } else {
+                ids.insert(id);
+            }
+        }
+        if received {
+            pending = Some(std::time::Instant::now());
+        }
+        if let Some(started) = pending {
+            if started.elapsed() >= DEBOUNCE {
+                pending = None;
+                let _ = app.emit(
+                    EXTENSIONS_MANAGEMENT_CHANGED_EVENT,
+                    ManagementFolderChanged {
+                        workspace: workspace.clone(),
+                        ids: std::mem::take(&mut ids).into_iter().collect(),
+                        full: std::mem::replace(&mut full, false),
+                    },
+                );
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A running workspace watcher. Dropping it stops watching (dispose).
 pub struct WorkspaceWatcher {
     _watcher: RecommendedWatcher,
     _handle: std::thread::JoinHandle<()>,
     /// b19 fix: transcripts live under the DATA ROOT, not the workspace.
     conversation: Option<ConversationWatcher>,
+    /// b7 / D-11: cc-switch management-folder watcher (data root).
+    management: Option<ManagementFolderWatcher>,
     stop: Arc<Mutex<bool>>,
     app: AppHandle,
 }
@@ -587,11 +734,15 @@ impl WorkspaceWatcher {
         // CLI writes transcripts under the data root. Best-effort second
         // watcher emits `conversation://activity` for those writes.
         let conversation = ConversationWatcher::start(app.clone(), &ws).ok().flatten();
+        // b7 / D-11: the cc-switch management folder also lives under the data
+        // root; incremental changes trigger the adapter's one-way sync.
+        let management = ManagementFolderWatcher::start(app.clone(), &ws).ok().flatten();
 
         Ok(WorkspaceWatcher {
             _watcher: watcher,
             _handle: handle,
             conversation,
+            management,
             stop,
             app,
         })
@@ -602,6 +753,9 @@ impl WorkspaceWatcher {
         *self.stop.lock().unwrap() = true;
         if let Some(conversation) = &self.conversation {
             conversation.dispose();
+        }
+        if let Some(management) = &self.management {
+            management.dispose();
         }
     }
 }
@@ -873,6 +1027,25 @@ mod tests {
             Some("sub/new.txt".to_string())
         );
         assert_eq!(remote_event_relative_path("/ws", "/other/new.txt"), None);
+    }
+
+    #[test]
+    fn management_skill_id_is_the_first_folder_component() {
+        let root = Path::new("/data/ws/cc-switch/skills");
+        assert_eq!(
+            management_skill_id(root, Path::new("/data/ws/cc-switch/skills/foo/SKILL.md")),
+            Some("foo".to_string())
+        );
+        assert_eq!(
+            management_skill_id(root, Path::new("/data/ws/cc-switch/skills/foo")),
+            Some("foo".to_string())
+        );
+        // DB/WAL writes next to the skills root must not trigger a sync loop.
+        assert_eq!(
+            management_skill_id(root, Path::new("/data/ws/cc-switch/cc-switch.db-wal")),
+            None
+        );
+        assert_eq!(management_skill_id(root, root), None);
     }
 
     #[test]

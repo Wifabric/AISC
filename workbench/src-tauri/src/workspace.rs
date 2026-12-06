@@ -1261,6 +1261,31 @@ pub async fn workspace_path_exists(
     }
 }
 
+/// Resolve the per-workspace cc-switch management folder (D-11 SSOT).
+pub fn cc_switch_folder_for(workspace: &Path) -> Result<PathBuf, WorkbenchError> {
+    let resolved = crate::data_root::resolve_data_root(workspace)
+        .map_err(|e| WorkbenchError::workspace_io().with_detail(e.message()))?;
+    resolved
+        .workspace_dirs
+        .get("cc-switch")
+        .cloned()
+        .ok_or_else(|| {
+            WorkbenchError::workspace_io().with_detail("cc-switch data dir is unavailable")
+        })
+}
+
+/// Open the cc-switch management folder — the single source of truth that
+/// add/delete/modify operations sync one-way into Claude and Codex (D-11).
+#[tauri::command]
+pub fn open_cc_switch_folder(workspace: String) -> Result<String, WorkbenchError> {
+    let folder = cc_switch_folder_for(Path::new(&workspace))?;
+    fs::create_dir_all(&folder)
+        .map_err(|e| WorkbenchError::workspace_io().with_detail(e.to_string()))?;
+    tauri_plugin_opener::open_path(&folder, None::<&str>)
+        .map_err(|e| WorkbenchError::workspace_io().with_detail(format!("open: {e}")))?;
+    Ok(folder.to_string_lossy().into_owned())
+}
+
 /// Reveal a DATA-ROOT file (the build log the CLI named in build.start) in
 /// the OS file manager. Only paths under the shared data root are accepted —
 /// this is never a general-purpose explorer opener (S4 / A-21748).
