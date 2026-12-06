@@ -94,6 +94,15 @@ def cmd_extensions_delete(args: argparse.Namespace) -> Dict[str, Any]:
     return extensions_delete(runtime_id, args.kind, args.id, workspace, None)
 
 
+def cmd_extensions_sync_management(args: argparse.Namespace) -> Dict[str, Any]:
+    from aisc.application.extensions import extensions_sync_management
+
+    runtime_id, workspace = _runtime(args)
+    return extensions_sync_management(
+        runtime_id, workspace, None, item_id=getattr(args, "id", None),
+    )
+
+
 def cmd_extensions_skill_install(args: argparse.Namespace) -> Dict[str, Any]:
     from aisc.application.extensions import extensions_skill_install
 

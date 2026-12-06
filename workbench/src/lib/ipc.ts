@@ -694,6 +694,10 @@ export const remoteBrowse = (path?: string, includeHidden?: boolean) =>
 export const workspaceRevealDataFile = (path: string) =>
   invoke<void>("workspace_reveal_data_file", { path });
 
+/** D-11: open the per-workspace cc-switch management folder (sync SSOT). */
+export const openCcSwitchFolder = (workspace: string) =>
+  invoke<string>("open_cc_switch_folder", { workspace });
+
 // --- Stage 5 (ONB-01): onboarding state (schema-versioned, no secrets) ---
 
 export const onboardingLoad = () => invoke<OnboardingState>("onboarding_load");

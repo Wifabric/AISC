@@ -1046,6 +1046,7 @@ export const zhCN = {
   "extensions.marketSearch": "搜索技能商城（skills.sh）",
   "extensions.marketSearchBtn": "搜索",
   "extensions.checkUpdates": "检查更新",
+  "extensions.openFolder": "打开文件夹",
   "extensions.updatesChecking": "更新检查中…",
   "extensions.updatesCheckFailed": "更新检查失败",
   "extensions.updateAvailable": "可更新",

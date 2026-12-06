@@ -365,6 +365,13 @@ def _build_parser() -> _AiscArgumentParser:
     extd.add_argument("--kind", required=True, choices=["skills", "mcp", "plugins"])
     extd.add_argument("--id", required=True)
 
+    extsm = extsub.add_parser("sync-management",
+                              help="Reconcile the cc-switch management folder into Claude/Codex",
+                              allow_abbrev=False)
+    _extensions_common(extsm)
+    extsm.add_argument("--id", default=None,
+                       help="Only reconcile this skill folder (default: all)")
+
     extsi = extsub.add_parser("skill-install",
                               help="Install a skill (owner/name:directory)",
                               allow_abbrev=False)
@@ -2130,6 +2137,8 @@ def _cmd_extensions(
         data = ext_cmd.cmd_extensions_toggle(args)
     elif sub == "delete":
         data = ext_cmd.cmd_extensions_delete(args)
+    elif sub == "sync-management":
+        data = ext_cmd.cmd_extensions_sync_management(args)
     elif sub == "skill-install":
         data = ext_cmd.cmd_extensions_skill_install(args)
     elif sub == "skill-install-group":
