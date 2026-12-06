@@ -51,10 +51,10 @@ ARG CC_SWITCH_ASSET_NAME=
 ARG CC_SWITCH_BUILD_MANIFEST=
 
 # Claude Code npm 版本（@anthropic-ai/claude-code）——A5：随 versions.env 出厂 pin（node>=22）
-ARG CLAUDE_CODE_VERSION=2.1.332
+ARG CLAUDE_CODE_VERSION=2.1.337
 
 # Codex CLI npm 版本（@openai/codex）——A5：随 versions.env 出厂 pin
-ARG CODEX_VERSION=0.172.0
+ARG CODEX_VERSION=0.174.0
 
 # AISC geodata snapshot date (not an upstream tag); immutable payload commit.
 ARG GEODATA_VERSION=20261030
