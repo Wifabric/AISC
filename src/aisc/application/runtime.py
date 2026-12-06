@@ -49,6 +49,7 @@ def compute_config_fingerprint(
     scope: str,
     workspace: str,
     proxy_config_sha256: Optional[str] = None,
+    mount_docker_sock: bool = True,
 ) -> str:
     """Compute canonical config fingerprint for runtime identity.
 
@@ -59,6 +60,12 @@ def compute_config_fingerprint(
     to the pre-IDEA-2 shape so existing direct containers never conflict.
     A refreshed subscription changes the hash, so the next start sees a
     fingerprint mismatch and the existing recreate guidance takes over.
+
+    D-22: ``mount_docker_sock`` always participates, so toggling the switch
+    changes the fingerprint and the existing recreate guidance rebuilds the
+    container with/without the host socket mount. It is always included
+    (not conditionally) so containers created before this field existed are
+    recreated once under the now-default-on behaviour.
     """
     canonical_workspace = str(Path(workspace).resolve())
     config = {
@@ -66,6 +73,7 @@ def compute_config_fingerprint(
         "network": network,
         "scope": scope,
         "workspace": canonical_workspace,
+        "mount_docker_sock": bool(mount_docker_sock),
     }
     if network == "proxy":
         config["proxy_config_sha256"] = proxy_config_sha256 or ""
@@ -133,6 +141,7 @@ def preflight_runtime(
     owner: str,
     executor: Any,
     registry_root: Optional[Path] = None,
+    mount_docker_sock: bool = True,
 ) -> PreflightResult:
     """Execute preflight checks for runtime start.
 
@@ -239,6 +248,7 @@ def preflight_runtime(
         registry_root=registry_root,
         docker_available=docker_available,
         executor=executor,
+        mount_docker_sock=mount_docker_sock,
     )
 
     # 容器随镜像同步更新 (KI-4): a conflict caused ONLY by a rebuilt
@@ -397,6 +407,7 @@ def _check_runtime_conflict(
     docker_available: bool,
     executor: Any,
     proxy_config: Optional[str] = None,
+    mount_docker_sock: bool = True,
 ) -> tuple[PreflightCheck, Optional[str], List[Dict[str, Any]], Optional[str]]:
     """Check for runtime conflicts.
 
@@ -443,6 +454,7 @@ def _check_runtime_conflict(
     fingerprint = compute_config_fingerprint(
         image, network, scope, workspace,
         proxy_config_sha256=_proxy_config_sha256(network, proxy_config),
+        mount_docker_sock=mount_docker_sock,
     )
 
     # 容器随镜像同步更新 (KI-4 挂账): the current image's content-addressed
@@ -962,6 +974,7 @@ def start_runtime(
     host_mcp_url: Optional[str] = None,
     max_memory: Optional[str] = None,
     max_cpus: Optional[float] = None,
+    mount_docker_sock: bool = True,
 ) -> RuntimeStartResult:
     """Start a Workbench runtime per contract §5.2.
 
@@ -1031,6 +1044,7 @@ def start_runtime(
     fingerprint = compute_config_fingerprint(
         image, network, scope, canonical_workspace,
         proxy_config_sha256=_proxy_config_sha256(network, resolved_proxy),
+        mount_docker_sock=mount_docker_sock,
     )
     ws_key = workspace_key_for(canonical_workspace)
     container_name = container_name_for(runtime_id)
@@ -1213,6 +1227,11 @@ def start_runtime(
                 *(["--memory", max_memory] if max_memory else []),
                 *(["--cpus", str(max_cpus)] if max_cpus is not None else []),
                 "-v", f"{canonical_workspace}:/root/app",
+                # D-22: pass the host Docker daemon into the workspace so
+                # agents can run `docker` there. Equivalent to host root —
+                # gated by config.json defaults.mount_docker_sock (default on).
+                *(["-v", "/var/run/docker.sock:/var/run/docker.sock"]
+                  if mount_docker_sock else []),
             ]
             # svc-2 (web gateway): allocate a loopback host port and publish the
             # container-side gateway. Bind conflicts retry with the next free
