@@ -108,6 +108,7 @@ def reconcile_workspace(
     executor: Any,
     registry_root: Optional[Path] = None,
     env: Optional[Dict[str, str]] = None,
+    machine: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run one reconcile pass and return the frozen JSON envelope.
 
@@ -116,6 +117,10 @@ def reconcile_workspace(
     for programming errors. Destructive actions touch ONLY resources
     proven owned (owner=workbench, ephemeral-or-legacy) after lease and
     Docker-side verification, under maintenance -> workspace locks.
+
+    ``machine`` is the configured machine profile the workspace is driven
+    on (D-2). It joins the workspace key so the same path on two machines
+    is two workspaces; absent/local keeps the legacy path-only key.
     """
     from aisc.adapters.container_registry import workspace_lock
     from aisc.application.runtime import (
@@ -123,9 +128,11 @@ def reconcile_workspace(
         _resolve_registry_root,
         workspace_key_for,
     )
+    from aisc.domain.data_root import normalize_machine_identity
 
     canonical = str(Path(workspace).resolve())
-    ws_key = workspace_key_for(canonical)
+    ws_key = workspace_key_for(canonical, machine)
+    machine_specified = normalize_machine_identity(machine) is not None
     reg_root = _resolve_registry_root(canonical, registry_root)
 
     resolved = DataRootResolver(env=env).resolve(Path(canonical))
@@ -216,8 +223,14 @@ def reconcile_workspace(
             for name, meta in registry_entries.items():
                 if not isinstance(meta, dict):
                     continue
-                if meta.get("workspace_key") != ws_key and meta.get("workspace") != canonical:
-                    continue
+                # D-2: a machine-scoped workspace must match on the
+                # machine-aware key ONLY — the same path on another machine
+                # is a different workspace, never a recyclable target. Local
+                # (legacy) passes still fall back to the path for registry
+                # records written before the key carried a machine.
+                if meta.get("workspace_key") != ws_key:
+                    if machine_specified or meta.get("workspace") != canonical:
+                        continue
                 targets.append({"name": name, "meta": meta, "source": "registry"})
             for name, row in docker_by_name.items():
                 if name not in registry_entries:
