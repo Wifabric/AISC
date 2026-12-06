@@ -53,7 +53,7 @@
 
 | 项目 | 记录 |
 |---|---|
-| 版本与测试范围 | 2.2.1-preview.7，含 preview.6 全部功能及 D-20 三条手测修复（#1 路由/聚合活动供应商按 provider_order 重指 / #2 工作记录刷新静默 / #3 远端 serve mtime 自重启）；字段级核对见 P22/P23/P24。 |
+| 版本与测试范围 | 2.2.1（final，经 preview.4 → preview.7 四轮真机验证），含 preview.6 全部功能及 D-20 三条手测修复（#1 路由/聚合活动供应商按 provider_order 重指 / #2 工作记录刷新静默 / #3 远端 serve mtime 自重启）；字段级核对见 P22/P23/P24。 |
 | Windows x64 安装器 | `AISC-Workbench-2.2.1-preview.7-setup.exe`，SHA-256 `4110c1d2e8d3e7177806c215a34047dc511634b53082687dcd9b0e0a089ceb9d` |
 | 先测升级反馈 | 打开原工作区，预检是否自动选择本次预览镜像。在新的 Codex 终端检查版本。在「网络与用量」重新打开代理节点，确认能看到策略组并选择节点。[诊断及修复记录](preview-3-local.md) |
 | 安装与用户验收 | preview.7 实测通过（2026-12-06 主开发），P1–P24 全 PASS，交付确认通过 |
