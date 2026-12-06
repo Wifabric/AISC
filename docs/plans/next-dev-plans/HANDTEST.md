@@ -43,8 +43,8 @@
 
 | 项目 | 记录 |
 |---|---|
-| 版本与测试范围 | 2.2.1-preview.6，含 preview.5 全部功能及两条手测修复（#1 路由/聚合回退链 heal / #2 远程 web 服务开向客户端）；两条修复的字段级核对见 P20/P21。 |
-| Windows x64 安装器 | `AISC-Workbench-2.2.1-preview.6-setup.exe`（415 MB，CI 已出）；SHA-256 `4610f05c490a6a1e79fcb3f481135c74c374c87bc828b4ffc5f184ecff9b8230`；下载页 releases/tag/v2.2.1-preview.6（安装前先跑 `certutil -hashfile <exe> SHA256` 对账） |
+| 版本与测试范围 | 2.2.1-preview.7，含 preview.6 全部功能及 D-20 三条手测修复（#1 路由/聚合活动供应商按 provider_order 重指 / #2 工作记录刷新静默 / #3 远端 serve mtime 自重启）；字段级核对见 P22/P23/P24。 |
+| Windows x64 安装器 | 待 CI 构建（打 `v2.2.1-preview.7` tag 后填安装包与 SHA-256） |
 | 先测升级反馈 | 打开原工作区，预检是否自动选择本次预览镜像。在新的 Codex 终端检查版本。在「网络与用量」重新打开代理节点，确认能看到策略组并选择节点。[诊断及修复记录](preview-3-local.md) |
 | 安装与用户验收 | 用户已启动 preview.2。preview.3 的全新安装、从 2.2.0 升级和真实账号验收待完成。 |
 
