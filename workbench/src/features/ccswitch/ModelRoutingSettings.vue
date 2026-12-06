@@ -11,7 +11,11 @@ import { useCcSwitchUiStore, type CcSwitchAgent } from "../../stores/ccSwitchUi"
 import type { ModelRoutingSettings } from "../../lib/ipc";
 import type { CcSwitchProvider, RoutingMode } from "../../types";
 
-const props = defineProps<{ workspace: string; runtimeId: string; agent: CcSwitchAgent; providers: CcSwitchProvider[] }>();
+const props = defineProps<{
+  workspace: string; runtimeId: string; agent: CcSwitchAgent; providers: CcSwitchProvider[];
+  /** D-20 subitem 1–2: the tab owns the open-tab guard for mode switches. */
+  canSwitchMode?: () => Promise<boolean>;
+}>();
 const emit = defineEmits<{ settings: [ModelRoutingSettings | undefined] }>();
 const { t } = useI18n();
 const ui = useCcSwitchUiStore();
@@ -27,8 +31,10 @@ const MODE_LABELS: Record<Mode, string> = {
   routing: "ccswitch.mode.routing",
   aggregate: "ccswitch.mode.aggregate",
 };
-function setMode(mode: Mode) {
-  if (settings.value?.mode !== mode) void update({ action: "mode", mode });
+async function setMode(mode: Mode) {
+  if (settings.value?.mode === mode) return;
+  if (props.canSwitchMode && !(await props.canSwitchMode())) return;
+  await update({ action: "mode", mode });
 }
 // R5 (#3): routing/aggregate enable is a multi-select candidate pool; the
 // pool lives per mode, so toggling here never touches the other mode.

@@ -134,6 +134,22 @@ const hasLiveAgentPane = computed(() => store.tabs.some(tab =>
   Object.entries(tab.panes).some(([id, pane]) =>
     findLeaf(tab.tree, id)?.sessionType === agent.value &&
     ["starting", "running", "closing"].includes(pane.sessionState))));
+const agentLabel = () => agent.value === "codex" ? "Codex" : "Claude Code";
+/** D-20 subitems 1–3: any provider/connection-mode switch while this
+ * agent has an open tab must ask the user to close it first. (The guard was
+ * lost after 2.2.1; official-boundary crossings keep their dedicated
+ * reconnect flow below.) */
+async function blockSwitch(title?: string): Promise<boolean> {
+  if (!hasLiveAgentPane.value) return false;
+  await message(t("ccswitch.closeTabsBeforeProviderSwitch", { agent: agentLabel() }), {
+    title: title || t("ccswitch.modelRouting"),
+    kind: "warning",
+  });
+  return true;
+}
+async function canSwitchMode(): Promise<boolean> {
+  return !(await blockSwitch());
+}
 
 // O4: an honest switch progress read-out — the op is one docker exec with no
 // step events, so show a live elapsed counter instead of a fake stepper.
@@ -187,6 +203,9 @@ async function refresh(): Promise<void> {
   }
   await reload();
 }
+// D-20 subitem 4: the sidebar's single toolbar refresh (clockwise icon)
+// drives this pane; the header's own refresh button is gone.
+defineExpose({ refresh });
 
 // KI-7②: the pane is kept alive (v-show) so mounts never re-run; refetch
 // whenever it becomes visible again (e.g. returning from a bash tab where
@@ -232,6 +251,7 @@ async function activate(p: CcSwitchProvider, refreshOfficial = false): Promise<v
     const mode = await resolveRoutingMode();
     if (selectedAgent !== agent.value) return;
     if (mode !== "direct") {
+      if (await blockSwitch(p.name || p.id)) return;
       activating.value = true;
       try {
         await routingRef.value?.toggleCandidate(p.id);
@@ -260,6 +280,10 @@ async function activateSelected(p: CcSwitchProvider, refreshOfficial: boolean): 
     ? !p.is_current
     : providers.value.some((x) => x.is_current && isOfficialProvider(x));
   const reconnect = crossing && hasLiveAgentPane.value;
+  if (hasLiveAgentPane.value && !direct && !crossing &&
+      !refreshOfficial && await blockSwitch(p.name || p.id)) {
+    return;
+  }
   if (hasLiveAgentPane.value && (crossing || refreshOfficial) && !reconnect) {
     // Crossing the native login boundary changes the CLI transport at startup.
     await message(t("ccswitch.closeTabsBeforeSwitch", { agent: agent.value === "codex" ? "Codex" : "Claude Code" }), {
@@ -369,6 +393,12 @@ const legacyOfficial = computed(() => {
 function isOfficialProvider(p: CcSwitchProvider): boolean {
   return p.id === `${agent.value}-official` || p === legacyOfficial.value;
 }
+/** b9's routing snapshot carries the authoritative official bit; the legacy
+ * alias detection above stays for rows the snapshot omits. */
+function isOfficialRow(p: CcSwitchProvider): boolean {
+  return isOfficialProvider(p) ||
+    Boolean(routingSettings.value?.providers.find((x) => x.id === p.id)?.official);
+}
 // R10-2: one traversal over the routing snapshot feeds the display order,
 // the id→index sort key and the fallback rank (enabled rows only).
 const snapshotMeta = computed(() => {
@@ -414,7 +444,7 @@ const routingMode = computed<RoutingMode>(
 // delete would drop the login row and Claude's edit would run the generic
 // delete→re-add dance. Expose only the operations the backend supports today.
 function canEdit(p: CcSwitchProvider): boolean {
-  return !isOfficialProvider(p) || p.id === "codex-official";
+  return !isOfficialProvider(p) || p.id === "codex-official" || p.id === "claude-official";
 }
 function canRemove(p: CcSwitchProvider): boolean {
   return !isOfficialProvider(p);
@@ -498,13 +528,11 @@ onBeforeUnmount(() => {
       <button class="primary" :disabled="!hasRuntime || mutating" @click="openAdd">
         {{ t("ccswitch.add") }}
       </button>
-      <button :disabled="!hasRuntime || loading || mutating" @click="refresh">
-        {{ loading ? t("ccswitch.loading") : t("ccswitch.refresh") }}
-      </button>
     </header>
 
     <ModelRoutingSettings v-if="hasRuntime" ref="routingRef" :key="[store.workspace, store.runtimeId, agent].join('|')"
       :workspace="store.workspace!" :runtime-id="store.runtimeId!" :agent="agent" :providers="providers"
+      :can-switch-mode="canSwitchMode"
       @settings="onRoutingSettings" />
     <p v-if="!hasRuntime" class="banner warn">{{ t("ccswitch.noRuntime") }}</p>
     <div v-if="error" class="banner err" role="alert">
@@ -539,6 +567,7 @@ onBeforeUnmount(() => {
           :enabled="snapshotMeta.ranks.has(p.id)"
           :rank="snapshotMeta.ranks.get(p.id) ?? null"
           :reorderable="routingMode !== 'direct'"
+          :official="isOfficialRow(p)"
           :class="{ flash: p.id === flashId }"
           @activate="activate(p)"
           @edit="openEditPage(p)"
