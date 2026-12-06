@@ -68,6 +68,19 @@ describe("Work Record reader", () => {
     expect(save).toHaveBeenCalledWith("codex", "id", "记录阅读");
     expect(document.querySelector(".cv-answer")?.textContent).toContain("src/missing.md");
   });
+  it("renders bare filenames and absolute workspace paths as clickable links (D-21)", async () => {
+    const { pinia, explorer, read } = setup();
+    read.mockResolvedValue(page("see report.pdf and /ws/out/notes.md"));
+    vi.spyOn(explorer, "missingRecordPaths").mockResolvedValue(new Set());
+    const open = vi.spyOn(explorer, "openRecordLink").mockResolvedValue();
+    show(pinia); await flushPromises();
+    const anchors = [...document.querySelectorAll(".cv-answer a")] as HTMLAnchorElement[];
+    expect(anchors.map(a => a.textContent)).toEqual(["report.pdf", "/ws/out/notes.md"]);
+    anchors[0].click(); await flushPromises();
+    expect(open).toHaveBeenCalledWith("report.pdf", "/ws");
+    anchors[1].click(); await flushPromises();
+    expect(open).toHaveBeenCalledWith("/ws/out/notes.md", "/ws");
+  });
   it("shows one collapsed activity item and a fully rendered answer, with no input or live stream", async () => {
     const { pinia, read } = setup(); read.mockResolvedValue(page("## 阅读结果\n\n**完整答案**\n\n$E=mc^2$"));
     show(pinia); await flushPromises();
@@ -131,28 +144,32 @@ describe("Work Record reader", () => {
     const data = page("final");
     data.agent = "claude";
     data.messages = [
-      { ordinal: 0, role: "user", kind: "command", name: "/office-hours", text: "/office-hours\n核对数据" },
-      { ordinal: 1, role: "user", kind: "skill", name: "office-hours", text: "Base directory for this skill: /root/skills/office-hours" },
-      { ordinal: 2, role: "assistant", kind: "message", text: "核对完成" },
-      { ordinal: 3, role: "user", kind: "command", name: "/compact", text: "/compact" },
-      { ordinal: 4, role: "assistant", kind: "compact", text: "This session is being continued from a previous conversation." },
+      { ordinal: 0, role: "user", kind: "command", name: "/office-hours", text: "/office-hours" },
+      { ordinal: 1, role: "user", kind: "prompt", text: "核对数据" },
+      { ordinal: 2, role: "user", kind: "skill", name: "office-hours", text: "Base directory for this skill: /root/skills/office-hours" },
+      { ordinal: 3, role: "assistant", kind: "message", text: "核对完成" },
+      { ordinal: 4, role: "user", kind: "command", name: "/compact", text: "/compact" },
+      { ordinal: 5, role: "assistant", kind: "compact", text: "This session is being continued from a previous conversation." },
     ];
     read.mockResolvedValue(data);
     show(pinia); await flushPromises();
     const skillTurn = document.querySelector('[data-turn="0"]')!;
-    expect(skillTurn.querySelector(".cv-question")?.textContent).toContain("核对数据");
+    expect(skillTurn.querySelector(".cv-question")?.textContent).toContain("/office-hours");
+    expect(skillTurn.querySelector(".cv-question")?.textContent).not.toContain("核对数据");
     expect(skillTurn.querySelector(".cv-question")?.textContent).not.toContain("Base directory");
     const activity = skillTurn.querySelector(".cv-activity") as HTMLDetailsElement;
     activity.open = true;
     activity.dispatchEvent(new Event("toggle"));
     await flushPromises();
+    expect(skillTurn.querySelector(".cv-activity-list")?.textContent).toContain("核对数据");
     expect(skillTurn.querySelector(".cv-activity-list")?.textContent).toContain("office-hours");
-    const step = skillTurn.querySelector(".cv-step") as HTMLDetailsElement;
-    step.open = true;
-    step.dispatchEvent(new Event("toggle"));
+    const skillStep = [...skillTurn.querySelectorAll<HTMLDetailsElement>(".cv-step")]
+      .find(step => step.querySelector("summary")?.textContent?.includes("office-hours"))!;
+    skillStep.open = true;
+    skillStep.dispatchEvent(new Event("toggle"));
     await flushPromises();
-    expect(skillTurn.querySelector(".cv-step")?.textContent).toContain("Base directory");
-    const compactTurn = document.querySelector('[data-turn="3"]')!;
+    expect(skillStep.textContent).toContain("Base directory");
+    const compactTurn = document.querySelector('[data-turn="4"]')!;
     expect(compactTurn.querySelector(".cv-question")?.textContent).toContain("/compact");
     expect(compactTurn.querySelector(".cv-question")?.textContent).not.toContain("This session is being continued");
     expect(compactTurn.querySelector(".cv-answer")?.textContent).toContain("This session is being continued");

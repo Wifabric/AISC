@@ -129,6 +129,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   i18n.global.locale.value = "zh-CN";
   vi.clearAllMocks();
+  window.localStorage.clear();
   vi.mocked(workRecordList).mockResolvedValue(listResult());
   vi.mocked(conversationList).mockResolvedValue({ schema_version: 1, conversations: [provider] });
   vi.mocked(confirm).mockResolvedValue(true);
@@ -161,6 +162,34 @@ describe("WorkRecordsView", () => {
     await flushPromises();
     expect(workRecordList).toHaveBeenCalled();
     wrapper.unmount();
+  });
+
+  it("refreshes a real-time session push without a loading placeholder (D-14)", async () => {
+    const { wrapper, explorer } = await mountView();
+    let resolve!: (value: Awaited<ReturnType<typeof conversationList>>) => void;
+    vi.mocked(conversationList).mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    useWorkRecordsStore().notifySessionActivity("/ws");
+    await flushPromises();
+    expect(explorer.conversationsLoading).toBe(false);
+    expect(wrapper.text()).not.toContain("加载中");
+    resolve({ schema_version: 1, conversations: [provider] });
+    await flushPromises();
+    expect(explorer.conversationsLoading).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("remembers a collapsed collection across remounts (D-15)", async () => {
+    const first = await mountView();
+    const card = () => first.wrapper.find("[data-testid=collection][data-id=active-1]");
+    expect(card().find(".work-record-members").exists()).toBe(true);
+    await first.wrapper.find("[data-testid=collection-toggle-active-1]").trigger("click");
+    await flushPromises();
+    expect(card().find(".work-record-members").exists()).toBe(false);
+    first.wrapper.unmount();
+    // A fresh mount reads the persisted state instead of defaulting to open.
+    const second = await mountView();
+    expect(second.wrapper.find("[data-testid=collection][data-id=active-1] .work-record-members").exists()).toBe(false);
+    second.wrapper.unmount();
   });
 
   it("shows a failed resume inline instead of silently doing nothing", async () => {

@@ -804,11 +804,14 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
       }
     },
 
-    async loadConversations(force = false) {
+    async loadConversations(force = false, silent = false) {
       if (!this.workspace) return;
       if (this.conversationsLoading) return;
       if (!force && this.conversations.length > 0) return;
-      this.conversationsLoading = true;
+      // D-14: background refreshes (the real-time session push) pass silent so
+      // the sidebar never flashes "loading" every few seconds; the old list
+      // stays visible until the fresh one arrives.
+      if (!silent) this.conversationsLoading = true;
       this.conversationsError = null;
       try {
         const result = await conversationList(this.workspace);
@@ -816,7 +819,7 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
       } catch (e) {
         this.conversationsError = String(e);
       } finally {
-        this.conversationsLoading = false;
+        if (!silent) this.conversationsLoading = false;
       }
     },
 

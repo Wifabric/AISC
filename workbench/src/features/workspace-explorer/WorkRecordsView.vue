@@ -25,10 +25,56 @@ const newTitle = ref("");
 const renamingCollectionId = ref<string | null>(null);
 const renamingConversationKey = ref<string | null>(null);
 const renameValue = ref("");
-const expandedMembers = ref(new Set<string>());
-const expandedUnfiled = ref(new Set<string>());
-const collapsedCollections = ref(new Set<string>());
-const unfiledExpanded = ref(true);
+/** D-15: remember the record tree's expand/collapse state like the file
+ *  explorer, so reopening Work Records does not reset to all-expanded.
+ *  Keyed by workspace; local UI state, best-effort (panelLayout pattern). */
+const COLLAPSE_KEY = "aisc-wb-work-record-collapse-v1";
+interface CollapseState {
+  members: string[];
+  unfiled: string[];
+  collections: string[];
+  unfiledExpanded: boolean;
+}
+function collapseStorageKey(): string { return COLLAPSE_KEY + ":" + (props.workspace ?? ""); }
+function readCollapse(): Partial<CollapseState> {
+  try {
+    if (typeof window === "undefined") return {};
+    const raw = window.localStorage.getItem(collapseStorageKey());
+    if (!raw) return {};
+    const data = JSON.parse(raw) as Partial<CollapseState>;
+    const strings = (value: unknown) =>
+      Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+    return {
+      members: strings(data.members), unfiled: strings(data.unfiled),
+      collections: strings(data.collections),
+      unfiledExpanded: data.unfiledExpanded !== false,
+    };
+  } catch { return {}; }
+}
+const storedCollapse = readCollapse();
+const expandedMembers = ref(new Set(storedCollapse.members ?? []));
+const expandedUnfiled = ref(new Set(storedCollapse.unfiled ?? []));
+const collapsedCollections = ref(new Set(storedCollapse.collections ?? []));
+const unfiledExpanded = ref(storedCollapse.unfiledExpanded ?? true);
+function persistCollapse(): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(collapseStorageKey(), JSON.stringify({
+      members: [...expandedMembers.value], unfiled: [...expandedUnfiled.value],
+      collections: [...collapsedCollections.value], unfiledExpanded: unfiledExpanded.value,
+    }));
+  } catch { /* storage unavailable: keep the in-memory state */ }
+}
+function applyCollapse(): void {
+  const stored = readCollapse();
+  expandedMembers.value = new Set(stored.members ?? []);
+  expandedUnfiled.value = new Set(stored.unfiled ?? []);
+  collapsedCollections.value = new Set(stored.collections ?? []);
+  unfiledExpanded.value = stored.unfiledExpanded ?? true;
+}
+watch([expandedMembers, expandedUnfiled, collapsedCollections, unfiledExpanded],
+  persistCollapse, { deep: true });
+watch(() => props.workspace, applyCollapse);
 const sessionLaunchError = ref<string | null>(null);
 const sessionMenu = ref<{ anchor: HTMLElement; collectionId: string } | null>(null);
 watch(() => props.workspace, () => { sessionMenu.value = null; });
@@ -133,7 +179,9 @@ async function performCollectionDelete(id: string) {
 
 
 async function refreshWorkRecords() {
-  await Promise.all([records.reload(), explorer.loadConversations(true)]);
+  // D-14: the real-time session push refreshes in the background — silent so
+  // it neither flips conversationsLoading nor flashes "loading" placeholders.
+  await Promise.all([records.reload(), explorer.loadConversations(true, true)]);
   await runtime.resolvePendingConversationAssociations(explorer.conversations);
 }
 
