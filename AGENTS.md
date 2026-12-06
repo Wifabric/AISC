@@ -11,6 +11,7 @@
 
 - 从 develop 切分支；命名 `<version>-bN-<topic>` 或 `<version>-<owner>-integration`。
 - 只有主开发可以合入 main。
+- 批次进行中把 `docs/plans/` 的改动提交到**集成分支**，不进 develop；否则集成分支与基线对同一份计划文件各改一版，合并时冲突或静默覆盖。
 
 ## 环境前置
 
@@ -28,7 +29,8 @@
 - 任一红即停。
 - 实现子代理跑 `bash scripts/local-gates.sh --scoped`（只测改动面）；merger 合入集成分支后跑一次全量 `bash scripts/local-gates.sh`。
 - 改 `container/`/`vendor/` 时，pre-commit 钩子自动跑 `tools/vendor-verify.sh`，checksum 漂移拦提交（`scripts/install-hooks.sh` 安装）。
-- 改 `.vue`/`.css` 必跑 `npx vitest run src/lib/__tests__/tokens.test.ts`（token 契约）；改 `src/aisc/`/`container/` 必跑对应 pytest 模块——这是子代理完成判据，不止靠全量门禁兜底。
+- 改 `.vue`/`.css` 必跑 `npx vitest run src/lib/__tests__/tokens.test.ts src/domain/__tests__/layerContract.test.ts`（token 契约 + 前端分层契约）；改 `src/aisc/`/`container/` 必跑对应 pytest 模块——这是子代理完成判据，不止靠全量门禁兜底。
+- Python 测试用 `.venv/bin/python -m pytest ...`（系统 `python3` 未装 pytest）；worktree 内也用主 checkout 的同一解释器。
 
 ## 子代理 worktree
 
@@ -67,7 +69,7 @@
 ### 结项归档
 
 - 计划集归档：`docs/plans/<version>-dev-plans/` → `docs/archive/<version>-dev-plans/`
-- 合入 main：结项时 `git checkout main && git merge --no-ff develop && git push origin main`，使 main 反映本轮已发布版本
+- 合入 main：结项时先确认 develop CI 绿（`gh run list --branch develop --workflow=workbench-ci.yml --json conclusion` 判 `success`），红则先修再合；绿后 `git checkout main && git merge --no-ff develop && git push origin main`，使 main 反映本轮已发布版本
 - 清理 superseded 的 prerelease：`gh release delete <tag> --yes`（删 GitHub Release 条目，git tag 保留不删）
 - 清理开发分支：删当次产生的 `<version>-*` 分支（本地 `git branch -D` + 远端 `git push origin --delete`），保留 develop/main 与 tag
 - 回写反馈站状态：`Wifabric/aisc-issues-feedback`，改 `status`/`updated_at` + 追加「开发者回复」，索引不手改（自动同步）

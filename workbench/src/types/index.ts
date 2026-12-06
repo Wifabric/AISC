@@ -512,6 +512,10 @@ export interface ProviderStatus {
 
 // --- Stage 8e (CS-05/06): cc-switch provider data plane (v1, secret-free) ---
 
+/** R10 connection mode: one global single-select per agent. Shared by the
+ * tab, the provider card and the routing settings panel. */
+export type RoutingMode = "direct" | "routing" | "aggregate";
+
 /** One provider row from the in-container adapter snapshot. The API key is
  * only ever represented as `api_key_mask` (**** + last 4). */
 export interface CcSwitchProvider {

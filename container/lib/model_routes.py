@@ -1,0 +1,383 @@
+"""Model routing policy and one-shot confirmations shared by the UI adapter and shim."""
+import json
+import os
+import re
+import runpy
+import socket
+import sqlite3
+import time
+import tomllib
+import uuid
+from contextlib import closing, contextmanager
+from functools import lru_cache
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+class RouteError(ValueError):
+    pass
+
+
+def state_path():
+    root = os.environ.get("CC_SWITCH_CONFIG_DIR")
+    return Path(root) / "aisc-model-routes.db" if root else None
+
+
+@contextmanager
+def state():
+    path = state_path()
+    if path is None:
+        raise RouteError("Missing provider configuration directory")
+    with closing(sqlite3.connect(path, timeout=5)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("CREATE TABLE IF NOT EXISTS mode(agent TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("""CREATE TABLE IF NOT EXISTS rule(agent TEXT, model TEXT, targets TEXT NOT NULL,
+                      PRIMARY KEY(agent, model))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS confirmation(id TEXT PRIMARY KEY, scope TEXT,
+                      agent TEXT, model TEXT, preferred TEXT, alternate TEXT, session TEXT,
+                      expires REAL, decision TEXT)""")
+        db.execute("CREATE TABLE IF NOT EXISTS revision(agent TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+        # D-19: one global fallback order per agent, shared by routing and
+        # aggregate. Rows absent here fall back to the catalog's own order.
+        db.execute("""CREATE TABLE IF NOT EXISTS provider_order(agent TEXT, seq INTEGER,
+                      pid TEXT, PRIMARY KEY(agent, pid))""")
+        # Separate table keeps B4 confirmations readable across upgrades.
+        db.execute("CREATE TABLE IF NOT EXISTS model_choice(id TEXT PRIMARY KEY, options TEXT, selected TEXT)")
+        yield db
+
+
+def policy(agent):
+    path = state_path()
+    if not path or not path.exists():
+        return "aggregate", 0
+    with state() as db:
+        row = db.execute("""SELECT (SELECT value FROM mode WHERE agent=?),
+                            (SELECT value FROM revision WHERE agent=?)""", (agent, agent)).fetchone()
+        return row[0] or "aggregate", row[1] or 0
+
+
+def routing(agent):
+    return policy(agent)[0] == "routing"
+
+
+def changed(db, agent):
+    db.execute("""INSERT INTO revision VALUES(?,1) ON CONFLICT(agent)
+                  DO UPDATE SET value=value+1""", (agent,))
+    db.execute("UPDATE confirmation SET decision='cancel' WHERE agent=?", (agent,))
+
+
+def invalidate(agent):
+    with state() as db:
+        changed(db, agent)
+
+
+def pin_direct(agent):
+    with state() as db:
+        db.execute("INSERT OR REPLACE INTO mode VALUES(?, 'direct')", (agent,))
+        changed(db, agent)
+
+
+@lru_cache(maxsize=1)
+def adapter():
+    return runpy.run_path(str(Path(__file__).resolve().parents[1] / "aisc-cc-provider"))
+
+
+def catalog(agent):
+    """Return only third-party rows carrying their own static API credentials."""
+    api = adapter()
+    result = {}
+    active = False
+    for row in api["read_snapshot"](agent):
+        settings = row["settings"]
+        auth = settings.get("auth") or {}
+        meta = row["meta"]
+        if (row["id"] in {"official", f"{agent}-official"}
+                or row.get("category", "").lower() == "official" or meta.get("codexOfficial")
+                or meta.get("providerType") in ("codex_oauth", "github_copilot")
+                or meta.get("authBinding") or auth.get("tokens")):
+            continue
+        # cc-switch can mirror the *current* Codex key into other rows' auth.
+        # Only the provider's own TOML key may leave the machine on its behalf.
+        if agent == "codex":
+            row = {**row, "settings": {**settings, "auth": {}}}
+        view = api["provider_view"](agent, row, reveal=True)
+        active |= bool(view["base_url"] and row["is_current"])
+        key = view.get("api_key", "")
+        if not view["base_url"] or key in {"", "PROXY_MANAGED"} or key.startswith(("sk-ant-oat", "sk-ant-ort")):
+            continue
+        view["transport_meta"] = {k: meta[k] for k in ("isFullUrl", "apiKeyField") if k in meta}
+        models = [view["model"], *(m["model"] for m in view["model_catalog"])]
+        models.extend(view["role_env"].get(k) for k in api["_CLAUDE_MODEL_ROLE_KEYS"])
+        # [1m] is a CLI context-window option and is stripped on the wire.
+        models = sorted({re.sub(r"\[1m\]$", "", m, flags=re.I) for m in models if m})
+        if agent == "claude":
+            view["key_env"] = next(k for k in api["_CLAUDE_SECRET_KEYS"] if settings["env"].get(k))
+        view["queue_enabled"] = bool(row.get("queued"))
+        view["aggregate_policy"] = meta.get("aiscAggregatePolicy", "inherit")
+        view["routing_policy"] = meta.get("aiscRoutingPolicy", "inherit")
+        result[row["id"]] = (view, models)
+    return result, active
+
+
+def eligible(view, mode="aggregate"):
+    """Candidate-pool membership for one mode. Routing and aggregate persist
+    separate policies (Q7b), so switching modes never clears another pool.
+    An explicit `disabled` policy wins over `is_current` — 停用 = 移出候选."""
+    setting = view.get(f"{mode}_policy", "inherit")
+    if setting == "disabled":
+        return False
+    return (view.get("is_current") or setting == "enabled"
+            or (setting == "inherit" and view.get("queue_enabled", False)))
+
+
+def official_candidates(agent):
+    """D-11 reversal: official subscription rows join the candidate pool.
+
+    The official account is still a native-login row inside cc-switch (no own
+    base_url/key), so it stays OUT of the isolated third-party worker catalog
+    (`catalog`, see the B5 security boundary). It can still be enabled as a
+    candidate exactly like a third-party Provider: its secret-free view and
+    models ride this pool. Actually dispatching a request to the native
+    official endpoint waits for cc-switch to host the account credentials — a
+    prerequisite tracked separately from this UI/aggregation change."""
+    api = adapter()
+    result = {}
+    canonical = f"{agent}-official"
+    for row in api["read_snapshot"](agent):
+        view = api["provider_view"](agent, row)
+        rid = str(row.get("id") or "")
+        official = (rid == canonical
+                    or (agent == "codex" and bool(api["_is_official_codex_row"](row)))
+                    or (rid == "default" and not view.get("base_url")
+                        and not view.get("has_api_key") and not view.get("model")
+                        and not view.get("model_catalog")))
+        if not official:
+            continue
+        meta = row.get("meta") or {}
+        view["official"] = True
+        view["queue_enabled"] = False
+        view["aggregate_policy"] = meta.get("aiscAggregatePolicy", "inherit")
+        view["routing_policy"] = meta.get("aiscRoutingPolicy", "inherit")
+        models = [view.get("model") or ""]
+        models.extend((m or {}).get("model") for m in view.get("model_catalog") or [])
+        models.extend((view.get("role_env") or {}).get(k)
+                      for k in api.get("_CLAUDE_MODEL_ROLE_KEYS", ()))
+        result[rid] = (view, sorted({re.sub(r"\[1m\]$", "", str(m), flags=re.I)
+                                     for m in models if m}))
+    if canonical in result:
+        result.pop("default", None)  # legacy alias, not a second account
+    return result
+
+
+def candidate_catalog(agent):
+    """The UI/eligibility candidate pool: dispatchable third-party rows plus
+    the official subscription rows (D-11 reversal). Runtime dispatch still
+    reads `catalog` directly."""
+    providers, active = catalog(agent)
+    return {**official_candidates(agent), **providers}, active
+
+
+def _ordered_items(db, agent, providers):
+    """Apply the agent's global fallback order to a provider mapping.
+
+    Providers missing from `provider_order` (e.g. newly added rows) keep the
+    catalog's own order after the explicitly ordered ones."""
+    used = set()
+    items = []
+    for row in db.execute("SELECT pid FROM provider_order WHERE agent=? ORDER BY seq",
+                          (agent,)):
+        pid = row[0]
+        if pid in providers and pid not in used:
+            items.append((pid, providers[pid]))
+            used.add(pid)
+    items.extend((pid, entry) for pid, entry in providers.items() if pid not in used)
+    return items
+
+
+def aggregate_providers(agent):
+    providers, active = catalog(agent)
+    if not active:
+        raise RouteError("Aggregate routing requires an active third-party connection")
+    pool = {pid: entry for pid, entry in providers.items() if eligible(entry[0])}
+    with state() as db:
+        return dict(_ordered_items(db, agent, pool))
+
+
+def rules(db, agent):
+    return {r["model"]: json.loads(r["targets"]) for r in db.execute(
+        "SELECT model, targets FROM rule WHERE agent=?", (agent,))}
+
+
+def candidates(agent, model):
+    """Ordered fallback chain for one model: the global order ∩ routing-eligible
+    providers that offer it. The per-model `rule` table is no longer consulted
+    (D-19: card order is the chain)."""
+    providers, active = catalog(agent)
+    if not active:
+        raise RouteError("Model routing requires an active third-party connection")
+    with state() as db:
+        chain = [pid for pid, (view, models) in _ordered_items(db, agent, providers)
+                 if model in models and eligible(view, "routing")]
+    if not chain:
+        raise RouteError("No enabled provider offers this model")
+    return chain, {pid: providers[pid][0] for pid in chain}
+
+
+def check_entrypoint(agent):
+    api = adapter()
+    port = api["SHIM_WIRING"][agent][0]
+    if agent == "claude":
+        path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
+        url = json.loads(path.read_text()).get("env", {}).get("ANTHROPIC_BASE_URL", "")
+    else:
+        path = api["_codex_config_dir"]() / "config.toml"
+        data = tomllib.loads(path.read_text())
+        url = data.get("model_providers", {}).get(data.get("model_provider"), {}).get("base_url", "")
+    entry = urlsplit(url)
+    if entry.hostname != "127.0.0.1" or entry.port != port or not api["_tcp_listening"](port, attempts=1):
+        raise RouteError("Re-activate a third-party provider and reopen sessions using the old connection")
+
+
+def control(agent, request):
+    action = request.get("action", "get")
+    scope = socket.gethostname()
+    with state() as db:
+        if action == "pending":
+            rows = db.execute("""SELECT c.id,agent,model,preferred,alternate,session,options FROM confirmation c
+                                 LEFT JOIN model_choice USING(id)
+                                 WHERE scope=? AND decision IS NULL AND expires>? ORDER BY expires""",
+                              (scope, time.time()))
+            return {"pending": [{**dict(r), "options": json.loads(r["options"] or "[]")} for r in rows]}
+        if action == "decide":
+            decision = request.get("decision")
+            if decision not in ("confirm", "cancel"):
+                raise RouteError("Invalid decision")
+            key = request.get("id")
+            choice = db.execute("SELECT options FROM model_choice WHERE id=?", (key,)).fetchone()
+            if choice and decision == "confirm":
+                selected = request.get("model")
+                if selected not in json.loads(choice[0]):
+                    raise RouteError("Select one of the offered models")
+                db.execute("UPDATE model_choice SET selected=? WHERE id=?", (selected, key))
+            count = db.execute("""UPDATE confirmation SET decision=? WHERE id=? AND agent=?
+                                  AND scope=? AND decision IS NULL AND expires>?""",
+                               (decision, request.get("id"), agent, scope, time.time())).rowcount
+            if not count:
+                raise RouteError("This request is no longer waiting")
+            return {}
+        providers, active = candidate_catalog(agent)
+        if action == "save":
+            model = request.get("model")
+            targets = request.get("targets")
+            if not isinstance(model, str) or not model or not isinstance(targets, list) or not targets:
+                raise RouteError("Select a model and preferred provider")
+            if any(not isinstance(p, str) or p not in providers
+                   or model not in providers[p][1]
+                   or not eligible(providers[p][0], "routing")
+                   for p in targets) or len(set(targets)) != len(targets):
+                raise RouteError(
+                    "Each allowed provider must be enabled for routing and offer the selected model")
+            db.execute("INSERT OR REPLACE INTO rule VALUES(?,?,?)", (agent, model, json.dumps(targets)))
+        elif action == "eligibility":
+            pid, setting = request.get("provider"), request.get("policy")
+            pool = request.get("mode", "aggregate")
+            if pool not in ("routing", "aggregate"):
+                raise RouteError("Invalid mode for the candidate pool")
+            if pid not in providers or setting not in ("inherit", "enabled", "disabled"):
+                raise RouteError("Invalid candidate provider setting")
+            key = "aiscRoutingPolicy" if pool == "routing" else "aiscAggregatePolicy"
+            adapter()["_db_merge_meta"](agent, pid, {key: setting})
+            changed(db, agent)
+            providers, active = candidate_catalog(agent)
+        elif action == "reorder":
+            # Lenient by design: `order` may cover only part of the candidate
+            # pool. `_ordered_items` appends any provider not listed here (e.g.
+            # a newly added one) after the explicitly ordered ones in catalog
+            # order, so a partial list never drops providers from the chain.
+            order = request.get("order")
+            if (not isinstance(order, list) or not order
+                    or any(not isinstance(pid, str) for pid in order)
+                    or len(set(order)) != len(order)
+                    or any(pid not in providers for pid in order)):
+                raise RouteError("Provide a unique order drawn from the candidate providers")
+            db.execute("DELETE FROM provider_order WHERE agent=?", (agent,))
+            db.executemany("INSERT INTO provider_order VALUES(?,?,?)",
+                           [(agent, seq, pid) for seq, pid in enumerate(order)])
+            changed(db, agent)
+        elif action not in ("get", "mode"):
+            raise RouteError("Unknown routing operation")
+        if action in ("save", "mode"):
+            mode = request.get("mode")
+            if mode not in ("direct", "routing", "aggregate"):
+                raise RouteError("Invalid routing mode")
+            if mode in ("routing", "aggregate"):
+                # D-19: routing/aggregate 派发走 shim。需要至少一个可派发的
+                # 第三方（eligible + 提供模型），并且入口指到 shim。
+                third, _ = catalog(agent)
+                dispatchable = [pid for pid, (view, models) in third.items()
+                                if eligible(view, mode) and models]
+                if not dispatchable:
+                    raise RouteError(
+                        "Activate a third-party provider and enable it for routing"
+                        if mode == "routing"
+                        else "Aggregate routing requires an active third-party connection")
+                # D-20: 活动供应商 = 侧边栏排序头（provider_order seq-0），
+                # 不是 catalog 的 sort_index 序；且无论是否已有 current 都要
+                # 重指，否则直连遗留的旧 is_current 会继续被 cc-switch 代理
+                # 当作活动供应商，与侧边栏排序1分叉。
+                ordered = [pid for pid, _ in _ordered_items(
+                    db, agent, {pid: third[pid] for pid in dispatchable})]
+                adapter()["op_switch"](agent, ordered[0])
+                # preview.5 手测：入口必须指到 shim。_point_stub_at_shim 幂等
+                # 改指入口、无副作用；op_switch 之后再调只是兜底，不重挂。
+                adapter()["_point_stub_at_shim"](agent)
+                check_entrypoint(agent)
+            if mode == "direct" and active:
+                api = adapter()
+                current = next((row for row in api["read_snapshot"](agent) if row["is_current"]), None)
+                if current:
+                    api["op_switch"](agent, current["id"])
+            db.execute("INSERT OR REPLACE INTO mode VALUES(?,?)", (agent, mode))
+            changed(db, agent)
+        mode = (db.execute("SELECT value FROM mode WHERE agent=?", (agent,)).fetchone()
+                or ("aggregate",))[0]
+        pool = mode if mode in ("routing", "aggregate") else "aggregate"
+        return {"mode": mode, "active": active, "rules": rules(db, agent),
+                "providers": [{"id": pid, "name": view["name"], "models": models,
+                               "current": bool(view.get("is_current")),
+                               "enabled": bool(view.get("is_current")) if mode == "direct"
+                               else bool(eligible(view, pool)),
+                               "queue_enabled": bool(view.get("queue_enabled")),
+                               "policy": view.get(f"{pool}_policy", "inherit")}
+                              for pid, (view, models) in _ordered_items(db, agent, providers)]}
+
+
+def wait_for_decision(agent, model, preferred, alternate, session, connected, timeout=100, options=()):
+    """The request body stays on its HTTP handler's stack, never in the database."""
+    key = str(uuid.uuid4())
+    # Keep only a UUID suffix for disambiguating concurrent native conversations.
+    session_id = re.search(r"[0-9a-fA-F-]{36}$", session)
+    label = session_id.group()[-8:] if session_id else key[:8]
+    with state() as db:
+        db.execute("DELETE FROM confirmation WHERE expires<=?", (time.time(),))
+        db.execute("DELETE FROM model_choice WHERE id NOT IN (SELECT id FROM confirmation)")
+        if options:
+            db.execute("INSERT INTO model_choice VALUES(?,?,NULL)", (key, json.dumps(options)))
+        db.execute("INSERT INTO confirmation VALUES(?,?,?,?,?,?,?,?,NULL)",
+                   (key, socket.gethostname(), agent, model, preferred, alternate, label, time.time()+timeout))
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and connected():
+            with state() as db:
+                row = db.execute("""SELECT decision,selected FROM confirmation
+                                    LEFT JOIN model_choice USING(id) WHERE id=?""", (key,)).fetchone()
+            if not row or row[0]:
+                if row and row[0] == "confirm" and connected():
+                    return row[1] if options else True
+                return False
+            time.sleep(0.2)
+        return False
+    finally:
+        with state() as db:
+            db.execute("DELETE FROM confirmation WHERE id=?", (key,))
+            db.execute("DELETE FROM model_choice WHERE id=?", (key,))

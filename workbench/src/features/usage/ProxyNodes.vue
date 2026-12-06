@@ -222,7 +222,7 @@ async function run(action: ProxyAction, group = "", node = "", value = ""): Prom
  *  is applied only once per panel lifetime: a later refresh must not override
  *  the user's explicit TUN-off choice. A failed read is left alone. */
 async function load(): Promise<void> {
-  await run("list");
+  if (!(await run("list"))) return;
   await run("mode");
   const tunState = await run("tun");
   if (!tunDefaultApplied && tunState) {
@@ -283,7 +283,7 @@ onMounted(() => {
   <section v-if="runtime.runtimeId && runtime.workspace" class="proxy-nodes">
     <div class="nodes-head">
       <h3>{{ t("usage.nodes.title") }}</h3>
-      <button v-if="groupNames.length" class="ui-button" :disabled="busy" @click="load">{{ t(busy ? "usage.nodes.loading" : "usage.nodes.list") }}</button>
+      <button class="ui-button" :disabled="busy" @click="load">{{ t(busy ? "usage.nodes.loading" : "usage.nodes.list") }}</button>
       <button v-if="loaded && groupNames.length" class="ui-button" :aria-expanded="allExpanded() ? 'true' : 'false'" @click="toggleAllGroups">{{ t(allExpanded() ? "usage.nodes.collapseAll" : "usage.nodes.expandAll") }}</button>
     </div>
     <div v-if="loaded && !groupNames.length" class="proxy-not-configured">

@@ -90,6 +90,19 @@ beforeEach(() => {
 afterEach(() => vi.clearAllMocks());
 
 describe("recents cap + inline expand (⑦)", () => {
+  it("restores the confirmed image when entering a known directory manually", async () => {
+    const ws = useWorkspacesStore();
+    ws.history = historyWith(1);
+    ws.history.workspaces[0].runtime = {
+      runtime_id: "previous", image: "aisc:tested", network: "proxy", scope: "project",
+    };
+    const w = mountPicker();
+    await w.get("input.workspace").setValue(ws.history.workspaces[0].path);
+    await w.get("input.workspace").trigger("keyup.enter");
+    expect(ws.activeRuntime.launch.value.image).toBe("aisc:tested");
+    w.unmount();
+  });
+
   it("caps the list at 8 with a show-all toggle, then collapses", async () => {
     const ws = useWorkspacesStore();
     ws.history = historyWith(10);

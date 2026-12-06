@@ -19,6 +19,21 @@ if [ -z "$readme" ]; then
 fi
 plan_dir="$(dirname "$readme")"
 
+# 1.5. plan README 必须有「状态：阶段 N」行（version-cycle 续跑固定点）
+if ! grep -qE '^\*\*状态：阶段 [1-6]' "$readme"; then
+  echo "MISSING status: $readme 缺「**状态：阶段 N（…）**」行"
+  bad=$((bad + 1))
+fi
+
+# 1.6. 修复批次必须有「批次流程裁定」（retro 落实：漏选流程直接实现被主开发抓出）
+if grep -qE '^\*\*状态：阶段 [1-6].*修复批次' "$readme"; then
+  dec="$(find "$plan_dir" -maxdepth 1 -name decisions.md -print -quit 2>/dev/null)"
+  if [ -z "$dec" ] || ! grep -qF '批次流程裁定' "$dec"; then
+    echo "MISSING flow-ruling: 状态行含「修复批次」但 decisions.md 缺「批次流程裁定」"
+    bad=$((bad + 1))
+  fi
+fi
+
 while IFS= read -r batch; do
   ev="$(find "$plan_dir/owners" -name "${batch}.evidence.md" -print -quit 2>/dev/null)"
   if [ -z "$ev" ]; then
@@ -33,9 +48,18 @@ tauri_ver="$(grep -oE '"version": "[^"]+"' workbench/src-tauri/tauri.conf.json |
 if [ -z "$tauri_ver" ]; then
   echo 'check-plan-consistency: 无法解析 tauri.conf.json 版本'
   bad=$((bad + 1))
-elif [ -n "$handtest" ] && ! grep -qF "$tauri_ver" "$handtest"; then
-  echo "DRIFT: HANDTEST 产物来源未提到当前版本 $tauri_ver"
+elif [ -n "$handtest" ] && ! grep -E '^\| 版本与测试范围 \|' "$handtest" | grep -qF "$tauri_ver"; then
+  echo "DRIFT: HANDTEST「版本与测试范围」未等于当前版本 $tauri_ver"
   bad=$((bad + 1))
+fi
+
+# 2.5. HANDTEST P 编号不得重复（retro 落实：R1/R4 各自编 P11 冲突）
+if [ -n "$handtest" ]; then
+  dupes="$(grep -oE '\| P[0-9]+ ' "$handtest" | grep -oE 'P[0-9]+' | sort | uniq -d | tr '\n' ' ')"
+  if [ -n "$dupes" ]; then
+    echo "DUPLICATE: HANDTEST P 编号重复: $dupes"
+    bad=$((bad + 1))
+  fi
 fi
 
 # 3. 残留/locked worktree 告警（不判红，仅提示 implement-spec 收尾清理）

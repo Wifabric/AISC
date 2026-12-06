@@ -24,12 +24,16 @@
 
 ## 3. 开发环境
 
+本节记录 2026-12-02 在独立 Windows x64 工作树上核验的环境。PowerShell 先运行 `. D:/AISC/.tools/use-native.ps1` 加载本机 Node、Rust、MSVC 和 Windows SDK。在仓库根将本树的 .venv/bin、D:/Git/bin 和 D:/Git/usr/bin 前置到 PATH，然后运行 Git Bash 门禁。Python 测试还须将 PYTHONPATH 设为本工作树 src 的绝对路径，防止共享依赖中的 editable 安装指向另一棵树。Node 22 无需额外参数。回退到 Node 26 及以上时设置 `NODE_OPTIONS=--no-experimental-webstorage`。
+
 | 组件 | 版本 | 安装·配置 | 核验方式 |
 |---|---|---|---|
-| Python | 3.11.2（`pyproject.toml` 要求 >=3.11，CI 到 3.13） | `python3 -m venv .venv` 后 `.venv/bin/pip install -e '.[dev]'`（pytest / PyYAML / PyInstaller / build + 运行时 docker、requests、watchdog、argcomplete） | `.venv/bin/python --version` → `Python 3.11.2`；`.venv/bin/python -m pytest --version` → `pytest 9.2.0` |
-| Node | 22.23.5（`.nvmrc` = 22） | UNVERIFIED（仓库外 ~/.nvm）：nvm v0.40.1 装到 `~/.nvm`，Node 22.23.5 解压到 `~/.nvm/versions/node/` 并建 `v22` 软链（供 `scripts/local-gates.sh` 识别）；`workbench/` 内 `npm ci` | `~/.nvm/versions/node/v22.23.5/bin/node --version` → `v22.23.5`（PATH 默认仍为 v26.13.0）；`npx vitest --version` → `vitest/4.1.10 linux-x64 node-v22.23.5`；`npx vue-tsc --version` → `Version 5.6.3` |
-| Rust | 1.100.1 stable（`workbench/src-tauri`） | `CARGO_HOME=/opt/aisc/toolchain/cargo RUSTUP_HOME=/opt/aisc/toolchain/rustup rustup-init -y --profile minimal --default-toolchain stable --no-modify-path` 后 `rustup default stable`，并 symlink ~/.rustup→/opt/aisc/toolchain/rustup、~/.cargo→/opt/aisc/toolchain/cargo（免 env var，任何 shell 可用）；apt 装 `build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev libssl-dev libxdo-dev`；按 CI 建 gitignore 占位 `workbench/src-tauri/binaries/aisc-x86_64-unknown-linux-gnu` 与 `workbench/src-tauri/nsis/bundle/aisc-bundle/` | `cargo --version` → `cargo 1.100.1`；`cargo test --lib -- --skip diag_engine_reachable` 需 cc/gcc（build-essential）与 Tauri 系统库，装齐后跑 |
-| Docker（必装） | NOT RUN（未装） | 容器内无法安装/运行：存在 `/.dockerenv`，无 `/var/run/docker.sock` 与 `dockerd`，CapEff 不含 `cap_sys_admin`（DinD 需特权）；`scripts/local-gates.sh` 自动跳过依赖 daemon 的 `diag_engine_reachable` 测试 | `docker --version` → `command not found` |
+| Python | 3.12.9（`pyproject.toml` 要求 >=3.11） | 本机已有安装及开发依赖。工作树通过 .venv/bin 内的 Windows 启动器和 .venv/Lib 目录联接复用依赖。 | `python3 --version` 与 `python3 -m pytest --version` 分别返回 Python 3.12.9 和 pytest 9.1.1 |
+| Node | 22.22.2（`.nvmrc` = 22） | 加载便携 Node 22。工作树通过目录联接复用与当前 npm 锁文件一致的依赖。 | `node --version`、`workbench/node_modules/.bin/vitest --version` 和 `workbench/node_modules/.bin/vue-tsc --version` 分别返回 v22.22.2、4.1.10 和 5.6.3 |
+| Rust | 1.99.1，x86_64-pc-windows-msvc | 本机激活脚本设置 CARGO_HOME、RUSTUP_HOME、编译器及 SDK。编译测试复用已有的 `workbench/src-tauri/binaries/aisc-x86_64-pc-windows-msvc.exe` 及 `workbench/src-tauri/nsis/bundle/aisc-bundle/`。Linux CI 的目标名和准备步骤见 `.github/workflows/workbench-ci.yml`。发版时须从对应源码重新打包。 | `cargo --version` 和 `rustc --version` 均返回 1.99.1 |
+| Docker（必装） | Docker Desktop Linux 引擎 29.7.2 | 启动 Docker Desktop，在有权访问引擎命名管道的宿主会话核验。 | `docker --version` 返回 29.7.2。`docker version` 返回 Client 和 Server 均为 29.7.2 |
+
+Linux 开发机使用独立 venv，安装项目的 dev 依赖，按 .nvmrc 装 Node 22，在 workbench 运行 npm ci。Tauri 需要 stable Rust、C 编译器、pkg-config 以及 WebKit2GTK 4.1、GTK 3、libsoup 3、librsvg、AppIndicator、OpenSSL 和 xdo 开发库。发布及容器实测环境还须能连接 Docker 引擎。
 
 ## 4. 日常循环（改哪层怎么生效）
 
@@ -50,7 +54,9 @@ bash scripts/local-gates.sh
 python3 -m pytest tests/
 ```
 
-> 门禁以 CI（`.github/workflows/`）为权威。本容器基线（2026-11-28，2.2.0 已修 2 个基线失败 + 装齐 Rust/CC）：Python 全测全绿；cargo 409 绿；vitest / vue-tsc 绿；Docker NOT RUN（未装）。
+**2026-12-02，develop 提交 206e2798。** Windows 上执行全门禁，在 Python 阶段返回 1。1905 条通过、59 条跳过、29 条失败。单独运行 Windows Rust 测试有 427 条通过、2 条忽略，Vitest 共 994 条全过，vue-tsc 及计划一致性检查均返回 0。Linux 克隆带入当前计划后执行原门禁，Python 有 1974 条通过、15 条跳过、231 个子测试通过，Node 22 前端 994 条通过，类型及计划一致性检查通过。两边均按项目门禁排除 tests/integration。Linux 缺少 Rust 工具链，该项在 Windows 运行。失败用例清单和环境见[本轮基线记录](docs/plans/next-dev-plans/BLOCKED.md)。
+
+上次 Linux 容器记录（2026-11-28，2.2.0）中，Python、409 条 Rust 测试、Vitest 和 vue-tsc 通过，Docker 当时未装。完整 CI 定义见 `.github/workflows/`。
 
 ## 6. 架构与调用链
 

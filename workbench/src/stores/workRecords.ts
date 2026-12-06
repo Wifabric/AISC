@@ -122,10 +122,10 @@ export const useWorkRecordsStore = defineStore("workRecords", () => {
     return true;
   }
 
-  async function load(target: string): Promise<void> {
+  async function load(target: string, silent = false): Promise<void> {
     setWorkspace(target);
     const generation = ++loadGeneration;
-    loading.value = true;
+    if (!silent) loading.value = true;
     error.value = null;
     try {
       const result = await ipc.workRecordList(target);
@@ -346,7 +346,9 @@ export const useWorkRecordsStore = defineStore("workRecords", () => {
   }
 
   async function reload(): Promise<void> {
-    if (workspace.value) await load(workspace.value);
+    // preview.6 手测 #2: 刷新必须静默——保持旧列表可见、后台拉取、
+    // 拉完一次性替换，绝不闪「加载中」。首载（load 默认）仍保留加载态。
+    if (workspace.value) await load(workspace.value, true);
   }
 
   function failures(): WorkRecordDeleteFailure[] {

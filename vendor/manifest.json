@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated": "2026-11-30",
+  "generated": "2026-12-06",
   "components": [
     {
       "name": "mihomo",
@@ -80,19 +80,19 @@
     {
       "name": "claude-code",
       "license": "SEE_PACKAGE",
-      "version": "2.1.332",
+      "version": "2.1.337",
       "source": "https://www.npmjs.com/package/@anthropic-ai/claude-code",
       "files": [
-        "container/downloads/claude-code-2.1.332.tgz"
+        "container/downloads/claude-code-2.1.337.tgz"
       ]
     },
     {
       "name": "codex",
       "license": "Apache-2.0",
-      "version": "0.172.0",
+      "version": "0.174.0",
       "source": "https://www.npmjs.com/package/@openai/codex",
       "files": [
-        "container/downloads/codex-0.172.0.tgz"
+        "container/downloads/codex-0.174.0.tgz"
       ]
     },
     {

@@ -461,6 +461,67 @@ class TestPreflightConflictCheck(unittest.TestCase):
             assert result.recommended_action == "resolve_conflict"
             assert any("stale" in c["reason"] for c in result.conflicts)
 
+    def test_image_updated_conflict_is_startable(self):
+        """A conflict caused ONLY by a rebuilt image (same fingerprint, image
+        ID changed) is non-blocking: the runtime_conflict check passes and the
+        summary enables Start (the stale runtime is recreated at start)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            runtime_id = "550e8400-e29b-41d4-a716-446655440000"
+            workspace = Path(tmpdir)
+            workspace.mkdir(exist_ok=True)
+            registry_root = workspace / ".aisc"
+            registry_root.mkdir(exist_ok=True)
+            fingerprint = compute_config_fingerprint(
+                "test:latest", "direct", "project", str(workspace)
+            )
+            container_name = "aisc-wb-stale"
+            data = {
+                "default": container_name,
+                "containers": {
+                    container_name: {
+                        "runtime_id": runtime_id,
+                        "workspace": str(workspace),
+                        "scope": "project",
+                        "owner": "workbench",
+                        "config_fingerprint": fingerprint,
+                        "image_id": "sha256:old-image",
+                    }
+                },
+            }
+            (registry_root / "containers.json").write_text(json.dumps(data))
+
+            executor = Mock()
+            executor.preflight.return_value = DockerPreflightResult(
+                docker_path="/usr/bin/docker", available=True, reason="ok"
+            )
+            executor.inspect_image.return_value = ImageInspectResult(
+                status=ImageInspectStatus.EXISTS, image="test:latest",
+                image_id="sha256:new-image",
+            )
+            executor.run_captured.return_value = ProcessResult(
+                stdout="", stderr="", exit_code=0
+            )
+            executor.inspect_container.return_value = ProcessResult(
+                stdout='[{"State": {"Running": false}}]', stderr="", exit_code=0
+            )
+
+            result = preflight_runtime(
+                runtime_id=runtime_id,
+                workspace=str(workspace),
+                image="test:latest",
+                network="direct",
+                scope="project",
+                owner="workbench",
+                executor=executor,
+                registry_root=registry_root,
+            )
+
+            conflict_check = next(c for c in result.checks if c.id == "runtime_conflict")
+            assert conflict_check.status == "pass"
+            assert result.recommended_action == "start"
+            assert result.matching_runtime_id is None
+            assert any("image" in c["reason"].lower() for c in result.conflicts)
+
     def test_live_matching_container_still_recommends_reuse(self):
         """A registry record whose container is actually running still matches
         for reuse - only a missing container becomes a conflict."""

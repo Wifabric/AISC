@@ -286,12 +286,27 @@ def test_stage_failed_group_keeps_previous_payloads_unchanged(sandbox: Path, fai
     assert {p.name: p.read_bytes() for p in dl.iterdir()} == before
 
 
+def _versions_env() -> dict[str, str]:
+    """Parse config/versions.env — the SSOT for Dockerfile ARG pins."""
+    pins: dict[str, str] = {}
+    for line in (ROOT / "config" / "versions.env").read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        pins[key.strip()] = value.strip()
+    return pins
+
+
 def test_docker_defaults_are_release_pins_and_preserve_resolver_receipt():
     text = (ROOT / "container/Dockerfile").read_text(encoding="utf-8")
-    expected = {**PINS, "NODE_IMAGE": "node:26.13.0-bookworm-slim@sha256:bc0a2afd3b74ce12222fc8bab99271e66257f021078f5f4a5d687a77d280c1d9",
-                "CODEX_VERSION": "0.172.0", "CLAUDE_CODE_VERSION": "2.1.332",
-                "CC_SWITCH_VERSION": "v5.11.4",
-                "GEODATA_VERSION": "20261030", "GEODATA_COMMIT": "10f120b9f0cd1bcae8b8ff88b3f999237b919702"}
+    env = _versions_env()
+    # Dockerfile ARGs must equal config/versions.env (SSOT); NODE_IMAGE in the
+    # Dockerfile is NODE_IMAGE@NODE_IMAGE_DIGEST from versions.env.
+    expected = {"NODE_IMAGE": f"{env['NODE_IMAGE']}@{env['NODE_IMAGE_DIGEST']}"}
+    for key in ("CODEX_VERSION", "CLAUDE_CODE_VERSION", "CC_SWITCH_VERSION",
+                "MIHOMO_VERSION", "YAZI_VERSION", "GEODATA_VERSION", "GEODATA_COMMIT"):
+        expected[key] = env[key]
     for key in ("NODE_IMAGE", "CODEX_VERSION", "CLAUDE_CODE_VERSION", "CC_SWITCH_VERSION",
                 "MIHOMO_VERSION", "YAZI_VERSION", "GEODATA_VERSION", "GEODATA_COMMIT"):
         assert f"ARG {key}={expected[key]}\n" in text

@@ -113,6 +113,12 @@ fn is_legacy_update_check_rejection(error: &WorkbenchError) -> bool {
         && detail.contains("argument extensions_command: invalid choice: 'updates-check'")
 }
 
+fn legacy_proxy_list(env: &crate::cli::Envelope, argv: &[String]) -> bool {
+    argv.iter().take(3).map(String::as_str).eq(["network", "nodes", "list"])
+        && env.errors.iter().any(|e| e.code == "AISC_ERR_USAGE"
+            && e.message.split_whitespace().last() == Some("--value="))
+}
+
 fn update_check_fallback_path(
     target: &crate::cli::CliTarget,
     explicit: bool,
@@ -582,29 +588,25 @@ fn url_matches_canonical(url: &str, container_port: u16, host_port: u16) -> bool
     url == crate::web_services::build_service_url(container_port, host_port)
 }
 
-/// Open a registered runtime service URL in the user's default browser.
-///
-/// The frontend never supplies a URL string — only ids. The URL is
-/// regenerated here from a fresh `aisc runtime services` call, must belong
-/// to a currently-registered service on a ready gateway, and must
-/// byte-equal the canonical builder output (`http://p<port>.localhost:<host>/`)
-/// before anything reaches the OS. No arbitrary-URL opener exists.
-#[tauri::command]
-pub async fn open_runtime_service_url(
-    app: AppHandle,
-    window: tauri::WebviewWindow,
-    workspace: String,
-    runtime_id: String,
+/// Resolve the openable URL for a registered service. For a remote target this
+/// establishes the ssh -L tunnel and returns the tunnel's free local-port URL.
+/// Shared by open (browser) and copy (clipboard) so both hand out the same,
+/// actually-reachable URL. No arbitrary-URL opener exists.
+async fn resolve_service_url(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    workspace: &str,
+    runtime_id: &str,
     port: u16,
 ) -> Result<String, WorkbenchError> {
-    if uuid_ok(&runtime_id).is_none() {
+    if uuid_ok(runtime_id).is_none() {
         return Err(WorkbenchError::map_aisc("AISC_ERR_INVALID_RUNTIME_ID"));
     }
     if !(1024..=65535).contains(&port) {
         return Err(WorkbenchError::map_aisc("AISC_ERR_USAGE"));
     }
-    let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
-    let argv = runtime_services_argv(&runtime_id, &workspace);
+    let target = crate::target::resolve_target_for_workspace(app, window, workspace).await?;
+    let argv = runtime_services_argv(runtime_id, workspace);
     let env = run_control_target(&target, argv, SERVICES_TIMEOUT, CancellationToken::new()).await?;
     if let Some(e) = envelope_error(&env) {
         return Err(e);
@@ -625,19 +627,62 @@ pub async fn open_runtime_service_url(
         return Err(WorkbenchError::map_aisc("AISC_ERR_RUNTIME_NOT_FOUND")
             .with_detail(format!("service port {port} is not registered")));
     };
-    // R4a: a remote gateway binds the REMOTE loopback — open a same-port
-    // ssh -L forward first so the unchanged canonical URL works locally.
-    if let crate::cli::CliTarget::Remote(t) = &target {
-        let registry = app.state::<crate::tunnel::TunnelRegistry>();
-        crate::tunnel::ensure_gateway_tunnel(registry.inner(), t, payload.gateway.host_port).await?;
-    }
+    // R4a: a remote gateway binds the REMOTE loopback — open an ssh -L
+    // forward first so the canonical URL works locally. The tunnel binds a
+    // FREE local port (a local runtime's gateway may already hold the remote
+    // host-port number — both machines allocate the same 47000..47999 range
+    // independently), so the returned URL uses the tunnel's local port.
     if !url_matches_canonical(&service.url, port, payload.gateway.host_port) {
         return Err(WorkbenchError::cli_protocol().with_detail(
             "service URL does not match the canonical builder".to_string(),
         ));
     }
-    open_url_in_browser(&service.url)?;
-    Ok(service.url.clone())
+    let open_url = if let crate::cli::CliTarget::Remote(t) = &target {
+        let registry = app.state::<crate::tunnel::TunnelRegistry>();
+        let local_port =
+            crate::tunnel::ensure_gateway_tunnel(registry.inner(), t, payload.gateway.host_port)
+                .await?;
+        crate::web_services::build_service_url(port, local_port)
+    } else {
+        service.url.clone()
+    };
+    Ok(open_url)
+}
+
+/// Open a registered runtime service URL in the user's default browser.
+///
+/// The frontend never supplies a URL string — only ids. The URL is
+/// regenerated here from a fresh `aisc runtime services` call, must belong
+/// to a currently-registered service on a ready gateway, and must byte-equal
+/// the canonical builder output (`http://p<port>.localhost:<host>/`) before
+/// anything reaches the OS. For a remote target the opened URL swaps in the
+/// tunnel's free local port (same `p<port>` host prefix, so gateway routing is
+/// unchanged).
+#[tauri::command]
+pub async fn open_runtime_service_url(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    workspace: String,
+    runtime_id: String,
+    port: u16,
+) -> Result<String, WorkbenchError> {
+    let url = resolve_service_url(&app, &window, &workspace, &runtime_id, port).await?;
+    open_url_in_browser(&url)?;
+    Ok(url)
+}
+
+/// Return the openable service URL without opening the browser — the Services
+/// panel's copy action, so a remote workspace's copied URL is the tunnel-local
+/// one, not the remote host-port URL that collides locally.
+#[tauri::command]
+pub async fn runtime_service_url(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    workspace: String,
+    runtime_id: String,
+    port: u16,
+) -> Result<String, WorkbenchError> {
+    resolve_service_url(&app, &window, &workspace, &runtime_id, port).await
 }
 
 /// Hand one strictly-validated http URL to the OS default browser without
@@ -897,7 +942,22 @@ async fn cc_switch_call_value_with_timeout(
             let env = crate::cli::run_control_target(
                 &target, argv, timeout, CancellationToken::new(),
             ).await.map_err(|e| map_old_cli_source_unsupported(command_op.as_deref(), e))?;
-            if argv_for_recovery.first().map(String::as_str) == Some("extensions") {
+            if legacy_proxy_list(&env, &argv_for_recovery) {
+                let path = update_check_fallback_path(&target,
+                    crate::cli::explicit_cli_path(app, None).is_some(),
+                    crate::cli::sidecar_candidate());
+                if let Some(path) = path {
+                    let replacement = crate::cli::run_control_target(
+                        &crate::cli::CliTarget::Local(path.clone()), argv_for_recovery,
+                        timeout, CancellationToken::new(),
+                    ).await?;
+                    let healed = replacement.errors.is_empty() && replacement.meta.exit_code == 0
+                        && replacement.data.as_ref().and_then(|d| d.get("groups")).is_some_and(Value::is_object);
+                    Ok((replacement, healed.then_some(path)))
+                } else {
+                    Ok((env, None))
+                }
+            } else if argv_for_recovery.first().map(String::as_str) == Some("extensions") {
                 recover_update_check(
                     &target, &argv_for_recovery, env,
                     crate::cli::explicit_cli_path(app, None).is_some(),
@@ -1100,6 +1160,29 @@ pub async fn cc_switch_providers(
         argv.push(rid);
     }
     cc_switch_call(&app, &window, argv, None).await
+}
+
+#[tauri::command]
+pub async fn cc_switch_routing(
+    app: AppHandle, window: tauri::WebviewWindow, workspace: String,
+    runtime_id: String, agent: String, request: Value,
+) -> Result<Value, WorkbenchError> {
+    cc_switch_validate(&runtime_id, &agent)?;
+    let argv = cc_switch_argv("routing", &runtime_id, &agent, &workspace, None);
+    cc_switch_call_value(&app, &window, argv, Some(request.to_string())).await
+}
+
+#[tauri::command]
+pub async fn create_codex_thread(
+    app: AppHandle, window: tauri::WebviewWindow, workspace: String, runtime_id: String, request: Value,
+) -> Result<Value, WorkbenchError> {
+    cc_switch_validate(&runtime_id, "codex")?;
+    let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
+    let argv = cc_switch_argv("new-thread", &runtime_id, "codex", &workspace, None);
+    let result = crate::cli::run_control_input_target(&target, argv, request.to_string(),
+        PROVIDER_TIMEOUT, CancellationToken::new()).await?;
+    if let Some(error) = envelope_error(&result) { return Err(error); }
+    Ok(result.data.unwrap_or(Value::Null))
 }
 
 /// D-6.8: the add-provider template manifest (adapter `templates` op).
@@ -2368,6 +2451,18 @@ mod tests {
     #[test]
     fn extensions_ops_include_updates_check() {
         assert!(EXTENSIONS_OPS.contains(&"updates-check"));
+    }
+
+    #[test]
+    fn legacy_proxy_recovery_only_retries_the_read_only_list() {
+        let env: crate::cli::Envelope = serde_json::from_value(serde_json::json!({
+            "meta": {"protocol":"aisc.cli/v1", "command":"network", "exit_code":2},
+            "errors":[{"code":"AISC_ERR_USAGE","message":"无法识别的参数: --value="}]
+        })).unwrap();
+        let mut argv = ["network","nodes","list"].map(String::from);
+        assert!(legacy_proxy_list(&env, &argv));
+        argv[2] = "select".into();
+        assert!(!legacy_proxy_list(&env, &argv));
     }
 
     #[test]

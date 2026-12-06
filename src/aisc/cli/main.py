@@ -522,6 +522,8 @@ def _build_parser() -> _AiscArgumentParser:
                            help="Emit the add-provider template manifest",
                            allow_abbrev=False)
     _cc_switch_common(cst)
+    _cc_switch_common(cssub.add_parser("routing", help="Model routing settings and request confirmations (JSON on stdin)"))
+    _cc_switch_common(cssub.add_parser("new-thread", help="Create a native Codex thread with selected text (JSON on stdin)"))
 
     csa = cssub.add_parser("add", help="Add a provider (request JSON on stdin)",
                            allow_abbrev=False)
@@ -2196,6 +2198,10 @@ def _cmd_cc_switch(
         data = cs_cmd.cmd_cc_switch_list(args)
     elif sub == "templates":
         data = cs_cmd.cmd_cc_switch_templates(args)
+    elif sub == "routing":
+        data = cs_cmd.cmd_cc_switch_routing(args)
+    elif sub == "new-thread":
+        data = cs_cmd.cmd_new_codex_thread(args)
     elif sub == "add":
         data = cs_cmd.cmd_cc_switch_add(args)
     elif sub == "edit":
@@ -2211,7 +2217,10 @@ def _cmd_cc_switch(
                        exit_code=2, error_code="AISC_ERR_USAGE")
 
     if effective_format == "text":
-        cs_cmd.print_cc_switch_text(data)
+        if sub in ("routing", "new-thread"):
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+        else:
+            cs_cmd.print_cc_switch_text(data)
     return data, 0, []
 
 

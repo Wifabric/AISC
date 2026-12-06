@@ -1,0 +1,459 @@
+"""Routing uses explicit model IDs, request-scoped choices and the native stream boundary."""
+import importlib.machinery
+import importlib.util
+import io
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+
+container = Path(__file__).resolve().parents[1] / "container"
+loader = importlib.machinery.SourceFileLoader("routing_shim", str(container / "aisc-model-shim"))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+shim = importlib.util.module_from_spec(spec)
+loader.exec_module(shim)
+routes = shim.model_routes
+
+
+@pytest.fixture
+def configured(tmp_path, monkeypatch):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: ({"name": pid, "routing_policy": "enabled"}, ["model-id"])
+           for pid in ["A", "B", "stored-only"]}
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    # D-20: mode 动作现在总是 op_switch 重指活动供应商；夹具的 catalog 是
+    # mock，真 adapter 查不到这些 provider id，这里把副作用一并 mock 掉。
+    monkeypatch.setattr(routes, "adapter", lambda: {
+        "op_switch": lambda agent, pid: None,
+        "_point_stub_at_shim": lambda agent: None,
+        "read_snapshot": lambda agent: [],
+    })
+    for agent in ("claude", "codex"):
+        assert not routes.routing(agent)
+        routes.control(agent, {"action": "save", "model": "model-id", "mode": "routing", "targets": ["B", "A"]})
+    return rows
+
+
+def test_model_id_and_eligibility_are_rechecked(configured):
+    # D-19: the chain is every routing-eligible provider that offers the model,
+    # not the legacy per-model `rule` allowlist (saved here as ["B", "A"]).
+    assert set(routes.candidates("claude", "model-id")[1]) == {"A", "B", "stored-only"}
+    configured["A"][1].clear()
+    assert set(routes.candidates("claude", "model-id")[1]) == {"B", "stored-only"}
+    with pytest.raises(routes.RouteError):
+        routes.candidates("claude", "display name")
+    with pytest.raises(routes.RouteError):
+        routes.control("claude", {"action": "save", "model": "model-id", "mode": "routing", "targets": ["A"]})
+    routes.control("claude", {"action": "mode", "mode": "direct"})
+    assert not routes.routing("claude")
+    assert routes.routing("codex")
+    # The legacy rule is still persisted for the settings payload.
+    assert routes.control("claude", {})["rules"]["model-id"] == ["B", "A"]
+
+
+def test_codex_mirrored_or_subscription_credentials_cannot_enter_worker(monkeypatch):
+    settings = {"auth": {"OPENAI_API_KEY": "other-row"},
+                "config": 'model = "m"\n[model_providers.api]\nbase_url = "https://example.invalid"\n'}
+    row = dict(id="api", name="api", settings=settings, is_current=True, meta={})
+    api = {**routes.adapter(), "read_snapshot": lambda agent: [row]}
+    monkeypatch.setattr(routes, "adapter", lambda: api)
+    assert routes.catalog("codex") == ({}, True)
+    settings["config"] += 'api_key = "own-key"\n'
+    providers, _ = routes.catalog("codex")
+    assert providers["api"][0]["api_key"] == "own-key"
+    settings["auth"]["tokens"] = {"access_token": "native-only"}
+    assert not routes.catalog("codex")[0]
+
+
+def test_pending_requests_are_one_shot_and_independent(configured):
+    with ThreadPoolExecutor(2) as pool:
+        def wait(agent):
+            return routes.wait_for_decision(agent, "model-id", "B", "A", "", lambda: True, timeout=6)
+        jobs = {agent: pool.submit(wait, agent) for agent in ("claude", "codex")}
+        deadline = time.monotonic() + 4
+        questions = []
+        while time.monotonic() < deadline:
+            questions = routes.control("claude", {"action": "pending"})["pending"]
+            if len(questions) == 2:
+                break
+            time.sleep(.02)
+        assert len(questions) == 2
+        for q in questions:
+            action = {"action": "decide", "id": q["id"], "decision": "confirm" if q["agent"] == "codex" else "cancel"}
+            routes.control(q["agent"], action)
+            with pytest.raises(routes.RouteError):
+                routes.control(q["agent"], action)
+        assert jobs["codex"].result() and not jobs["claude"].result()
+        assert not routes.control("codex", {"action": "pending"})["pending"]
+        assert routes.control("codex", {})["rules"]["model-id"] == ["B", "A"]
+
+
+@pytest.mark.parametrize("start,failed,content", [
+    ("message_start", "error", "content_block_delta"),
+    ("response.created", "response.failed", "response.output_text.delta"),
+])
+def test_stream_setup_can_fail_before_content(start, failed, content):
+    def frame(kind):
+        return f'event: {kind}\ndata: {json.dumps({"type": kind})}\n\n'.encode()
+    assert not shim.stream_prefix(io.BytesIO(frame(start) + frame(failed)))
+    assert not shim.stream_prefix(io.BytesIO(frame(start)))
+    stream = io.BytesIO(frame(start) + frame(content) + frame(failed))
+    assert frame(content).strip() in shim.stream_prefix(stream)
+    assert frame(failed) in stream.read()
+
+
+def test_native_retry_identity_scopes_the_same_input_to_one_conversation():
+    payload = {"model": "m", "messages": [{"role": "user", "content": "hi"}],
+               "metadata": {"user_id": json.dumps({"session_id": "one"})}}
+    key = shim.turn_identity("claude", {}, "/v1/messages", payload)[1]
+    assert key and key == shim.turn_identity("claude", {}, "/v1/messages?beta=true", dict(payload, stream=False))[1]
+    assert key != shim.turn_identity("claude", {"x-claude-code-session-id": "two"}, "/v1/messages", payload)[1]
+    assert key != shim.turn_identity("claude", {}, "/v1/messages", dict(payload, messages=[]))[1]
+    assert shim.turn_identity("codex", {}, "/v1/responses", {"model": "m"})[1] is None
+
+
+def test_aggregate_default_and_enabled_catalog(tmp_path, monkeypatch):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    providers = {
+        pid: (dict(id=pid, name=pid, is_current=pid == "current", **settings), ["m"])
+        for pid, settings in [
+            ("saved", {}), ("queue", {"queue_enabled": True}), ("current", {}),
+            ("override", {"aggregate_policy": "enabled"}),
+            ("disabled", {"aggregate_policy": "disabled", "queue_enabled": True}),
+        ]
+    }
+    monkeypatch.setattr(routes, "catalog", lambda agent: (providers, True))
+    assert routes.control("codex", {})["mode"] == "aggregate"
+    # D-19: the user's card order is the fallback priority; `is_current` no
+    # longer forces itself to the front. The mocked catalog's insertion order
+    # (queue, current, override) is the default global order.
+    assert list(routes.aggregate_providers("codex")) == ["queue", "current", "override"]
+    routes.pin_direct("codex")
+    assert routes.policy("codex")[0] == "direct"
+    assert routes.policy("claude")[0] == "aggregate"
+
+
+def _fake_adapter(rows):
+    """Observe mode-policy writes without touching the real cc-switch DB.
+
+    `catalog` is monkeypatched, so translate the persisted meta keys back to
+    the view keys the real catalog exposes."""
+    keys = {"aiscRoutingPolicy": "routing_policy",
+            "aiscAggregatePolicy": "aggregate_policy"}
+
+    def merge(_agent, pid, extra):
+        rows[pid][0].update({keys.get(k, k): v for k, v in extra.items()})
+    return {"_db_merge_meta": merge, "read_snapshot": lambda agent: [],
+            "op_switch": lambda agent, pid: None,
+            "_point_stub_at_shim": lambda agent: None}
+
+
+def test_routing_and_aggregate_candidate_pools_are_independent(tmp_path, monkeypatch):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: (dict(id=pid, name=pid, is_current=pid == "A"), ["m"])
+            for pid in ["A", "B", "C"]}
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
+    routes.control("claude", {"action": "save", "model": "m", "mode": "routing",
+                              "targets": ["A"]})
+    routes.control("claude", {"action": "mode", "mode": "routing"})
+    # Multi-select: B and C both join the routing pool independently.
+    for pid in ("B", "C"):
+        routes.control("claude", {"action": "eligibility", "mode": "routing",
+                                  "provider": pid, "policy": "enabled"})
+    assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]} == {
+        "A": True, "B": True, "C": True}
+    # The aggregate pool starts fresh (only the current provider). Enabling C
+    # there must not disturb the routing pool.
+    routes.control("claude", {"action": "mode", "mode": "aggregate"})
+    routes.control("claude", {"action": "eligibility", "mode": "aggregate",
+                              "provider": "C", "policy": "enabled"})
+    assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]} == {
+        "A": True, "B": False, "C": True}
+    # Back to routing: B/C routing state survived the aggregate edits.
+    routes.control("claude", {"action": "mode", "mode": "routing"})
+    assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]} == {
+        "A": True, "B": True, "C": True}
+
+
+def test_routing_targets_must_be_enabled_instances(tmp_path, monkeypatch):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {
+        "lite": (dict(id="lite", name="DeepSeek", routing_policy="enabled"), ["m"]),
+        "max": (dict(id="max", name="DeepSeek", routing_policy="enabled"), ["m"]),
+    }
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
+    routes.control("claude", {"action": "eligibility", "mode": "routing",
+                              "provider": "max", "policy": "disabled"})
+    with pytest.raises(routes.RouteError):
+        routes.control("claude", {"action": "save", "mode": "routing", "model": "m",
+                                  "targets": ["max"]})
+    routes.control("claude", {"action": "eligibility", "mode": "routing",
+                              "provider": "max", "policy": "enabled"})
+    # Same display name, distinct instances: the pool keys on the row id.
+    routes.control("claude", {"action": "save", "mode": "routing", "model": "m",
+                              "targets": ["max", "lite"]})
+    assert set(routes.candidates("claude", "m")[1]) == {"lite", "max"}
+    # Disabling an instance takes it out of the live routing pool at once.
+    routes.control("claude", {"action": "eligibility", "mode": "routing",
+                              "provider": "max", "policy": "disabled"})
+    assert set(routes.candidates("claude", "m")[1]) == {"lite"}
+
+
+def test_model_choice_requires_a_concrete_offered_model(configured):
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(routes.wait_for_decision, "codex", "m", "", "", "", lambda: True,
+                          timeout=4, options=["x", "y"])
+        deadline = time.monotonic() + 3
+        while not (pending := routes.control("claude", {"action": "pending"})["pending"]):
+            assert time.monotonic() < deadline
+            time.sleep(.02)
+        question, = pending
+        assert question["options"] == ["x", "y"]
+        answer = {"action": "decide", "id": question["id"], "decision": "confirm"}
+        for invalid in [answer, {**answer, "model": "z"}]:
+            with pytest.raises(routes.RouteError):
+                routes.control("codex", invalid)
+        with pytest.raises(routes.RouteError):
+            routes.control("claude", {**answer, "model": "x"})
+        routes.control("codex", {**answer, "model": "y"})
+        assert job.result() == "y"
+        with pytest.raises(routes.RouteError):
+            routes.control("codex", {**answer, "model": "x"})
+
+
+def test_invalidated_policy_cannot_resume_after_switching_back(configured):
+    original = routes.policy("codex")
+    routes.pin_direct("codex")
+    routes.control("codex", {"action": "mode", "mode": "routing"})
+    new = routes.policy("codex")
+    assert new[0] == original[0] and new[1] > original[1]
+
+
+@pytest.mark.parametrize("connected", [True, False])
+def test_timed_out_or_disconnected_choice_cannot_be_approved(configured, connected):
+    result = routes.wait_for_decision("codex", "m", "", "", "", lambda: connected,
+                                      timeout=.02, options=["x"])
+    assert not result
+    assert not routes.control("codex", {"action": "pending"})["pending"]
+
+
+def test_official_subscription_joins_the_candidate_pool(tmp_path, monkeypatch):
+    """D-11 reversal: the official subscription row is a normal candidate.
+
+    It must show up in the aggregate/routing candidate pool returned to the UI
+    (`control`), while its subscription credentials stay OUT of the isolated
+    third-party worker catalog (the B5 security boundary)."""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    official = {
+        "id": "claude-official", "name": "Claude Official", "category": "official",
+        "queued": False, "is_current": True, "sort_index": 0,
+        "settings": {"env": {"ANTHROPIC_MODEL": "official-model",
+                             "ANTHROPIC_AUTH_TOKEN": "subscription-secret"}},
+        "meta": {}, "notes": "", "website_url": "", "icon": "anthropic", "icon_color": "",
+    }
+    third = {
+        "id": "third", "name": "Third", "category": "", "queued": False,
+        "is_current": False, "sort_index": 1,
+        "settings": {"env": {"ANTHROPIC_BASE_URL": "https://third.example",
+                             "ANTHROPIC_MODEL": "m", "ANTHROPIC_AUTH_TOKEN": "k"}},
+        "meta": {}, "notes": "", "website_url": "", "icon": "", "icon_color": "",
+    }
+    merged = []
+    api = {**routes.adapter(),
+           "read_snapshot": lambda agent: [official, third] if agent == "claude" else [],
+           "_db_merge_meta": lambda agent, pid, extra: merged.append((pid, extra))}
+    monkeypatch.setattr(routes, "adapter", lambda: api)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+
+    settings = routes.control("claude", {"action": "get"})
+    by_id = {p["id"]: p for p in settings["providers"]}
+    assert "claude-official" in by_id
+    assert by_id["claude-official"]["models"] == ["official-model"]
+    assert by_id["claude-official"]["enabled"] is True  # current → eligible
+
+    routes.control("claude", {"action": "eligibility", "mode": "aggregate",
+                              "provider": "claude-official", "policy": "enabled"})
+    assert ("claude-official", {"aiscAggregatePolicy": "enabled"}) in merged
+
+    # Subscription credentials never enter the isolated worker's catalog.
+    assert "claude-official" not in routes.catalog("claude")[0]
+
+
+def test_disabled_policy_stops_the_current_provider_from_the_pool(tmp_path, monkeypatch):
+    """误3: 停用 = 移出候选, even for the cc-switch current row.
+
+    `eligible()` used to OR in `is_current` unconditionally, so the current
+    Provider could never leave the routing/aggregate candidate pool."""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: (dict(id=pid, name=pid, is_current=pid == "cur"), ["m"])
+            for pid in ["cur", "other"]}
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
+
+    # The current row is eligible by default.
+    assert "cur" in routes.aggregate_providers("claude")
+    assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]}["cur"] is True
+
+    # Disabling it removes it from the pool despite `is_current`.
+    routes.control("claude", {"action": "eligibility", "mode": "aggregate",
+                              "provider": "cur", "policy": "disabled"})
+    assert "cur" not in routes.aggregate_providers("claude")
+    assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]}["cur"] is False
+
+    # Direct mode is unaffected: the same row is still the single current.
+    routes.pin_direct("claude")
+    direct = {p["id"]: p for p in routes.control("claude", {})["providers"]}
+    assert direct["cur"]["current"] is True
+    assert direct["cur"]["enabled"] is True
+
+
+def _ordered_rows(tmp_path, monkeypatch):
+    """Three third-party rows, all routing+aggregate eligible for model `m`."""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: (dict(id=pid, name=pid, is_current=pid == "A",
+                       routing_policy="enabled", aggregate_policy="enabled"), ["m"])
+            for pid in ["A", "B", "C"]}
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
+    return rows
+
+
+def test_reorder_persists_and_control_returns_list_order(tmp_path, monkeypatch):
+    _ordered_rows(tmp_path, monkeypatch)
+    routes.control("claude", {"action": "reorder", "order": ["C", "A", "B"]})
+    assert [p["id"] for p in routes.control("claude", {})["providers"]] == ["C", "A", "B"]
+    # A fresh connection/read still sees the persisted order.
+    assert [p["id"] for p in routes.control("claude", {"action": "get"})["providers"]] == ["C", "A", "B"]
+    # Invalid members are rejected and leave the stored order intact.
+    with pytest.raises(routes.RouteError):
+        routes.control("claude", {"action": "reorder", "order": ["A", "A"]})
+    with pytest.raises(routes.RouteError):
+        routes.control("claude", {"action": "reorder", "order": ["Z"]})
+    assert [p["id"] for p in routes.control("claude", {})["providers"]] == ["C", "A", "B"]
+
+
+def test_aggregate_providers_follow_user_order_not_current(tmp_path, monkeypatch):
+    _ordered_rows(tmp_path, monkeypatch)
+    assert list(routes.aggregate_providers("claude")) == ["A", "B", "C"]
+    routes.control("claude", {"action": "reorder", "order": ["C", "B", "A"]})
+    assert list(routes.aggregate_providers("claude")) == ["C", "B", "A"]
+
+
+def test_routing_candidates_follow_global_order_not_per_model_rules(tmp_path, monkeypatch):
+    rows = _ordered_rows(tmp_path, monkeypatch)
+    # A per-model rule says B then A, but the fallback chain is the global order.
+    routes.control("claude", {"action": "save", "mode": "routing", "model": "m",
+                              "targets": ["B", "A"]})
+    routes.control("claude", {"action": "reorder", "order": ["A", "C", "B"]})
+    targets, providers = routes.candidates("claude", "m")
+    assert targets == ["A", "C", "B"]
+    assert list(providers) == ["A", "C", "B"]
+    # A provider that does not offer the model is dropped from the chain.
+    rows["C"][1].clear()
+    assert routes.candidates("claude", "m")[0] == ["A", "B"]
+
+
+def test_routing_mode_needs_only_active_ordered_candidates(tmp_path, monkeypatch):
+    _ordered_rows(tmp_path, monkeypatch)
+    # No per-model `save` (empty rule table) — active + ordered candidates suffice.
+    routes.control("claude", {"action": "mode", "mode": "routing"})
+    settings = routes.control("claude", {})
+    assert settings["mode"] == "routing"
+    assert settings["rules"] == {}
+
+
+def test_switching_to_routing_or_aggregate_repoints_entrypoint_before_check(tmp_path, monkeypatch):
+    """preview.5 手测：直连态切 routing/aggregate 必须先改指入口到 shim
+    （_point_stub_at_shim）再 check_entrypoint，否则入口还停在 1570x 代理时
+    直接报「Re-activate a third-party provider」。
+
+    本 seam 用 mock：_point_stub_at_shim / check_entrypoint 是 adapter 副作用，
+    这里只验证控制流顺序；真实 heal（改指入口）与真机派发由 HANDTEST 真机
+    覆盖（CODING_STANDARDS「跨层测试不得 mock 被测 seam」的声明豁免）。"""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: (dict(id=pid, name=pid, is_current=pid == "A",
+                       routing_policy="enabled", aggregate_policy="enabled"), ["m"])
+            for pid in ["A", "B"]}
+    monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    order = []
+    monkeypatch.setattr(routes, "adapter", lambda: {
+        "op_switch": lambda agent, pid: None,  # D-20: mode 动作总是重指
+        "_point_stub_at_shim": lambda agent: order.append(f"stub:{agent}"),
+    })
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: order.append(f"check:{agent}"))
+
+    routes.control("codex", {"action": "mode", "mode": "aggregate"})
+    assert routes.control("codex", {})["mode"] == "aggregate"
+    assert order == ["stub:codex", "check:codex"]  # heal BEFORE check
+
+    routes.control("codex", {"action": "mode", "mode": "routing"})
+    assert routes.control("codex", {})["mode"] == "routing"
+    assert order == ["stub:codex", "check:codex", "stub:codex", "check:codex"]
+
+
+def test_aggregate_mode_with_no_third_party_fails_fast(tmp_path, monkeypatch):
+    """无任何第三方（官方当前、无已启用第三方）切 aggregate 必须即时失败，
+    不能存下一个稍后在 aggregate_providers 才报错的 mode。"""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(routes, "candidate_catalog", lambda agent: ({}, False))
+    monkeypatch.setattr(routes, "catalog", lambda agent: ({}, False))
+    with pytest.raises(routes.RouteError):
+        routes.control("claude", {"action": "mode", "mode": "aggregate"})
+
+
+def test_switching_with_official_current_activates_a_third_party(tmp_path, monkeypatch):
+    """官方订阅为当前、但有已启用的第三方候选时，切 routing/aggregate 应
+    激活第一个可派发第三方（op_switch），而不是报
+    「Activate a third-party provider」。"""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: (dict(id=pid, name=pid, is_current=False,
+                       routing_policy="enabled", aggregate_policy="enabled"), ["m"])
+            for pid in ["A", "B"]}
+    monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, False))
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, False))
+    switched = []
+    order = []
+    monkeypatch.setattr(routes, "adapter", lambda: {
+        "op_switch": lambda agent, pid: switched.append((agent, pid)),
+        "_point_stub_at_shim": lambda agent: order.append(f"stub:{agent}"),
+    })
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: order.append(f"check:{agent}"))
+
+    routes.control("codex", {"action": "mode", "mode": "aggregate"})
+    assert switched == [("codex", "A")]  # activated the first dispatchable
+    assert routes.control("codex", {})["mode"] == "aggregate"
+    assert order == ["stub:codex", "check:codex"]
+
+
+def test_switching_repoints_current_to_ordered_head(tmp_path, monkeypatch):
+    """preview.6 #3: 已有 current（active=True）时切 routing/aggregate，op_switch
+    必须重指到 provider_order 的 seq-0（侧边栏排序1），而不是沿用旧 current、
+    也不是 catalog 的 sort_index 序。"""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: (dict(id=pid, name=pid, is_current=pid == "A",
+                       routing_policy="enabled", aggregate_policy="enabled"), ["m"])
+            for pid in ["A", "B", "C"]}
+    monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    switched = []
+    monkeypatch.setattr(routes, "adapter", lambda: {
+        "op_switch": lambda agent, pid: switched.append((agent, pid)),
+        "_point_stub_at_shim": lambda agent: None,
+    })
+    # 侧边栏顺序 C 第一；catalog（sort_index）序和 current 都指向 A。
+    routes.control("codex", {"action": "reorder", "order": ["C", "B", "A"]})
+    routes.control("codex", {"action": "mode", "mode": "aggregate"})
+    # 落到 provider_order 头 C，而非 current A / catalog 头 A。
+    assert switched == [("codex", "C")]

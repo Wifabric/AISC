@@ -241,6 +241,16 @@ def preflight_runtime(
         executor=executor,
     )
 
+    # 容器随镜像同步更新 (KI-4): a conflict caused ONLY by a rebuilt
+    # image (same config fingerprint, image ID changed) is not a blocker — the
+    # stale runtime is removed and recreated at start. Surface it as a passing
+    # check so the summary enables Start instead of parking on resolve_conflict.
+    if conflicts and all(c.get("recreatable") for c in conflicts):
+        conflict_check = PreflightCheck(
+            id="runtime_conflict",
+            status="pass",
+            detail="Runtime image updated; stale runtime will be recreated on start",
+        )
     checks.append(conflict_check)
 
     # Compute can_start and recommended_action. "resolve_conflict" is reserved
@@ -517,6 +527,7 @@ def _check_runtime_conflict(
                         "Runtime image updated (image ID changed) — "
                         "remove and start again to recreate on the new image"
                     ),
+                    "recreatable": True,
                 })
                 continue
             matching_runtime_id = meta_runtime_id
@@ -962,6 +973,7 @@ def start_runtime(
     from aisc.adapters.container_registry import (
         list_containers_readonly,
         register,
+        unregister,
         workspace_lock,
     )
 
@@ -1142,6 +1154,16 @@ def start_runtime(
                     state, ready, reused=True, fingerprint=fingerprint,
                 )
 
+            # 容器随镜像同步更新 (KI-4): recreate-only conflicts (a rebuilt
+            # image under the same tag) are healed in place — remove the stale
+            # container + registry record, then fall through to create fresh.
+            if conflicts and all(c.get("recreatable") for c in conflicts):
+                for stale in conflicts:
+                    stale_name = stale.get("container_name", "")
+                    if stale_name:
+                        _safe_remove(executor, stale_name)
+                        unregister(reg_root, stale_name)
+                conflicts = []
             # Any conflict blocks creation.
             if conflicts:
                 detail = "; ".join(

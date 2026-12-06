@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# pre-push 钩子：推 https://github.com 远端前，先在本机探一次凭据。
+#
+# 为什么：凭据 helper 没配 / gh 掉登录时，git 会在网络阶段才报
+# "could not read Username for 'https://github.com'"，错误位置远离根因。
+# 这里用 `git credential fill`（纯本地、不联网）提前判定：
+#   - 拿得到 password  → 放行
+#   - 拿不到且有已配置的 helper → 只告警（可能是 GUI/凭据管理器交互式补全）
+#   - 拿不到且完全没有 helper  → 拦截并给修复指引
+# 安装：bash scripts/install-hooks.sh
+set -uo pipefail
+
+remote_url="${2:-}"
+case "$remote_url" in
+  https://*github.com*|http://*github.com*) ;;
+  *) exit 0 ;;  # ssh / 本地 / 其它主机不检查
+esac
+
+host="github.com"
+path="$(printf '%s' "$remote_url" | sed -E 's#^https?://[^/]+/##; s#\.git$##')"
+
+creds="$(printf 'protocol=https\nhost=%s\npath=%s\n\n' "$host" "$path" \
+  | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null)"
+has_password=false
+if printf '%s\n' "$creds" | grep -q '^password=.'; then
+  has_password=true
+fi
+
+[ "$has_password" = true ] && exit 0
+
+helper_configured=false
+if [ -n "$(git config --get-all credential.helper 2>/dev/null | head -1)" ]; then
+  helper_configured=true
+fi
+
+if [ "$helper_configured" = true ]; then
+  printf '\npre-push: 警告——本地凭据探测为空，但已配置 credential.helper。\n' >&2
+  printf '  若推送失败，检查 helper 是否可非交互取到 github.com 的 token。\n' >&2
+  exit 0
+fi
+
+printf '\npre-push: 未找到 github.com 的推送凭据，推送已拦截（本地检查，未联网）。\n' >&2
+printf '  任选其一修复：\n' >&2
+printf '    1) 配按 owner 分发的 helper：\n' >&2
+printf '       git config --global credential."https://github.com".helper "!<path>/secrets/git/credential-helper.sh"\n' >&2
+printf '       git config --global credential.useHttpPath true\n' >&2
+printf '    2) gh auth login --with-token && gh auth setup-git\n' >&2
+printf '    3) 远端改用 ssh 地址（本钩子不拦 ssh）。\n' >&2
+exit 1

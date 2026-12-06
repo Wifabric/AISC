@@ -43,9 +43,14 @@ agent's connectivity.
 
 from __future__ import annotations
 
+import hashlib
+import http.client
 import json
 import os
+import select
+import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -54,6 +59,10 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import model_routes
+import model_route_worker
 
 DB_NAME = "cc-switch.db"
 
@@ -219,6 +228,73 @@ HOP_BY_HOP = {
     "content-length",  # recomputed after any rewrite
 }
 
+# Native SDKs can retry a failed stream as a fresh HTTP request. Scope the
+# tombstone to the conversation and logical input so a second pane is independent.
+_stopped = {}
+_inflight = set()
+_stopped_lock = threading.Lock()
+
+
+def turn_identity(agent, headers, path, payload):
+    session = headers.get("session_id") or headers.get("session-id") or headers.get("x-claude-code-session-id")
+    if not session:
+        user_id = (payload.get("metadata") or {}).get("user_id", "")
+        if isinstance(user_id, str):
+            try:
+                session = json.loads(user_id).get("session_id")
+            except (ValueError, AttributeError):
+                session = user_id.rpartition("_session_")[2] if "_session_" in user_id else None
+    if not session:
+        return "", None
+    inputs = payload.get("messages", payload.get("input"))
+    signature = json.dumps([agent, session, path.split("?")[0], payload["model"], inputs],
+                           sort_keys=True, separators=(",", ":")).encode()
+    return session, hashlib.sha256(signature).digest()
+
+
+def stream_prefix(response):
+    """Hold protocol setup frames until content, a tool call, or a terminal frame."""
+    prefix = bytearray()
+    while len(prefix) < 1024 * 1024:
+        line = response.readline(1024 * 1024)
+        if not line:
+            return b""
+        prefix.extend(line)
+        if not line.startswith(b"data:"):
+            continue
+        try:
+            event = json.loads(line[5:])
+        except ValueError:
+            break
+        kind = event.get("type")
+        if kind in ("error", "response.failed", "response.incomplete"):
+            return b""
+        if kind in ("ping", "message_start", "response.created", "response.in_progress"):
+            continue
+        if kind == "response.output_item.added" and event.get("item", {}).get("type") == "message":
+            continue
+        if kind == "response.content_part.added" and not event.get("part", {}).get("text"):
+            continue
+        if kind == "content_block_start":
+            block = event.get("content_block", {})
+            if block.get("type") == "text" and not block.get("text"):
+                continue
+        break
+    return bytes(prefix)
+
+
+def check_stopped(key, reserve=False):
+    with _stopped_lock:
+        now = time.monotonic()
+        for stale in [k for k, (until, _) in _stopped.items() if until <= now]:
+            del _stopped[stale]
+        if key in _stopped:
+            raise model_routes.RouteError(_stopped[key][1])
+        if key in _inflight:
+            raise model_routes.RouteError("This request is already in progress")
+        if reserve and key:
+            _inflight.add(key)
+
 
 class ShimHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -232,6 +308,25 @@ class ShimHandler(BaseHTTPRequestHandler):
 
     def _relay(self) -> None:
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.command == "POST":
+            try:
+                policy = model_routes.policy(self.agent)
+                if model_routes.state_path() and policy[0] != "direct":
+                    self._route(body, policy)
+                    return
+                # A retry of a cancelled turn can arrive after a manual mode change.
+                if _stopped or _inflight:
+                    try:
+                        incoming = json.loads(body)
+                    except (ValueError, UnicodeDecodeError):
+                        incoming = None
+                    if isinstance(incoming, dict) and isinstance(incoming.get("model"), str):
+                        check_stopped(turn_identity(self.agent, self.headers, self.path, incoming)[1])
+            except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError,
+                    model_routes.adapter()["AdapterError"]) as exc:
+                message = str(exc) if isinstance(exc, model_routes.RouteError) else "Model routing failed"
+                self._route_error(message)
+                return
         out_body = body
         try:
             if body and not self.headers.get("Content-Encoding"):
@@ -265,24 +360,167 @@ class ShimHandler(BaseHTTPRequestHandler):
             self.wfile.write(msg)
             return
 
+        with resp:
+            self._stream(resp)
+
+    def _stream(self, resp, first=b"", *, events=False) -> None:
+        self._committed = True
         self.send_response(resp.status)
         for key, value in resp.headers.items():
             if key.lower() not in HOP_BY_HOP and key.lower() != "content-length":
                 self.send_header(key, value)
         # Stream: chunk-for-chunk with flush so SSE arrives live.
         self.send_header("Transfer-Encoding", "chunked")
-        self.end_headers()
         try:
+            self.end_headers()
+            terminal = not events
             while True:
-                chunk = resp.read(8192)
+                chunk = first or (resp.readline(1024 * 1024) if events else resp.read1(8192))
+                first = b""
                 if not chunk:
                     break
+                if events and (b"message_stop" in chunk or b"response.completed" in chunk):
+                    for line in chunk.splitlines():
+                        if line.startswith(b"data:"):
+                            try:
+                                terminal |= json.loads(line[5:]).get("type") in ("message_stop", "response.completed")
+                            except (ValueError, AttributeError):
+                                pass
                 self.wfile.write(f"{len(chunk):X}\r\n".encode() + chunk + b"\r\n")
                 self.wfile.flush()
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
+            self._interrupted = not terminal
         except Exception:  # noqa: BLE001 — client went away mid-stream
-            pass
+            self._interrupted = True
+            self.close_connection = True
+
+    def _route_error(self, message):
+        body = json.dumps({"type": "error", "error": {"type": "invalid_request_error",
+                          "message": message}}).encode()
+        self.send_response(400)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _connected(self):
+        if not select.select([self.connection], [], [], 0)[0]:
+            return True
+        return bool(self.connection.recv(1, socket.MSG_PEEK))
+
+    def _attempt(self, provider, body, valid):
+        with model_route_worker.endpoint(self.agent, provider) as base:
+            if not valid():
+                raise model_routes.RouteError("Routing changed or the client disconnected")
+            request = urllib.request.Request(base + self.path, data=body, method="POST")
+            # Credentials come only from the selected row in the private worker.
+            for name in ("Content-Type", "Accept", "anthropic-version", "anthropic-beta"):
+                if name in self.headers:
+                    request.add_header(name, self.headers[name])
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                with opener.open(request, timeout=600) as response:
+                    if "text/event-stream" in response.headers.get("Content-Type", ""):
+                        first = stream_prefix(response)
+                        if not first:
+                            return False
+                        # Once headers or content reach the client, this attempt is final.
+                        self._stream(response, bytes(first), events=True)
+                    else:
+                        first = response.read1(8192)
+                        if not first:
+                            return False
+                        self._stream(response, first)
+                    return True
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                return False
+            except (urllib.error.URLError, ConnectionError, TimeoutError, http.client.HTTPException):
+                return False
+
+    def _route(self, body, policy):
+        if self.headers.get("Content-Encoding") not in (None, "identity"):
+            raise model_routes.RouteError("Compressed model requests are unsupported in routing mode")
+        payload = json.loads(body)
+        model = payload.get("model") if isinstance(payload, dict) else None
+        if not isinstance(model, str):
+            raise model_routes.RouteError("A model ID is required in routing mode")
+        session, key = turn_identity(self.agent, self.headers, self.path, payload)
+        check_stopped(key, reserve=True)
+        self._interrupted = False
+        self._committed = False
+        failure = "The response stream was interrupted; this request was not replayed"
+
+        def connected():
+            return self._connected() and model_routes.policy(self.agent) == policy
+
+        try:
+            if policy[0] == "aggregate":
+                self._aggregate(model, session, payload, body, connected)
+            else:
+                self._dispatch(model, session, body, connected)
+        except model_routes.RouteError as exc:
+            self._interrupted = True
+            failure = str(exc)
+            raise
+        finally:
+            with _stopped_lock:
+                _inflight.discard(key)
+                if key and self._interrupted:
+                    _stopped[key] = (time.monotonic() + 600, failure)
+
+    def _aggregate(self, model, session, payload, body, connected):
+        providers = model_routes.aggregate_providers(self.agent)
+
+        def valid():
+            return connected() and providers == model_routes.aggregate_providers(self.agent)
+
+        def attempt(pid, data):
+            if not valid():
+                raise model_routes.RouteError("Routing changed or the client disconnected")
+            try:
+                return self._attempt(providers[pid][0], data, valid)
+            except (OSError, subprocess.SubprocessError):
+                if self._committed:
+                    self._interrupted = True
+                    return True
+                return False  # isolated worker could not start
+
+        for pid, (_, models) in providers.items():
+            if model in models:
+                if attempt(pid, body):
+                    return
+        options = sorted({m for _, models in providers.values() for m in models if m != model})
+        if not options:
+            raise model_routes.RouteError("No enabled provider is available for this model")
+        selected = model_routes.wait_for_decision(self.agent, model, "", "", session, valid, options=options)
+        if not selected:
+            raise model_routes.RouteError("Model selection cancelled or expired")
+        selected_body = json.dumps({**payload, "model": selected}, ensure_ascii=False).encode()
+        for pid, (_, models) in providers.items():
+            if selected in models and attempt(pid, selected_body):
+                return
+        raise model_routes.RouteError("The selected model is unavailable")
+
+    def _dispatch(self, model, session, body, connected):
+        targets, providers = model_routes.candidates(self.agent, model)
+
+        def valid():
+            return connected() and (targets, providers) == model_routes.candidates(self.agent, model)
+
+        preferred = targets[0]
+        if preferred in providers and self._attempt(providers[preferred], body, valid):
+            return
+        alternate = next((p for p in targets[1:] if p in providers), None)
+        if not alternate:
+            raise model_routes.RouteError("Preferred provider unavailable; no allowed alternate for this model")
+        if not model_routes.wait_for_decision(self.agent, model, preferred, alternate, session, valid):
+            raise model_routes.RouteError("Fallback cancelled or expired")
+        if not valid():
+            raise model_routes.RouteError("Model routing changed while the request was waiting")
+        if not self._attempt(providers[alternate], body, valid):
+            raise model_routes.RouteError("The selected alternate is unavailable")
 
     do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _relay
 

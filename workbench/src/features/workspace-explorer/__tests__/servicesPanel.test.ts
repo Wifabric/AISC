@@ -21,6 +21,7 @@ vi.mock("../../../lib/ipc", () => ({
   workspaceOpen: vi.fn().mockResolvedValue(undefined),
   runtimeServices: vi.fn(),
   openRuntimeServiceUrl: vi.fn().mockResolvedValue("http://p3000.localhost:47831/"),
+  runtimeServiceUrl: vi.fn(async (_w: string, _r: string, port: number) => `http://p${port}.localhost:47831/`),
 }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: vi.fn().mockResolvedValue(undefined),
@@ -184,13 +185,17 @@ describe("svc-4+ explorer services tab", () => {
     }
   });
 
-  it("copy puts the canonical URL on the clipboard", async () => {
-    setup(true);
-    const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
+  it("copy routes through the store with ids only", async () => {
+    const { runtime } = setup(true);
     const wrapper = mount(WorkspaceExplorer, { global: { plugins: [i18n] } });
     try {
+      const resolve = vi.spyOn(runtime, "resolveWebServiceUrl")
+        .mockResolvedValue("http://p5173.localhost:47831/");
+      const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
       await wrapper.findAll(".service-row")[1].findAll("button")[0].trigger("click");
+      expect(resolve).toHaveBeenCalledWith(5173);
       expect(writeText).toHaveBeenCalledWith("http://p5173.localhost:47831/");
+      resolve.mockRestore();
     } finally {
       wrapper.unmount();
     }

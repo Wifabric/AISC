@@ -230,6 +230,33 @@ class ServeInProcessTests(unittest.TestCase):
         self.assertEqual(lines[-1]["id"], "x")
         self.assertTrue(lines[-1]["ok"])
 
+    def test_maybe_reexec_stale_reexecs_only_when_newer(self) -> None:
+        """U-12: the staleness seam re-execs only when the installed package
+        is newer than the boot snapshot (the watcher thread polls this)."""
+        from aisc.cli.commands import serve as srv
+
+        with mock.patch.object(srv, "_installed_pkg_mtime", return_value=200.0), \
+                mock.patch.object(srv, "_reexec_serve") as reexec:
+            self.assertTrue(srv._maybe_reexec_stale(100.0))
+        reexec.assert_called_once()
+
+        with mock.patch.object(srv, "_installed_pkg_mtime", return_value=100.0), \
+                mock.patch.object(srv, "_reexec_serve") as reexec:
+            self.assertFalse(srv._maybe_reexec_stale(100.0))
+        reexec.assert_not_called()
+
+    def test_reexec_serve_execvps_same_argv_and_swallows_failure(self) -> None:
+        """Re-exec reuses the same argv (picks up the new console script) and
+        must not crash the op loop when argv[0] is unresolvable."""
+        from aisc.cli.commands import serve as srv
+
+        with mock.patch.object(srv.os, "execvp") as execvp:
+            srv._reexec_serve()
+        execvp.assert_called_once_with(srv.sys.argv[0], srv.sys.argv)
+
+        with mock.patch.object(srv.os, "execvp", side_effect=OSError("no path")):
+            srv._reexec_serve()  # must not raise
+
     def test_serve_loop_reads_binary_stdin_as_utf8(self) -> None:
         """Windows SSH frozen serve must not decode UTF-8 JSON via cp1252."""
         from aisc.cli.commands import serve as srv

@@ -378,27 +378,29 @@ class TestStartRuntime(unittest.TestCase):
         self.assertTrue(second.reused)
         self.assertEqual(len(ex.containers), 1)
 
-    def test_start_conflict_image_changed(self):
-        """Same tag rebuilt (image ID differs) → reuse is refused as a
-        conflict with a precise reason; the existing recreate guidance
-        takes over."""
+    def test_start_auto_recreates_when_image_changed(self):
+        """Same tag rebuilt (image ID differs) → the stale runtime is
+        removed and a fresh one is created on the new image (KI-4 auto-recreate)."""
         ws = _make_workspace()
         ex = RuntimeFakeExecutor()
         ex.image_id = "sha256:image-v1"
-        start_runtime(RID_A, str(ws), "super-claude:latest", "direct", "project",
-                      "workbench", executor=ex, registry_root=ws / ".aisc",
-                      ready_timeout=2.0)
+        first = start_runtime(RID_A, str(ws), "super-claude:latest", "direct",
+                              "project", "workbench", executor=ex,
+                              registry_root=ws / ".aisc", ready_timeout=2.0)
+        self.assertFalse(first.reused)
+        stale_name = first.container_name
         ex.image_id = "sha256:image-v2"  # image rebuilt under the same tag
-        with self.assertRaises(CliError) as cm:
-            start_runtime(RID_A, str(ws), "super-claude:latest", "direct",
-                          "project", "workbench", executor=ex,
-                          registry_root=ws / ".aisc", ready_timeout=2.0)
-        self.assertEqual(cm.exception.exit_code, RuntimeExitCode.RUNTIME_CONFLICT)
-        conflicts = cm.exception.data.get("conflicts", [])
-        self.assertEqual(len(conflicts), 1)
-        self.assertIn("image", conflicts[0]["reason"].lower())
-        # nothing was reused or created
+        second = start_runtime(RID_A, str(ws), "super-claude:latest", "direct",
+                               "project", "workbench", executor=ex,
+                               registry_root=ws / ".aisc", ready_timeout=2.0)
+        self.assertFalse(second.reused)
+        # the stale container was removed and a fresh one created on the new image
+        self.assertIn(stale_name, ex.removed)
         self.assertEqual(len(ex.containers), 1)
+        self.assertEqual(
+            list_containers_readonly(ws / ".aisc")[stale_name]["image_id"],
+            "sha256:image-v2",
+        )
 
     def test_start_reuse_when_image_id_unobservable(self):
         """A transient probe failure (current image ID unobservable) must

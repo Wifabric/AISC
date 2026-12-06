@@ -1,27 +1,50 @@
 <script setup lang="ts">
 /**
  * ProviderCard (PP, D-12): the desktop-parity card row — icon + name +
- * endpoint + "current" badge, with the hover action group. PP r2: activation
- * lives on a dedicated 启用 button (cc-switch style), never the card body.
- * PP r3 (user rulings): official-direct entries (no base_url) render as a
- * pinned pseudo-card whose 启用 IS the cancel-proxy path; the current
- * provider gets NO 停用 button (to stop it, enable another/official).
+ * endpoint + "current" badge, with the always-visible action group. PP r2:
+ * activation lives on a dedicated 启用 button (cc-switch style), never the
+ * card body.
+ * R7: the native official subscription renders through this SAME card (the
+ * old pinned pseudo-card is gone). `canEdit`/`canRemove` stay
+ * capability-driven for every Provider row; until cc-switch hosts official
+ * credentials, the native-login row cannot be deleted (and Claude's cannot
+ * be edited). The current provider gets NO 停用 button (to stop it, enable
+ * another Provider).
+ * R10-2: routing/aggregate expose a left ⋮⋮ drag handle (HTML5 drag) plus
+ * ▲/▼ buttons for touch/keyboard — the card list order IS the fallback chain.
  */
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import type { CcSwitchProvider } from "../../types";
+import type { CcSwitchProvider, RoutingMode } from "../../types";
 
 const { t } = useI18n();
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   provider: CcSwitchProvider;
-  official: boolean;
   busy: boolean;
-}>();
+  canEdit: boolean;
+  canRemove: boolean;
+  /** R10-1: highlight follows the active connection mode. Direct marks the
+   * unique current row; routing/aggregate mark candidate-pool membership and
+   * the fallback order number. Pure presentation — activation is unchanged. */
+  mode?: RoutingMode;
+  enabled?: boolean;
+  rank?: number | null;
+  /** R10-2: routing/aggregate only — dragging/keyboard reorders the list. */
+  reorderable?: boolean;
+}>(), { mode: "direct", enabled: false, rank: null, reorderable: false });
 const emit = defineEmits<{
   (e: "activate"): void;
   (e: "edit"): void;
   (e: "remove"): void;
+  (e: "reorder-start"): void;
+  (e: "reorder-drop"): void;
+  (e: "reorder-end"): void;
+  (e: "move", direction: -1 | 1): void;
 }>();
+
+const isDirect = computed(() => props.mode === "direct");
+const isActive = computed(() =>
+  isDirect.value ? props.provider.is_current : props.enabled);
 
 /** Icon resolution: the db icon is a BRAND ID for the official rows
  * ('anthropic' / 'openai' — rendered as inline SVG marks, 手测 r6#2: the
@@ -31,32 +54,67 @@ const brand = computed(() =>
   props.provider.icon === "anthropic" || props.provider.icon === "openai"
     ? props.provider.icon : "");
 const displayName = computed(() =>
-  props.official ? t("ccswitch.officialDirect") : (props.provider.name || props.provider.id));
+  props.provider.name || props.provider.id);
 const glyph = computed(() => props.provider.icon && !brand.value
   ? props.provider.icon
   : displayName.value.trim().charAt(0).toUpperCase());
 const glyphColor = computed(() => props.provider.icon_color || "");
-/** PP r3: the current provider has no 停用 button — switching happens by
- * enabling another entry (or the official one). */
-const startable = computed(() => !props.provider.is_current);
 /** 手测 r5#3 (2026-09-12): hot-swap makes the effective model invisible in
  * the CLI (it displays its startup name forever) — the CURRENT card states
  * what requests actually run on: the primary slot (claude role env) or the
  * row's model (codex). */
 const actualModel = computed(() => {
-  if (!props.provider.is_current || props.official) return "";
+  if (!props.provider.is_current) return "";
   const env = props.provider.role_env ?? {};
   return env.ANTHROPIC_MODEL || env.ANTHROPIC_DEFAULT_OPUS_MODEL
     || props.provider.model || "";
 });
+
+/** R10-2: Firefox only starts a drag when dataTransfer carries data. */
+function onDragStart(event: DragEvent): void {
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", props.provider.id);
+  }
+  emit("reorder-start");
+}
 </script>
 
 <template>
-  <!-- b11 (user request): no persistent 使用中 chip — the current card is
-       marked by the accent border/background (card.current); a title tooltip
-       keeps it discoverable. -->
-  <div class="card" :class="{ current: provider.is_current }"
-       :title="provider.is_current ? t('ccswitch.currentHint') : undefined">
+  <!-- R10-1: the active card is accent-bordered and tinted, with a 当前 badge
+       (direct) or 已启用 badge + fallback rank (routing/aggregate). -->
+  <div class="card" :class="{
+         current: isDirect && provider.is_current,
+         enabled: !isDirect && isActive,
+         dim: !isDirect && !isActive,
+       }"
+       :title="isDirect && provider.is_current ? t('ccswitch.currentHint') : undefined"
+       @dragover.prevent
+       @drop.prevent="reorderable && emit('reorder-drop')">
+    <!-- R10-2: left ⋮⋮ handle for HTML5 drag; ▲/▼ remain reachable by touch
+         and keyboard (the handle also answers ArrowUp/ArrowDown). -->
+    <span v-if="reorderable" class="handle-group" @click.stop @keydown.stop>
+      <button class="drag-handle" type="button" :draggable="!busy"
+              aria-keyshortcuts="ArrowUp ArrowDown"
+              :title="t('ccswitch.reorderHandle')"
+              :aria-label="`${displayName} · ${t('ccswitch.reorderHandle')}`"
+              @dragstart.stop="onDragStart($event)"
+              @dragend.stop="emit('reorder-end')"
+              @keydown.up.prevent.stop="emit('move', -1)"
+              @keydown.down.prevent.stop="emit('move', 1)">⋮⋮</button>
+      <span class="move-col">
+        <button class="move up" type="button" :disabled="busy"
+                :aria-label="`${displayName} ▲`"
+                @click.stop="emit('move', -1)">▲</button>
+        <button class="move down" type="button" :disabled="busy"
+                :aria-label="`${displayName} ▼`"
+                @click.stop="emit('move', 1)">▼</button>
+      </span>
+    </span>
+    <span v-if="!isDirect" class="rank" :class="{ dim: !isActive }"
+          :aria-label="isActive && rank ? t('ccswitch.fallbackRank', { rank }) : undefined">
+      {{ isActive && rank ? rank : "—" }}
+    </span>
     <span class="glyph" :style="glyphColor ? { color: glyphColor } : {}" aria-hidden="true">
       <!-- Claude's 8-spoke starburst mark (claude-official rows). -->
       <svg v-if="brand === 'anthropic'" width="18" height="18" viewBox="0 0 24 24"
@@ -76,66 +134,109 @@ const actualModel = computed(() => {
       <template v-else>{{ glyph }}</template>
     </span>
     <span class="meta">
-      <span class="name">
-        {{ displayName }}
-        <span v-if="provider.notes" class="note" :title="provider.notes">✎</span>
+      <span class="title-row">
+        <span class="name">
+          {{ displayName }}
+          <span v-if="provider.notes" class="note" :title="provider.notes">✎</span>
+        </span>
+        <span v-if="isDirect && provider.is_current"
+              class="badge current">{{ t("ccswitch.badge.current") }}</span>
+        <span v-else-if="!isDirect && isActive"
+              class="badge enabled">{{ t("ccswitch.badge.enabled") }}</span>
       </span>
-      <span v-if="official" class="url">{{ t("ccswitch.officialDesc") }}</span>
-      <span v-else class="url" :title="provider.base_url">{{ provider.base_url }}</span>
+      <span class="url" :title="provider.base_url">{{ provider.base_url }}</span>
       <span v-if="actualModel" class="actual">{{ t("ccswitch.actualModel") }}：{{ actualModel }}</span>
     </span>
-    <span class="actions" @click.stop @keydown.stop>
-      <button v-if="startable" class="start" :disabled="busy"
-              :title="official ? t('ccswitch.cancelProxyHint') : t('ccswitch.activateHint')"
+    <span class="actions persistent" @click.stop @keydown.stop>
+      <button class="start" :disabled="busy" :title="t('ccswitch.activateHint')"
               @click="emit('activate')">
         <span class="tri" aria-hidden="true">▶</span>
         {{ t("ccswitch.enableBtn") }}
       </button>
-      <template v-if="!official">
-        <button class="edit" :disabled="busy" :title="t('ccswitch.edit')" @click="emit('edit')">✎</button>
-        <button class="danger" :disabled="busy" :title="t('ccswitch.delete')" @click="emit('remove')">🗑</button>
-      </template>
-      <button v-if="official && provider.is_current" class="edit" :disabled="busy" @click="emit('activate')">{{ t("common.refresh") }}</button>
+      <button v-if="canEdit" class="edit" :disabled="busy"
+              :title="t('ccswitch.edit')" @click="emit('edit')">✎</button>
+      <button v-if="canRemove" class="danger" :disabled="busy"
+              :title="t('ccswitch.delete')" @click="emit('remove')">🗑</button>
     </span>
   </div>
 </template>
 
 <style scoped>
 .card {
-  display: flex; align-items: center; gap: 10px;
-  padding: 10px 12px;
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   background: var(--surface-2);
   border: var(--border-w) solid var(--border);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-soft);
   transition: border-color var(--duration-normal) var(--ease),
               background-color var(--duration-normal) var(--ease);
 }
-/* PP r2 (user ruling): hover border matches the current-card highlight, and
- * the current card carries a subtle accent tint (cc-switch parity). */
+/* R10-1: the active card (current in direct, candidate in routing/aggregate)
+ * carries the accent border + tint; pool candidates outside the list are
+ * dimmed. Hover still previews the accent edge. */
 .card:hover, .card:focus-within { border-color: var(--accent); }
-.card.current { border-color: var(--accent); background: var(--accent-soft); }
+.card.current, .card.enabled { border-color: var(--accent); background: var(--accent-soft); }
+.card.dim { opacity: 0.62; }
+/* R10-2: the reorder affordance sits left of the rank. */
+.handle-group {
+  flex: none; display: inline-flex; align-items: center; gap: 1px;
+  color: var(--text-faint);
+}
+.drag-handle {
+  padding: 0 2px; background: none; border: none; cursor: grab;
+  color: inherit; font-size: var(--font-md); line-height: 1;
+  letter-spacing: -1px;
+}
+.drag-handle:active { cursor: grabbing; }
+.drag-handle:focus-visible, .move:focus-visible {
+  outline: none; box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.move-col { display: inline-flex; flex-direction: column; gap: 1px; }
+.move {
+  width: 15px; height: 13px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--surface-3); color: var(--text-muted);
+  border: var(--border-w) solid var(--border); border-radius: var(--radius-sm);
+  font-size: 8px; line-height: 1; cursor: pointer;
+}
+.move:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }
+.move:disabled { opacity: 0.45; cursor: default; }
+.rank {
+  flex: none; width: 20px; height: 20px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-sm); background: var(--surface-3);
+  color: var(--text-muted); font-size: var(--font-xs); font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.rank.dim { color: var(--text-faint); font-weight: 400; }
 .glyph {
   flex: none; width: 34px; height: 34px; border-radius: var(--radius-full);
   display: inline-flex; align-items: center; justify-content: center;
   background: var(--surface-3); color: var(--text-2); font-size: var(--font-md);
 }
 .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.name { font-size: var(--font-md); color: var(--text); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
+.title-row { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.name { flex: 0 1 auto; min-width: 0; font-size: var(--font-md); color: var(--text);
+  font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note { color: var(--text-faint); margin-left: 4px; }
+.badge {
+  flex: none; display: inline-flex; align-items: center;
+  min-height: 17px; padding: 0 6px; border-radius: var(--radius-sm);
+  font-size: var(--font-xs); font-weight: 600;
+}
+.badge.current { background: var(--accent); color: var(--accent-fg); }
+.badge.enabled { background: var(--success-soft); color: var(--success); }
 .url { font-size: var(--font-xs); color: var(--text-muted); overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
 .actual { font-size: var(--font-xs); color: var(--accent); overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-/* PP r3: rounded-rect tag, not a pill (the 50% radius read as an ellipse). */
-/* Desktop-parity hover group: actions sit on the card but only surface on
-   hover/focus (touch devices get them permanently via media query). The
-   启用 button leads, styled like the cc-switch desktop's primary action. */
-.actions { display: none; gap: 4px; }
-.card:hover .actions, .card:focus-within .actions { display: inline-flex; }
-@media (hover: none) { .actions { display: inline-flex; } }
+/* R10-1: the action group is ALWAYS visible — hover-only actions were
+   undiscoverable (and unreachable on touch/keyboard). The 启用 button leads,
+   styled like the cc-switch desktop's primary action. */
+.actions { display: inline-flex; flex: none; gap: var(--space-1); }
 .actions button {
-  min-width: 28px; min-height: 28px; padding: 0;
+  min-width: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0;
   background: var(--surface-3); color: var(--text-muted);
   border: var(--border-w) solid var(--border); border-radius: var(--radius-sm);
   cursor: pointer; font-size: var(--font-sm);

@@ -98,16 +98,18 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
 
   async function _run(
     op: string, fn: () => Promise<{ providers: CcSwitchProvider[] }>,
+    current: () => boolean = () => true,
   ): Promise<boolean> {
     busy.value = op;
     error.value = null;
     errorDetail.value = null;
     try {
-      _apply(await fn());
+      const result = await fn();
+      if (current()) _apply(result);
       void ipc.logUiEvent?.(`cc_switch_${op.split(":")[0]}`, "ok");
       return true;
     } catch (e) {
-      _setError(e);
+      if (current()) _setError(e);
       void ipc.logUiEvent?.(`cc_switch_${op.split(":")[0]}`, "error",
         (e as { code?: string })?.code ?? undefined);
       return false;
@@ -128,9 +130,16 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
       ipc.ccSwitchEdit(ws, rt, agent.value, providerId, request));
   }
 
-  function activate(ws: string, rt: string, providerId: string): Promise<boolean> {
+  async function verifyLegacyDestination(ws: string, rt: string, officialId: string | undefined, target: CcSwitchProvider) {
+    const { providers: rows } = await ipc.ccSwitchProviders(ws, rt, "codex");
+    return rows.some(row => row.id === officialId && row.is_current) &&
+      rows.some(row => row.id === target.id && row.name === target.name && row.base_url === target.base_url &&
+        row.model === target.model && row.api_key_mask === target.api_key_mask);
+  }
+
+  function activate(ws: string, rt: string, providerId: string, current?: () => boolean): Promise<boolean> {
     return _run(`switch:${providerId}`, () =>
-      ipc.ccSwitchSwitch(ws, rt, agent.value, providerId));
+      ipc.ccSwitchSwitch(ws, rt, agent.value, providerId), current);
   }
 
   function remove(ws: string, rt: string, providerId: string): Promise<boolean> {
@@ -242,9 +251,11 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
   }
 
   return {
+    routing: <T>(ws: string, rt: string, a: CcSwitchAgent, request: object) =>
+      ipc.ccSwitchRouting<T>(ws, rt, a, request),
     agent, providers, loading, busy, busyOp, error, errorDetail, fetchedModels,
     templatesSource,
     templates, loadTemplates,
-    list, switchAgent, add, edit, activate, remove, fetchModels, revealKey,
+    list, switchAgent, add, edit, activate, verifyLegacyDestination, remove, fetchModels, revealKey,
   };
 });

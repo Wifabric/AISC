@@ -18,6 +18,7 @@ import ReasoningLevelsCombo from "./ReasoningLevelsCombo.vue";
 const { t } = useI18n();
 const props = defineProps<{
   agent: "claude" | "codex";
+  official?: boolean;
   /** claude: the five role-env slots (v-model style, mutated in place). */
   roles?: Record<string, string>;
   /** claude: role-slot metadata (key/label/[1m] eligibility). */
@@ -54,7 +55,7 @@ function addCatalogRow(): void {
   (props.catalog ?? []).push({
     // b10 (user ruling): GLM/codesome-era models are 1M-class; 128000 was
     // codex's unknown-model fallback, not a sane default for a NEW row.
-    model: "", display_name: "", context_window: 1000000,
+    model: "", display_name: "", context_window: props.official ? 0 : 1000000,
     reasoning_levels: [], default_reasoning_level: "",
   });
 }
@@ -120,15 +121,15 @@ function toggleOneM(key: string): void {
   </div>
 
   <!-- codex: three-column catalog editor -->
-  <div v-else class="mapping" role="group" :aria-label="t('ccswitch.mapping.title')">
-    <p class="hint">{{ t("ccswitch.mapping.codexHint") }}</p>
-    <p class="hint">{{ t("ccswitch.mapping.levelsHint") }}</p>
+  <div v-else class="mapping" :class="{ official }" role="group" :aria-label="t('ccswitch.mapping.title')">
+    <p class="hint">{{ official ? t("ccswitch.mapping.officialHint") : t("ccswitch.mapping.codexHint") }}</p>
+    <p v-if="!official" class="hint">{{ t("ccswitch.mapping.levelsHint") }}</p>
     <div class="cat-head">
       <span>{{ t("ccswitch.mapping.colModel") }}</span>
       <span>{{ t("ccswitch.mapping.colName") }}</span>
       <span>{{ t("ccswitch.mapping.colWindow") }}</span>
-      <span>{{ t("ccswitch.mapping.colLevels") }}</span>
-      <span>{{ t("ccswitch.mapping.colDefault") }}</span>
+      <span v-if="!official">{{ t("ccswitch.mapping.colLevels") }}</span>
+      <span v-if="!official">{{ t("ccswitch.mapping.colDefault") }}</span>
       <span></span>
     </div>
     <div v-for="(row, i) in catalog" :key="i" class="cat-row">
@@ -140,17 +141,17 @@ function toggleOneM(key: string): void {
       <input v-model="row.display_name" :placeholder="t('ccswitch.mapping.namePh')" />
       <input
         type="number" min="1000" step="1000"
-        :value="row.context_window || 1000000"
-        @input="row.context_window = Number(($event.target as HTMLInputElement).value) || 1000000"
+        :value="row.context_window || (official ? '' : 1000000)"
+        @input="row.context_window = Number(($event.target as HTMLInputElement).value) || (official ? 0 : 1000000)"
       />
       <!-- D-7: cc-switch desktop parity — the per-model level set is a
            searchable checkbox dropdown (multi-select), plus the row's
            default level ("自动" = follow the config default). -->
-      <ReasoningLevelsCombo
+      <ReasoningLevelsCombo v-if="!official"
         :model-value="row.reasoning_levels ?? []"
         @update:model-value="(v) => { row.reasoning_levels = v; onLevelsChanged(row); }"
       />
-      <select :value="row.default_reasoning_level ?? ''"
+      <select v-if="!official" :value="row.default_reasoning_level ?? ''"
               :disabled="!(row.reasoning_levels ?? []).length"
               @change="row.default_reasoning_level = ($event.target as HTMLSelectElement).value">
         <option value="">{{ t("ccswitch.mapping.defaultAuto") }}</option>
@@ -168,60 +169,53 @@ function toggleOneM(key: string): void {
 </template>
 
 <style scoped>
-.mapping { display: flex; flex-direction: column; gap: var(--space-2); }
+.mapping { display: flex; flex-direction: column; gap: var(--space-3); }
 /* b3: the advanced block used to be a bare wrapper div that swallowed the
  * flex gap — MODEL/SUBAGENT rows rendered border-to-border (user report). */
 .adv { display: flex; flex-direction: column; gap: var(--space-2); }
 .hint { font-size: var(--font-xs); color: var(--text-faint); margin: 0; }
 .row { display: flex; align-items: center; gap: var(--space-2); }
-.role { width: 110px; font-size: var(--font-sm); color: var(--text-2); }
+.role { width: 120px; flex: none; font-size: var(--font-sm); color: var(--text-2); }
 input {
-  flex: 1; min-width: 120px;
-  background: var(--surface-3); color: var(--text);
+  flex: 1; min-width: 120px; box-sizing: border-box;
+  background: var(--surface); color: var(--text);
   border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-sm);
-  min-height: var(--control-h-sm); padding: 0 var(--space-2); font-size: var(--font-sm);
+  min-height: var(--control-h-md); padding: 0 var(--space-2); font-size: var(--font-sm);
+  transition: border-color var(--duration-fast) var(--ease),
+    box-shadow var(--duration-fast) var(--ease);
 }
-/* 手测 r8/r9 (2026-09-12): the codex table went through three bad shapes —
- * a bare borderless × (invisible), then a floating chip that the number
- * field's overflowing min-width swallowed (looked INSIDE the input), then a
- * chip that changed visual weight between rest and hover. Final shape: the
- * row reads as FOUR ALIGNED BOXES — three fields plus a slim full-height
- * action cell with the SAME surface/border as the fields; only its colors
- * flip to danger on hover, so the footprint never changes. The number field
- * stays strictly in its track (the generic input min-width was written for
- * the flex role rows and overflows grid tracks). */
-/* 手测 r10: the workbench has NO global border-box reset (the key-row input
- * sets it explicitly for the same reason) — content-box inputs with
- * width:100% render track + padding + border wide and ride under the delete
- * cell; the 30px button + borders was 32px of the same disease. Border-box
- * everything in the grid and let tracks own the geometry. */
+input:focus {
+  outline: none; border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+/* Codex catalog table: aligned boxed cells; the delete cell shares the field
+ * surface so the row reads as one unit, flipping to danger only on hover. */
 .cat-row input { box-sizing: border-box; min-width: 0; }
+.official .cat-head, .official .cat-row { grid-template-columns: 1fr 1fr 92px 30px; }
 input[type="number"] { width: 100%; }
-.cat-head { display: grid; grid-template-columns: 1fr 0.7fr 92px 1.9fr 84px 30px; gap: var(--space-2);
-  align-items: center; font-size: var(--font-xs); color: var(--text-faint); }
-.cat-row { display: grid; grid-template-columns: 1fr 0.7fr 92px 1.9fr 84px 30px;
-  gap: var(--space-2); align-items: stretch; }
-/* D-7: the level chips — small toggle buttons, wrap inside their track. */
-.levels { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; }
-.levels .lv {
-  padding: 1px 6px; font-size: var(--font-xs); cursor: pointer;
-  background: var(--surface-3); color: var(--text-muted);
-  border: var(--border-w) solid var(--border-strong);
-  border-radius: var(--radius-sm); line-height: 1.4;
+.cat-head {
+  display: grid; grid-template-columns: 1fr 0.7fr 92px 1.9fr 84px 30px;
+  gap: var(--space-2); align-items: center;
+  padding-bottom: var(--space-1);
+  border-bottom: var(--border-w) solid var(--border);
+  font-size: var(--font-xs); font-weight: 600; color: var(--text-faint);
+  letter-spacing: 0.3px;
 }
-.levels .lv.on { background: var(--accent-soft); color: var(--accent);
-  border-color: var(--accent); font-weight: 600; }
+.cat-row {
+  display: grid; grid-template-columns: 1fr 0.7fr 92px 1.9fr 84px 30px;
+  gap: var(--space-2); align-items: stretch;
+}
 .cat-row select {
-  background: var(--surface-3); color: var(--text);
+  background: var(--surface); color: var(--text);
   border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-sm);
-  min-height: var(--control-h-sm); font-size: var(--font-xs);
+  min-height: var(--control-h-md); padding: 0 var(--space-1); font-size: var(--font-xs);
 }
 button.icon { min-width: 24px; min-height: 24px; padding: 0; background: none; border: none; color: var(--text-muted); cursor: pointer; font-size: var(--font-md); }
 button.icon.del {
   box-sizing: border-box;
-  width: 30px; min-height: var(--control-h-sm); padding: 0;
+  width: 30px; min-height: var(--control-h-md); padding: 0;
   display: inline-flex; align-items: center; justify-content: center;
-  background: var(--surface-3);
+  background: var(--surface);
   border: var(--border-w) solid var(--border-strong);
   border-radius: var(--radius-sm);
   color: var(--text-muted); font-weight: 600;
@@ -233,13 +227,28 @@ button.icon.del:hover { color: var(--error-fg); border-color: var(--error-border
 /* PP r3 (user ruling): a proper toggle chip instead of the raw "[1m]" text
  * squished against the input — solid accent when on, quiet ghost when off. */
 button.icon.one-m {
-  flex: none; min-width: 36px; min-height: var(--control-h-sm); padding: 0 8px;
+  flex: none; min-width: 38px; min-height: var(--control-h-md); padding: 0 8px;
   font-size: var(--font-xs); font-weight: 600; letter-spacing: 0.4px;
   color: var(--text-faint); background: none;
   border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-sm);
+  transition: color var(--duration-fast) var(--ease),
+    border-color var(--duration-fast) var(--ease),
+    background-color var(--duration-fast) var(--ease);
 }
 button.icon.one-m:hover { color: var(--text-2); }
 button.icon.one-m.on { color: var(--accent-fg); border-color: var(--accent); background: var(--accent); }
-button.link { background: none; border: none; color: var(--accent); cursor: pointer; padding: 0; font-size: var(--font-sm); align-self: flex-start; }
+button.link {
+  align-self: stretch;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: var(--control-h-md);
+  background: none; color: var(--text-muted);
+  border: 1px dashed var(--border-strong); border-radius: var(--radius-sm);
+  cursor: pointer; padding: 0 var(--space-3);
+  font-size: var(--font-sm); font-weight: 600;
+  transition: color var(--duration-fast) var(--ease),
+    border-color var(--duration-fast) var(--ease),
+    background-color var(--duration-fast) var(--ease);
+}
+button.link:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 </style>
 

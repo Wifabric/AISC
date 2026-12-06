@@ -55,6 +55,16 @@ def cmd_cc_switch_list(args: Any) -> Dict[str, Any]:
     )
 
 
+def cmd_cc_switch_routing(args: Any) -> Dict[str, Any]:
+    from aisc.application.cc_switch_provider import model_routing
+    return model_routing(args.runtime_id, args.agent, args.workspace, _read_stdin_request(required=True))
+
+
+def cmd_new_codex_thread(args: Any) -> Dict[str, Any]:
+    from aisc.application.cc_switch_provider import new_codex_thread
+    return new_codex_thread(args.runtime_id, args.agent, args.workspace, _read_stdin_request(required=True))
+
+
 def cmd_cc_switch_templates(args: Any) -> Dict[str, Any]:
     """D-6.8: the add-provider template manifest (agent-less adapter op)."""
     from aisc.application.cc_switch_provider import list_templates

@@ -141,6 +141,8 @@ fi
 if [ "$run_cargo" = yes ]; then
     if ! command -v cargo >/dev/null 2>&1; then
         printf '\n\033[33m[cargo 未安装] 跳过 cargo test --lib（PATH 无 cargo，CI 为 Rust 权威）\033[0m\n' >&2
+    elif ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
+        printf '\n\033[33m[无 C 编译器] 跳过 cargo test --lib（无 cc/gcc/clang，proc-macro2/serde 的 build script 编不过；apt install build-essential 后重跑，CI 为 Rust 权威）\033[0m\n' >&2
     elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
         step "cargo test --lib" bash -c 'cd "$1/workbench/src-tauri" && cargo test --lib' _ "$root"
     else

@@ -1,6 +1,7 @@
 //! 2.1.10 R4a: gateway port tunnels over a real ssh link (AISC_TEST_SSH
 //! gated, like serve_ssh.rs). A listener on the "remote" machine +
-//! ensure_gateway_tunnel -> the SAME port answers locally -> teardown.
+//! ensure_gateway_tunnel -> a FREE local port answers (forwarding to the
+//! remote port) -> teardown.
 
 use workbench_lib::cli::SshTarget;
 use workbench_lib::tunnel::{close_all_tunnels, ensure_gateway_tunnel, TunnelRegistry};
@@ -25,10 +26,10 @@ async fn tunnel_forwards_remote_gateway_port() {
     };
     const P: u16 = 47901;
 
-    // NOTE: in the self-hosted test setup the "remote" machine IS this
-    // machine (ssh to localhost), so the remote listener and the local
-    // forward share one port space — probe the "before" state BEFORE the
-    // remote listener exists, or the assertion is meaningless.
+    // NOTE: self-hosted setup — the "remote" machine IS this machine
+    // (ssh to localhost), so the remote listener binds the LOCAL P. Probe P
+    // BEFORE the listener starts so the remote bind is known-good. The tunnel
+    // itself now binds a FREE local port (not P), so it never collides.
     assert!(!probe(P), "port already answering before anything started");
 
     // A throwaway HTTP listener on the remote side.
@@ -49,15 +50,16 @@ async fn tunnel_forwards_remote_gateway_port() {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
     let registry = TunnelRegistry::default();
-    ensure_gateway_tunnel(&registry, &target, P)
+    let local_port = ensure_gateway_tunnel(&registry, &target, P)
         .await
         .expect("tunnel established");
-    assert!(probe(P), "local port answers through the tunnel");
+    assert!(probe(local_port), "local port answers through the tunnel");
 
-    // Idempotent second call reuses the same child.
-    ensure_gateway_tunnel(&registry, &target, P)
+    // Idempotent second call reuses the same child AND the same local port.
+    let again = ensure_gateway_tunnel(&registry, &target, P)
         .await
         .expect("reuse");
+    assert_eq!(again, local_port, "reused tunnel keeps its local port");
 
     close_all_tunnels(&registry);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;

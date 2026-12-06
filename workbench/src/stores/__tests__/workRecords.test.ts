@@ -90,6 +90,21 @@ describe("workRecords store", () => {
     expect(s.error).toBeNull();
   });
 
+  it("reloads silently — refresh never flashes the loading state", async () => {
+    const s = useWorkRecordsStore();
+    await s.load("/ws");
+    expect(s.loading).toBe(false);
+
+    // The synchronous part of reload() must not turn the loading flag on
+    // (preview.6 #2: silent refresh — the old list stays visible).
+    const refreshing = s.reload();
+    expect(s.loading).toBe(false);
+
+    await refreshing;
+    expect(s.loading).toBe(false);
+    expect(workRecordList).toHaveBeenCalledTimes(2);
+  });
+
   it("performs collection CRUD without optimistic mutation", async () => {
     const s = useWorkRecordsStore();
     await s.load("/ws");

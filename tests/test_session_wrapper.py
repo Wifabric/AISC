@@ -165,6 +165,44 @@ class TestList(unittest.TestCase):
     def test_empty_dir(self):
         assert self._capture_list() == []
 
+    def test_claude_idle_belongs_to_this_live_process_and_current_conversation(self):
+        pid = 412
+        native = Path(self.tmp) / "sessions" / f"{pid}.json"
+        rec = {"pid": pid, "start_ticks": 999, "conversation_id": RT}
+        with patch.object(wrapper, "_load_context", return_value={"claude_config_dir": self.tmp}), \
+             patch.object(wrapper, "_identity_matches", return_value=True):
+            for native_pid, status, expected in [(pid + 1, "idle", None),
+                                                  (pid, "working", False), (pid, "idle", True)]:
+                native.write_text(json.dumps({"pid": native_pid, "sessionId": SID, "status": status}))
+                observed = dict(rec)
+                wrapper._observe_claude_session(observed)
+                assert observed.get("native_idle") is expected
+                assert observed["conversation_id"] == (RT if expected is None else SID)
+
+    def test_codex_idle_requires_a_completed_turn_in_the_same_open_rollout(self):
+        path = Path(self.tmp) / "rollout.jsonl"
+        (Path(self.tmp) / "settings.json").write_text('{"unifyCodexSessionHistory": true}')
+        for provider in ("openai", "custom", "another"):
+            header = {"type": "session_meta", "payload": {"id": SID, "model_provider": provider}}
+            for event in ("task_started", "task_complete"):
+                tail = {"type": "event_msg", "payload": {"type": event}}
+                path.write_text(json.dumps(header) + "\n" + json.dumps(tail) + "\n")
+                rec = {}
+                wrapper._observe_codex_session(rec, (SID, path), self.tmp)
+                assert rec["managed_codex"] == (provider == "custom")
+                assert bool(rec.get("legacy_openai")) == (provider == "openai")
+                assert rec["native_idle"] == (event == "task_complete")
+                rec = {}
+                wrapper._observe_codex_session(rec, (RT, path), self.tmp)
+                assert "native_idle" not in rec
+
+        (Path(self.tmp) / "settings.json").write_text('{"unifyCodexSessionHistory": false}')
+        header["payload"]["model_provider"] = "openai"
+        path.write_text(json.dumps(header) + "\n" + json.dumps(tail) + "\n")
+        rec = {}
+        wrapper._observe_codex_session(rec, (SID, path), self.tmp)
+        assert rec["managed_codex"] is False and "legacy_openai" not in rec
+
     def test_aggregates_records_skips_non_json(self):
         for sid, agent in [(SID, "claude"), ("770e8400-e29b-41d4-a716-446655440000", "bash")]:
             wrapper._write_record({"session_id": sid, "agent": agent, "state": "running"}, sid)
@@ -317,6 +355,7 @@ class TestCodexResumeOverrides(unittest.TestCase):
             "codex",
             [
                 "codex",
+                "--no-daemon",
                 "--no-alt-screen",
                 "resume",
                 SID,
@@ -331,6 +370,13 @@ class TestCodexResumeOverrides(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"CODEX_HOME": self._home(tmp, None)}):
                 assert wrapper._codex_resume_overrides() == []
+
+    def test_shared_official_connection_leaves_identity_to_native_resume(self):
+        config = ('model_provider = "custom"\nmodel = "gpt-5.2"\n[model_providers.custom]\n'
+                  'name = "OpenAI"\nrequires_openai_auth = true\nsupports_websockets = true\nwire_api = "responses"\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            home = self._home(tmp, config)
+            assert wrapper._codex_resume_overrides(home) == ["-c", "model=gpt-5.2"]
 
     def test_keys_missing_from_config_passes_nothing(self):
         # Absent keys = config stays the source of truth; guessing (e.g. an
@@ -351,7 +397,7 @@ class TestCodexResumeOverrides(unittest.TestCase):
         assert "model=not-the-model" not in argv
 
     def test_new_codex_uses_terminal_scrollback_and_claude_is_unchanged(self):
-        assert wrapper._agent_argv("codex", None)[1] == ["codex", "--no-alt-screen"]
+        assert wrapper._agent_argv("codex", None)[1] == ["codex", "--no-daemon", "--no-alt-screen"]
         assert wrapper._agent_argv("claude", SID)[1] == ["claude", "--resume", SID]
 
     def test_claude_fork_flag_and_codex_rejection(self):

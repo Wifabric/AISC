@@ -10,14 +10,14 @@
  * logged, or stored in browser storage (04 §Security, adapted to the Tauri
  * IPC channel per D8-13).
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 import { confirm, message } from "@tauri-apps/plugin-dialog";
 import { useRuntimeStore } from "../../stores/runtime";
 import { useCcSwitchUiStore } from "../../stores/ccSwitchUi";
 import { useToastStore } from "../../stores/toast";
-import type { CcSwitchProvider, CcSwitchRequest } from "../../types";
+import type { CcSwitchProvider, CcSwitchRequest, RoutingMode } from "../../types";
 
 const props = withDefaults(defineProps<{ visible?: boolean }>(), { visible: true });
 
@@ -29,7 +29,68 @@ const ui = useCcSwitchUiStore();
 // storeToRefs keeps the reactive link (plain destructuring would break it).
 import ProviderEditPage from "./ProviderEditPage.vue";
 import ProviderCard from "./ProviderCard.vue";
+import ModelRoutingSettings from "./ModelRoutingSettings.vue";
+import LegacyCodexContext from "./LegacyCodexContext.vue";
+import type { LegacyCodexSource, LegacyCodexChoice } from "../../stores/workspaceRuntime";
+import { findLeaf } from "../../stores/paneTree";
+import type { ModelRoutingSettings as RoutingSettings } from "../../lib/ipc";
 const { agent, providers, loading, busyOp, error } = storeToRefs(ui);
+
+// 误1 (#3): 启用 semantics follow the active mode. The routing panel owns the
+// snapshot (mode + per-pool eligibility); it emits every refresh so the card
+// click can branch without a second source of truth.
+type RoutingPanel = {
+  toggleCandidate: (id: string) => Promise<void>;
+  reorder: (order: string[]) => Promise<void>;
+};
+const routingSettings = ref<RoutingSettings>();
+const routingRef = ref<RoutingPanel | null>(null);
+function onRoutingSettings(s: RoutingSettings | undefined): void {
+  routingSettings.value = s;
+}
+async function resolveRoutingMode(): Promise<RoutingMode> {
+  if (!routingSettings.value && store.runtimeId && store.workspace) {
+    try {
+      routingSettings.value = await ui.routing<RoutingSettings>(
+        store.workspace, store.runtimeId, agent.value, { action: "get" });
+    } catch {
+      // Fall back to direct semantics when the snapshot is unavailable.
+    }
+  }
+  return routingSettings.value?.mode ?? "direct";
+}
+
+// R10-2: card order is the routing/aggregate fallback chain. The snapshot's
+// provider list is already in the backend's global order; dragging a card
+// persists that order through the panel (the snapshot owner).
+const dragId = ref<string | null>(null);
+function onReorderStart(id: string): void {
+  dragId.value = id;
+}
+function onReorderEnd(): void {
+  dragId.value = null;
+}
+async function onReorderDrop(targetId: string): Promise<void> {
+  const from = dragId.value;
+  dragId.value = null;
+  if (!from || from === targetId) return;
+  const order = snapshotOrder();
+  const fromIndex = order.indexOf(from);
+  const targetIndex = order.indexOf(targetId);
+  if (fromIndex < 0 || targetIndex < 0) return;
+  order.splice(fromIndex, 1);
+  // Moving down lands after the target; moving up lands before it.
+  order.splice(order.indexOf(targetId) + (fromIndex < targetIndex ? 1 : 0), 0, from);
+  await routingRef.value?.reorder(order);
+}
+async function moveCard(id: string, direction: -1 | 1): Promise<void> {
+  const order = snapshotOrder();
+  const index = order.indexOf(id);
+  const swap = index + direction;
+  if (index < 0 || swap < 0 || swap >= order.length) return;
+  [order[index], order[swap]] = [order[swap]!, order[index]!];
+  await routingRef.value?.reorder(order);
+}
 
 // PP (D-12): the dedicated editor view replaces the popover workflow.
 // `undefined` = list view; `null` = add; a provider = edit.
@@ -53,13 +114,27 @@ async function saveFromEditPage(
 }
 // O4 (D-11): scoping — mutating ops (add/edit/switch/delete) stay mutually
 // exclusive; `fetch` is a read-only query and no longer freezes the panel.
-const mutating = computed(() => busyOp.value !== "" && busyOp.value !== "fetch");
-// D-30: switching/refreshing to official direct re-applies the route config
-// that already-running CLIs loaded at startup — every open tab must be closed
-// first. "Open" matches the history layout's definition (non-idle).
-const openTabCount = computed(
-  () => store.tabs.filter((tab) => tab.sessionState !== "idle").length,
-);
+const activating = ref(false);
+const picker = shallowRef<{sources: LegacyCodexSource[]; destination: string; managedCount: number;
+  resolve: (choice: LegacyCodexChoice | null) => void} | null>(null);
+function finishChoice(choice: LegacyCodexChoice | null) {
+  const pending = picker.value;
+  picker.value = null;
+  pending?.resolve(choice);
+}
+let viewGeneration = 0;
+function invalidateView() {
+  viewGeneration++;
+  finishChoice(null);
+}
+watch(() => [store.workspace, store.runtimeId, agent.value, props.visible], invalidateView, { flush: "sync" });
+onBeforeUnmount(invalidateView);
+const mutating = computed(() => activating.value || (busyOp.value !== "" && busyOp.value !== "fetch"));
+const hasLiveAgentPane = computed(() => store.tabs.some(tab =>
+  Object.entries(tab.panes).some(([id, pane]) =>
+    findLeaf(tab.tree, id)?.sessionType === agent.value &&
+    ["starting", "running", "closing"].includes(pane.sessionState))));
+
 // O4: an honest switch progress read-out — the op is one docker exec with no
 // step events, so show a live elapsed counter instead of a fake stepper.
 // 手测 r2: the progress card rides the GLOBAL toast (kind=progress, sticky,
@@ -105,8 +180,9 @@ async function reload(): Promise<void> {
  * third-party route 刷新 stays a plain, non-destructive list reload. */
 async function refresh(): Promise<void> {
   if (!store.runtimeId || !store.workspace) return;
-  if (officialCard.value?.is_current) {
-    await activate(officialCard.value);
+  const current = providers.value.find((p) => p.is_current && isOfficialProvider(p));
+  if (current) {
+    await activate(current, true);
     return;
   }
   await reload();
@@ -124,7 +200,7 @@ watch(
 );
 
 function switchAgent(a: "claude" | "codex"): void {
-  if (!store.runtimeId || !store.workspace) return;
+  if (mutating.value || !store.runtimeId || !store.workspace) return;
   void ui.switchAgent(a, store.workspace, store.runtimeId);
 }
 
@@ -136,46 +212,117 @@ function openAdd(): void {
   openAddPage();  // PP (D-12): dedicated page
 }
 
-// --- activate (IDEA-4 / PP r3): the dedicated 启用 button makes that
-// provider current; the official-direct card's 启用 IS the cancel-proxy
-// path (pseudo target). The current provider has no deactivate button —
-// to stop it, enable another entry (user ruling).
+// --- activate (IDEA-4 / PP r3 / R7): the dedicated 启用 button makes that
+// Provider current; the official subscription uses the same path (moving to
+// it cancels the active proxy). The current provider has no deactivate
+// button — to stop it, enable another entry (user ruling).
 /** IDEA-5 (5d): the newly-current row pulses once (visual feedback trio);
  * cleared after the keyframe so re-renders don't replay it. (The other two
  * legs — progress card and ✓ toast — ride the GLOBAL toast since 手测 r2.) */
 const flashId = ref("");
 let rowFlashTimer: number | null = null;
 
-async function activate(p: CcSwitchProvider): Promise<void> {
-  const direct = p === officialCard.value;
-  if (mutating.value || (p.is_current && !direct)) return;
-  if (openTabCount.value > 0) {
-    // D-30 (b43 扩): running tabs still hold the route config they started with,
-    // so block the switch/refresh and ask the user to close all tabs first.
-    await message(t("ccswitch.closeTabsBeforeSwitch"), {
-      title: direct ? t("ccswitch.officialDirect") : (p.name || p.id),
+async function activate(p: CcSwitchProvider, refreshOfficial = false): Promise<void> {
+  if (mutating.value) return;
+  // 误1 (#3): SPEC Q5b — 直连 = set the unique current; routing/aggregate =
+  // toggle this Provider's candidate-pool membership, never cc-switch current.
+  // The header 刷新 path (D-20) must stay on the direct activate.
+  if (!refreshOfficial) {
+    const selectedAgent = agent.value;
+    const mode = await resolveRoutingMode();
+    if (selectedAgent !== agent.value) return;
+    if (mode !== "direct") {
+      activating.value = true;
+      try {
+        await routingRef.value?.toggleCandidate(p.id);
+      } finally {
+        activating.value = false;
+      }
+      return;
+    }
+  }
+  activating.value = true;
+  try {
+    await activateSelected(p, refreshOfficial);
+  } finally {
+    activating.value = false;
+  }
+}
+
+async function activateSelected(p: CcSwitchProvider, refreshOfficial: boolean): Promise<void> {
+  const ws = store.workspace;
+  const rt = store.runtimeId;
+  const selectedAgent = agent.value;
+  const view = viewGeneration;
+  const sameView = () => view === viewGeneration && ws === store.workspace && rt === store.runtimeId && selectedAgent === agent.value;
+  const direct = isOfficialProvider(p);
+  const crossing = direct
+    ? !p.is_current
+    : providers.value.some((x) => x.is_current && isOfficialProvider(x));
+  const reconnect = crossing && hasLiveAgentPane.value;
+  if (hasLiveAgentPane.value && (crossing || refreshOfficial) && !reconnect) {
+    // Crossing the native login boundary changes the CLI transport at startup.
+    await message(t("ccswitch.closeTabsBeforeSwitch", { agent: agent.value === "codex" ? "Codex" : "Claude Code" }), {
+      title: p.name || p.id,
       kind: "warning",
     });
     return;
   }
   let target = p.id;
+  const confirmManaged = () => confirm(t("ccswitch.reconnectAgent", {
+    agent: selectedAgent === "codex" ? "Codex" : "Claude Code",
+  }));
+  const inspectLegacy = selectedAgent === "codex" && reconnect && !direct;
+  if (reconnect && !inspectLegacy && !await confirmManaged()) return;
   if (direct) {
-    // Official-direct card: enabling it cancels the active proxy
-    // (IDEA-4 round 3 semantics, relocated from the old current-row click).
+    // Enabling the official subscription cancels the active proxy (IDEA-4
+    // round 3 semantics). The current official row is idempotent like any
+    // current card; only the header 刷新 re-applies it (D-20).
     const current = providers.value.find((x) => x.is_current);
-    if (current && !p.is_current) {
+    if (current && !p.is_current && !reconnect) {
       const ok = await confirm(
         t("ccswitch.cancelProxyConfirm", { name: current.name || current.id }));
       if (!ok) return;
     }
-    target = "official";
+    // Only an explicit refresh may reset a native login. A stale list during
+    // reconnect must not turn a normal switch into a credential reset.
+    target = reconnect ? `${selectedAgent}-official`
+      : p.is_current && !refreshOfficial ? p.id : "official";
   } else if (!p.has_api_key) {
     const go = await confirm(t("ccswitch.noKeyConfirm", { name: p.name || p.id }));
     if (!go) return;
   }
-  const ok = await ui.activate(store.workspace, store.runtimeId, target);
-  if (ok) {
-    const name = target === "official" ? t("ccswitch.officialDirect") : (p.name || p.id);
+  if (!sameView()) return;
+  if (!reconnect && hasLiveAgentPane.value && (crossing || refreshOfficial)) return;
+  const change = () => sameView()
+    ? ui.activate(ws, rt, target, sameView) : Promise.resolve(false);
+  const legacySwitch = inspectLegacy ? {
+    provider: target, current: sameView, confirmManaged,
+    choose: async (sources: LegacyCodexSource[], managedCount: number) => {
+      if (!sameView()) return null;
+      const choice = await new Promise<LegacyCodexChoice | null>(resolve => {
+        picker.value = { sources, destination: p.name || p.id, managedCount, resolve };
+      });
+      if (!choice || !sameView()) return null;
+      // The destination or the current route may have changed while the user read history.
+      if (!await ui.verifyLegacyDestination(ws, rt,
+        providers.value.find(isOfficialProvider)?.id, p) || !sameView()) {
+        throw new Error(t("ccswitch.newStale"));
+      }
+      return choice;
+    },
+  } : undefined;
+  let ok: boolean;
+  try {
+    ok = direct || crossing
+      ? await store.switchAgentConnection(selectedAgent, change, Boolean(reconnect), legacySwitch)
+      : await change();
+  } catch (err) {
+    if (sameView()) await message((err as {message?: string})?.message ?? String(err), { kind: "warning" });
+    return;
+  }
+  if (ok && sameView()) {
+    const name = p.name || p.id;
     // 手测 r5#3: hot-swap is invisible in the CLI (it displays its startup
     // model forever) — say what requests actually run on now.
     const cur = ui.providers.find((x) => x.is_current);
@@ -204,21 +351,74 @@ async function remove(p: CcSwitchProvider): Promise<void> {
 const hasRuntime = computed(() => Boolean(store.runtimeId && store.workspace));
 
 // Older images can expose the upstream's automatic "default" import alongside
-// the canonical direct route. Only collapse a bare, uncustomized placeholder.
-const legacyDirect = computed(() => providers.value.find(p =>
-  p.id === "default" && (!p.name || p.name.toLowerCase() === "default") &&
-  !p.base_url && !p.model && !p.has_api_key && !p.notes && !p.website_url &&
-  !p.icon && !p.model_catalog?.length && !Object.keys(p.role_env ?? {}).length));
-const officialCard = computed(() => {
-  const canonical = providers.value.find(p => p.id === `${agent.value}-official` && !p.base_url);
-  if (canonical && legacyDirect.value?.is_current) return { ...canonical, is_current: true };
-  return canonical ?? legacyDirect.value;
+// the canonical official row. Only collapse a bare, uncustomized placeholder —
+// and only for Claude: a Codex "default" can be a real relay with no display
+// URL, which must stay a card of its own.
+function isBareDefaultRow(p: CcSwitchProvider): boolean {
+  return p.id === "default" && (!p.name || p.name.toLowerCase() === "default") &&
+    !p.base_url && !p.model && !p.has_api_key && !p.notes && !p.website_url &&
+    !p.icon && !p.model_catalog?.length && !Object.keys(p.role_env ?? {}).length;
+}
+const canonicalOfficial = computed(() => providers.value.find(p =>
+  p.id === `${agent.value}-official` && (agent.value === "codex" || !p.base_url)));
+const legacyOfficial = computed(() => {
+  if (agent.value === "codex" && canonicalOfficial.value) return undefined;
+  return providers.value.find(isBareDefaultRow);
 });
+/** The native official subscription row — same card, same activation path. */
+function isOfficialProvider(p: CcSwitchProvider): boolean {
+  return p.id === `${agent.value}-official` || p === legacyOfficial.value;
+}
+// R10-2: one traversal over the routing snapshot feeds the display order,
+// the id→index sort key and the fallback rank (enabled rows only).
+const snapshotMeta = computed(() => {
+  const order: string[] = [];
+  const index = new Map<string, number>();
+  const ranks = new Map<string, number>();
+  let rank = 0;
+  for (const p of routingSettings.value?.providers ?? []) {
+    index.set(p.id, order.length);
+    order.push(p.id);
+    if (p.enabled) ranks.set(p.id, ++rank);
+  }
+  return { order, index, ranks };
+});
+/** A copy so drag handlers can splice without mutating the snapshot. */
+function snapshotOrder(): string[] {
+  return [...snapshotMeta.value.order];
+}
 const displayProviders = computed(() => {
-  const direct = officialCard.value;
-  if (!direct) return providers.value;
-  return [direct, ...providers.value.filter(p => p.id !== direct.id && p !== legacyDirect.value)];
+  const legacy = legacyOfficial.value;
+  const canonical = canonicalOfficial.value;
+  const base = (!legacy || !canonical)
+    ? providers.value
+    // One native account: the legacy alias yields to the canonical row. Keep
+    // the current marker on the surviving card so direct mode still shows it.
+    : providers.value.filter(p => p !== legacy)
+      .map(p => p === canonical && legacy.is_current ? { ...p, is_current: true } : p);
+  // R10-2: the routing snapshot is the single source of truth for order —
+  // the backend returns its providers in the global fallback order. The
+  // store's first-seen `orderSeq` no longer decides the fallback chain.
+  if (!snapshotMeta.value.index.size) return base;
+  return [...base].sort((a, b) =>
+    (snapshotMeta.value.index.get(a.id) ?? Number.MAX_SAFE_INTEGER)
+    - (snapshotMeta.value.index.get(b.id) ?? Number.MAX_SAFE_INTEGER));
 });
+// R10-1: the list highlight follows the active connection mode. Direct marks
+// the unique current row; routing/aggregate mark candidate-pool membership
+// and the fallback rank (= card order). Purely presentational.
+const routingMode = computed<RoutingMode>(
+  () => routingSettings.value?.mode ?? "direct");
+// The official credentials are still native CLI files (cc-switch hosting is a
+// tracked prerequisite): the row can be activated like any Provider, but its
+// delete would drop the login row and Claude's edit would run the generic
+// delete→re-add dance. Expose only the operations the backend supports today.
+function canEdit(p: CcSwitchProvider): boolean {
+  return !isOfficialProvider(p) || p.id === "codex-official";
+}
+function canRemove(p: CcSwitchProvider): boolean {
+  return !isOfficialProvider(p);
+}
 
 onMounted(() => {
   if (hasRuntime.value) {
@@ -249,8 +449,10 @@ onBeforeUnmount(() => {
 <template>
   <section class="ccswitch-tab">
     <!-- PP (D-12): the dedicated editor replaces the whole pane while open. -->
+    <LegacyCodexContext v-if="picker" :sources="picker.sources" :destination="picker.destination"
+      :managed-count="picker.managedCount" @done="finishChoice" />
     <ProviderEditPage
-      v-if="editTarget !== undefined"
+      v-else-if="editTarget !== undefined"
       :agent="agent"
       :provider="editTarget"
       :templates="ui.templates"
@@ -266,6 +468,7 @@ onBeforeUnmount(() => {
           v-for="a in (['claude', 'codex'] as const)"
           :key="a"
           role="tab"
+          :disabled="mutating"
           :aria-selected="agent === a"
           :class="{ active: agent === a }"
           :title="t(`tabbar.menu.${a}`)"
@@ -300,6 +503,9 @@ onBeforeUnmount(() => {
       </button>
     </header>
 
+    <ModelRoutingSettings v-if="hasRuntime" ref="routingRef" :key="[store.workspace, store.runtimeId, agent].join('|')"
+      :workspace="store.workspace!" :runtime-id="store.runtimeId!" :agent="agent" :providers="providers"
+      @settings="onRoutingSettings" />
     <p v-if="!hasRuntime" class="banner warn">{{ t("ccswitch.noRuntime") }}</p>
     <div v-if="error" class="banner err" role="alert">
       <p>{{ error }}</p>
@@ -318,18 +524,29 @@ onBeforeUnmount(() => {
     <Transition name="swap" mode="out-in">
       <div class="cards" v-if="displayProviders.length" :key="agent">
         <!-- PP (D-12): the fully card-ified list — icon + name + endpoint +
-             current badge; hover surfaces the action group; the 启用 button
-             activates (official card = cancel-proxy, IDEA-4 r3 semantics). -->
+             active badge; the action group is always visible (R10-1). R7: the
+             native official subscription is a normal card too, with the same
+             启用 action (its credentials stay native until cc-switch hosts
+             them). -->
         <ProviderCard
           v-for="p in displayProviders"
           :key="p.id"
           :provider="p"
-          :official="p === officialCard"
           :busy="mutating"
+          :can-edit="canEdit(p)"
+          :can-remove="canRemove(p)"
+          :mode="routingMode"
+          :enabled="snapshotMeta.ranks.has(p.id)"
+          :rank="snapshotMeta.ranks.get(p.id) ?? null"
+          :reorderable="routingMode !== 'direct'"
           :class="{ flash: p.id === flashId }"
           @activate="activate(p)"
           @edit="openEditPage(p)"
           @remove="remove(p)"
+          @reorder-start="onReorderStart(p.id)"
+          @reorder-drop="onReorderDrop(p.id)"
+          @reorder-end="onReorderEnd"
+          @move="moveCard(p.id, $event)"
         />
       </div>
       <p v-else-if="loading" class="empty" :key="`loading-${agent}`">

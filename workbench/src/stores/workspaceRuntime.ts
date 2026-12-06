@@ -112,6 +112,15 @@ export const TOPICS_TAB_ID = "topics-tab";
 
 export const CC_SWITCH_UI_TAB_ID = "cc-switch-ui-tab";
 
+export interface LegacyCodexSource { conversation: string; title: string }
+export interface LegacyCodexChoice { conversation: string; text: string }
+interface LegacyCodexSwitch {
+  provider: string;
+  current: () => boolean;
+  confirmManaged: () => Promise<boolean>;
+  choose: (sources: LegacyCodexSource[], managedCount: number) => Promise<LegacyCodexChoice | null>;
+}
+
 /** IDEA-2 (2d): sentinel id of the workspace-layer「网络与用量」panel —
  * same contract as the Settings sentinel (never persisted, owns no PTY,
  * survives workspace switches/closes; the strip chip and the + ▾ menu are
@@ -330,6 +339,8 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
 
   // S2.2.a: multi-tab. One tab per agent, sharing the runtime (03 §二.3/§六).
   const tabs = ref<Tab[]>([]);
+  const reconnectingSessions = new Set<string>();
+  let routeChange: { agent: "claude" | "codex"; done: Promise<void> } | null = null;
   const activeTabId = ref<string | null>(null);
   /** Stage 8e: the virtual cc-switch Provider UI tab is open. (The Settings
    * tab moved to the WORKSPACE layer in IDEA-3 3d — see stores/workspaces.) */
@@ -1040,6 +1051,19 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     }
   }
 
+  /** Resolve a service's openable URL (tunnel-local for remote) WITHOUT opening
+   * the browser — the Services panel's copy action. Null on resolution error. */
+  async function resolveWebServiceUrl(port: number): Promise<string | null> {
+    if (!runtimeId.value || !workspace.value.trim()) return null;
+    const generation = webServicesGeneration;
+    try {
+      return await ipc.runtimeServiceUrl(workspace.value.trim(), runtimeId.value, port);
+    } catch (e) {
+      if (generation === webServicesGeneration) webServicesError.value = e as WorkbenchError;
+      return null;
+    }
+  }
+
   function clearWebServices() {
     webServicesGeneration += 1;
     // Invalidation releases the old poll; its generation-guarded finally
@@ -1123,14 +1147,20 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
    * spurious-conflicting with the default image. */
   function selectRecentWorkspace(path: string, machineName?: string | null) {
     const rec = (deps.getHistory()?.workspaces ?? []).find((w) =>
-      w.path === path && (w.machine_name ?? null) === (machineName ?? null));
-    if (rec) {
-      if (rec.runtime) {
-        launch.value.image = rec.runtime.image;
-        launch.value.network = rec.runtime.network as LaunchConfig["network"];
-        launch.value.scope = rec.runtime.scope as LaunchConfig["scope"];
-        lastRuntimeRef.value = rec.runtime;
-      }
+      sameWorkspace(w.path, path) && (w.machine_name ?? null) === (machineName ?? null));
+    if (rec?.runtime) {
+      launch.value.image = rec.runtime.image;
+      launch.value.network = rec.runtime.network as LaunchConfig["network"];
+      launch.value.scope = rec.runtime.scope as LaunchConfig["scope"];
+      lastRuntimeRef.value = rec.runtime;
+    } else {
+      launch.value = { ...DEFAULT_LAUNCH };
+      lastRuntimeRef.value = null;
+    }
+    // Locally built preview installers can pin their matching runtime without
+    // changing the shared latest tag or the image on a remote machine.
+    if (!machineName && launch.value.image === DEFAULT_LAUNCH.image && import.meta.env.VITE_AISC_PREVIEW_IMAGE) {
+      launch.value.image = import.meta.env.VITE_AISC_PREVIEW_IMAGE;
     }
     workspace.value = path;
     void runPreflight();
@@ -1293,7 +1323,12 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     paneId: string,
     resumeConversationId?: string | null,
     forkSession = false,
+    reconnecting = false,
   ) {
+    if (!reconnecting && routeChange && findLeaf(tab.tree, paneId)?.sessionType === routeChange.agent) {
+      await routeChange.done;
+      if (!tabs.value.includes(tab)) return;
+    }
     const p = tab.panes[paneId];
     if (!p || p.sessionState === "starting" || p.sessionState === "running") return;
     resumeConversationId ??= p.resumeConversationId;
@@ -1359,7 +1394,12 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
         // (and any future finalization logic) cannot drift from the inline
         // duplicate that used to live here.
         if (!p.exit) {
+          if (reconnecting && ev.reason === "process_exit" && ev.exitCode !== 0) {
+            // A native resume/bootstrap error must leave the retry target visible.
+            reconnectingSessions.add(sid);
+          }
           onTabSessionExit(paneId, ev.reason, ev.exitCode);
+          reconnectingSessions.delete(sid);
         }
       } else if (ev.type === "error") {
         if (!TERMINAL_STATES.includes(p.sessionState)) {
@@ -2023,9 +2063,148 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     // b7: a self-exited session (process_exit, or the user_close finalize
     // after tab ×) closes its UI instead of lingering as an exited banner
     // tab. transport_error/disconnected stays for diagnosis.
-    if (reason === "process_exit" || reason === "user_close") {
+    if ((reason === "process_exit" || reason === "user_close") && !reconnectingSessions.has(p.sessionId ?? "")) {
       autoCloseExitedPane(tab, paneId);
     }
+  }
+
+  /** A native login change requires a fresh CLI in the same pane. Resolve every
+   * current native ID and verify the completed conversations before stopping any. */
+  async function switchAgentConnection(
+    agent: "claude" | "codex", change: () => Promise<boolean>, reconnect = true,
+    legacySwitch?: LegacyCodexSwitch,
+  ): Promise<boolean> {
+    const ws = workspace.value;
+    const rt = runtimeId.value;
+    const unavailable = () => new Error(i18n.global.t("ccswitch.sessionNotReady", {
+      agent: agent === "codex" ? "Codex" : "Claude Code",
+    }));
+    if (routeChange || !rt) throw unavailable();
+    let release!: () => void;
+    routeChange = { agent, done: new Promise<void>(resolve => { release = resolve; }) };
+    const stopped: { tab: Tab; paneId: string; sid: string; conversation: string; legacy: boolean }[] = [];
+    let choice: LegacyCodexChoice | null = null;
+    let created: string | undefined;
+    let changed = false;
+    let attempted = false;
+    let resumeInput: (() => void) | undefined;
+    try {
+      const panes = tabs.value.flatMap(tab => Object.entries(tab.panes)
+        .filter(([id, pane]) => findLeaf(tab.tree, id)?.sessionType === agent &&
+          ["starting", "running", "closing"].includes(pane.sessionState))
+        .map(([paneId, pane]) => ({ tab, paneId, pane, sid: pane.sessionId })));
+      if (panes.length && !reconnect) throw unavailable();
+      const current = () => workspace.value === ws && runtimeId.value === rt && (legacySwitch?.current() ?? true);
+      const readIdle = async () => {
+        const { sessions } = await ipc.liveSessionConversations(ws, rt);
+        if (!current()) throw unavailable();
+        if (sessions.some(s => s.agent === agent && ["starting", "running", "closing"].includes(s.state ?? "") &&
+            !panes.some(p => p.sid === s.session_id))) throw unavailable();
+        return panes.map(({tab, paneId, pane, sid}) => {
+          const native = sessions.find(s => s.session_id === sid && s.agent === agent);
+          const legacy = agent === "codex" && native?.managed_codex === false && native.legacy_openai === true;
+          if (agent === "codex" && native?.managed_codex === false && !(legacy && legacySwitch)) {
+            throw new Error(i18n.global.t("ccswitch.legacyCodex"));
+          }
+          if (agent === "codex" && !native?.managed_codex && !legacy) throw unavailable();
+          if (workspace.value !== ws || runtimeId.value !== rt || !tabs.value.includes(tab) ||
+              tab.panes[paneId] !== pane || pane.sessionState !== "running" || !sid ||
+              pane.sessionId !== sid || !native?.native_idle || !native.conversation_id) throw unavailable();
+          return { tab, pane, paneId, sid, conversation: native.conversation_id, legacy };
+        });
+      };
+      const prepared = await readIdle();
+      const sources = prepared.filter(p => p.legacy);
+      if (sources.length && legacySwitch) {
+        if (new Set(prepared.map(p => p.conversation)).size !== prepared.length) throw unavailable();
+        choice = await legacySwitch.choose(sources.map(p => ({ conversation: p.conversation, title: p.tab.title })),
+          prepared.length - sources.length);
+        if (!choice) return false;
+        if (!current() || !sources.some(p => p.conversation === choice!.conversation)) throw unavailable();
+      } else if (prepared.length && legacySwitch && !await legacySwitch.confirmManaged()) {
+        return false;
+      }
+      if (panes.length) resumeInput = ipc.pauseSessionInputs(panes.flatMap(p => p.sid ? [p.sid] : []));
+      await Promise.all(prepared.map(p => ipc.conversationPreflight(ws, p.conversation, agent)));
+      const checked = prepared.length ? await readIdle() : prepared;
+      if (checked.some((p, i) => p.conversation !== prepared[i]!.conversation || p.legacy !== prepared[i]!.legacy)) throw unavailable();
+      for (const p of checked) {
+        if (!current() || !tabs.value.includes(p.tab) || p.tab.panes[p.paneId] !== p.pane ||
+            p.pane.sessionState !== "running" || p.pane.sessionId !== p.sid) throw unavailable();
+        reconnectingSessions.add(p.sid);
+        p.pane.resumeConversationId = p.conversation;
+        p.pane.resumeForkSession = false;
+        const exit = await ipc.closeSession(p.sid);
+        if (exit.reason === "transport_error") throw unavailable();
+        onTabSessionExit(p.paneId, exit.reason, exit.exit_code);
+        stopped.push(p);
+      }
+      if (!current()) throw unavailable();
+      attempted = true;
+      changed = await change();
+      if (changed && choice && legacySwitch) {
+        const source = sources.find(p => p.conversation === choice!.conversation)!;
+        if (!current() || !tabs.value.includes(source.tab) || source.tab.panes[source.paneId] !== source.pane) throw unavailable();
+        try {
+          const result = await ipc.createCodexThread(ws, rt, legacySwitch.provider, choice.text, source.pane.workingDirectory);
+          if (!result.conversation_id || prepared.some(p => p.conversation === result.conversation_id)) throw unavailable();
+          created = result.conversation_id;
+          useWorkRecordsStore().notifySessionActivity(ws);
+        } catch {
+          throw new Error(i18n.global.t("ccswitch.newThreadFailed"));
+        }
+      }
+    } finally {
+      resumeInput?.();
+      reconnectingSessions.clear();
+      // Reopen only with a confirmed route. If the switch failed the retained
+      // pane still carries its exact native resume target for an explicit retry.
+      try {
+        if ((changed || !attempted) && workspace.value === ws && runtimeId.value === rt) {
+          for (const p of stopped) {
+            if (tabs.value.includes(p.tab) && p.tab.panes[p.paneId]?.sessionId === p.sid) {
+              let resume = p.conversation;
+              if (changed && p.legacy) {
+                if (!created || choice?.conversation !== p.conversation) continue;
+                resume = created;
+                // The native thread has its own identity. Drop automatic topic bootstrap data.
+                const pane = p.tab.panes[p.paneId]!;
+                delete pane.topicId;
+                delete pane.topicTitle;
+                delete pane.openingPrompt;
+                if (p.paneId === p.tab.tabId) pendingConversationAssociations.delete(p.tab.tabId);
+                pane.resumeConversationId = resume;
+                if (p.tab.activePaneId === p.paneId) p.tab.resumeConversationId = resume;
+              }
+              await openPane(p.tab, p.paneId, resume, false, true);
+            }
+          }
+          if (changed && stopped.some(p => (!p.legacy || (created && p.conversation === choice?.conversation)) &&
+            p.tab.panes[p.paneId]?.sessionState !== "running")) {
+            throw new Error(i18n.global.t("ccswitch.resumeFailed"));
+          }
+          if (created) {
+            const source = stopped.find(p => p.conversation === choice?.conversation);
+            if (!source || !tabs.value.includes(source.tab) ||
+                source.tab.panes[source.paneId]?.resumeConversationId !== created) {
+              throw new Error(i18n.global.t("ccswitch.newSaved"));
+            }
+            if (legacySwitch?.current()) {
+              setActivePane(source.tab.tabId, source.paneId);
+              activateTab(source.tab.tabId);
+            }
+          }
+        }
+      } finally {
+        routeChange = null;
+        release();
+      }
+    }
+    return changed;
+  }
+
+  function readLegacyCodexPage(conversation: string, before?: number) {
+    return ipc.conversationRead(workspace.value, conversation, "codex", 50, before);
   }
 
   /** b7: remove a pane whose session reached a clean exit. A single-pane tab
@@ -2529,6 +2708,7 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     webServicesInFlight,
     refreshWebServices,
     openWebService,
+    resolveWebServiceUrl,
     clearWebServices,
     buildPatch,
     pickWorkspace,
@@ -2553,6 +2733,8 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     openTab,
     splitTabPane,
     closePane,
+    switchAgentConnection,
+    readLegacyCodexPage,
     setActivePane,
     navigatePane,
     setSplitRatio,

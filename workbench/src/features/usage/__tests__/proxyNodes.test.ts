@@ -100,6 +100,16 @@ describe("ProxyNodes (b21 clash-verge panel)", () => {
     });
   });
 
+  it("keeps the first list error visible and lets the user retry", async () => {
+    mockIpc.proxyNodes.mockRejectedValueOnce(new Error("incompatible CLI"));
+    const tab = await mountLoaded();
+    expect(tab.get('[role="alert"]').text()).toContain("incompatible CLI");
+    await tab.get(".nodes-head button").trigger("click");
+    await flushPromises();
+    expect(card(tab, "Selector").exists()).toBe(true);
+    tab.unmount();
+  });
+
   it("renders every group as its own card and hides GLOBAL in rule mode", async () => {
     const tab = await mountLoaded();
 
