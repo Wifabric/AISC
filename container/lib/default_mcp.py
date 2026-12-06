@@ -193,6 +193,7 @@ def _codex_text(text: str, server: dict[str, Any], enabled: bool) -> str:
     output = ''.join(lines).rstrip('\n') + '\n'
     if enabled:
         entry = dict(existing)
+        entry['type'] = 'http'
         entry['url'] = str(server.get('url', ''))
         headers = server.get('http_headers')
         if isinstance(headers, dict) and headers.get('Authorization'):

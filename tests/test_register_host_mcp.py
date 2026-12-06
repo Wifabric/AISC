@@ -62,6 +62,7 @@ class RegisterHostMcpTests(unittest.TestCase):
                          "http://host.docker.internal:3999/mcp?token=t1")
         toml = codex_toml.read_text(encoding="utf-8")
         self.assertIn('[mcp_servers.aisc-host]', toml)
+        self.assertIn('type = "http"', toml)
         self.assertIn('url = "http://host.docker.internal:3999/mcp?token=t1"', toml)
         self.assertIn('[mcp_servers.other]', toml)  # others survive
         self.assertIn('model = "glm-5.3"', toml)
