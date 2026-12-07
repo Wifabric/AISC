@@ -148,6 +148,27 @@ def install_verify(
     print(f"== [{label}] PASS ==")
 
 
+def _trusted_pipx_python() -> str:
+    """System Python on a root-owned prefix, for pipx 1.19+ trust validation.
+
+    pipx 1.19+ re-validates a venv's interpreter on reinstall and refuses one
+    whose path component is group-writable or foreign-owned ("cannot trust the
+    Python interpreter at /opt" on GitHub runners, where setup-python lives
+    under /opt/hostedtoolcache). Pin the pipx venv to a root-owned system
+    interpreter so the reinstall/upgrade leg passes the trust check.
+    """
+    for candidate in ("/usr/bin/python3", "/usr/local/bin/python3"):
+        if not (os.path.isfile(candidate) and os.access(candidate, os.X_OK)):
+            continue
+        probe = subprocess.run(
+            [candidate, "-c", "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)"],
+            capture_output=True,
+        )
+        if probe.returncode == 0:
+            return candidate
+    return sys.executable
+
+
 def pipx_verify(artifact: Path, expected_version: str) -> None:
     pipx = shutil.which("pipx")
     if pipx is None:
@@ -161,6 +182,7 @@ def pipx_verify(artifact: Path, expected_version: str) -> None:
             os.environ.copy(),
             PIPX_HOME=str(home),
             PIPX_BIN_DIR=str(bindir),
+            PIPX_DEFAULT_PYTHON=_trusted_pipx_python(),
         )
 
         def px(*args: str) -> subprocess.CompletedProcess:
