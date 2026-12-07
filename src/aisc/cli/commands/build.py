@@ -45,11 +45,8 @@ class _BuildEnv:
     geodata_commit: str = BuildPlan.build_arg_geodata_commit
     yazi_version: str = BuildPlan.build_arg_yazi_version
     zsh_version: str = BuildPlan.build_arg_zsh_version
-    zsh_release: str = BuildPlan.build_arg_zsh_release
-    zsh_x86_64_sha256: str = BuildPlan.build_arg_zsh_x86_64_sha256
-    zsh_x86_64_bytes: str = BuildPlan.build_arg_zsh_x86_64_bytes
-    zsh_arm64_sha256: str = BuildPlan.build_arg_zsh_arm64_sha256
-    zsh_arm64_bytes: str = BuildPlan.build_arg_zsh_arm64_bytes
+    zsh_src_sha256: str = BuildPlan.build_arg_zsh_src_sha256
+    zsh_src_bytes: str = BuildPlan.build_arg_zsh_src_bytes
     # A5 (D-9): tool pins forwarded as build args — factory values layered
     # under the data-root USER pin overlay (tool_versions.py, D-27).
     claude_code_version: str = "latest"
@@ -88,11 +85,8 @@ def _parse_build_env(root: Path, data_root: Optional[Path] = None) -> _BuildEnv:
         geodata_commit=env.get("GEODATA_COMMIT") or _BuildEnv.geodata_commit,
         yazi_version=env.get("YAZI_VERSION") or _BuildEnv.yazi_version,
         zsh_version=env.get("ZSH_VERSION") or _BuildEnv.zsh_version,
-        zsh_release=env.get("ZSH_RELEASE") or _BuildEnv.zsh_release,
-        zsh_x86_64_sha256=env.get("ZSH_X86_64_SHA256") or _BuildEnv.zsh_x86_64_sha256,
-        zsh_x86_64_bytes=env.get("ZSH_X86_64_BYTES") or _BuildEnv.zsh_x86_64_bytes,
-        zsh_arm64_sha256=env.get("ZSH_ARM64_SHA256") or _BuildEnv.zsh_arm64_sha256,
-        zsh_arm64_bytes=env.get("ZSH_ARM64_BYTES") or _BuildEnv.zsh_arm64_bytes,
+        zsh_src_sha256=env.get("ZSH_SRC_SHA256") or _BuildEnv.zsh_src_sha256,
+        zsh_src_bytes=env.get("ZSH_SRC_BYTES") or _BuildEnv.zsh_src_bytes,
         claude_code_version=claude or "latest",
         codex_version=codex or "latest",
         gh_proxy=env.get("GH_PROXY", "").strip(),
@@ -328,11 +322,8 @@ def plan_build(
         build_arg_geodata_commit=build_env.geodata_commit,
         build_arg_yazi_version=build_env.yazi_version,
         build_arg_zsh_version=build_env.zsh_version,
-        build_arg_zsh_release=build_env.zsh_release,
-        build_arg_zsh_x86_64_sha256=build_env.zsh_x86_64_sha256,
-        build_arg_zsh_x86_64_bytes=build_env.zsh_x86_64_bytes,
-        build_arg_zsh_arm64_sha256=build_env.zsh_arm64_sha256,
-        build_arg_zsh_arm64_bytes=build_env.zsh_arm64_bytes,
+        build_arg_zsh_src_sha256=build_env.zsh_src_sha256,
+        build_arg_zsh_src_bytes=build_env.zsh_src_bytes,
         build_arg_gh_proxy=build_env.gh_proxy,
         dry_run=dry_run,
         **cc_kwargs,

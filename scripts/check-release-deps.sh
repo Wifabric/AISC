@@ -2,9 +2,9 @@
 # check-release-deps.sh — 发布前离线软件版本检查（D-28 / b37）
 #
 # 检查 4 件随镜像出厂的离线依赖：
-#   cc-switch（GitHub release）/ codex（npm）/ claude（npm）/ zsh（release 二进制）
+#   cc-switch（GitHub release）/ codex（npm）/ claude（npm）/ zsh（官方源码）
 # 当前版：config/versions.env（并与 container/Dockerfile ARG 交叉校验）
-# 最新版：GitHub releases/latest + npm registry latest（镜像兜底）
+# 最新版：GitHub releases/latest + npm registry latest + zsh.org 源码目录（镜像兜底）
 # 并逐个探活 config/gh-mirrors.txt 的备用镜像链 + 直连。
 #
 # 用法：
@@ -99,29 +99,19 @@ resolve_cc_switch_latest() {
 }
 
 resolve_zsh_latest() {
-    # 官方 zsh 只发布源码、无预编译 release；zsh 走 romkatv/zsh-bin 的静态
-    # release 二进制。最新版 = 最新 release 资产名里的 zsh 版本
-    # （zsh-<ver>-linux-<arch>.tar.gz），与 ZSH_VERSION 同口径。
-    local api_base="${AISC_GH_API_BASE:-https://api.github.com}" token="${AISC_GH_API_TOKEN:-}"
-    local bases=("$api_base") base url body ver auth=()
-    if [ "$api_base" = "https://api.github.com" ]; then
-        bases+=("https://gh-proxy.com/https://api.github.com")
-    fi
-    [ -n "$token" ] && auth=(-H "Authorization: Bearer $token")
-    for base in "${bases[@]}"; do
-        url="${base}/repos/romkatv/zsh-bin/releases/latest"
+    # 官方 zsh 只发布源码 tarball、无 GitHub release；从 zsh.org/pub 目录
+    # 列表解析 zsh-<ver>.tar.xz，取最大稳定版本（sourceforge 兜底）。
+    # 与 ZSH_VERSION（versions.env）同口径。
+    local urls=("https://www.zsh.org/pub/" \
+                "https://sourceforge.net/projects/zsh/files/zsh/")
+    local url body ver
+    for url in "${urls[@]}"; do
         body="$(curl -fsSL --connect-timeout 8 --max-time 25 \
-            -H 'User-Agent: aisc-release-check' "${auth[@]}" "$url" 2>/dev/null)" || continue
-        ver="$(printf '%s' "$body" | python3 -c 'import json, re, sys
-try:
-    release = json.load(sys.stdin)
-except Exception:
-    raise SystemExit(0)
-for asset in release.get("assets", []):
-    match = re.match(r"^zsh-(\d+(?:\.\d+)*)-linux-", asset.get("name", ""))
-    if match:
-        print(match.group(1))
-        break' 2>/dev/null)"
+            -H 'User-Agent: aisc-release-check' "$url" 2>/dev/null)" || continue
+        ver="$(printf '%s' "$body" | python3 -c 'import re, sys
+versions = re.findall(r"zsh-(\d+(?:\.\d+)+)\.tar\.xz", sys.stdin.read())
+keys = sorted({tuple(int(p) for p in v.split(".")) for v in versions})
+print(".".join(map(str, keys[-1])) if keys else "")' 2>/dev/null)"
         [ -n "$ver" ] && { printf '%s' "$ver"; return 0; }
     done
     return 1
@@ -234,7 +224,7 @@ check_arg_pair() {
     fi
     green "[zsh] $key 一致"
 }
-for key in ZSH_RELEASE ZSH_X86_64_SHA256 ZSH_X86_64_BYTES ZSH_ARM64_SHA256 ZSH_ARM64_BYTES; do
+for key in ZSH_SRC_SHA256 ZSH_SRC_BYTES; do
     check_arg_pair "$key"
 done
 
