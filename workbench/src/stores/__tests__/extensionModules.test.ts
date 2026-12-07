@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { BUILTIN_SEED_VERSION, useExtensionModulesStore } from "../extensionModules";
+import { BUILTIN_SEED_VERSION, moduleMemberKey, useExtensionModulesStore } from "../extensionModules";
 import type { ExtensionModuleDocument } from "../../lib/ipc";
 const ipc = vi.hoisted(() => ({ loadExtensionModules: vi.fn(), saveExtensionModules: vi.fn(), extensionsCall: vi.fn() }));
 vi.mock("../../lib/ipc", () => ipc);
@@ -82,5 +82,29 @@ describe("module definitions", () => {
     expect(await store.save(module)).toBe(false);
     expect(ipc.saveExtensionModules).not.toHaveBeenCalled();
     expect(store.document).toBeNull();
+  });
+});
+describe("built-in cascade delete", () => {
+  it("keeps members shared with a surviving module and drops exclusive members", async () => {
+    const store = useExtensionModulesStore(); await store.load();
+    const research = store.modules.find(m => m.id === "aisc-research-basics-v1")!;
+    const development = store.modules.find(m => m.id === "aisc-development-basics-v1")!;
+    const shared = research.members[0]!;
+    const exclusive = research.members[1]!;
+    // development adopts the shared member first, making it referenced twice.
+    expect(await store.saveBuiltinMembers(development.id, [...development.members, shared])).toBe(true);
+    expect(await store.remove(research.id)).toBe(true);
+    expect(store.modules.map(m => m.id)).not.toContain(research.id);
+    const survivor = store.modules.find(m => m.id === development.id)!;
+    expect(survivor.members.map(moduleMemberKey)).toContain(moduleMemberKey(shared));
+    expect(store.modules.flatMap(m => m.members.map(moduleMemberKey))).not.toContain(moduleMemberKey(exclusive));
+    expect(disk.definitions.flatMap(m => m.members.map(moduleMemberKey))).not.toContain(moduleMemberKey(exclusive));
+    expect(disk.builtin_seed_version).toBe(BUILTIN_SEED_VERSION);
+    // the reference count survives a fresh read of the persisted document.
+    setActivePinia(createPinia());
+    const reloaded = useExtensionModulesStore(); await reloaded.load();
+    const persisted = reloaded.modules.find(m => m.id === development.id)!;
+    expect(persisted.members.map(moduleMemberKey)).toContain(moduleMemberKey(shared));
+    expect(reloaded.modules.flatMap(m => m.members.map(moduleMemberKey))).not.toContain(moduleMemberKey(exclusive));
   });
 });
