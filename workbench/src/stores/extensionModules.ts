@@ -23,6 +23,26 @@ const dedupeMembers = (members: ExtensionModuleMember[]): ExtensionModuleMember[
   });
 };
 
+// b16: deleting a module cascades to its members by reference count. A member
+// also referenced by a surviving module is protected and stays in that module;
+// a member unique to the deleted module is deleted with it. Members live inside
+// each definition, so the cascade must never strip a shared member from the
+// surviving module that still references it.
+const cascadeRemove = (
+  definitions: ExtensionModuleDefinition[],
+  moduleId: string,
+): ExtensionModuleDefinition[] => {
+  const removed = definitions.find(module => module.id === moduleId);
+  const survivors = definitions.filter(module => module.id !== moduleId);
+  if (!removed) return survivors;
+  const surviving = new Set(survivors.flatMap(module => module.members.map(moduleMemberKey)));
+  const exclusive = new Set(removed.members.map(moduleMemberKey).filter(key => !surviving.has(key)));
+  return survivors.map(module => ({
+    ...module,
+    members: module.members.filter(member => !exclusive.has(moduleMemberKey(member))),
+  }));
+};
+
 export const useExtensionModulesStore = defineStore("extensionModules", () => {
   const document = ref<ExtensionModuleDocument | null>(null);
   const busy = ref(false);
@@ -92,7 +112,7 @@ export const useExtensionModulesStore = defineStore("extensionModules", () => {
     if (!isBuiltin(id)) {
       return persist({ ...document.value, definitions: document.value.definitions.filter(m => m.id !== id) });
     }
-    const definitions = materialize(document.value).filter(m => m.id !== id);
+    const definitions = cascadeRemove(materialize(document.value), id);
     return persist({ ...document.value, definitions, hidden_builtin_ids: [], builtin_seed_version: BUILTIN_SEED_VERSION });
   }
   async function reinstall(id: string) {
