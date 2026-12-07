@@ -1,11 +1,11 @@
 # Workbench 2.2.2 手测清单
 
-> 状态：`草案`（阶段 2 起草；执行者不可自行转为 `可执行`，主开发定稿）。
+> 状态：`可执行`（阶段 4 预览验证；主开发定稿）。
 > 判据只来自 SPEC / D-N / 工单；真机项因本容器无 Docker 标 `NOT RUN`，由主开发在 Windows/Docker 环境执行。
 
 ## 前置准备（全局）
 
-| 版本与测试范围 | 2.2.2（Workbench 2.2.2 PATCH；preview.N 产物，N 阶段 4 定） |
+| 版本与测试范围 | 2.2.2（Workbench 2.2.2 PATCH；preview.1 产物） |
 
 - 环境状态：真机 Windows 两台（D-2）+ Docker（D-22）+ cc-switch + 官方账号（D-4）+ 第三方供应商（D-20）+ 安装器（D-16）。
 - 产物来源：Workbench 2.2.2 preview.N 安装包（版本号、哈希阶段 4 定）。
