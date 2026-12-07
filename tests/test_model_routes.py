@@ -245,11 +245,12 @@ def test_timed_out_or_disconnected_choice_cannot_be_approved(configured, connect
     assert not routes.control("codex", {"action": "pending"})["pending"]
 
 
-def test_official_subscription_joins_the_candidate_pool(tmp_path, monkeypatch):
-    """D-11 reversal: the official subscription row is a normal candidate.
+def test_official_subscription_is_displayed_but_direct_only(tmp_path, monkeypatch):
+    """D-4: official = direct-only.
 
-    It must show up in the aggregate/routing candidate pool returned to the UI
-    (`control`), while its subscription credentials stay OUT of the isolated
+    The official row still rides the UI candidate list (direct mode can select
+    it), but `eligible()`/`save()`/`control()` hard-block it from routing and
+    aggregate. Its subscription credentials stay OUT of the isolated
     third-party worker catalog (the B5 security boundary)."""
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
     official = {
@@ -269,6 +270,7 @@ def test_official_subscription_joins_the_candidate_pool(tmp_path, monkeypatch):
     merged = []
     api = {**routes.adapter(),
            "read_snapshot": lambda agent: [official, third] if agent == "claude" else [],
+           "op_switch": lambda agent, pid: None,
            "_db_merge_meta": lambda agent, pid, extra: merged.append((pid, extra))}
     monkeypatch.setattr(routes, "adapter", lambda: api)
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
@@ -277,11 +279,31 @@ def test_official_subscription_joins_the_candidate_pool(tmp_path, monkeypatch):
     by_id = {p["id"]: p for p in settings["providers"]}
     assert "claude-official" in by_id
     assert by_id["claude-official"]["models"] == ["official-model"]
-    assert by_id["claude-official"]["enabled"] is True  # current → eligible
+    assert by_id["claude-official"]["official"] is True
+    # The native current row is listed, but aggregate is not a home for it.
+    assert by_id["claude-official"]["enabled"] is False
+    official_view = routes.official_candidates("claude")["claude-official"][0]
+    assert not routes.eligible(official_view, "routing")
+    assert not routes.eligible(official_view, "aggregate")
+    # Credentials stay cc-switch-hosted and secret-free on the scheduling view.
+    assert "api_key" not in official_view
+    assert "subscription-secret" not in json.dumps(official_view)
 
-    routes.control("claude", {"action": "eligibility", "mode": "aggregate",
-                              "provider": "claude-official", "policy": "enabled"})
-    assert ("claude-official", {"aiscAggregatePolicy": "enabled"}) in merged
+    # Neither the eligibility toggle nor a routing rule may admit official.
+    for pool in ("routing", "aggregate"):
+        with pytest.raises(routes.RouteError):
+            routes.control("claude", {"action": "eligibility", "mode": pool,
+                                      "provider": "claude-official", "policy": "enabled"})
+    with pytest.raises(routes.RouteError):
+        routes.control("claude", {"action": "save", "mode": "routing",
+                                  "model": "official-model", "targets": ["claude-official"]})
+    assert not merged
+
+    # Direct mode still selects the official row.
+    routes.control("claude", {"action": "mode", "mode": "direct"})
+    by_id = {p["id"]: p for p in routes.control("claude", {})["providers"]}
+    assert by_id["claude-official"]["enabled"] is True
+    assert by_id["claude-official"]["current"] is True
 
     # Subscription credentials never enter the isolated worker's catalog.
     assert "claude-official" not in routes.catalog("claude")[0]
@@ -454,6 +476,88 @@ def test_switching_repoints_current_to_ordered_head(tmp_path, monkeypatch):
     })
     # 侧边栏顺序 C 第一；catalog（sort_index）序和 current 都指向 A。
     routes.control("codex", {"action": "reorder", "order": ["C", "B", "A"]})
+    # 默认模式即 aggregate：排序落盘后 rank-1 已经接管派发（子项 8）。
+    assert switched[-1] == ("codex", "C")
+    switched.clear()
     routes.control("codex", {"action": "mode", "mode": "aggregate"})
     # 落到 provider_order 头 C，而非 current A / catalog 头 A。
     assert switched == [("codex", "C")]
+
+
+def _stateful_dispatch(monkeypatch, rows, current_id):
+    """An adapter whose op_switch mutates the reported direct current."""
+    current = {"id": current_id}
+    switched = []
+
+    def op_switch(agent, pid):
+        current["id"] = pid
+        switched.append(pid)
+
+    def read_snapshot(agent):
+        return [{"id": pid, "is_current": pid == current["id"]} for pid in rows]
+
+    api = {
+        "op_switch": op_switch,
+        "read_snapshot": read_snapshot,
+        "_point_stub_at_shim": lambda agent: None,
+    }
+    monkeypatch.setattr(routes, "adapter", lambda: api)
+    return switched, api
+
+
+def test_direct_selection_survives_routing_roundtrip(tmp_path, monkeypatch):
+    """D-20 subitem 5: leaving direct saves its current row; returning to
+    direct restores it instead of keeping the routing/aggregate rank-1."""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: (dict(id=pid, name=pid, routing_policy="enabled",
+                       aggregate_policy="enabled"), ["m"])
+            for pid in ("A", "B")}
+    monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    switched, _api = _stateful_dispatch(monkeypatch, rows, "A")
+
+    routes.control("claude", {"action": "mode", "mode": "direct"})
+    routes.control("claude", {"action": "reorder", "order": ["B", "A"]})
+    routes.control("claude", {"action": "mode", "mode": "routing"})
+    assert switched[-1] == "B"  # rank-1 owns dispatch while routing
+    routes.control("claude", {"action": "mode", "mode": "direct"})
+    assert switched[-1] == "A"  # restored direct selection, not routing head
+
+
+def _repoint_rows(tmp_path, monkeypatch, enabled):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    rows = {pid: (dict(id=pid, name=pid,
+                       routing_policy="enabled" if pid in enabled else "disabled",
+                       aggregate_policy="disabled"), ["m"])
+            for pid in ("A", "B", "C")}
+    monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    switched, api = _stateful_dispatch(monkeypatch, rows, "A")
+    api["_db_merge_meta"] = lambda agent, pid, extra: rows[pid][0].update(
+        {"routing_policy" if k == "aiscRoutingPolicy" else "aggregate_policy": v
+         for k, v in extra.items()})
+    return rows, switched
+
+
+def test_enabling_rank_one_provider_repoints_active_dispatch(tmp_path, monkeypatch):
+    """D-20 subitem 8: enabling the rank-1 provider makes the CLI use it."""
+    rows, switched = _repoint_rows(tmp_path, monkeypatch, {"A"})
+    routes.control("claude", {"action": "reorder", "order": ["C", "B", "A"]})
+    routes.control("claude", {"action": "mode", "mode": "routing"})
+    assert switched[-1] == "A"  # only A was dispatchable
+    routes.control("claude", {"action": "eligibility", "mode": "routing",
+                              "provider": "C", "policy": "enabled"})
+    assert rows["C"][0]["routing_policy"] == "enabled"
+    assert switched[-1] == "C"  # rank-1 enabled provider now owns dispatch
+
+
+def test_reorder_in_active_mode_repoints_dispatch(tmp_path, monkeypatch):
+    """D-20 subitem 8: rank 1 owns dispatch, so reordering the active pool
+    moves cc-switch's current to the new head."""
+    rows, switched = _repoint_rows(tmp_path, monkeypatch, {"A", "B", "C"})
+    routes.control("claude", {"action": "mode", "mode": "routing"})
+    assert switched[-1] == "A"
+    routes.control("claude", {"action": "reorder", "order": ["C", "B", "A"]})
+    assert switched[-1] == "C"

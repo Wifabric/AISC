@@ -47,7 +47,7 @@ pub(crate) const LEASE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// v2.1.17 b2: `updates-check` reports only market metadata with comparable
 /// version evidence; unsupported sources remain explicit in adapter output.
-const EXTENSIONS_OPS: [&str; 30] = [
+const EXTENSIONS_OPS: [&str; 31] = [
     "module-plan", "module-step", "module-status",
     "github-auth-status", "github-auth-save", "github-auth-check",
     "list", "toggle", "delete", "skill-install", "skill-install-group",
@@ -57,6 +57,7 @@ const EXTENSIONS_OPS: [&str; 30] = [
     "skill-repos-list", "skill-repo-remove",
     "plugin-market-list", "plugin-market-add", "plugin-market-remove",
     "plugin-search", "mcp-search", "mcp-market-install", "updates-check",
+    "sync-management",
 ];
 
 /// v2.1.17 b1: group operations may probe and clone direct + two mirrors,
@@ -501,9 +502,10 @@ fn runtime_remove_argv(runtime_id: &str, workspace: &str, force: bool) -> Vec<St
 
 /// runtime-lifecycle-ux Stage 1/2: one-shot workspace classification pass
 /// (02 §3). `instance_id` comes from the lease supervisor when the caller
-/// does not pin one itself.
-fn runtime_reconcile_argv(workspace: &str, instance_id: &str) -> Vec<String> {
-    vec![
+/// does not pin one itself. `machine` is the D-2 workspace identity
+/// dimension (remoteMachines profile name; None = local machine).
+fn runtime_reconcile_argv(workspace: &str, instance_id: &str, machine: Option<&str>) -> Vec<String> {
+    let mut argv = vec![
         "runtime".into(),
         "reconcile".into(),
         "--workspace".into(),
@@ -512,12 +514,18 @@ fn runtime_reconcile_argv(workspace: &str, instance_id: &str) -> Vec<String> {
         instance_id.into(),
         "--format".into(),
         "json".into(),
-    ]
+    ];
+    if let Some(m) = machine {
+        argv.push("--machine".into());
+        argv.push(m.into());
+    }
+    argv
 }
 
 /// Workspace-lease argv (02 §2). The Rust heartbeat task drives
-/// `lease heartbeat` on its interval (D-RUNTIME-12).
-pub(crate) fn lease_argv(action: &str, workspace: &str, instance_id: Option<&str>, lease_id: Option<&str>) -> Vec<String> {
+/// `lease heartbeat` on its interval (D-RUNTIME-12). `machine` is the D-2
+/// identity dimension; it must be identical at claim/beat/release time.
+pub(crate) fn lease_argv(action: &str, workspace: &str, instance_id: Option<&str>, lease_id: Option<&str>, machine: Option<&str>) -> Vec<String> {
     let mut argv = vec![
         "runtime".into(),
         "lease".into(),
@@ -528,6 +536,9 @@ pub(crate) fn lease_argv(action: &str, workspace: &str, instance_id: Option<&str
     if let Some(i) = instance_id {
         argv.extend(["--instance-id".into(), i.into()]);
     }
+    if let Some(m) = machine {
+        argv.extend(["--machine".into(), m.into()]);
+    }
     if let Some(l) = lease_id {
         argv.extend(["--lease-id".into(), l.into()]);
     }
@@ -535,7 +546,7 @@ pub(crate) fn lease_argv(action: &str, workspace: &str, instance_id: Option<&str
     argv
 }
 
-fn runtime_list_argv(workspace: &str, owner: Option<&str>) -> Vec<String> {
+fn runtime_list_argv(workspace: &str, owner: Option<&str>, machine: Option<&str>) -> Vec<String> {
     let mut argv = vec![
         "runtime".into(),
         "list".into(),
@@ -547,6 +558,10 @@ fn runtime_list_argv(workspace: &str, owner: Option<&str>) -> Vec<String> {
     if let Some(o) = owner {
         argv.push("--owner".into());
         argv.push(o.into());
+    }
+    if let Some(m) = machine {
+        argv.push("--machine".into());
+        argv.push(m.into());
     }
     argv
 }
@@ -1114,6 +1129,9 @@ pub async fn extensions_call(
         // Adapter: up to 3 x 180s; host Docker bridge: 600s plus target lock.
         // Short reads retain PROVIDER_TIMEOUT.
         Duration::from_secs(660)
+    } else if op == "sync-management" {
+        // Folder scan + cc-switch skills sync for every managed skill.
+        Duration::from_secs(120)
     } else if op == "skill-describe" {
         // Bounded shallow probes, commit/tree discovery and one skill blob.
         Duration::from_secs(60)
@@ -1608,6 +1626,17 @@ fn target_machine_name(target: &crate::cli::CliTarget) -> Option<String> {
     }
 }
 
+/// D-2: the configured machine identity for a workspace (remoteMachines
+/// profile name), passed to the CLI so reconcile/lease/registry keys carry
+/// the machine dimension. `None` = this machine (legacy path-only key).
+fn workspace_machine_name(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    workspace: &str,
+) -> Option<String> {
+    crate::target::workspace_machine(app, window, workspace).map(|m| m.name)
+}
+
 #[tauri::command]
 pub async fn start_runtime(
     app: AppHandle,
@@ -1651,6 +1680,12 @@ pub async fn start_runtime(
         "--format".into(),
         "json".into(),
     ];
+    // D-2: the CLI labels/keys this workspace by machine so the same path
+    // on another machine cannot collide. Local targets omit it (legacy key).
+    if let Some(machine) = workspace_machine_name(&app, &window, &workspace) {
+        argv.push("--machine".into());
+        argv.push(machine);
+    }
     // F2 (D-10): forward the host-tools MCP endpoint into the container so
     // the entrypoint can register it with the agents (claude .mcp.json /
     // codex config.toml). Only when the whitelist is non-empty — an empty
@@ -1779,7 +1814,8 @@ pub async fn list_runtimes(
     owner: Option<String>,
 ) -> Result<RuntimeListResult, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
-    let argv = runtime_list_argv(&workspace, owner.as_deref());
+    let machine = workspace_machine_name(&app, &window, &workspace);
+    let argv = runtime_list_argv(&workspace, owner.as_deref(), machine.as_deref());
     let env = run_control_target(&target, argv, LIST_TIMEOUT, CancellationToken::new()).await?;
     if let Some(e) = envelope_error(&env) {
         return Err(e);
@@ -1820,6 +1856,7 @@ pub async fn runtime_reconcile(
     instance_id: Option<String>,
 ) -> Result<ReconcilePayload, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
+    let machine = workspace_machine_name(&app, &window, &workspace);
     let iid = match instance_id {
         Some(i) => i,
         None => app
@@ -1827,7 +1864,7 @@ pub async fn runtime_reconcile(
             .instance_id()
             .to_string(),
     };
-    let argv = runtime_reconcile_argv(&workspace, &iid);
+    let argv = runtime_reconcile_argv(&workspace, &iid, machine.as_deref());
     let env = run_control_target(&target, argv, RECONCILE_TIMEOUT, CancellationToken::new()).await?;
     if let Some(e) = envelope_error(&env) {
         return Err(e);
@@ -2548,6 +2585,11 @@ mod tests {
     }
 
     #[test]
+    fn extensions_ops_include_management_sync() {
+        assert!(EXTENSIONS_OPS.contains(&"sync-management"));
+    }
+
+    #[test]
     fn extensions_group_timeout_covers_repos_and_children() {
         let specs = vec!["owner/repo:a".into(), "owner/repo:b".into()];
         assert_eq!(extensions_group_timeout(&specs), Duration::from_secs(960));
@@ -2806,15 +2848,20 @@ mod tests {
     }
 
     #[test]
-    fn list_argv_owner_optional() {
-        let no_owner = runtime_list_argv("/ws", None);
+    fn list_argv_owner_optional_and_machine_dimension() {
+        let no_owner = runtime_list_argv("/ws", None, None);
         assert_eq!(no_owner[1], "list");
         assert!(no_owner.contains(&"--workspace".into()));
         assert!(!no_owner.contains(&"--owner".into()));
+        assert!(!no_owner.contains(&"--machine".into()));
 
-        let with_owner = runtime_list_argv("/ws", Some("workbench"));
+        let with_owner = runtime_list_argv("/ws", Some("workbench"), None);
         assert!(with_owner.contains(&"--owner".into()));
         assert!(with_owner.contains(&"workbench".into()));
+
+        let with_machine = runtime_list_argv("/ws", None, Some("machine-a"));
+        assert!(with_machine.contains(&"--machine".into()));
+        assert!(with_machine.contains(&"machine-a".into()));
     }
 
     #[test]
@@ -2896,7 +2943,7 @@ mod tests {
 
     #[test]
     fn runtime_reconcile_argv_shape() {
-        let argv = runtime_reconcile_argv("C:\\ws", "inst-1");
+        let argv = runtime_reconcile_argv("C:\\ws", "inst-1", None);
         assert_eq!(
             argv,
             vec![
@@ -2910,13 +2957,16 @@ mod tests {
                 "json".to_string(),
             ]
         );
+        let with_machine = runtime_reconcile_argv("C:\\ws", "inst-1", Some("machine-a"));
+        assert!(with_machine.contains(&"--machine".to_string()));
+        assert!(with_machine.contains(&"machine-a".to_string()));
     }
 
     #[test]
     fn lease_argv_shapes() {
         // claim: workspace + instance, no lease id
         assert_eq!(
-            lease_argv("claim", "C:\\ws", Some("inst-1"), None),
+            lease_argv("claim", "C:\\ws", Some("inst-1"), None, None),
             vec![
                 "runtime".to_string(), "lease".to_string(), "claim".to_string(),
                 "--workspace".to_string(), "C:\\ws".to_string(),
@@ -2926,7 +2976,7 @@ mod tests {
         );
         // heartbeat: both ids
         assert_eq!(
-            lease_argv("heartbeat", "C:\\ws", Some("inst-1"), Some("l-9")),
+            lease_argv("heartbeat", "C:\\ws", Some("inst-1"), Some("l-9"), None),
             vec![
                 "runtime".to_string(), "lease".to_string(), "heartbeat".to_string(),
                 "--workspace".to_string(), "C:\\ws".to_string(),
@@ -2937,9 +2987,13 @@ mod tests {
         );
         // inspect carries no ids: runtime lease inspect --workspace W --format json
         assert_eq!(
-            lease_argv("inspect", "C:\\ws", None, None).len(),
+            lease_argv("inspect", "C:\\ws", None, None, None).len(),
             7
         );
+        // D-2: machine rides between the ids and --format.
+        let with_machine = lease_argv("claim", "C:\\ws", Some("inst-1"), None, Some("machine-a"));
+        assert!(with_machine.contains(&"--machine".to_string()));
+        assert!(with_machine.contains(&"machine-a".to_string()));
     }
 
     #[test]

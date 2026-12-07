@@ -19,7 +19,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 DATA_ROOT_PROTOCOL = "aisc.data-root/v1"
 DATA_ROOT_SCHEMA_VERSION = 1
@@ -84,6 +84,51 @@ def workspace_hash_v1(workspace: Path) -> str:
 def workspace_dir_name(workspace_hash: str) -> str:
     """Windows-safe directory form: ``sha256-v1:<hex>`` → ``sha256-v1-<hex>``."""
     return workspace_hash.replace(":", "-", 1)
+
+#: Workspace-key machine separator. Mirrors the Rust history identity key
+#: (``machine_name + "\0" + path``, workbench `history.rs`) so the two
+#: languages do not invent a second machine convention.
+WORKSPACE_KEY_MACHINE_SEPARATOR = "\0"
+
+#: Identity of the machine the CLI runs on when no ``remoteMachines`` profile
+#: applies. Reserved: normalized to "no machine", i.e. the legacy path-only
+#: key, so single-machine keys stay byte-identical (the machine dimension is
+#: purely additive).
+LOCAL_MACHINE = "local"
+
+
+def normalize_machine_identity(machine: Optional[str]) -> Optional[str]:
+    """Normalize a machine token for workspace-key composition.
+
+    Empty/whitespace and the reserved ``LOCAL_MACHINE`` sentinel both mean
+    "no machine dimension" → ``None`` (legacy path-only key). A configured
+    remote profile name/host is returned trimmed.
+    """
+    if machine is None:
+        return None
+    value = str(machine).strip()
+    if not value or value == LOCAL_MACHINE:
+        return None
+    return value
+
+
+def workspace_key_from_canonical(
+    canonical: str, machine: Optional[str] = None
+) -> str:
+    """Plain sha256 hex of ``machine NUL path`` (or path alone for local).
+
+    ``workspace_key_for`` (runtime.py) feeds this an already-``resolve()``d
+    path. Local/absent machine material is exactly the path → the digest is
+    unchanged from the pre-machine contract. Mirrored by
+    ``data_root.rs::workspace_identity_key`` and the shared fixture vectors.
+    """
+    identity = normalize_machine_identity(machine)
+    material = (
+        canonical
+        if identity is None
+        else identity + WORKSPACE_KEY_MACHINE_SEPARATOR + canonical
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)

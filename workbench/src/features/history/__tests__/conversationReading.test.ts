@@ -24,24 +24,33 @@ describe("record reading", () => {
     expect(recordLink("/root/app/docs/a.md:12", "C:\\project")).toEqual({ kind: "file", path: "docs/a.md" });
     expect(recordLink("file:///C:/project/a%20b.pdf", "C:\\project")).toEqual({ kind: "file", path: "a b.pdf" });
     expect(recordLink("https://example.com", "/ws")?.kind).toBe("web");
+    // D-21: bare filenames and absolute workspace paths stay clickable.
+    expect(recordLink("report.md", "/ws")).toEqual({ kind: "file", path: "report.md" });
+    expect(recordLink("/ws/out/report.md", "/ws")).toEqual({ kind: "file", path: "out/report.md" });
+    expect(recordLink("C:\\ws\\out\\report.md", "C:\\ws")).toEqual({ kind: "file", path: "out/report.md" });
+    // A literal '%' is a filename character, not a broken escape.
+    expect(recordLink("100%.md", "/ws")).toEqual({ kind: "file", path: "100%.md" });
     for (const value of ["javascript:alert(1)", "../private", "/etc/passwd", "//evil/a", "file://server/share/a", "%2e%2e/secret"]) {
       expect(recordLink(value, "/ws")).toBeNull();
     }
   });
-  it("splits a slash command from its reply and keeps user input and skill execution separate", () => {
+  it("keeps the slash command verbatim and folds its argument into execution", () => {
     const turns = readingTurns([
-      msg(0, "command", "/office-hours\n核对数据", "user"),
-      { ordinal: 1, role: "user", kind: "skill", name: "office-hours", text: "Base directory for this skill: /root/skills/office-hours" },
-      msg(2, "reasoning", "按技能核对", "assistant"),
-      msg(3, "message", "核对完成", "assistant"),
-      msg(4, "command", "/compact", "user"),
-      { ordinal: 5, role: "assistant", kind: "compact", text: "This session is being continued from a previous conversation." },
-      msg(6, "message", "继续", "user"),
+      msg(0, "command", "/office-hours", "user"),
+      msg(1, "prompt", "核对数据", "user"),
+      { ordinal: 2, role: "user", kind: "skill", name: "office-hours", text: "Base directory for this skill: /root/skills/office-hours" },
+      msg(3, "reasoning", "按技能核对", "assistant"),
+      msg(4, "message", "核对完成", "assistant"),
+      msg(5, "command", "/compact", "user"),
+      { ordinal: 6, role: "assistant", kind: "compact", text: "This session is being continued from a previous conversation." },
+      msg(7, "message", "继续", "user"),
     ]);
     expect(turns).toHaveLength(3);
-    // User-provided content is the question; injected skill content is execution.
-    expect(turns[0].questions.map(m => m.text)).toEqual(["/office-hours\n核对数据"]);
-    expect(turns[0].activity.map(m => m.kind)).toEqual(["skill", "reasoning"]);
+    // D-13: the question is the original slash command; the argument and the
+    // injected skill body are execution, never the user's question.
+    expect(turns[0].questions.map(m => m.text)).toEqual(["/office-hours"]);
+    expect(turns[0].activity.map(m => m.kind)).toEqual(["prompt", "skill", "reasoning"]);
+    expect(turns[0].activity.map(m => m.text)).toContain("核对数据");
     expect(turns[0].answers.map(m => m.text)).toEqual(["核对完成"]);
     // /compact directive and its reply are split, never merged into one user turn.
     expect(turns[1].questions.map(m => m.text)).toEqual(["/compact"]);

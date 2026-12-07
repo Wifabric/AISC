@@ -32,7 +32,11 @@ const props = defineProps<{
   busyOp?: string;
 }>();
 const busyOp = computed(() => props.busyOp ?? "");
-const official = computed(() => props.agent === "codex" && props.provider?.id === "codex-official");
+// D-20 subitem 7: both native subscriptions are editable — Codex through
+// its generated model catalog, Claude through its role-slot env in place.
+const official = computed(() => props.agent === "codex"
+  ? props.provider?.id === "codex-official"
+  : props.provider?.id === "claude-official");
 const emit = defineEmits<{
   (e: "save", request: import("../../types").CcSwitchRequest, editingId: string | null): void;
   (e: "back"): void;
@@ -260,9 +264,16 @@ async function onBack(): Promise<void> {
 
 function buildRequest(): import("../../types").CcSwitchRequest {
   if (official.value) {
+    const base = { compact_threshold: parsedCompact.value };
+    if (props.agent === "claude") {
+      // Claude official carries its mapping as env role slots (the backend
+      // writes the row in place so the native login survives).
+      return { patch: { ...base,
+        env: Object.fromEntries(ROLE_SLOTS.map((s) => [s.key, roles[s.key] || null])) } };
+    }
     return { patch: {
       model: modelField.value.trim(),
-      compact_threshold: parsedCompact.value,
+      ...base,
       model_catalog: { models: catalog.value.map(m => ({
         model: m.model.trim(), contextWindow: m.context_window, display_name: m.display_name.trim(),
       })) },
@@ -569,6 +580,9 @@ function onSave(): void {
 </template>
 
 <style scoped>
+/* b11 (D-5): shadcn-style edit page — rounded-lg card panels, unified
+ * segmented control, tokenized focus rings and control sizing. Visual only;
+ * every field binding and save path is untouched. */
 .edit-page {
   display: flex;
   flex-direction: column;
@@ -588,33 +602,34 @@ function onSave(): void {
   background: var(--surface-2);
   border-bottom: var(--border-w) solid var(--border);
 }
-.head-titles { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.head-titles { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .eyebrow {
   font-size: var(--font-xs);
   color: var(--text-faint);
   text-transform: uppercase;
   letter-spacing: 0.6px;
 }
-.head h2 { font-size: var(--font-md); font-weight: 600; margin: 0; color: var(--text); }
+.head h2 { font-size: var(--font-lg); font-weight: 600; margin: 0; color: var(--text); }
 .spacer { flex: 1; }
 
-/* Segmented control (shadcn-style track + raised selected segment). */
+/* Segmented control (shadcn-style track + raised, accent-ringed segment). */
 .tiers {
   display: inline-flex;
   align-self: flex-start;
-  gap: 2px;
+  gap: var(--space-1);
   margin: var(--space-3) var(--space-4) 0;
   padding: 3px;
-  background: var(--surface-3);
+  background: var(--surface-2);
   border: var(--border-w) solid var(--border);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-soft);
 }
 .tiers button {
   border: none;
   border-radius: var(--radius-sm);
   background: none;
   color: var(--text-muted);
-  min-height: calc(var(--control-h-sm) - 2px);
+  min-height: var(--control-h-sm);
   padding: 0 var(--space-4);
   font-size: var(--font-sm);
   font-weight: 600;
@@ -623,9 +638,9 @@ function onSave(): void {
     color var(--duration-fast) var(--ease),
     box-shadow var(--duration-fast) var(--ease);
 }
-.tiers button:hover { color: var(--text-2); }
+.tiers button:hover { color: var(--text-2); background: var(--surface-hover); }
 .tiers button.on {
-  background: var(--accent-soft);
+  background: var(--surface-3);
   color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent), var(--shadow-soft);
 }
@@ -635,11 +650,11 @@ function onSave(): void {
 
 .save-error {
   margin: var(--space-3) var(--space-4) 0;
-  padding: var(--space-1) var(--space-2);
+  padding: var(--space-2) var(--space-3);
   background: var(--error-bg);
   color: var(--error-fg);
   border: var(--border-w) solid var(--error-border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   font-size: var(--font-sm);
 }
 
@@ -648,16 +663,16 @@ function onSave(): void {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding: var(--space-3) var(--space-4) var(--space-6);
+  padding: var(--space-4) var(--space-4) var(--space-6);
 }
 .panel {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3);
+  gap: var(--space-3);
+  padding: var(--space-4);
   background: var(--surface-2);
   border: var(--border-w) solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-soft);
 }
 .panel-head { display: flex; align-items: center; gap: var(--space-2); }
@@ -679,9 +694,9 @@ input, select {
   background: var(--surface);
   color: var(--text);
   border: var(--border-w) solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   min-height: var(--control-h-md);
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-3);
   font-size: var(--font-sm);
   transition: border-color var(--duration-fast) var(--ease),
     box-shadow var(--duration-fast) var(--ease);
@@ -694,15 +709,14 @@ input:focus, select:focus {
 .hint { font-size: var(--font-xs); color: var(--text-faint); margin: 0; }
 /* r3: failure hints (reveal error + fetch unavailable) must stand out. */
 .hint.warn { color: var(--error-fg); }
-/* D-6.9: the prefix warn must be UNMISSABLE (user ruling) — solid warn
- * surface with a border, not a faint gray hint row. */
+/* D-6.9: the prefix warn must be UNMISSABLE — solid warn surface + border. */
 .key-prefix-warn {
   margin: 0;
-  padding: var(--space-1) var(--space-2);
+  padding: var(--space-2) var(--space-3);
   background: var(--warn-bg);
   color: var(--warn-fg);
-  border: 1px solid var(--warn-fg);
-  border-radius: var(--radius-sm);
+  border: var(--border-w) solid var(--warn-border);
+  border-radius: var(--radius-md);
   font-size: var(--font-sm);
   font-weight: 600;
 }
@@ -720,7 +734,7 @@ input:focus, select:focus {
 .key-row input { width: 100%; box-sizing: border-box; padding-right: 42px; }
 .key-reveal {
   position: absolute;
-  right: 2px;
+  right: var(--space-1);
   top: 50%;
   transform: translateY(-50%);
 }
@@ -733,13 +747,15 @@ input:focus, select:focus {
 button.acquire {
   background: var(--accent-soft);
   color: var(--accent);
-  border: 1px solid var(--accent);
-  border-radius: var(--radius-sm);
+  border: var(--border-w) solid var(--accent);
+  border-radius: var(--radius-md);
   min-height: var(--control-h-md);
   padding: 0 var(--space-3);
   font-size: var(--font-sm);
   font-weight: 600;
+  transition: background-color var(--duration-fast) var(--ease);
 }
+button.acquire:hover { background: var(--surface-hover); }
 button { cursor: pointer; font-family: inherit; }
 button.primary {
   background: var(--accent);
@@ -747,9 +763,10 @@ button.primary {
   color: var(--accent-fg);
   min-height: var(--control-h-md);
   padding: 0 var(--space-4);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   font-size: var(--font-sm);
   font-weight: 600;
+  box-shadow: var(--shadow-soft);
   transition: background-color var(--duration-fast) var(--ease),
     opacity var(--duration-fast) var(--ease);
 }
@@ -763,7 +780,7 @@ button.icon {
   justify-content: center;
   background: var(--surface-3);
   border: var(--border-w) solid var(--border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   color: var(--text-muted);
   font-size: var(--font-md);
   padding: 0;
@@ -780,7 +797,7 @@ button.fetch-btn {
   background: var(--surface-3);
   color: var(--text);
   border: var(--border-w) solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   font-size: var(--font-sm);
   font-weight: 600;
   transition: background-color var(--duration-fast) var(--ease),

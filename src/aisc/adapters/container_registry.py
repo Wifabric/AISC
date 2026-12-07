@@ -341,7 +341,9 @@ def workspace_lock(root: Path, workspace_key: str, timeout: float = 10.0) -> Ite
 
     Args:
         root: Registry root (workspace root or ``.aisc`` dir).
-        workspace_key: ``sha256`` hex of the canonical workspace path.
+        workspace_key: ``sha256`` hex of the canonical workspace path,
+            machine-aware when the workspace is driven on a remote profile
+            (D-2). Two machines' same path yields two different lock files.
         timeout: Lock acquisition timeout in seconds.
 
     Raises:

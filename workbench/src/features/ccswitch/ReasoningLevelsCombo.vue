@@ -78,44 +78,48 @@ function close(): void {
 </template>
 
 <style scoped>
+/* b11 (D-5): shadcn-style trigger + popover surface (rounded, menu shadow). */
 .rl-combo { position: relative; flex: 1; min-width: 0; }
 .box {
   width: 100%; box-sizing: border-box; text-align: left; cursor: pointer;
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
   background: var(--surface); color: var(--text);
-  border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-sm);
+  border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-md);
   min-height: var(--control-h-md); padding: 0 var(--space-2); font-size: var(--font-sm);
   transition: border-color var(--duration-fast) var(--ease),
     box-shadow var(--duration-fast) var(--ease);
 }
 .box:hover { border-color: var(--accent); }
+.box:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .box .placeholder { color: var(--text-faint); }
 .chev { color: var(--text-faint); transition: transform var(--duration-fast) var(--ease); }
 .chev.up { transform: rotate(180deg); }
 .dd {
-  position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px);
-  background: var(--surface-2); border: var(--border-w) solid var(--border-strong);
-  border-radius: var(--radius-md); box-shadow: var(--shadow-2);
-  max-height: 280px; overflow: auto; padding: 6px;
+  position: absolute; z-index: var(--z-menu); left: 0; right: 0; top: calc(100% + var(--space-1));
+  background: var(--surface-2); border: var(--border-w) solid var(--border-2);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow-menu);
+  max-height: 280px; overflow: auto; padding: var(--space-1);
 }
 .search {
-  width: 100%; box-sizing: border-box; margin-bottom: 6px;
+  width: 100%; box-sizing: border-box; margin-bottom: var(--space-1);
   background: var(--surface); color: var(--text);
-  border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-sm);
+  border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-md);
   min-height: var(--control-h-md); padding: 0 var(--space-2); font-size: var(--font-sm);
 }
+.search:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .opt {
-  display: flex; align-items: center; gap: 8px; cursor: pointer;
-  padding: 5px 6px; border-radius: var(--radius-sm); font-size: var(--font-sm);
+  display: flex; align-items: center; gap: var(--space-2); cursor: pointer;
+  padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); font-size: var(--font-sm);
   color: var(--text);
 }
 .opt:hover { background: var(--surface-hover); }
 .opt .check { margin-left: auto; color: var(--accent); font-weight: 700; }
-.empty { font-size: var(--font-xs); color: var(--text-faint); margin: 4px 6px; }
+.empty { font-size: var(--font-xs); color: var(--text-faint); margin: var(--space-1) var(--space-2); }
 .done {
-  width: 100%; margin-top: 4px; cursor: pointer;
+  width: 100%; margin-top: var(--space-1); cursor: pointer;
   background: var(--accent-soft); color: var(--accent);
-  border: 1px solid var(--accent); border-radius: var(--radius-sm);
+  border: var(--border-w) solid var(--accent); border-radius: var(--radius-md);
   min-height: var(--control-h-md); font-size: var(--font-sm); font-weight: 600;
 }
+.done:hover { background: var(--surface-hover); }
 </style>

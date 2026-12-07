@@ -96,6 +96,7 @@ class DefaultGithubMcpTests(unittest.TestCase):
             })
             codex_text = (codex_dir / "config.toml").read_text(encoding="utf-8")
             self.assertIn('[mcp_servers.github]', codex_text)
+            self.assertIn('type = "http"', codex_text)
             self.assertIn('url = "https://api.githubcopilot.com/mcp/"', codex_text)
             self.assertIn('bearer_token_env_var = "GITHUB_PAT_TOKEN"', codex_text)
 

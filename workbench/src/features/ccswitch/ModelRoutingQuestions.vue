@@ -65,8 +65,29 @@ async function decide(q: ModelRoutingQuestion, decision: "confirm" | "cancel", m
 </template>
 
 <style scoped>
-.questions { position: fixed; bottom: var(--space-4); right: var(--space-4); z-index: 100;
-  max-width: 28rem; max-height: 60vh; overflow: auto; padding: var(--space-3);
-  color: var(--text-2); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); }
-button { margin-inline-end: var(--space-2); }
+/* b11 (D-5): routing prompt card — shadcn panel surface + menu shadow. */
+.questions {
+  position: fixed; bottom: var(--space-4); right: var(--space-4); z-index: 100;
+  max-width: 28rem; max-height: 60vh; overflow: auto;
+  padding: var(--space-4);
+  color: var(--text-2); background: var(--surface-2);
+  border: var(--border-w) solid var(--border-2);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-menu);
+}
+.questions section {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+}
+.questions section > p { flex-basis: 100%; margin: 0; font-size: var(--font-sm); }
+.questions > p { margin: var(--space-1) 0 0; font-size: var(--font-xs); color: var(--error-fg); }
+.questions button {
+  min-height: var(--control-h-sm); padding: 0 var(--space-3);
+  background: var(--surface-3); color: var(--text-2);
+  border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-md);
+  font-size: var(--font-sm); cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease),
+    border-color var(--duration-fast) var(--ease);
+}
+.questions button:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--accent); color: var(--text); }
+.questions button:disabled { opacity: 0.45; cursor: default; }
 </style>

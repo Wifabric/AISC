@@ -402,6 +402,24 @@ describe("WorkspaceExplorer toolbar (2.2.0 b5)", () => {
     expect(conversationList).toHaveBeenCalledWith("/ws");
     wrapper.unmount();
   });
+
+  it("refresh targets the Providers pane when that panel is active (D-20)", async () => {
+    const { explorer } = await setup();
+    const refresh = vi.fn();
+    const wrapper = mount(WorkspaceExplorer, {
+      global: {
+        plugins: [i18n],
+        stubs: { CcSwitchUiTab: { template: "<div />", methods: { refresh } } },
+      },
+    });
+    await flushPromises();
+    explorer.activeKind = "providers";
+    await flushPromises();
+    await wrapper.findAll(".explorer-actions button")[0].trigger("click");
+    await flushPromises();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
 });
 
 /** Stage 11 (11c): target-aware context menus (03 §3). */
@@ -786,6 +804,32 @@ describe("conversations store (v2.1.8 T4)", () => {
     // Tab activation / toolbar refresh pass force=true → rescans.
     await explorer.loadConversations(true);
     expect(explorer.conversations.map((c) => c.conversation_id)).toEqual(["a", "b"]);
+  });
+
+  it("silent background refresh never flips conversationsLoading but still updates", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const { conversationList } = await import("../../../lib/ipc");
+    const explorer = useWorkspaceExplorerStore();
+    explorer.workspace = "/ws";
+    const conv = (id: string) => ({
+      conversation_id: id,
+      agent: "claude" as const,
+      title: `t-${id}`,
+      started_at: null,
+      last_at: null,
+      message_count: 1,
+      file_size: 10,
+      resumable: true,
+    });
+    let resolve!: (value: Awaited<ReturnType<typeof conversationList>>) => void;
+    vi.mocked(conversationList).mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    const pending = explorer.loadConversations(true, true);
+    expect(explorer.conversationsLoading).toBe(false);
+    resolve({ schema_version: 1, conversations: [conv("fresh")] });
+    await pending;
+    expect(explorer.conversations.map((c) => c.conversation_id)).toEqual(["fresh"]);
+    expect(explorer.conversationsLoading).toBe(false);
   });
 });
 

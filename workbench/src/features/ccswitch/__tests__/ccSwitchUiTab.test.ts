@@ -452,9 +452,9 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     expect(official.get(".name").text()).toBe("claude-official");
     expect(official.get(".url").text()).toBe("");
     expect(official.find("button.start").exists()).toBe(true);
-    // cc-switch still hosts these credentials natively → no delete, and
-    // Claude's row has no supported edit path yet.
-    expect(official.find("button.edit").exists()).toBe(false);
+    // cc-switch still hosts these credentials natively → no delete, but the
+    // row is editable in place (D-20 subitem 7, like Codex official).
+    expect(official.find("button.edit").exists()).toBe(true);
     expect(official.find("button.danger").exists()).toBe(false);
     expect(cards[0]!.find("button.start").exists()).toBe(true);
     expect(cards[0]!.find(".glyph").exists()).toBe(true);
@@ -506,7 +506,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(3));
     // Official-direct is current → 刷新 re-applies it (the adapter clears
     // the local CLI login) instead of a plain list fetch.
-    await w.findAll("header button").find((b) => b.text().includes("刷新"))!.trigger("click");
+    await (w.vm as any).refresh();
     await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledTimes(1));
     expect(vi.mocked(ipc.ccSwitchSwitch).mock.calls[0]![3]).toBe("official");
     // ... and the reloaded status flips the EXISTING re-login guide input
@@ -521,7 +521,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
     vi.mocked(ipc.ccSwitchProviders).mockClear();
-    await w.findAll("header button").find((b) => b.text().includes("刷新"))!.trigger("click");
+    await (w.vm as any).refresh();
     await vi.waitFor(() => expect(ipc.ccSwitchProviders).toHaveBeenCalledTimes(1));
     // No destructive clear/login-guide ride-along off the official route.
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
@@ -837,22 +837,25 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     const { message } = await import("@tauri-apps/plugin-dialog");
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(3));
-    await w.findAll("header button").find((b) => b.text().includes("刷新"))!.trigger("click");
+    await (w.vm as any).refresh();
     await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
     w.unmount();
   });
 
-  it("selects a fixed third-party provider while the conversation stays open", async () => {
+  it("blocks a third-party switch while the conversation stays open (D-20)", async () => {
     const s = setup();
     setTabState(s, "running");
     const tab = s.tabs[0]!;
     const snapshot = RESULT(["zhipu", "deepseek"]);
     vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(snapshot);
+    const { message } = await import("@tauri-apps/plugin-dialog");
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
     await w.findAll(".card")[1]!.find("button.start").trigger("click");
-    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledWith(s.workspace, s.runtimeId, "claude", "zhipu"));
+    // D-20 subitem 1: an open tab blocks the switch with a close-first prompt.
+    await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
     expect(s.tabs[0]).toBe(tab);
     expect(tab.sessionState).toBe("running");
     w.unmount();
@@ -1143,7 +1146,7 @@ function ROUTING(mode: "direct" | "routing" | "aggregate") {
     active: true,
     providers: [{
       id: "deepseek", name: "deepseek", models: ["m1"], current: true,
-      enabled: true, queue_enabled: true, policy: "inherit" as const,
+      enabled: true, official: false, queue_enabled: true, policy: "inherit" as const,
     }],
     rules: { m1: ["deepseek"] },
   };
@@ -1217,7 +1220,7 @@ describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
 function routingHarness(
   initialMode: "direct" | "routing" | "aggregate",
   providers: { id: string; name: string; models: string[]; current?: boolean;
-    routing?: boolean; aggregate?: boolean }[],
+    routing?: boolean; aggregate?: boolean; official?: boolean }[],
 ) {
   let mode = initialMode;
   const pools = providers.map((p) => ({ ...p }));
@@ -1228,7 +1231,7 @@ function routingHarness(
     mode, active: true,
     providers: pools.map((p) => ({
       id: p.id, name: p.name, models: p.models, current: Boolean(p.current),
-      enabled: enabled(p), queue_enabled: false,
+      enabled: enabled(p), official: Boolean(p.official), queue_enabled: false,
       policy: (enabled(p) ? "enabled" : "disabled") as "enabled" | "disabled",
     })),
     rules: { m1: [pools[0]!.id] },
@@ -1317,25 +1320,31 @@ describe("CcSwitchUiTab routing/aggregate candidate pool (R5)", () => {
 
     // Back to aggregate: B is still off there, A still on.
     await w.findAll(".mode-switch button")[2]!.trigger("click");
+    await vi.waitFor(() => expect(
+      w.findAll(".mode-switch button")[2]!.attributes("aria-checked")).toBe("true"));
     await vi.waitFor(() => expect(cardNamed(w, "a").find(".badge.enabled").exists()).toBe(true));
     expect(cardNamed(w, "b").find(".badge.enabled").exists()).toBe(false);
     w.unmount();
   });
 
-  it("includes the official subscription in the aggregate candidate pool (R7 / D-11 reversal)", async () => {
+  it("keeps the official subscription out of the aggregate pool (D-20 subitem 6)", async () => {
     setup();
     const h = routingHarness("aggregate", [
-      { id: "claude-official", name: "Claude Official", models: ["m1"], aggregate: true },
+      { id: "claude-official", name: "Claude Official", models: ["m1"], official: true },
       { id: "third", name: "Third", models: ["m1"] },
     ]);
     vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
     vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(
       RESULT(["claude-official", "third"]));
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
-    // The official row carries the same 已启用 marker as any candidate.
-    await vi.waitFor(() => expect(
-      cardNamed(w, "claude-official").find(".badge.enabled").exists()).toBe(true));
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
 
+    // The official subscription is direct-only: no 启用 action in aggregate.
+    const official = cardNamed(w, "claude-official");
+    expect(official.find(".badge.enabled").exists()).toBe(false);
+    expect(official.find("button.start").attributes("disabled")).toBeDefined();
+
+    // Third-party candidates still toggle normally.
     await cardNamed(w, "third").find("button.start").trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
@@ -1397,6 +1406,74 @@ describe("CcSwitchUiTab card enable follows the active mode (review 误1)", () =
     expect(w.find("select.preferred").exists()).toBe(false);
     expect(w.find("button.save-routing").exists()).toBe(false);
     expect(w.find(".candidates").exists()).toBe(false);
+    w.unmount();
+  });
+});
+
+describe("CcSwitchUiTab D-20 switch guards", () => {
+  it("blocks a connection-mode switch while a tab is open", async () => {
+    const s = setup();
+    setTabState(s, "running");
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(
+      async (_ws, _rt, _agent, request) => {
+        const r = request as { action?: string; mode?: "direct" | "routing" | "aggregate" };
+        return ROUTING(r.action === "mode" ? r.mode! : "direct");
+      },
+    );
+    const { message } = await import("@tauri-apps/plugin-dialog");
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(
+      w.findAll(".mode-switch button")[0]?.attributes("aria-checked")).toBe("true"));
+
+    await w.findAll(".mode-switch button")[1]!.trigger("click");
+    await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
+    expect(ipc.ccSwitchRouting).not.toHaveBeenCalledWith(
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
+      { action: "mode", mode: "routing" },
+    );
+    expect(w.findAll(".mode-switch button")[0]!.attributes("aria-checked")).toBe("true");
+    w.unmount();
+  });
+
+  it("blocks enabling a routing/aggregate candidate while a tab is open", async () => {
+    const s = setup();
+    setTabState(s, "running");
+    const h = routingHarness("routing", [
+      { id: "a", name: "Alpha", models: ["m1"] },
+      { id: "b", name: "Beta", models: ["m1"] },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(RESULT(["a", "b"]));
+    const { message } = await import("@tauri-apps/plugin-dialog");
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
+
+    await cardNamed(w, "a").find("button.start").trigger("click");
+    await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
+    expect(ipc.ccSwitchRouting).not.toHaveBeenCalledWith(
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
+      { action: "eligibility", mode: "routing", provider: "a", policy: "enabled" },
+    );
+    w.unmount();
+  });
+
+  it("disables the official card's 启用 in routing/aggregate (subitem 6)", async () => {
+    setup();
+    const h = routingHarness("aggregate", [
+      { id: "claude-official", name: "Claude Official", models: ["m1"] },
+      { id: "third", name: "Third", models: ["m1"] },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(
+      RESULT(["claude-official", "third"]));
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
+
+    const official = cardNamed(w, "claude-official").find("button.start");
+    expect(official.attributes("disabled")).toBeDefined();
+    expect(official.attributes("title")).toContain("直连");
+    expect(cardNamed(w, "third").find("button.start").attributes("disabled"))
+      .toBeUndefined();
     w.unmount();
   });
 });

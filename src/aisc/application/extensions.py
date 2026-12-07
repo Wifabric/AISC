@@ -31,6 +31,7 @@ _OPS = (
     "skill-update", "plugin-market-list", "plugin-market-add",
     "plugin-market-remove", "plugin-search",
     "mcp-search", "mcp-market-install", "updates-check",
+    "sync-management",
     "github-auth-status", "github-auth-save", "github-auth-check",
 )
 _KINDS = ("skills", "mcp", "plugins")
@@ -252,6 +253,29 @@ def extensions_delete(runtime_id: str, kind: str, item_id: str,
         kind=kind, item_id=item_id,
     )
     return {"kind": kind, "id": item_id}
+
+
+def extensions_sync_management(runtime_id: str, workspace: Optional[str],
+                               executor: Any, *, item_id: Optional[str] = None
+                               ) -> Dict[str, Any]:
+    """D-11: one-way reconcile of the cc-switch management folder."""
+    _validate("sync-management", None, None)
+    envelope = _exec_adapter(
+        runtime_id, _registry_root(workspace), executor, "sync-management",
+        item_id=item_id,
+    )
+    detail: Dict[str, Any] = {}
+    raw = envelope.get("detail")
+    if isinstance(raw, str) and raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                detail = parsed
+        except ValueError:
+            detail = {}
+    result = {"op": "sync-management", "operation_id": envelope.get("operation_id")}
+    result.update(detail)
+    return result
 
 
 def extensions_skill_install(runtime_id: str, spec: str,

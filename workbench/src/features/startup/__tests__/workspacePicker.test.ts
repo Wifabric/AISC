@@ -379,7 +379,7 @@ describe("F2-B: remote browse dialog (explorer model: click selects, dblclick de
         { name: "aisc-handtest", isDir: true },
       ],
     });
-    await w.findAll(".browse-head .ui-button")[0]!.trigger("click"); // ◌/● toggle
+    await w.find(".browse-hidden-toggle").trigger("click"); // ◌/● toggle
     await flushPromises();
     expect(mockIpc.remoteBrowse).toHaveBeenLastCalledWith("/home/tv/projects", true);
 
@@ -396,6 +396,63 @@ describe("F2-B: remote browse dialog (explorer model: click selects, dblclick de
     await w.findAll(".browse-actions button")[1]!.trigger("click");
     const input = w.find("input.workspace");
     expect((input.element as HTMLInputElement).value).toBe("/home/tv/projects");
+    expect(w.find('[role="dialog"]').exists()).toBe(false);
+  });
+
+  it("path bar jumps directly to a typed remote path", async () => {
+    mockIpc.remoteBrowse
+      .mockResolvedValueOnce({
+        cwd: "/home/tv", root: "/home/tv",
+        entries: [{ name: "projects", isDir: true }],
+      })
+      .mockResolvedValueOnce({
+        cwd: "/opt", root: "/",
+        entries: [{ name: "data", isDir: true }],
+      });
+    const w = await mountRemote();
+    await w.findAll("button").find((b) => b.text() === "选择")!.trigger("click");
+    await flushPromises();
+    // The editable path bar mirrors the current cwd on load…
+    expect((w.find(".browse-cwd").element as HTMLInputElement).value).toBe("/home/tv");
+    // …and Enter on a typed path jumps straight there (D-3 remote redo).
+    await w.find(".browse-cwd").setValue("/opt");
+    await w.find(".browse-cwd").trigger("keyup.enter");
+    await flushPromises();
+    expect(mockIpc.remoteBrowse).toHaveBeenLastCalledWith("/opt", false);
+    expect(w.find(".browse-path").text()).toBe("/opt");
+  });
+
+  it("keyboard nav: arrows select, Enter descends, Backspace climbs, Esc closes", async () => {
+    mockIpc.remoteBrowse
+      .mockResolvedValueOnce({
+        cwd: "/home/tv", root: "/home/tv",
+        entries: [{ name: "projects", isDir: true }],
+      })
+      .mockResolvedValueOnce({
+        cwd: "/home/tv/projects", root: "/home/tv",
+        entries: [{ name: "aisc", isDir: true }],
+      })
+      .mockResolvedValueOnce({
+        cwd: "/home/tv", root: "/home/tv",
+        entries: [{ name: "projects", isDir: true }],
+      });
+    const w = await mountRemote();
+    await w.findAll("button").find((b) => b.text() === "选择")!.trigger("click");
+    await flushPromises();
+
+    await w.find(".browse-list").trigger("keydown", { key: "ArrowDown" });
+    expect(w.find(".browse-item").classes()).toContain("selected");
+    expect(w.find(".browse-path").text()).toBe("/home/tv/projects");
+
+    await w.find(".browse-list").trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect(mockIpc.remoteBrowse).toHaveBeenLastCalledWith("/home/tv/projects", false);
+
+    await w.find(".browse-list").trigger("keydown", { key: "Backspace" });
+    await flushPromises();
+    expect(mockIpc.remoteBrowse).toHaveBeenLastCalledWith("/home/tv", false);
+
+    await w.find(".browse-list").trigger("keydown", { key: "Escape" });
     expect(w.find('[role="dialog"]').exists()).toBe(false);
   });
 

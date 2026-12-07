@@ -41,6 +41,12 @@ def state():
         # aggregate. Rows absent here fall back to the catalog's own order.
         db.execute("""CREATE TABLE IF NOT EXISTS provider_order(agent TEXT, seq INTEGER,
                       pid TEXT, PRIMARY KEY(agent, pid))""")
+        # D-20 subitem 5: the direct-mode selection is independent of the
+        # routing/aggregate candidate pools. Save it when leaving direct so
+        # switching back restores the same provider instead of the routing
+        # head cc-switch was pointed at.
+        db.execute("""CREATE TABLE IF NOT EXISTS direct_selection(agent TEXT PRIMARY KEY,
+                      pid TEXT NOT NULL)""")
         # Separate table keeps B4 confirmations readable across upgrades.
         db.execute("CREATE TABLE IF NOT EXISTS model_choice(id TEXT PRIMARY KEY, options TEXT, selected TEXT)")
         yield db
@@ -122,7 +128,13 @@ def catalog(agent):
 def eligible(view, mode="aggregate"):
     """Candidate-pool membership for one mode. Routing and aggregate persist
     separate policies (Q7b), so switching modes never clears another pool.
-    An explicit `disabled` policy wins over `is_current` — 停用 = 移出候选."""
+    An explicit `disabled` policy wins over `is_current` — 停用 = 移出候选.
+
+    D-4 / D-20 subitem 6: the official subscription is DIRECT-ONLY. It still
+    rides the candidate list (so the sidebar can show it) but can never be a
+    routing or aggregate member — no policy can override that."""
+    if view.get("official"):
+        return False
     setting = view.get(f"{mode}_policy", "inherit")
     if setting == "disabled":
         return False
@@ -131,15 +143,14 @@ def eligible(view, mode="aggregate"):
 
 
 def official_candidates(agent):
-    """D-11 reversal: official subscription rows join the candidate pool.
+    """Official subscription rows for display and direct-mode selection.
 
-    The official account is still a native-login row inside cc-switch (no own
-    base_url/key), so it stays OUT of the isolated third-party worker catalog
-    (`catalog`, see the B5 security boundary). It can still be enabled as a
-    candidate exactly like a third-party Provider: its secret-free view and
-    models ride this pool. Actually dispatching a request to the native
-    official endpoint waits for cc-switch to host the account credentials — a
-    prerequisite tracked separately from this UI/aggregation change."""
+    D-4 (corrected D-11 wording): official = direct-only. The row still rides
+    the UI candidate list so the sidebar can show/select it in direct mode,
+    but `eligible()` hard-blocks it from routing/aggregate. Its credentials
+    are hosted by cc-switch (`cc-switch.db`) and never enter the isolated
+    third-party worker catalog (`catalog`, see the B5 security boundary); the
+    view stays secret-free (provider_view without reveal)."""
     api = adapter()
     result = {}
     canonical = f"{agent}-official"
@@ -170,9 +181,10 @@ def official_candidates(agent):
 
 
 def candidate_catalog(agent):
-    """The UI/eligibility candidate pool: dispatchable third-party rows plus
-    the official subscription rows (D-11 reversal). Runtime dispatch still
-    reads `catalog` directly."""
+    """The UI candidate pool: dispatchable third-party rows plus the official
+    subscription rows. Official is display/direct-only (D-4), so it appears
+    here but `eligible()` never admits it to routing/aggregate. Runtime
+    routing/aggregate dispatch still reads `catalog` directly."""
     providers, active = catalog(agent)
     return {**official_candidates(agent), **providers}, active
 
@@ -192,6 +204,46 @@ def _ordered_items(db, agent, providers):
             used.add(pid)
     items.extend((pid, entry) for pid, entry in providers.items() if pid not in used)
     return items
+
+
+def _mode_row(db, agent):
+    """The explicitly persisted mode row; None when the user never chose."""
+    row = db.execute("SELECT value FROM mode WHERE agent=?", (agent,)).fetchone()
+    return row[0] if row else None
+
+
+def _save_direct_selection(db, agent):
+    """Freeze the current direct choice before routing/aggregate takes over
+    cc-switch's `is_current` (subitem 5: the two selections stay independent)."""
+    snapshot = adapter()["read_snapshot"](agent)
+    current = next((row["id"] for row in snapshot if row["is_current"]), None)
+    if current:
+        db.execute("INSERT OR REPLACE INTO direct_selection VALUES(?,?)",
+                   (agent, current))
+
+
+def _dispatchable_ordered(db, agent, mode):
+    """Eligible third-party providers in the user's card order."""
+    third, _ = catalog(agent)
+    dispatchable = {pid: entry for pid, entry in third.items()
+                    if eligible(entry[0], mode) and entry[1]}
+    if not dispatchable:
+        return []
+    return [pid for pid, _ in _ordered_items(db, agent, dispatchable)]
+
+
+def _repoint_active_pool(db, agent, mode):
+    """D-20 subitem 8: while routing/aggregate is active, the sidebar's rank-1
+    enabled provider IS what cc-switch dispatches to. Re-point after a pool
+    membership or order change so /model and the CLI agree. No persisted row
+    means the documented default mode, aggregate."""
+    if (_mode_row(db, agent) or "aggregate") != mode:
+        return
+    ordered = _dispatchable_ordered(db, agent, mode)
+    if not ordered:
+        return
+    adapter()["op_switch"](agent, ordered[0])
+    adapter()["_point_stub_at_shim"](agent)
 
 
 def aggregate_providers(agent):
@@ -271,6 +323,10 @@ def control(agent, request):
             targets = request.get("targets")
             if not isinstance(model, str) or not model or not isinstance(targets, list) or not targets:
                 raise RouteError("Select a model and preferred provider")
+            if any(isinstance(p, str) and p in providers
+                   and providers[p][0].get("official") for p in targets):
+                raise RouteError(
+                    "Official subscription is direct-only and cannot join routing")
             if any(not isinstance(p, str) or p not in providers
                    or model not in providers[p][1]
                    or not eligible(providers[p][0], "routing")
@@ -285,10 +341,16 @@ def control(agent, request):
                 raise RouteError("Invalid mode for the candidate pool")
             if pid not in providers or setting not in ("inherit", "enabled", "disabled"):
                 raise RouteError("Invalid candidate provider setting")
+            if providers[pid][0].get("official"):
+                raise RouteError(
+                    "Official subscription is direct-only and cannot join routing or aggregate")
             key = "aiscRoutingPolicy" if pool == "routing" else "aiscAggregatePolicy"
             adapter()["_db_merge_meta"](agent, pid, {key: setting})
             changed(db, agent)
             providers, active = candidate_catalog(agent)
+            # Enabling the rank-1 provider (or disabling the current head)
+            # must move cc-switch's current to the new ordered head.
+            _repoint_active_pool(db, agent, pool)
         elif action == "reorder":
             # Lenient by design: `order` may cover only part of the candidate
             # pool. `_ordered_items` appends any provider not listed here (e.g.
@@ -304,12 +366,18 @@ def control(agent, request):
             db.executemany("INSERT INTO provider_order VALUES(?,?,?)",
                            [(agent, seq, pid) for seq, pid in enumerate(order)])
             changed(db, agent)
+            active_mode = _mode_row(db, agent) or "aggregate"
+            if active_mode in ("routing", "aggregate"):
+                _repoint_active_pool(db, agent, active_mode)
         elif action not in ("get", "mode"):
             raise RouteError("Unknown routing operation")
         if action in ("save", "mode"):
             mode = request.get("mode")
             if mode not in ("direct", "routing", "aggregate"):
                 raise RouteError("Invalid routing mode")
+            previous_mode = _mode_row(db, agent)
+            if previous_mode == "direct" and mode != "direct":
+                _save_direct_selection(db, agent)
             if mode in ("routing", "aggregate"):
                 # D-19: routing/aggregate 派发走 shim。需要至少一个可派发的
                 # 第三方（eligible + 提供模型），并且入口指到 shim。
@@ -332,11 +400,21 @@ def control(agent, request):
                 # 改指入口、无副作用；op_switch 之后再调只是兜底，不重挂。
                 adapter()["_point_stub_at_shim"](agent)
                 check_entrypoint(agent)
-            if mode == "direct" and active:
+            if mode == "direct":
+                # Restore the direct-mode choice saved when the user left it;
+                # fall back to cc-switch's current row (old behavior) when the
+                # saved provider was removed meanwhile.
                 api = adapter()
-                current = next((row for row in api["read_snapshot"](agent) if row["is_current"]), None)
-                if current:
-                    api["op_switch"](agent, current["id"])
+                snapshot = api["read_snapshot"](agent)
+                saved = db.execute(
+                    "SELECT pid FROM direct_selection WHERE agent=?", (agent,)).fetchone()
+                saved_id = saved[0] if saved else None
+                target = next((row["id"] for row in snapshot
+                               if row["id"] == saved_id), None)
+                if target is None:
+                    target = next((row["id"] for row in snapshot if row["is_current"]), None)
+                if target:
+                    api["op_switch"](agent, target)
             db.execute("INSERT OR REPLACE INTO mode VALUES(?,?)", (agent, mode))
             changed(db, agent)
         mode = (db.execute("SELECT value FROM mode WHERE agent=?", (agent,)).fetchone()
@@ -345,6 +423,7 @@ def control(agent, request):
         return {"mode": mode, "active": active, "rules": rules(db, agent),
                 "providers": [{"id": pid, "name": view["name"], "models": models,
                                "current": bool(view.get("is_current")),
+                               "official": bool(view.get("official")),
                                "enabled": bool(view.get("is_current")) if mode == "direct"
                                else bool(eligible(view, pool)),
                                "queue_enabled": bool(view.get("queue_enabled")),

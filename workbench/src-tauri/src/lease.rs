@@ -293,7 +293,11 @@ pub async fn lease_claim(
     );
     let supervisor = app.state::<LeaseSupervisor>();
     let instance_id = supervisor.instance_id();
-    let argv = lease_argv("claim", &workspace, Some(&instance_id), None);
+    // D-2: the lease key carries the runtime's machine identity.
+    let machine_name = target_machine.as_ref().map(|m| m.name.clone());
+    let argv = lease_argv(
+        "claim", &workspace, Some(&instance_id), None, machine_name.as_deref(),
+    );
     let env = run_control_target(&target, argv, LEASE_TIMEOUT, CancellationToken::new()).await?;
     if let Some(e) = envelope_error(&env) {
         return Err(e);
@@ -319,6 +323,7 @@ pub async fn lease_claim(
 
     let beat_app = app.clone();
     let beat_target = target_machine.clone();
+    let beat_machine = machine_name.clone();
     let beat_workspace = workspace.clone();
     let beat_lease = claim.lease_id.clone();
     let beat_instance = instance_id.clone();
@@ -367,7 +372,7 @@ pub async fn lease_claim(
             };
             let argv = lease_argv(
                 "heartbeat", &beat_workspace,
-                Some(&beat_instance), Some(&beat_lease),
+                Some(&beat_instance), Some(&beat_lease), beat_machine.as_deref(),
             );
             let Ok(env) = run_control_target(&target, argv, LEASE_TIMEOUT, CancellationToken::new()).await
             else { continue };
@@ -427,6 +432,7 @@ pub async fn lease_release(
     let argv = lease_argv(
         "release", &workspace,
         Some(&supervisor.instance_id()), Some(&beat.lease_id),
+        beat.target.as_ref().map(|m| m.name.as_str()),
     );
     let env = run_control_target(&target, argv, LEASE_TIMEOUT, CancellationToken::new()).await?;
     if let Some(e) = envelope_error(&env) {

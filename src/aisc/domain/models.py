@@ -329,6 +329,14 @@ class BuildPlan:
     build_arg_geodata_version: str = "20261030"
     build_arg_geodata_commit: str = "10f120b9f0cd1bcae8b8ff88b3f999237b919702"
     build_arg_yazi_version: str = "26.9.1"
+    # b13 (D-16): zsh release-binary pin (romkatv/zsh-bin; upstream zsh
+    # publishes source-only releases). Checksum/size pins mirror versions.env.
+    build_arg_zsh_version: str = "5.8"
+    build_arg_zsh_release: str = "v6.1.1"
+    build_arg_zsh_x86_64_sha256: str = "6df668fb6e9a12874e0d80518d582f2e99e512d4a4532fa73d938360aaddc838"
+    build_arg_zsh_x86_64_bytes: str = "3754574"
+    build_arg_zsh_arm64_sha256: str = "5caca77bcdaa218ec12e79f2e65c53c39058e0ed4f4f299991d18a800ca7c06d"
+    build_arg_zsh_arm64_bytes: str = "3732818"
     # A5 (D-9): forwarded tool pins — factory default under the data-root
     # user overlay (D-27); "latest" keeps the pre-A5 behavior when the
     # factory file carries no pin.
@@ -371,6 +379,12 @@ class BuildPlan:
             "--build-arg", f"GEODATA_VERSION={self.build_arg_geodata_version}",
             "--build-arg", f"GEODATA_COMMIT={self.build_arg_geodata_commit}",
             "--build-arg", f"YAZI_VERSION={self.build_arg_yazi_version}",
+            "--build-arg", f"ZSH_VERSION={self.build_arg_zsh_version}",
+            "--build-arg", f"ZSH_RELEASE={self.build_arg_zsh_release}",
+            "--build-arg", f"ZSH_X86_64_SHA256={self.build_arg_zsh_x86_64_sha256}",
+            "--build-arg", f"ZSH_X86_64_BYTES={self.build_arg_zsh_x86_64_bytes}",
+            "--build-arg", f"ZSH_ARM64_SHA256={self.build_arg_zsh_arm64_sha256}",
+            "--build-arg", f"ZSH_ARM64_BYTES={self.build_arg_zsh_arm64_bytes}",
         ])
         if self.build_arg_gh_proxy:
             argv.extend(["--build-arg", f"GH_PROXY={self.build_arg_gh_proxy}"])
