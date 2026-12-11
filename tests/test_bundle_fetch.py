@@ -31,6 +31,7 @@ from aisc.application.bundle_fetch import (
     _PLAT_TAG,
     _write_manifest,
     bundle_compatible,
+    verify_staged_bundle,
 )
 from aisc.application.resources import find_data_root_bundles
 
@@ -332,6 +333,39 @@ class PackagingReexport(unittest.TestCase):
                      "validate_tar_members", "validate_zip_members", "_sha256_file"):
             self.assertTrue(hasattr(_art, name), name)
         self.assertEqual(_art.verify_staged_bundle.__module__, "aisc.application.bundle_fetch")
+
+
+class StagedBundlePinLinkage(unittest.TestCase):
+    """b20: a bundle whose Dockerfile pin lags versions.env must not pass."""
+
+    def _bundle(self):
+        td = Path(tempfile.mkdtemp(prefix="pin-"))
+        self.addCleanup(shutil.rmtree, td, True)
+        build_bundle_files(td, "9.9.9")
+        return td / "aisc-bundle"
+
+    def _set_codex(self, bundle, codex_arg):
+        env = bundle / "config" / "versions.env"
+        env.write_text(env.read_text(encoding="utf-8") + "CODEX_VERSION=0.174.0\n",
+                       encoding="utf-8")
+        df = bundle / "container" / "Dockerfile"
+        df.write_text(df.read_text(encoding="utf-8") + f"ARG CODEX_VERSION={codex_arg}\n",
+                      encoding="utf-8")
+
+    def test_old_dockerfile_pin_fails_staging(self):
+        bundle = self._bundle()
+        self._set_codex(bundle, "0.166.0")
+        errors = "\n".join(verify_staged_bundle(bundle))
+        self.assertIn(
+            "bundle pin not refreshed: Dockerfile ARG CODEX_VERSION=0.166.0"
+            " != config/versions.env 0.174.0",
+            errors,
+        )
+
+    def test_refreshed_dockerfile_pin_passes(self):
+        bundle = self._bundle()
+        self._set_codex(bundle, "0.174.0")
+        self.assertEqual(verify_staged_bundle(bundle), [])
 
 
 if __name__ == "__main__":

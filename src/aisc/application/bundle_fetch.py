@@ -277,6 +277,14 @@ def _parse_archive_name(name: str) -> Optional[Tuple[str, str, str]]:
 # ---------------------------------------------------------------------------
 
 BUNDLE_REQUIRED = ["VERSION", "README.md", "LICENSE", ".dockerignore", "config/versions.env"]
+#: Dockerfile ARG defaults that must track config/versions.env (b20).
+#: NODE_IMAGE is excluded: the build appends NODE_IMAGE_DIGEST at plan time.
+LINKED_DOCKERFILE_ARGS = (
+    "CLAUDE_CODE_VERSION", "CODEX_VERSION", "CC_SWITCH_VERSION",
+    "MIHOMO_VERSION", "GEODATA_VERSION", "GEODATA_COMMIT",
+    "YAZI_VERSION", "ZSH_VERSION", "ZSH_SRC_SHA256", "ZSH_SRC_BYTES",
+)
+_DOCKERFILE_ARG = re.compile(r"(?m)^ARG[ \t]+([A-Z0-9_]+)=(.*)$")
 BUNDLE_FORBIDDEN_TOP = ["tools", "scripts", "packaging", "tests", "docs", ".git", "aisc-bundle"]
 
 # _glob_module indirection kept so tests can shim glob behaviour (migrated
@@ -349,6 +357,7 @@ def verify_staged_bundle(bundle_root: Path) -> List[str]:
     df = bundle_root / "container" / "Dockerfile"
     if df.is_file():
         errors.extend(_verify_dockerfile_sources(df, bundle_root))
+        errors.extend(_verify_dockerfile_pins(bundle_root))
     else:
         errors.append("container/Dockerfile missing")
     errors.extend(_verify_vendor_checksums(bundle_root))
@@ -359,6 +368,33 @@ def verify_staged_bundle(bundle_root: Path) -> List[str]:
         errors.append("container/_bundle/plugins missing")
     if not (bundle_root / "container" / "downloads").exists():
         errors.append("container/downloads missing")
+    return errors
+
+
+def _verify_dockerfile_pins(bundle_root: Path) -> List[str]:
+    """b20: staged Dockerfile defaults must equal the factory version pins.
+
+    A bundle staged from an older checkout carried the old pin (codex
+    0.166) while config/versions.env named the release pin (0.174); the
+    image then shipped the old tool. Fail staging so an unrefreshed
+    bundle cannot ship.
+    """
+    from aisc.application.tool_versions import _parse_env_file
+
+    pins = _parse_env_file(bundle_root / "config" / "versions.env")
+    df = bundle_root / "container" / "Dockerfile"
+    if not pins or not df.is_file():
+        return []
+    errors: List[str] = []
+    for key, value in _DOCKERFILE_ARG.findall(df.read_text(encoding="utf-8")):
+        if key not in LINKED_DOCKERFILE_ARGS or key not in pins:
+            continue
+        value = value.strip().strip('"')
+        if value != pins[key]:
+            errors.append(
+                f"bundle pin not refreshed: Dockerfile ARG {key}={value} "
+                f"!= config/versions.env {pins[key]}"
+            )
     return errors
 
 

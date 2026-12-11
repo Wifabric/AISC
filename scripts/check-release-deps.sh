@@ -6,6 +6,8 @@
 # 当前版：config/versions.env（并与 container/Dockerfile ARG 交叉校验）
 # 最新版：GitHub releases/latest + npm registry latest + zsh.org 源码目录（镜像兜底）
 # 并逐个探活 config/gh-mirrors.txt 的备用镜像链 + 直连。
+# b20: 另核镜像内嵌 docker CLI（docker.io 必须在 apt 安装行）、Dockerfile
+#      ARG ↔ versions.env 全量 pin 一致、构建期 codex/docker 版本自检存在。
 #
 # 用法：
 #   bash scripts/check-release-deps.sh
@@ -207,26 +209,66 @@ check_download "cc-switch" "cc-switch-cli-$(env_val CC_SWITCH_VERSION)-linux-x64
 check_download "claude"    "claude-code-$(env_val CLAUDE_CODE_VERSION).tgz"
 check_download "codex"     "codex-$(env_val CODEX_VERSION).tgz"
 
-printf '\n=== zsh checksum/size pin ↔ Dockerfile ARG ===\n'
+printf '\n=== 内嵌件 pin ↔ Dockerfile ARG（b20） ===\n'
 check_arg_pair() {
     local key="$1" cur dfv
     cur="$(env_val "$key")"
     dfv="$(docker_arg "$key")"
     if [ -z "$cur" ]; then
-        red "[zsh] config/versions.env 缺 $key"
+        red "[pin] config/versions.env 缺 $key"
         drift=1
         return
     fi
     if [ "$dfv" != "$cur" ]; then
-        red "[zsh] $key 版本事实源不一致：versions.env=$cur Dockerfile=$dfv"
+        red "[pin] $key 版本事实源不一致：versions.env=$cur Dockerfile=$dfv"
         drift=1
         return
     fi
-    green "[zsh] $key 一致"
+    green "[pin] $key 一致"
 }
-for key in ZSH_SRC_SHA256 ZSH_SRC_BYTES; do
+for key in MIHOMO_VERSION GEODATA_VERSION GEODATA_COMMIT YAZI_VERSION \
+           ZSH_SRC_SHA256 ZSH_SRC_BYTES; do
     check_arg_pair "$key"
 done
+
+printf '\n=== 内嵌 docker CLI（D-22 / T4，b20） ===\n'
+# 容器内 `docker --version`/`docker ps` 依赖镜像里的 docker CLI。docker.io
+# 必须在 apt 安装行，且不能被后续 remove/purge；构建期还要自检进最终镜像。
+# Dockerfile 是多行续行，先拼续行再判（行内 grep 看不到下一物理行）。
+dockerfile_flags="$(python3 - container/Dockerfile <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read().replace("\\\n", " ")
+install = bool(re.search(r"apt-get[^#]*install[^#]*docker\.io", text))
+removed = bool(re.search(r"apt-get[^#]*(remove|purge)[^#]*docker\.io", text))
+print(f"{int(install)} {int(removed)}")
+PY
+)"
+read -r docker_install docker_removed <<<"$dockerfile_flags"
+if [ "${docker_install:-0}" = 1 ]; then
+    green "[docker] Dockerfile apt 安装 docker.io"
+else
+    red "[docker] Dockerfile 未 apt 安装 docker.io（容器内 docker 命令会缺失）"
+    drift=1
+fi
+if [ "${docker_removed:-0}" = 1 ]; then
+    red "[docker] Dockerfile 后段会 remove/purge docker.io"
+    drift=1
+fi
+if grep -Fq 'docker --version' container/Dockerfile; then
+    green "[docker] 构建期 docker --version 自检存在"
+else
+    red "[docker] Dockerfile 缺构建期 docker --version 自检"
+    drift=1
+fi
+
+printf '\n=== 内嵌件构建期版本自检（b20 / T5） ===\n'
+# 只打印版本无法拦截旧 bundle；Dockerfile 必须用 pin 断言实际装出的版本。
+if grep -Fq 'codex --version | grep -F "${CODEX_VERSION}"' container/Dockerfile; then
+    green "[codex] 构建期版本自检 = versions.env pin"
+else
+    red "[codex] Dockerfile 缺 codex 构建期版本自检"
+    drift=1
+fi
 
 printf '\n=== 备用镜像联通探活（GH_MIRRORS + 直连） ===\n'
 probe() {
