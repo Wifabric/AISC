@@ -113,6 +113,32 @@
 - **D-21**：CLI 输出绝对路径（`conversation.py:967-972` `_attachment_line` + 归一化）+ 预览链接化（现 `conversationReading.ts:48-87` 拒绝裸文件名）。
 - **D-5/6/7/8/9/10**：视觉 shadcn / 脚本收敛 / 文档，无技术决策（D-10 已落地 `PROJECT_MAP.md` §3 拆两张表）。
 
+## Preview.2 修复轮次（2026-12-11）
+
+触发：HANDTEST T1–T6 回填（preview.1 产物），T6 PASS、T1–T5 FAIL。5 个 FAIL 均判**小修当期**（不改共享契约、不加范围、不引新依赖、可追溯已合入批次），grill 澄清结论见 `decisions.md`「批次流程裁定（阶段 4 修复批次 preview.2）」。分 3 张工单 b18–b20。
+
+### b18 · T1 遗忘远程工作区 + machine 空格参数（D-2）
+
+- **现象 A**：遗忘「工位电脑」工作区报 `quarantine rename failed: 拒绝访问 (os error 5) (WB_ERR_WORKSPACE_IO)`。
+- **根因（方向）**：`workbench/src-tauri/src/workspace.rs:385 forget_execute` 的 quarantine rename 有 3×300ms 重试，但只针对「关窗后立即遗忘」的 sharing-violation（os error 32，2026-08-27 手测）；access-denied（os error 5）未挡——远程工作区 state dir 被运行中容器 bind-mount/句柄占用，rename 前未释放干净。
+- **修复方向**：核对 forget 前「stop+remove AISC-owned 容器」（代码注释已声明该语义）是否覆盖 remote machine 维度并在 rename 前完成；对 access-denied 增加有界重试/降级（留 `.quarantine` + surface，不 fail 整个事务）。
+- **现象 B**：进入远程工作区报 `无法识别的参数: --machine 工位电脑`。
+- **根因（方向）**：machine profile name 含空格，`workbench/src-tauri/src/runtime.rs:519/540/563` 的 `--machine <name>` argv 传递未转义，被拆成两个参数。
+- **修复方向**：machine 值作为 argv 元素传递时引号/转义，或对 machine name 做非法字符校验。
+
+### b19 · T2+T3 路由/聚合派发链路（D-20 子项 5/8）
+
+- **现象**：T3 排序/启用/弃用全失效、`/model` 显示不一致、请求连不上（grill Q4=C：shim 入口 + catalog-sync 两条都断）；T2 报 `cc-switch provider routing failed: usage: …`，后台自然触发（grill Q5=C）。
+- **根因（方向）**：`model_routes.control()`（cc-switch `routing` op，`container/aisc-cc-provider` 唯一入口）失败导致排序/启用/mode 全不落库；`usage` = adapter argparse 收到不认的参数（host `_OPS`（`src/aisc/application/cc_switch_provider.py:24`）与容器内 adapter op choices 漂移，或 `_SCOPE_WRAPPER` 参数传递）。repoint/shim 入口/catalog-sync 均依赖该 op 成功。
+- **修复方向**：定位 `routing` op 的 usage 根因；确保 mode 切换后 `_point_stub_at_shim` + `check_entrypoint` + `catalog-sync` 生效；供应商实例三模式共享（grill Q1=A，D-20 子项 5 已规定）。
+- **不触契约**：实例共享 + 排序 1 生效均为 D-20 子项 5/8 已规定语义，本次是实现 bug，非需求变更。
+
+### b20 · T4+T5 内嵌件/镜像版本联动（D-16 / D-22）
+
+- **现象**：容器内 `zsh: command not found: docker`（T4）；codex 仍 0.166 而非 `versions.env` 声明的 `CODEX_VERSION=0.174.0`（T5）。
+- **根因（方向）**：安装包 bundle 的内嵌件未按 `config/versions.env` 刷新——`CODEX_VERSION=0.174.0`（ca6b287f）未带进安装产物，装出 codex 0.166；`docker.io`（`container/Dockerfile:92` 已声明）未进最终镜像。
+- **修复方向**：修 NSIS bundle 的 stage 链（`scripts/stage-npm.sh` + `packaging/artifact.py`）与 Dockerfile codex 离线闭包，确保每次构建按 `versions.env` 实时刷新 codex/docker；`scripts/check-release-deps.sh` 作门禁。
+
 ## 测试与验收形态（seams）
 
 **测试 seam**（本容器可跑，绑定命令）：
