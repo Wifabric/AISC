@@ -121,16 +121,18 @@ fi
 if [ "$run_python" = yes ]; then
     printf '\n\033[36m=== python full tests ===\033[0m\n'
     py_log="$(mktemp)"
-    if "$py" -m pytest tests/ -q --ignore=tests/integration --tb=no >"$py_log" 2>&1; then
+    if "$py" -m pytest tests/ -q --ignore=tests/integration --tb=short >"$py_log" 2>&1; then
         tail -n 1 "$py_log"
     else
+        # Preserve failure details even when warning output fills the tail.
+        sed -n '/^=\+ FAILURES =\+$/,/^=\+ warnings summary =\+$/p' "$py_log" >&2
         if grep -qE 'ModuleNotFoundError|ImportError|^ERROR |ERROR collecting|errors during collection|Interrupted|no tests ran|collected 0 items' "$py_log"; then
             tail -n 25 "$py_log" >&2
             printf '\n\033[31mLOCAL GATES: FAILED at [python full tests]（收集/导入错误，测试未完整运行）\033[0m\n' >&2
             rm -f "$py_log"
             exit 1
         fi
-        failed="$(grep '^FAILED ' "$py_log" | sed 's/^FAILED //' | sort)"
+        failed="$(grep '^FAILED ' "$py_log" | sed 's/^FAILED //; s/ - .*//' | sort)"
         if [ -z "$failed" ]; then
             tail -n 25 "$py_log" >&2
             printf '\n\033[31mLOCAL GATES: FAILED at [python full tests]（非零退出但无 FAILED 行，疑似收集/环境错误）\033[0m\n' >&2
