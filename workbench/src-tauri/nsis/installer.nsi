@@ -1391,6 +1391,16 @@ Section Install
   ; maintenance commands (scan fails -> empty id -> rebuild skips handoff).
   Call CaptureOldImageId
 
+  ; In-place upgrades overlay resources. Retire only the five superseded
+  ; 2.2.1 presets, leaving unrelated downloads and user files untouched.
+  IfFileExists "$INSTDIR\aisc-bundle\manifest.json" 0 done221Presets
+    Delete "$INSTDIR\aisc-bundle\container\downloads\cc-switch-cli-v5.11.4-linux-x64-musl.tar.gz"
+    Delete "$INSTDIR\aisc-bundle\container\downloads\claude-code-2.1.337.tgz"
+    Delete "$INSTDIR\aisc-bundle\container\downloads\claude-code-linux-x64-2.1.337.tgz"
+    Delete "$INSTDIR\aisc-bundle\container\downloads\codex-0.174.0.tgz"
+    Delete "$INSTDIR\aisc-bundle\container\downloads\codex-linux-x64-0.174.0-linux-x64.tgz"
+  done221Presets:
+
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
 
