@@ -10,7 +10,7 @@
  * logged, or stored in browser storage (04 §Security, adapted to the Tauri
  * IPC channel per D8-13).
  */
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 import { confirm, message } from "@tauri-apps/plugin-dialog";
@@ -30,9 +30,6 @@ const ui = useCcSwitchUiStore();
 import ProviderEditPage from "./ProviderEditPage.vue";
 import ProviderCard from "./ProviderCard.vue";
 import ModelRoutingSettings from "./ModelRoutingSettings.vue";
-import LegacyCodexContext from "./LegacyCodexContext.vue";
-import type { LegacyCodexSource, LegacyCodexChoice } from "../../stores/workspaceRuntime";
-import { findLeaf } from "../../stores/paneTree";
 import type { ModelRoutingSettings as RoutingSettings } from "../../lib/ipc";
 const { agent, providers, loading, busyOp, error } = storeToRefs(ui);
 
@@ -115,40 +112,25 @@ async function saveFromEditPage(
 // O4 (D-11): scoping — mutating ops (add/edit/switch/delete) stay mutually
 // exclusive; `fetch` is a read-only query and no longer freezes the panel.
 const activating = ref(false);
-const picker = shallowRef<{sources: LegacyCodexSource[]; destination: string; managedCount: number;
-  resolve: (choice: LegacyCodexChoice | null) => void} | null>(null);
-function finishChoice(choice: LegacyCodexChoice | null) {
-  const pending = picker.value;
-  picker.value = null;
-  pending?.resolve(choice);
-}
 let viewGeneration = 0;
 function invalidateView() {
   viewGeneration++;
-  finishChoice(null);
 }
 watch(() => [store.workspace, store.runtimeId, agent.value, props.visible], invalidateView, { flush: "sync" });
 onBeforeUnmount(invalidateView);
 const mutating = computed(() => activating.value || (busyOp.value !== "" && busyOp.value !== "fetch"));
-const hasLiveAgentPane = computed(() => store.tabs.some(tab =>
-  Object.entries(tab.panes).some(([id, pane]) =>
-    findLeaf(tab.tree, id)?.sessionType === agent.value &&
-    ["starting", "running", "closing"].includes(pane.sessionState))));
-const agentLabel = () => agent.value === "codex" ? "Codex" : "Claude Code";
-/** D-20 subitems 1–3: any provider/connection-mode switch while this
- * agent has an open tab must ask the user to close it first. (The guard was
- * lost after 2.2.1; official-boundary crossings keep their dedicated
- * reconnect flow below.) */
-async function blockSwitch(title?: string): Promise<boolean> {
-  if (!hasLiveAgentPane.value) return false;
-  await message(t("ccswitch.closeTabsBeforeProviderSwitch", { agent: agentLabel() }), {
+// D-20: runtime.tabs contains only the active workspace's session tabs.
+// Background, split and exited tabs still count until the user closes them.
+function blockSwitch(title?: string): boolean {
+  if (!store.tabs.length) return false;
+  void message(t("ccswitch.closeTabsBeforeProviderSwitch"), {
     title: title || t("ccswitch.modelRouting"),
     kind: "warning",
   });
   return true;
 }
 async function canSwitchMode(): Promise<boolean> {
-  return !(await blockSwitch());
+  return !blockSwitch();
 }
 
 // O4: an honest switch progress read-out — the op is one docker exec with no
@@ -242,28 +224,14 @@ const flashId = ref("");
 let rowFlashTimer: number | null = null;
 
 async function activate(p: CcSwitchProvider, refreshOfficial = false): Promise<void> {
-  if (mutating.value) return;
-  // 误1 (#3): SPEC Q5b — 直连 = set the unique current; routing/aggregate =
-  // toggle this Provider's candidate-pool membership, never cc-switch current.
-  // The header 刷新 path (D-20) must stay on the direct activate.
-  if (!refreshOfficial) {
-    const selectedAgent = agent.value;
-    const mode = await resolveRoutingMode();
-    if (selectedAgent !== agent.value) return;
-    if (mode !== "direct") {
-      if (await blockSwitch(p.name || p.id)) return;
-      activating.value = true;
-      try {
-        await routingRef.value?.toggleCandidate(p.id);
-      } finally {
-        activating.value = false;
-      }
-      return;
-    }
-  }
+  if (mutating.value || blockSwitch(p.name || p.id)) return;
+  const view = viewGeneration;
   activating.value = true;
   try {
-    await activateSelected(p, refreshOfficial);
+    const mode = refreshOfficial ? "direct" : await resolveRoutingMode();
+    if (view !== viewGeneration || blockSwitch(p.name || p.id)) return;
+    if (mode === "direct") await activateSelected(p, refreshOfficial);
+    else await routingRef.value?.toggleCandidate(p.id);
   } finally {
     activating.value = false;
   }
@@ -279,67 +247,32 @@ async function activateSelected(p: CcSwitchProvider, refreshOfficial: boolean): 
   const crossing = direct
     ? !p.is_current
     : providers.value.some((x) => x.is_current && isOfficialProvider(x));
-  const reconnect = crossing && hasLiveAgentPane.value;
-  if (hasLiveAgentPane.value && !direct && !crossing &&
-      !refreshOfficial && await blockSwitch(p.name || p.id)) {
-    return;
-  }
-  if (hasLiveAgentPane.value && (crossing || refreshOfficial) && !reconnect) {
-    // Crossing the native login boundary changes the CLI transport at startup.
-    await message(t("ccswitch.closeTabsBeforeSwitch", { agent: agent.value === "codex" ? "Codex" : "Claude Code" }), {
-      title: p.name || p.id,
-      kind: "warning",
-    });
-    return;
-  }
   let target = p.id;
-  const confirmManaged = () => confirm(t("ccswitch.reconnectAgent", {
-    agent: selectedAgent === "codex" ? "Codex" : "Claude Code",
-  }));
-  const inspectLegacy = selectedAgent === "codex" && reconnect && !direct;
-  if (reconnect && !inspectLegacy && !await confirmManaged()) return;
   if (direct) {
     // Enabling the official subscription cancels the active proxy (IDEA-4
     // round 3 semantics). The current official row is idempotent like any
     // current card; only the header 刷新 re-applies it (D-20).
     const current = providers.value.find((x) => x.is_current);
-    if (current && !p.is_current && !reconnect) {
+    if (current && !p.is_current) {
       const ok = await confirm(
         t("ccswitch.cancelProxyConfirm", { name: current.name || current.id }));
       if (!ok) return;
     }
-    // Only an explicit refresh may reset a native login. A stale list during
-    // reconnect must not turn a normal switch into a credential reset.
-    target = reconnect ? `${selectedAgent}-official`
-      : p.is_current && !refreshOfficial ? p.id : "official";
+    target = p.is_current && !refreshOfficial ? p.id : "official";
   } else if (!p.has_api_key) {
     const go = await confirm(t("ccswitch.noKeyConfirm", { name: p.name || p.id }));
     if (!go) return;
   }
-  if (!sameView()) return;
-  if (!reconnect && hasLiveAgentPane.value && (crossing || refreshOfficial)) return;
-  const change = () => sameView()
-    ? ui.activate(ws, rt, target, sameView) : Promise.resolve(false);
-  const legacySwitch = inspectLegacy ? {
-    provider: target, current: sameView, confirmManaged,
-    choose: async (sources: LegacyCodexSource[], managedCount: number) => {
-      if (!sameView()) return null;
-      const choice = await new Promise<LegacyCodexChoice | null>(resolve => {
-        picker.value = { sources, destination: p.name || p.id, managedCount, resolve };
-      });
-      if (!choice || !sameView()) return null;
-      // The destination or the current route may have changed while the user read history.
-      if (!await ui.verifyLegacyDestination(ws, rt,
-        providers.value.find(isOfficialProvider)?.id, p) || !sameView()) {
-        throw new Error(t("ccswitch.newStale"));
-      }
-      return choice;
-    },
-  } : undefined;
+  if (!sameView() || blockSwitch(p.name || p.id)) return;
+  // Confirmation and native session inspection can both yield to a newly opened tab.
+  const change = async () => {
+    if (!sameView() || blockSwitch(p.name || p.id)) return false;
+    return ui.activate(ws, rt, target, sameView);
+  };
   let ok: boolean;
   try {
     ok = direct || crossing
-      ? await store.switchAgentConnection(selectedAgent, change, Boolean(reconnect), legacySwitch)
+      ? await store.switchAgentConnection(selectedAgent, change, false)
       : await change();
   } catch (err) {
     if (sameView()) await message((err as {message?: string})?.message ?? String(err), { kind: "warning" });
@@ -479,10 +412,8 @@ onBeforeUnmount(() => {
 <template>
   <section class="ccswitch-tab">
     <!-- PP (D-12): the dedicated editor replaces the whole pane while open. -->
-    <LegacyCodexContext v-if="picker" :sources="picker.sources" :destination="picker.destination"
-      :managed-count="picker.managedCount" @done="finishChoice" />
     <ProviderEditPage
-      v-else-if="editTarget !== undefined"
+      v-if="editTarget !== undefined"
       :agent="agent"
       :provider="editTarget"
       :templates="ui.templates"
