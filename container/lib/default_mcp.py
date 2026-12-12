@@ -193,6 +193,10 @@ def _codex_text(text: str, server: dict[str, Any], enabled: bool) -> str:
     output = ''.join(lines).rstrip('\n') + '\n'
     if enabled:
         entry = dict(existing)
+        # codex ≥0.174.0 拒绝任何带 command 键的 MCP 条目（空串也拒），视为 stdio 后报
+        # "url is not supported for stdio"。HTTP 服务器必须无 command/args/env/cwd。
+        for key in ("command", "args", "env", "cwd"):
+            entry.pop(key, None)
         entry['type'] = 'http'
         entry['url'] = str(server.get('url', ''))
         headers = server.get('http_headers')

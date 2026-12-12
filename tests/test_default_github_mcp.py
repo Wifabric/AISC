@@ -99,6 +99,30 @@ class DefaultGithubMcpTests(unittest.TestCase):
             self.assertIn('type = "http"', codex_text)
             self.assertIn('url = "https://api.githubcopilot.com/mcp/"', codex_text)
             self.assertIn('bearer_token_env_var = "GITHUB_PAT_TOKEN"', codex_text)
+            self.assertNotIn('command', codex_text)
+
+    def test_codex_config_drops_stdio_keys_from_existing_github_entry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config_dir, project_dir, codex_dir = self._layout(Path(temp))
+            self._sync(config_dir, project_dir, codex_dir)
+            # cc-switch 曾写出带空 command 的 stdio 形态条目；codex >=0.174.0 见 command 即拒绝 url。
+            (codex_dir / "config.toml").write_text(
+                '[mcp_servers.github]\n'
+                'command = ""\n'
+                'args = []\n'
+                'env = {}\n'
+                'cwd = "/tmp"\n'
+                'url = "https://api.githubcopilot.com/mcp/"\n',
+                encoding="utf-8",
+            )
+
+            self.assertEqual(self._sync(config_dir, project_dir, codex_dir), "synced")
+
+            codex_text = (codex_dir / "config.toml").read_text(encoding="utf-8")
+            self.assertIn('[mcp_servers.github]', codex_text)
+            self.assertIn('url = "https://api.githubcopilot.com/mcp/"', codex_text)
+            for key in ("command", "args", "env", "cwd"):
+                self.assertNotIn(f"{key} =", codex_text)
 
     def test_existing_custom_database_row_is_never_replaced_or_synced(self):
         with tempfile.TemporaryDirectory() as temp:
