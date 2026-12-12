@@ -371,6 +371,14 @@ def check_stopped(key, reserve=False):
             _inflight.add(key)
 
 
+def dispatch_view(provider):
+    # Repointing the head changes is_current and pins inherited policies.
+    # Eligibility has already been applied to both snapshots. Keep checking
+    # membership and all other fields, including credentials and transport.
+    return {k: v for k, v in provider.items()
+            if k not in ("is_current", "routing_policy", "aggregate_policy")}
+
+
 class ShimHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     agent = "claude"
@@ -584,7 +592,12 @@ class ShimHandler(BaseHTTPRequestHandler):
         providers = model_routes.aggregate_providers(self.agent)
 
         def valid():
-            return connected() and providers == model_routes.aggregate_providers(self.agent)
+            if not connected():
+                return False
+            current = model_routes.aggregate_providers(self.agent)
+            return providers.keys() == current.keys() and all(
+                models == current[pid][1] and dispatch_view(provider) == dispatch_view(current[pid][0])
+                for pid, (provider, models) in providers.items())
 
         def attempt(target, data):
             matches = (provider for provider, models in providers.values()
@@ -607,7 +620,12 @@ class ShimHandler(BaseHTTPRequestHandler):
         targets, providers = model_routes.candidates(self.agent, model)
 
         def valid():
-            return connected() and (targets, providers) == model_routes.candidates(self.agent, model)
+            if not connected():
+                return False
+            _, current = model_routes.candidates(self.agent, model)
+            return providers.keys() == current.keys() and all(
+                dispatch_view(provider) == dispatch_view(current[pid])
+                for pid, provider in providers.items())
 
         if not self._try_providers((providers[pid] for pid in targets), body, valid, "routing"):
             raise model_routes.RouteError("All enabled providers failed for this model")

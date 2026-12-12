@@ -796,6 +796,72 @@ def failover_proxy(tmp_path, monkeypatch, request):
 
 
 @pytest.mark.parametrize("mode", ["routing", "aggregate"])
+def test_inflight_reorder_preserves_fallback_and_refreshes_new_request(failover_proxy, mode, monkeypatch):
+    proxy = failover_proxy
+    proxy.rows["A"][0].update(routing_policy="inherit", aggregate_policy="inherit")
+
+    def switch(agent, selected):
+        for pid, (view, _) in proxy.rows.items():
+            view["is_current"] = pid == selected
+
+    routes.adapter()["op_switch"] = switch
+    monkeypatch.setattr(routes, "catalog", lambda agent: (
+        {pid: (view.copy(), models) for pid, (view, models) in proxy.rows.items()}, True))
+    routes.control("codex", {"action": "mode", "mode": mode})
+    started, release = Event(), Event()
+
+    def hold(handler):
+        started.set()
+        release.wait(5)
+        handler.send_response(503)
+        handler.end_headers()
+
+    proxy.replies["A"] = hold
+    with ThreadPoolExecutor(1) as executor:
+        old = executor.submit(proxy.send, "old-" + mode)
+        try:
+            assert started.wait(3)
+            routes.control("codex", {"action": "reorder", "order": list("CBA")})
+            assert proxy.send("new-" + mode) == (200, b"C")
+            assert proxy.seen == [("A", "m"), ("C", "m")]
+        finally:
+            release.set()
+        assert old.result() == (200, b"B")
+    assert proxy.seen == [("A", "m"), ("C", "m"), ("B", "m")]
+
+
+@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+def test_inflight_reorder_during_output_keeps_stream(failover_proxy, mode):
+    proxy = failover_proxy
+    routes.control("codex", {"action": "mode", "mode": mode})
+    first = b'data: {"type":"response.output_text.delta","delta":"hello"}\n\n'
+    done = b'data: {"type":"response.completed"}\n\n'
+    release = Event()
+
+    def stream(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.end_headers()
+        handler.wfile.write(first)
+        release.wait(5)
+        handler.wfile.write(done)
+
+    proxy.replies["A"] = stream
+    client = proxy.request()
+    try:
+        with client.getresponse() as response:
+            assert response.read(len(first)) == first
+            routes.control("codex", {"action": "reorder", "order": list("CBA")})
+            assert proxy.send() == (200, b"C")
+            release.set()
+            assert response.read() == done
+    finally:
+        release.set()
+        client.close()
+    assert proxy.seen == [("A", "m"), ("C", "m")]
+
+
+@pytest.mark.parametrize("mode", ["routing", "aggregate"])
 @pytest.mark.parametrize("failover_proxy", ["claude"], indirect=True)
 def test_claude_priority_refresh_in_same_session(failover_proxy, mode, monkeypatch):
     proxy = failover_proxy
@@ -918,7 +984,8 @@ def test_aggregate_failover_requires_a_choice_after_exhaustion(failover_proxy, d
 
 @pytest.mark.parametrize("mode", ["routing", "aggregate"])
 @pytest.mark.parametrize("has_alternate", [False, True])
-def test_failover_client_disconnect_stops_native_retry(failover_proxy, mode, tmp_path, has_alternate):
+@pytest.mark.parametrize("reorder", [False, True])
+def test_failover_client_disconnect_stops_native_retry(failover_proxy, mode, tmp_path, has_alternate, reorder):
     proxy = failover_proxy
     routes.control("codex", {"action": "mode", "mode": mode})
     if not has_alternate:
@@ -936,6 +1003,8 @@ def test_failover_client_disconnect_stops_native_retry(failover_proxy, mode, tmp
     session = str(tmp_path)
     client = proxy.request(session)
     assert started.wait(3)
+    if reorder:
+        routes.control("codex", {"action": "reorder", "order": list("CBA")})
     client.close()
     release.set()
     deadline = time.monotonic() + 3

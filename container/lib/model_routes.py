@@ -574,7 +574,8 @@ def control(agent, request):
             db.execute("DELETE FROM provider_order WHERE agent=?", (agent,))
             db.executemany("INSERT INTO provider_order VALUES(?,?,?)",
                            [(agent, seq, pid) for seq, pid in enumerate(order)])
-            changed(db, agent)
+            # Order is captured per request. Keep pending choices and the
+            # policy revision intact so an in-flight fallback can continue.
             active_mode = _mode_row(db, agent) or "aggregate"
             if active_mode in ("routing", "aggregate"):
                 _repoint_active_pool(db, agent, active_mode)
