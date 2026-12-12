@@ -5,9 +5,9 @@
 #   2. cargo test --lib（docker-gated 自动跳过）
 #   3. vitest run
 #   4. vue-tsc --noEmit
-#   5. i18n key 使用率检查（孤儿 key 判红）
+#   5. i18n key 使用率检查（孤儿 key 提示）
 #   + container/ 或 vendor/ 改动时阻断跑 vendor-verify（checksum 漂移即红）
-# 全绿输出 LOCAL GATES: ALL GREEN；任一非预存失败即停（exit 1）。
+# PASS / PARTIAL（发布时阻断）/ FAIL。范围外的步骤标 N/A。
 #
 # 用法：
 #   bash scripts/local-gates.sh            # 全量（CI / 发布前）
@@ -27,8 +27,10 @@
 
 set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$root"
+cd "$root" || exit 1
 
+trap 'rc=$?; if ((rc != 0 && rc != 3)); then echo "LOCAL GATES: FAIL" >&2; fi' EXIT
+partial=()
 SCOPED=false
 RELEASE=false
 for arg in "$@"; do
@@ -39,7 +41,9 @@ for arg in "$@"; do
   esac
 done
 
+if $RELEASE && $SCOPED; then echo "release requires full checks" >&2; exit 2; fi
 py="$root/.venv/bin/python"
+if [[ "$OSTYPE" == msys* ]]; then py="$(command -v python)" || exit 1; fi
 [ -x "$py" ] || py="$(command -v python3)" || { echo "no python found" >&2; exit 1; }
 
 # rustup 用户安装时非交互 shell 可能没有 ~/.cargo/bin
@@ -89,8 +93,13 @@ step() {
 KNOWN_PYTHON_FAILURES=''
 
 # 本次改动面（--scoped 与 vendor-verify 触发用）
-changed="$(git diff --name-only origin/develop...HEAD 2>/dev/null)"
-[ -n "$changed" ] || changed="$(git status --short | cut -c4-)"
+if $SCOPED && [[ -n "${AISC_DOCKER_SCOPE:-}" ]]; then
+    changed="$(cat "$AISC_DOCKER_SCOPE")" || exit 1
+    unset AISC_DOCKER_SCOPE
+elif ! changed="$(bash scripts/gate-scope.sh)"; then
+    if $SCOPED; then echo "Cannot determine scope. Fetch origin/develop or run full gates." >&2; exit 1; fi
+    changed="container/"
+fi
 touches() { grep -qE "$1" <<<"$changed"; }
 
 run_python=yes
@@ -98,9 +107,10 @@ run_cargo=yes
 run_frontend=yes
 if [ "$SCOPED" = true ]; then
     run_python=no; run_cargo=no; run_frontend=no
-    touches '^(src/|container/|tests/)' && run_python=yes
+    touches '^(src/|container/|tests/|config/versions[.]env$|scripts/|pyproject[.]toml$)' && run_python=yes
     touches '^workbench/src-tauri/' && run_cargo=yes
     touches '^workbench/' && run_frontend=yes
+    touches '^scripts/(local-gates|dev-test)' && { run_frontend=yes; run_cargo=yes; }
 fi
 
 if [ "$run_python" = yes ]; then
@@ -141,24 +151,27 @@ if [ "$run_python" = yes ]; then
     fi
     rm -f "$py_log"
 elif [ "$SCOPED" = true ]; then
-    printf '\n\033[33m[--scoped] 跳过 python 全测（无 src/container/tests 改动）\033[0m\n'
+    printf '\n\033[33m[--scoped] N/A 跳过 python 全测（无 src/container/tests 改动）\033[0m\n'
 fi
 
 if [ "$run_cargo" = yes ]; then
     if ! command -v cargo >/dev/null 2>&1; then
+        partial+=(cargo)
         printf '\n\033[33m[cargo 未安装] 跳过 cargo test --lib（PATH 无 cargo，CI 为 Rust 权威）\033[0m\n' >&2
-    elif ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
+    elif [[ "$OSTYPE" != msys* ]] && ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
+        partial+=(compiler)
         printf '\n\033[33m[无 C 编译器] 跳过 cargo test --lib（无 cc/gcc/clang，proc-macro2/serde 的 build script 编不过；apt install build-essential 后重跑，CI 为 Rust 权威）\033[0m\n' >&2
     elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
         step "cargo test --lib" bash -c 'cd "$1/workbench/src-tauri" && cargo test --lib' _ "$root"
     else
+        partial+=(docker-diag)
         printf '\n\033[33m[docker 未安装/未运行] 跳过依赖 daemon 的 diag 测试：\033[0m\n' >&2
         printf '\033[33m  env::tests::diag_engine_reachable_*；装好 docker 后请跑全量 cargo test --lib。\033[0m\n' >&2
         step "cargo test --lib (docker-gated tests skipped)" \
             bash -c 'cd "$1/workbench/src-tauri" && cargo test --lib -- --skip diag_engine_reachable' _ "$root"
     fi
 elif [ "$SCOPED" = true ]; then
-    printf '\n\033[33m[--scoped] 跳过 cargo（无 src-tauri 改动）\033[0m\n'
+    printf '\n\033[33m[--scoped] N/A 跳过 cargo（无 src-tauri 改动）\033[0m\n'
 fi
 
 if [ "$run_frontend" = yes ]; then
@@ -172,11 +185,11 @@ if [ "$run_frontend" = yes ]; then
     fi
     rm -f /tmp/aisc-i18n.log
 elif [ "$SCOPED" = true ]; then
-    printf '\n\033[33m[--scoped] 跳过 vitest/vue-tsc（无 workbench 改动）\033[0m\n'
+    printf '\n\033[33m[--scoped] N/A 跳过 vitest/vue-tsc（无 workbench 改动）\033[0m\n'
 fi
 
 # container/ 或 vendor/ 改动 → 阻断核对 vendor checksums（漂移即红）
-if touches '^(container/|vendor/)'; then
+if ! $SCOPED || touches '^(container/|vendor/)'; then
     step "vendor verify" bash -c 'cd "$1" && bash tools/vendor-verify.sh' _ "$root"
 fi
 
@@ -190,10 +203,21 @@ fi
 # 计划一致性守卫（retro 落实）：已完成批次有证据 + HANDTEST 产物来源同步版本
 step "check-plan-consistency" bash -c 'cd "$1" && bash scripts/check-plan-consistency.sh' _ "$root"
 
+# Only Rust toolchain / Docker diagnostics can currently be missing here.
+if $RELEASE && (( ${#partial[@]} )) && [[ -n ${AISC_RUST_CI_RUN:-} ]]; then
+    step "verify Rust CI" "$py" scripts/verify-rust-ci.py "$AISC_RUST_CI_RUN"
+    partial=()
+fi
+if (( ${#partial[@]} )); then
+    echo "LOCAL GATES: PARTIAL (${partial[*]})"
+    if $RELEASE; then exit 3; fi
+    exit 0
+fi
+
 # 发布前门禁（D-28）：3 件离线依赖版本差 + 备用镜像联通探活（需要网络）
 if [ "$RELEASE" = true ]; then
     step "check-version-sync (发布前禁 .dev)" bash -c 'cd "$1" && "$2" scripts/check-version-sync.py --reject-dev' _ "$root" "$py"
     step "check-release-deps (发布前)" bash -c 'cd "$1" && bash scripts/check-release-deps.sh' _ "$root"
 fi
 
-printf '\n\033[32mLOCAL GATES: ALL GREEN\033[0m\n'
+printf '\n\033[32mLOCAL GATES: PASS\033[0m\n'

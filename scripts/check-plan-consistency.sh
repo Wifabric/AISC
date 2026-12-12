@@ -62,18 +62,16 @@ if [ -n "$handtest" ]; then
   fi
 fi
 
-# 3. 残留/locked worktree 告警（不判红，仅提示 implement-spec 收尾清理）
-wt_dir="$root/.claude/worktrees"
-if [ -d "$wt_dir" ] && [ -n "$(find "$wt_dir" -mindepth 1 -maxdepth 1 2>/dev/null | head -1)" ]; then
-  wt_n="$(find "$wt_dir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
-  locked_n="$(git -C "$root" worktree list --porcelain 2>/dev/null | grep -c '^locked$' || true)"
-  echo "WARN: .claude/worktrees/ 残留 $wt_n 个 worktree（locked: $locked_n）——implement-spec 收尾应清理"
-fi
-
-# 4. 主 checkout 被并行子代理污染告警（停在 bNN 分支或有未提交改动，不判红）
-main_branch="$(git -C "$root" branch --show-current 2>/dev/null)"
-if [[ "$main_branch" =~ ^[0-9.]+-b[0-9]+ ]] || [ -n "$(git -C "$root" status --porcelain 2>/dev/null | head -1)" ]; then
-  echo "WARN: 主 checkout 停在 '$main_branch' 或有未提交改动——并行子代理应各自落在 .claude/worktrees/ 下，勿污染主 checkout"
+# Git 登记信息同时覆盖 Codex、Claude 和自定义 worktree 根目录。
+worktrees="$(git worktree list --porcelain 2>/dev/null)"
+locked_n=$(grep -cE '^locked( |$)' <<<"$worktrees" || true)
+if (( locked_n )); then echo "WARN: $locked_n locked worktrees, inspect git worktree list"; fi
+main_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/.."
+if [[ "$root" -ef "$main_dir" ]]; then
+  main_branch="$(git branch --show-current)"
+  if [[ "$main_branch" =~ ^[0-9.]+-b[0-9]+ ]] || [[ -n $(git status --porcelain) ]]; then
+    echo "WARN: 主 checkout 停在 '$main_branch' 或有未提交改动，核对并行工作树"
+  fi
 fi
 
 if [ "$bad" -eq 0 ]; then
