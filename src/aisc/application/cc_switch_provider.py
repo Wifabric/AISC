@@ -24,6 +24,21 @@ _AGENTS = ("claude", "codex")
 _OPS = ("list", "add", "edit", "switch", "delete", "fetch-models", "templates", "routing", "new-thread")
 
 
+def _adapter_lacks_op(op: str, stderr: str) -> bool:
+    """True when an OLD in-container adapter rejects *op* at its argparse
+    boundary — i.e. the running image predates this host CLI.
+
+    HANDTEST T2 (2.2.2 preview.1): the container's ``aisc-cc-provider`` was a
+    v2.2.0-era build whose ``op`` choices lacked ``routing``. The call never
+    reached the JSON envelope; argparse wrote ``usage: aisc-cc-provider ...``
+    + ``invalid choice: 'routing'`` and exited 2. Keep the match narrow so
+    genuine adapter failures stay visible and retryable."""
+    return (
+        "usage: aisc-cc-provider" in stderr
+        and f"invalid choice: '{op}'" in stderr
+    )
+
+
 def _validate(runtime_id: str, agent: str, op: str) -> None:
     if not validate_uuid_v4(runtime_id):
         raise CliError(
@@ -87,8 +102,21 @@ def _exec_adapter(
     # reaches the adapter via stdin only — never argv, never disk (D8-09).
     result = executor.run_captured(argv, timeout=60.0, input_text=stdin_text)
     if result.exit_code != 0 and not (result.stdout or "").strip():
+        stderr = (result.stderr or "").strip()
+        if _adapter_lacks_op(op, stderr):
+            # Stale runtime image: the source adapter supports this op, but
+            # the image in this container predates it. Point at the fix
+            # (reinstall/rebuild) instead of surfacing raw argparse usage.
+            raise CliError(
+                message=(
+                    f"当前运行环境不支持 cc-switch {op}（容器镜像过旧），"
+                    "请升级 AISC 或重建运行时镜像后重试"
+                ),
+                exit_code=RuntimeExitCode.PROVIDER_STATUS_FAILED,
+                error_code="AISC_ERR_CC_SWITCH_ADAPTER_UNSUPPORTED",
+            )
         raise CliError(
-            message=f"cc-switch provider {op} failed: {(result.stderr or '').strip()[:200]}",
+            message=f"cc-switch provider {op} failed: {stderr[:200]}",
             exit_code=RuntimeExitCode.PROVIDER_STATUS_FAILED,
             error_code="AISC_ERR_CC_SWITCH_PROVIDER_EXEC_FAILED",
         )

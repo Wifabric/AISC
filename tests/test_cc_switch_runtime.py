@@ -1217,6 +1217,124 @@ class CcSwitchRevealTests(unittest.TestCase):
         main_src = (ROOT / "src/aisc/cli/main.py").read_text(encoding="utf-8")
         self.assertIn('"--reveal-id"', main_src)
 
+
+class CcSwitchProviderTransportTests(unittest.TestCase):
+    """b19 (HANDTEST T2): the host→container transport contract.
+
+    T2's ``cc-switch provider routing failed: usage: aisc-cc-provider ...``
+    came from a v2.2.0-era container adapter whose argparse ``op`` choices
+    lacked ``routing`` — NOT from the scope wrapper (the wrapper's
+    ``shift; shift`` hands the op/agent through verbatim). These seams pin
+    that shape and turn the stale-image rejection into an actionable error.
+    """
+
+    RUNTIME = "00000000-0000-4000-8000-000000000000"
+
+    @staticmethod
+    def _fake_executor(stdout="", stderr="", exit_code=0):
+        from aisc.domain.models import ProcessResult
+
+        class Fake:
+            def __init__(self):
+                self.calls = []
+
+            def run_captured(self, argv, *, timeout=None, input_text=None):
+                self.calls.append((list(argv), input_text))
+                return ProcessResult(stdout=stdout, stderr=stderr,
+                                     exit_code=exit_code)
+
+        return Fake()
+
+    def test_host_op_contract_is_a_subset_of_adapter_argparse_choices(self):
+        """Keeps host ``_OPS`` and the adapter's positional choices from
+        drifting apart again (the T2 failure mode)."""
+        import re
+        from aisc.application.cc_switch_provider import _OPS as host_ops
+
+        source = (ROOT / "container" / "aisc-cc-provider").read_text(encoding="utf-8")
+        match = re.search(
+            r'parser\.add_argument\("op", choices=\[(.*?)\]', source, re.S)
+        self.assertIsNotNone(match)
+        choices = set(re.findall(r'"([a-z-]+)"', match.group(1)))
+        self.assertLessEqual(set(host_ops), choices)
+
+    def test_routing_exec_argv_keeps_op_and_agent_after_the_adapter(self):
+        from aisc.application import cc_switch_provider as app
+
+        executor = self._fake_executor(
+            stdout='{"schema": "aisc.cc-switch-provider/v1", "ok": true, "routing": {}}')
+        request = {"action": "get", "api_key": "sk-must-stay-on-stdin"}
+        with patch.object(app, "resolve_running_container", return_value="ctr"):
+            result = app._exec_adapter(
+                self.RUNTIME, Path(tempfile.mkdtemp()), executor,
+                "routing", "claude", None, request)
+        self.assertEqual(result["routing"], {})
+        argv, stdin_text = executor.calls[0]
+        self.assertEqual(argv[:3], ["exec", "-i", "ctr"])
+        self.assertEqual(argv[3:6], ["bash", "-c", app._SCOPE_WRAPPER])
+        self.assertEqual(
+            argv[6:],
+            ["aisc-scope", "/proc/1/environ", "--",
+             "/usr/local/bin/aisc-cc-provider", "routing", "--agent", "claude"],
+        )
+        self.assertEqual(json.loads(stdin_text), request)
+        self.assertNotIn("sk-must-stay-on-stdin", " ".join(argv))
+
+    @unittest.skipUnless(os.name == "posix", "scope wrapper reads a NUL environ file")
+    def test_application_scope_wrapper_passes_routing_argv_verbatim(self):
+        """End-to-end proof that ``shift; shift`` does NOT eat the op: the
+        wrapper execs ``aisc-cc-provider routing --agent claude`` intact."""
+        from aisc.application.cc_switch_provider import _SCOPE_WRAPPER
+
+        values = {
+            "CLAUDE_CONFIG_DIR": "/tmp/claude config",
+            "CC_SWITCH_CONFIG_DIR": "/tmp/.aisc/.cc-switch",
+            "CODEX_CONFIG_DIR": "/tmp/codex config",
+            "CODEX_HOME": "/tmp/codex config",
+        }
+        environ = b"\0".join(
+            f"{key}={value}".encode() for key, value in values.items()
+        ) + b"\0"
+        with tempfile.NamedTemporaryFile() as source:
+            source.write(environ)
+            source.flush()
+            proc = subprocess.run(
+                ["bash", "-c", _SCOPE_WRAPPER, "aisc-scope", source.name, "--",
+                 "bash", "-c", 'printf "%s\\n" "$@"', "aisc-cc-provider",
+                 "routing", "--agent", "claude"],
+                check=False, capture_output=True, text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), ["routing", "--agent", "claude"])
+
+    def test_stale_container_adapter_raises_actionable_upgrade_error(self):
+        from aisc.application import cc_switch_provider as app
+        from aisc.domain.models import CliError
+
+        # The exact argparse boundary a v2.2.0-era adapter prints: no
+        # ``routing`` choice, exit 2, no JSON envelope.
+        stale_stderr = (
+            "usage: aisc-cc-provider [-h] [--agent {claude,codex}] [--id ID]\n"
+            "                        [--since SINCE] [--reveal-id REVEAL_ID] [--live]\n"
+            "                        {list,add,edit,switch,delete,usage,fetch-models,"
+            "catalog-sync,shim-heal,templates}\n"
+            "aisc-cc-provider: error: argument op: invalid choice: 'routing' "
+            "(choose from 'list', 'add', 'edit', 'switch', 'delete', 'usage', "
+            "'fetch-models', 'catalog-sync', 'shim-heal', 'templates')\n"
+        )
+        executor = self._fake_executor(stderr=stale_stderr, exit_code=2)
+        with patch.object(app, "resolve_running_container", return_value="ctr"):
+            with self.assertRaises(CliError) as raised:
+                app._exec_adapter(
+                    self.RUNTIME, Path(tempfile.mkdtemp()), executor,
+                    "routing", "claude", None, {"action": "get"})
+        self.assertEqual(raised.exception.exit_code, 21)  # PROVIDER_STATUS_FAILED
+        self.assertEqual(raised.exception.error_code,
+                         "AISC_ERR_CC_SWITCH_ADAPTER_UNSUPPORTED")
+        self.assertNotIn("usage: aisc-cc-provider", raised.exception.message)
+        self.assertIn("重建运行时镜像", raised.exception.message)
+
+
 class ContainerToolUpdateContractTests(unittest.TestCase):
     """b1 (2.1.16 反馈 #10): 容器内 codex/claude 自更新 EEXIST 修复契约。
 
