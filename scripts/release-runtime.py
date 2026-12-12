@@ -26,7 +26,7 @@ def main():
     mounts = []
     for name in ("container", "tests", "src", "scripts", "config"):
         mounts.extend(["-v", f"{ROOT / name}:/root/app/projects/AISC/{name}:ro"])
-    probe(["docker", "run", "--rm", "--network=none", *mounts,
+    probe(["docker", "run", "--rm", "--pull=never", "--network=none", *mounts,
            "-e", "EXPECTED_CODEX=" + pins["CODEX_VERSION"],
            "-e", "EXPECTED_CLAUDE=" + pins["CLAUDE_CODE_VERSION"],
            "-e", "EXPECTED_CC=" + pins["CC_SWITCH_VERSION"].removeprefix("v"),

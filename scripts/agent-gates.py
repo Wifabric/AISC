@@ -17,6 +17,19 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT).decode("utf-8").strip()
 
 
+def paths(base):
+    if not base:
+        return []
+    files = set()
+    for cmd in (("diff", "--name-only", "--no-renames", base + "...HEAD"),
+                ("diff", "--name-only", "--no-renames", "--cached"),
+                ("diff", "--name-only", "--no-renames"),
+                ("ls-files", "--others", "--exclude-standard")):
+        output = subprocess.check_output(["git", *cmd, "-z"], cwd=ROOT)
+        files.update(os.fsdecode(path) for path in output.split(b"\0") if path)
+    return sorted(files)
+
+
 def state():
     return {"sha": git("rev-parse", "HEAD"), "branch": git("branch", "--show-current"),
             "dirty": git("status", "--porcelain=v1", "-uall").splitlines()}
@@ -64,6 +77,7 @@ def main():
     log = folder / "gate.log"
     print(log, flush=True)
     env = os.environ.copy()
+    env["AISC_GATE_CAPTURE"] = "1"
     env.pop("AISC_DOCKER_SCOPE", None)
     env.pop("AISC_GATE_BASE", None)
     if args.release:
@@ -72,7 +86,7 @@ def main():
     if base:
         env["AISC_GATE_BASE"] = base
     start = time.monotonic()
-    data = dict(state(), worktree=str(ROOT), scope=scope, base=base, started=now(),
+    data = dict(state(), worktree=str(ROOT), scope=scope, base=base, paths=paths(base), started=now(),
                 tools={t: version(t) for t in ("git", "python", "node", "cargo", "docker")},
                 status="UNKNOWN", log=str(log))
     save(folder, data)

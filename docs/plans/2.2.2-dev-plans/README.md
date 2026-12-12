@@ -2,7 +2,7 @@
 
 **状态：阶段 4（blocked-at-gate，develop 同提交 CI 通过，preview.4 已发布并覆盖升级，供应商卡片和 Docker 挂载关闭后原容器重启 FAIL，待主开发裁定 U-19、U-20 和剩余验收范围）**
 
-[preview.4 真机复测](preview4.md) · [第 12 批交接](owners/implementation/HANDOFF.md) · [评审修复复核](owners/b12-review.evidence.md) · [第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
+[preview.4 复盘落实与验收边界](owners/preview4-retro.md) · [preview.4 真机复测](preview4.md) · [第 12 批交接](owners/implementation/HANDOFF.md) · [评审修复复核](owners/b12-review.evidence.md) · [第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
 
 ## 目标
 
