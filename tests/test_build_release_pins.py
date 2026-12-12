@@ -1,5 +1,7 @@
 """Pinned build inputs must survive mirror fallback and local image reuse."""
 import json
+import re
+from pathlib import Path
 
 import pytest
 
@@ -79,6 +81,26 @@ def build_root(tmp_path, extra=""):
         encoding="utf-8",
     )
     return tmp_path
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_repo_dockerfile_pins_match_versions_env():
+    """b20: the shipped Dockerfile defaults must equal the factory pins."""
+    from aisc.application.bundle_fetch import _verify_dockerfile_pins
+
+    assert _verify_dockerfile_pins(REPO_ROOT) == []
+
+
+def test_dockerfile_enforces_embedded_docker_cli_and_pins():
+    """T4/T5: docker CLI is installed and CLI versions are asserted at build."""
+    text = (REPO_ROOT / "container" / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"apt-get[^#]*install[^#]*docker\.io", text)
+    assert "docker --version" in text
+    assert 'claude --version | grep -F "${CLAUDE_CODE_VERSION}"' in text
+    assert 'codex --version | grep -F "${CODEX_VERSION}"' in text
+    assert '/usr/local/bin/zsh --version | grep -F "${ZSH_VERSION}"' in text
 
 
 @pytest.mark.parametrize("value", [DIGEST, DIGEST.removeprefix("sha256:")])
