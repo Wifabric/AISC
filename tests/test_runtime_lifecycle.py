@@ -142,6 +142,7 @@ class RuntimeFakeExecutor:
                 "workspace_key": wskey,
                 "owner": owner,
                 "image": image,
+                "socket": "/var/run/docker.sock:/var/run/docker.sock" in argv,
             }
             return ProcessResult(stdout=cid, stderr="", exit_code=0)
         if cmd == "exec":
@@ -157,18 +158,31 @@ class RuntimeFakeExecutor:
             return ProcessResult(stdout="", stderr="not ready", exit_code=1)
         if cmd == "ps":
             return self._ps_result(argv)
+        if cmd == "rename":
+            self.containers[argv[2]] = self.containers.pop(self._name(argv[1]))
+            return ProcessResult(stdout="", stderr="", exit_code=0)
         if cmd == "start":
-            name = argv[1]
+            name = self._name(argv[1])
             if name in self.containers:
                 self.containers[name]["state"] = "running"
             return ProcessResult(stdout="", stderr="", exit_code=0)
         return ProcessResult(stdout="", stderr="", exit_code=0)
 
+    def _name(self, ref):
+        return next((n for n, c in self.containers.items() if c["container_id"] == ref), ref)
+
     def inspect_container(self, name):
-        c = self.containers.get(name)
+        from aisc.domain.docker_ownership import runtime_labels
+        c = self.containers.get(self._name(name))
         if c is None:
             return ProcessResult(stdout="", stderr="No such container", exit_code=1)
-        data = [{"State": {"Running": c["state"] == "running"}}]
+        data = [{
+            "Id": c["container_id"], "State": {"Running": c["state"] == "running"},
+            "Config": {"Labels": runtime_labels(c["runtime_id"], c["owner"], c["workspace_key"]),
+                       "Env": []},
+            "HostConfig": {"Memory": 0, "NanoCpus": 0},
+            "Mounts": [{"Destination": "/var/run/docker.sock"}] if c.get("socket", True) else [],
+        }]
         return ProcessResult(stdout=json.dumps(data), stderr="", exit_code=0)
 
     def stop_container(self, name, timeout=10):
@@ -179,6 +193,7 @@ class RuntimeFakeExecutor:
         return ProcessResult(stdout="", stderr="", exit_code=0)
 
     def remove_container(self, name, force=False):
+        name = self._name(name)
         if name not in self.containers:
             return ProcessResult(stdout="", stderr="No such container", exit_code=1)
         del self.containers[name]
@@ -706,6 +721,45 @@ class TestStopRestartRemove(unittest.TestCase):
         stop_runtime(RID_A, ex, ws / ".aisc")
         snap = restart_runtime(RID_A, ex, ws / ".aisc", ready_timeout=2.0)
         self.assertEqual(snap.state, "running")
+
+    @patch("aisc.application.config_service.effective_defaults",
+           return_value={"mount_docker_sock": False})
+    def test_restart_rebuilds_and_start_reuses_disabled_socket(self, _):
+        ws, ex = _make_workspace(), RuntimeFakeExecutor()
+        self._start(ws, ex)
+        old = stop_runtime(RID_A, ex, ws / ".aisc")
+        new = restart_runtime(RID_A, ex, ws / ".aisc")
+        self.assertNotEqual(old.container_id, new.container_id)
+        self.assertNotEqual(old.config_fingerprint, new.config_fingerprint)
+        self.assertFalse(ex.containers[new.container_name]["socket"])
+        self.assertEqual(len(ex.containers), 1)
+        again = start_runtime(RID_A, str(ws), new.image, new.network, new.scope,
+                              new.owner, ex, ws / ".aisc", mount_docker_sock=False)
+        self.assertTrue(again.reused)
+
+    @patch("aisc.application.config_service.effective_defaults",
+           return_value={"mount_docker_sock": False})
+    def test_failed_replacement_restores_stopped_runtime(self, _):
+        ws, ex = _make_workspace(), RuntimeFakeExecutor()
+        self._start(ws, ex)
+        old = stop_runtime(RID_A, ex, ws / ".aisc")
+        with patch("aisc.application.runtime._wait_ready", return_value=None):
+            with self.assertRaises(CliError):
+                restart_runtime(RID_A, ex, ws / ".aisc")
+        restored = inspect_runtime(RID_A, ex, ws / ".aisc")
+        self.assertEqual(restored.container_id, old.container_id)
+        self.assertEqual(restored.state, "stopped")
+        self.assertEqual(len(ex.containers), 1)
+
+    def test_restart_rejects_replaced_container_identity(self):
+        ws, ex = _make_workspace(), RuntimeFakeExecutor()
+        self._start(ws, ex)
+        old = stop_runtime(RID_A, ex, ws / ".aisc")
+        ex.containers[old.container_name]["container_id"] = "unexpected"
+        with self.assertRaises(CliError):
+            restart_runtime(RID_A, ex, ws / ".aisc")
+        self.assertEqual(ex.containers[old.container_name]["state"], "stopped")
+        self.assertEqual(ex.removed, [])
 
     def test_remove_running_without_force_rejected(self):
         ws = _make_workspace()

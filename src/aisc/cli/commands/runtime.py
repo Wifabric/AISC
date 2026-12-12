@@ -259,7 +259,8 @@ def cmd_runtime_restart(
     """Execute ``aisc runtime restart`` per contract §5.5."""
     exec_ = executor or default_executor()
     _ws, reg_root = _resolve_workspace_and_registry(workspace)
-    snapshot = restart_runtime(runtime_id=runtime_id, executor=exec_, registry_root=reg_root)
+    snapshot = restart_runtime(runtime_id=runtime_id, executor=exec_, registry_root=reg_root,
+                               workspace=_ws)
     return snapshot.to_dict()
 
 
