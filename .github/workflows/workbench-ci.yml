@@ -92,6 +92,12 @@ jobs:
         working-directory: workbench
         run: npm test -- --run
 
+      - name: Provider layout in Chromium
+        working-directory: workbench
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          npm run test:layout
+
   rust:
     # 2026-10-26/27: ubuntu-latest apt twice hung without output for hours.
     # Pin the known-good LTS runner and keep package transport bounded.

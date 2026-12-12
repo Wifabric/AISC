@@ -103,6 +103,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   i18n.global.locale.value = "zh-CN";
   vi.clearAllMocks();
+  vi.mocked(ipc.ccSwitchRouting).mockReset();
   vi.mocked(ipc.liveSessionConversations).mockResolvedValue({ sessions: [] });
   vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(RESULT(["deepseek", "zhipu"]));
 });
@@ -353,12 +354,12 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
-  it("the 启用 button on a non-current row activates it (PP r2)", async () => {
+  it("the 切换 button on a non-current row activates it (PP r2)", async () => {
     setup();
     vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(RESULT(["deepseek", "zhipu"]));
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
-    // Row 1 (zhipu) is not current — its dedicated 启用 button activates.
+    // Row 1 (zhipu) is not current — its dedicated 切换 button activates.
     await w.findAll(".card")[1]!.find("button.start").trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledTimes(1));
     expect(vi.mocked(ipc.ccSwitchSwitch).mock.calls[0]![3]).toBe("zhipu");
@@ -372,22 +373,26 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
-  it("the primary button reads 启用 (not 固定直连) in both locales (R3)", async () => {
-    setup();
+  it.each([
+    ["zh-CN", "当前", "切换", "重新选择当前供应商", "设为当前供应商"],
+    ["en-US", "Current", "Switch", "Reselect the current provider", "Make this provider current"],
+  ] as const)("direct labels and switch target agree in %s", async (locale, current, change, reselect, activate) => {
+    const runtime = setup();
+    i18n.global.locale.value = locale;
+    vi.mocked(ipc.ccSwitchRouting).mockResolvedValue(ROUTING("direct"));
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(RESULT(["zhipu", "deepseek"]));
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
-    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
-    for (const btn of w.findAll(".card button.start")) {
-      expect(btn.text()).toContain("启用");
-      expect(btn.text()).not.toContain("固定直连");
-    }
-    expect(w.get(".hidden-note").text()).toContain("启用");
-    expect(w.text()).not.toContain("固定直连");
-    i18n.global.locale.value = "en-US";
-    await nextTick();
-    for (const btn of w.findAll(".card button.start")) {
-      expect(btn.text()).toContain("Enable");
-      expect(btn.text()).not.toContain("Pin provider");
-    }
+    await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(2));
+    const [active, other] = w.findAll(".card button.start");
+    expect(active!.text()).toBe(current);
+    expect(active!.attributes("title")).toBe(reselect);
+    expect(other!.text()).toBe(change);
+    expect(other!.attributes("title")).toBe(activate);
+    expect(w.get(".hidden-note").text()).toContain(change);
+    await other!.trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledWith(
+      runtime.workspace, runtime.runtimeId, "claude", "zhipu"));
+    await vi.waitFor(() => expect(cardNamed(w, "zhipu").get(".start").text()).toBe(current));
     w.unmount();
   });
 
@@ -466,7 +471,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
-  it("the official card's 启用 offers cancel-proxy → official direct (PP r3)", async () => {
+  it("the official card's 切换 offers cancel-proxy → official direct (PP r3)", async () => {
     setup();
     vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(resultWithOfficial());
     vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(resultWithOfficial());
@@ -1136,6 +1141,38 @@ const cardNamed = (w: ReturnType<typeof mount>, name: string) =>
   w.findAll(".card").find((c) => c.get(".name").text() === name)!;
 
 describe("CcSwitchUiTab routing/aggregate candidate pool (R5)", () => {
+  it.each([
+    ["zh-CN", "routing", "路由", "启用", "停用", "自动回退"],
+    ["zh-CN", "aggregate", "聚合", "启用", "停用", "自动回退"],
+    ["en-US", "routing", "Routing", "Enable", "Disable", "automatically falls back"],
+    ["en-US", "aggregate", "Aggregate", "Enable", "Disable", "automatic fallback"],
+  ] as const)("%s %s labels follow the eligibility IPC", async (locale, mode, name, enable, disable, fallback) => {
+    const runtime = setup();
+    i18n.global.locale.value = locale;
+    const h = routingHarness(mode, [
+      { id: "a", name: "Alpha", models: ["m1"] },
+      { id: "b", name: "Beta", models: ["m1"], [mode]: true },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(RESULT(["a", "b"]));
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    const button = () => cardNamed(w, "a").get(".start");
+    await vi.waitFor(() => expect(button().text()).toBe(enable));
+    expect(w.get(".hidden-note").text()).toContain(name);
+    expect(w.get(".hidden-note").text()).toContain(fallback);
+    expect(w.find(".actual").exists()).toBe(false);
+    for (const [label, policy, next] of [[enable, "enabled", disable], [disable, "disabled", enable]] as const) {
+      expect(button().attributes("title")).toContain(label);
+      expect(button().attributes("title")).toContain(name);
+      await button().trigger("click");
+      await vi.waitFor(() => expect(h.fn).toHaveBeenCalledWith(runtime.workspace, runtime.runtimeId, "claude",
+        { action: "eligibility", mode, provider: "a", policy }));
+      await vi.waitFor(() => expect(button().text()).toBe(next));
+    }
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
   it("toggles multiple providers into the routing pool via their cards (R5/R10-2)", async () => {
     setup();
     const h = routingHarness("routing", [

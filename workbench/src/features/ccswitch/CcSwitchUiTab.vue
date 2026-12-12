@@ -213,7 +213,7 @@ function openAdd(): void {
   openAddPage();  // PP (D-12): dedicated page
 }
 
-// --- activate (IDEA-4 / PP r3 / R7): the dedicated 启用 button makes that
+// --- activate (IDEA-4 / PP r3 / R7): the direct switch button makes that
 // Provider current; the official subscription uses the same path (moving to
 // it cancels the active proxy). The current provider has no deactivate
 // button — to stop it, enable another entry (user ruling).
@@ -372,6 +372,13 @@ const displayProviders = computed(() => {
 // and the fallback rank (= card order). Purely presentational.
 const routingMode = computed<RoutingMode>(
   () => routingSettings.value?.mode ?? "direct");
+const usageHint = computed(() => {
+  switch (routingMode.value) {
+    case "routing": return t("ccswitch.usageHint.routing");
+    case "aggregate": return t("ccswitch.usageHint.aggregate");
+    case "direct": return t("ccswitch.usageHint.direct");
+  }
+});
 // The official credentials are still native CLI files (cc-switch hosting is a
 // tracked prerequisite): the row can be activated like any Provider, but its
 // delete would drop the login row and Claude's edit would run the generic
@@ -485,7 +492,7 @@ onBeforeUnmount(() => {
         <!-- PP (D-12): the fully card-ified list — icon + name + endpoint +
              active badge; the action group is always visible (R10-1). R7: the
              native official subscription is a normal card too, with the same
-             启用 action (its credentials stay native until cc-switch hosts
+             switch action (its credentials stay native until cc-switch hosts
              them). -->
         <ProviderCard
           v-for="p in displayProviders"
@@ -516,9 +523,7 @@ onBeforeUnmount(() => {
         {{ t("ccswitch.empty") }}
       </p>
     </Transition>
-    <!-- S8g-2 (user ruling 2026-08-29): the hidden-placeholder count note is
-         GONE; the footer is now a constant usage hint. -->
-    <p class="hidden-note">{{ t("ccswitch.usageHint") }}</p>
+    <p class="hidden-note">{{ usageHint }}</p>
 
     <!-- add form -->
     </template>
@@ -537,7 +542,7 @@ onBeforeUnmount(() => {
   overflow: auto; padding: var(--space-4);
   outline: none;
 }
-.head { display: flex; align-items: center; gap: var(--space-2); }
+.head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .spacer { flex: 1; }
 /* PP r2: cc-switch-style icon chip toggle (was text pills). b11: unified
  * shadcn segmented track — muted surface, raised accent-ringed active chip. */

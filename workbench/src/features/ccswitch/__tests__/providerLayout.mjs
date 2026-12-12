@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import { createServer } from "vite";
+
+// Exercise the production tab with the real CSS. Only the Tauri boundary is faked.
+const server = await createServer({ server: { port: 0, host: "127.0.0.1", hmr: false } });
+let browser;
+try {
+  await server.listen();
+  browser = await chromium.launch();
+  const page = await browser.newPage({ reducedMotion: "reduce" });
+  page.setDefaultTimeout(5000);
+  page.on("pageerror", console.error);
+  const fixture = server.resolvedUrls.local[0] + "src/features/ccswitch/__tests__/providerLayout.html";
+  for (const locale of ["zh-CN", "en-US"]) {
+    for (const mode of ["routing", "aggregate", "direct"]) {
+      await page.goto(fixture + "?locale=" + locale + "&mode=" + mode);
+      await page.locator('[data-mode="' + mode + '"][aria-checked=true]').waitFor();
+      await page.locator(".card").nth(4).waitFor();
+      // panelLayout.ts defaults to 320 and persists this width across window maximization.
+      for (const [width, height, panel] of [[800, 600, 320], [800, 600, 240], [1920, 1080, 320], [1920, 1080, 600]]) {
+        await page.setViewportSize({ width, height });
+        await page.locator("#app").evaluate(async (el, px) => {
+          el.style.width = px + "px";
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        }, panel);
+        assert.equal((await page.locator(".ccswitch-tab").boundingBox()).width, panel);
+        const rows = await page.locator(".card").evaluateAll(cards => cards.map(card => {
+          const name = card.querySelector(".name");
+          const parts = [...card.querySelectorAll(".name,.url,.actual,.badge,.rank,.glyph,button")];
+          const boxes = parts.map(el => el.getBoundingClientRect());
+          const bounds = card.getBoundingClientRect();
+          const overlaps = boxes.some((a, i) => boxes.slice(i + 1).some(b =>
+            a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));
+          return {
+            name: name.textContent.trim(), width: name.clientWidth, truncated: name.scrollWidth > name.clientWidth,
+            fullName: name.title === name.textContent.trim() && getComputedStyle(name).textOverflow === "ellipsis",
+            fits: boxes.every(b => b.left >= bounds.left && b.right <= bounds.right &&
+              b.top >= bounds.top && b.bottom <= bounds.bottom),
+            overlaps,
+          };
+        }));
+        console.log(locale, mode, width, panel, "name widths", rows.map(r => r.width));
+        assert.equal(new Set(rows.map(r => r.name)).size, 5);
+        assert.equal(new Set(rows.map(r => r.name[0])).size, 1);
+        for (const [i, row] of rows.entries()) {
+          assert(row.width >= 96 && row.fits && !row.overlaps, JSON.stringify(row));
+          if (i < 3) assert(!row.truncated);
+          else assert(row.truncated && row.fullName);
+        }
+        const tab = page.locator(".ccswitch-tab");
+        assert(await tab.evaluate(el => el.scrollWidth <= el.clientWidth));
+        const buttons = await tab.locator(".card button").all();
+        assert.equal(buttons.length, 5 * (mode === "direct" ? 3 : 6));
+        for (const button of buttons) {
+          await button.click({ trial: true });
+        }
+      }
+    }
+  }
+} finally {
+  await browser?.close();
+  await server.close();
+}
