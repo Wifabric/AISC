@@ -729,6 +729,51 @@ fn control_transport_for(target: &CliTarget, argv: &[String]) -> ControlTranspor
     }
 }
 
+/// D-2 compatibility shim: a remote CLI installed BEFORE the machine
+/// dimension existed rejects `--machine` at argparse even though it reports
+/// the same VERSION (0.3.2 covers both sides of the D-2 commit), so the
+/// version hint cannot catch it. The error arrives as a usage envelope:
+/// `unrecognized arguments: --machine <name>`, localized to
+/// `无法识别的参数: …` under zh. Detect it and retry once without the pair —
+/// the pre-D-2 path-only identity.
+fn machine_flag_unrecognized(env: &Envelope) -> bool {
+    env.errors.iter().any(|e| {
+        e.code == "AISC_ERR_USAGE"
+            && e.message.contains("--machine")
+            && (e.message.contains("unrecognized") || e.message.contains("无法识别"))
+    })
+}
+
+/// Drop the `--machine <value>` pair. The value is ONE argv element no
+/// matter how many spaces the machine profile name contains.
+fn strip_machine_args(argv: &[String]) -> Option<Vec<String>> {
+    let idx = argv.iter().position(|a| a == "--machine")?;
+    let end = (idx + 2).min(argv.len());
+    let mut out = argv.to_vec();
+    out.drain(idx..end);
+    Some(out)
+}
+
+/// One control-plane dispatch over the classified transport. Split out so
+/// the D-2 `--machine` compatibility retry can re-run the exact same call.
+async fn dispatch_control(
+    target: &CliTarget,
+    argv: Vec<String>,
+    input: Option<String>,
+    timeout: Duration,
+    cancel: CancellationToken,
+    run_id: &str,
+) -> Result<Envelope, WorkbenchError> {
+    match control_transport_for(target, &argv) {
+        ControlTransport::Direct => {
+            run_control_inner(target, argv, input, timeout, cancel, run_id).await
+        }
+        ControlTransport::Pooled => {
+            crate::serve::cli_op_target(target, &argv, input, timeout, &cancel, run_id).await
+        }
+    }
+}
+
 /// `run_control_target`: the transport-aware form (2.1.10 R1). Ordinary Local
 /// and Remote calls ride the pooled serve connection via the generic `cli`
 /// op; direct exceptions are classified once below. Shared
@@ -746,23 +791,27 @@ pub async fn run_control_target(
     let run_id = uuid::Uuid::new_v4().to_string();
     let started_op = std::time::Instant::now();
     let result = crate::trace::timed("cli", &phase, async {
-        match control_transport_for(target, &argv) {
-            ControlTransport::Direct => {
-                run_control_inner(target, argv, None, timeout, cancel, &run_id).await
+        let mut result =
+            dispatch_control(target, argv.clone(), None, timeout, cancel.clone(), &run_id).await;
+        if let Ok(env) = &result {
+            if machine_flag_unrecognized(env) {
+                if let Some(stripped) = strip_machine_args(&argv) {
+                    crate::logging::append_event(
+                        "warn",
+                        "app",
+                        "cli_machine_flag_fallback",
+                        Some(&run_id),
+                        serde_json::json!({
+                            "phase": phase,
+                            "reason": "machine-flag-unrecognized",
+                        }),
+                    );
+                    result =
+                        dispatch_control(target, stripped, None, timeout, cancel, &run_id).await;
+                }
             }
-            ControlTransport::Pooled => match target {
-                CliTarget::Remote(t) => {
-                    crate::serve::cli_op(t, &argv, None, timeout, &cancel, &run_id).await
-                }
-                CliTarget::Local(_) => {
-                    // 2.1.11 step2: ordinary local ops ride the POOLED resident
-                    // serve. Local `--events` and long extension groups were
-                    // classified Direct above and cannot monopolize dispatch.
-                    crate::serve::cli_op_target(target, &argv, None, timeout, &cancel, &run_id)
-                        .await
-                }
-            },
         }
+        result
     })
     .await;
     log_cli_op(&phase, &run_id, started_op, &result);
@@ -798,20 +847,7 @@ pub async fn run_control_input_target(
     let run_id = uuid::Uuid::new_v4().to_string();
     let started_op = std::time::Instant::now();
     let result = crate::trace::timed("cli", &phase, async {
-        match control_transport_for(target, &argv) {
-            ControlTransport::Direct => {
-                run_control_inner(target, argv, Some(input), timeout, cancel, &run_id).await
-            }
-            ControlTransport::Pooled => crate::serve::cli_op_target(
-                target,
-                &argv,
-                Some(input),
-                timeout,
-                &cancel,
-                &run_id,
-            )
-            .await,
-        }
+        dispatch_control(target, argv, Some(input), timeout, cancel, &run_id).await
     })
     .await;
     log_cli_op(&phase, &run_id, started_op, &result);
@@ -1637,6 +1673,81 @@ mod tests {
         assert_eq!(shell_quote("~x"), "'~x'");
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
         assert_eq!(shell_quote("*"), "'*'");
+    }
+
+    #[test]
+    fn machine_flag_usage_error_is_detected_and_stripped() {
+        let env = |message: &str| -> Envelope {
+            serde_json::from_value(serde_json::json!({
+                "meta": {"protocol": PROTOCOL, "command": "runtime", "exit_code": 2},
+                "errors": [{"code": "AISC_ERR_USAGE", "message": message}],
+            }))
+            .unwrap()
+        };
+        // Pre-D-2 CLI: argparse does not know the flag (both locales).
+        assert!(machine_flag_unrecognized(&env(
+            "unrecognized arguments: --machine 工位电脑"
+        )));
+        assert!(machine_flag_unrecognized(&env(
+            "无法识别的参数: --machine 工位电脑"
+        )));
+        // Unrelated usage errors keep their hard-fail path.
+        assert!(!machine_flag_unrecognized(&env(
+            "unrecognized arguments: --bogus"
+        )));
+        assert!(!machine_flag_unrecognized(&env("无法识别的参数: --bogus")));
+
+        // The value rides as one element; only the pair is dropped.
+        assert_eq!(
+            strip_machine_args(&[
+                "runtime".into(),
+                "list".into(),
+                "--machine".into(),
+                "工位电脑".into(),
+                "--format".into(),
+                "json".into(),
+            ]),
+            Some(vec![
+                "runtime".into(),
+                "list".into(),
+                "--format".into(),
+                "json".into(),
+            ])
+        );
+        assert_eq!(
+            strip_machine_args(&[
+                "runtime".into(),
+                "list".into(),
+                "--machine".into(),
+                "工位电脑".into(),
+            ]),
+            Some(vec!["runtime".into(), "list".into()])
+        );
+        assert_eq!(strip_machine_args(&["version".into()]), None);
+    }
+
+    #[test]
+    fn spaced_machine_name_survives_remote_spawn_as_one_argv_element() {
+        let t = SshTarget {
+            host: "box".into(),
+            port: None,
+            key_path: None,
+            extra_args: vec![],
+        };
+        let argv = t.spawn_argv(&[
+            "runtime".into(),
+            "list".into(),
+            "--machine".into(),
+            "工位电脑".into(),
+            "--format".into(),
+            "json".into(),
+        ]);
+        // ssh joins the post-host tokens into one command string; the remote
+        // login shell re-splits it. Quoting keeps the spaced machine one word.
+        assert!(!argv.iter().any(|a| a == "工位" || a == "电脑"));
+        let idx = argv.iter().position(|a| a == "--machine").unwrap();
+        assert_eq!(argv[idx + 1], "'工位电脑'");
+        assert_eq!(shell_quote("工位电脑"), "'工位电脑'");
     }
 
     #[test]

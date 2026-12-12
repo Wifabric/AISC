@@ -220,6 +220,12 @@ fn resolve_existing(workspace: &Path, relative: &str) -> Result<PathBuf, Workben
 /// the forget (fail-closed; plan A-21728).
 const FORGET_LEASE_FRESH_MS: u64 = 60_000;
 
+/// Bounded retry for the quarantine rename. Windows hands back ACCESS_DENIED
+/// (os error 5) / sharing violation (os error 32) while a just-stopped
+/// container's bind mount / file watcher finishes tearing down.
+const FORGET_RENAME_ATTEMPTS: usize = 5;
+const FORGET_RENAME_RETRY_MS: u64 = 300;
+
 /// Known per-workspace state categories under workspaces/<key>/. The preview
 /// lists NAMES ONLY — never contents; secrets stay on disk until the purge.
 const FORGET_CATEGORIES: &[&str] = &["claude", "codex", "cc-switch", "runtime", "toolchain"];
@@ -381,6 +387,28 @@ fn forget_now_ms() -> u128 {
         .unwrap_or(0)
 }
 
+/// Windows container bind mounts / file watchers make the quarantine rename
+/// fail with ACCESS_DENIED (os error 5) or a sharing violation (os error 32)
+/// for a short window after the container is stopped. Only those are
+/// transient enough to retry/degrade; every other rename failure hard-fails.
+fn forget_rename_blocked(err: &std::io::Error) -> bool {
+    matches!(err.kind(), std::io::ErrorKind::PermissionDenied)
+        || matches!(err.raw_os_error(), Some(5) | Some(32))
+}
+
+/// The label keys queried before the rename. The state dir is path-only, but
+/// D-2 labels containers with the machine-scoped identity, so a remote
+/// workspace's containers carry a different bare hex key. Local/absent
+/// machine keeps a single key (deduped).
+fn forget_container_keys(path_only: &str, machine: Option<&str>, path: &str) -> Vec<String> {
+    let machine_key = crate::data_root::workspace_key_for(Path::new(path), machine);
+    let mut keys = vec![path_only.to_string()];
+    if machine_key != path_only.strip_prefix("sha256-v1:").unwrap_or(path_only) {
+        keys.push(machine_key);
+    }
+    keys
+}
+
 /// The transaction core, isolated from Tauri so tests drive it directly.
 /// Order (plan §A.3-4): containment symlink check → quarantine rename
 /// (same-volume, atomic) → history removal under its cross-process lock
@@ -418,32 +446,47 @@ fn forget_execute(
         let target = q_dir.join(format!("{name}-{}", forget_now_ms()));
         // 2026-08-27 manual test ("bb"): closing a workspace and forgetting it
         // immediately can race the bind-mount handle teardown — Windows
-        // returns a sharing violation on the rename for a few hundred ms.
-        // Bounded retry instead of failing the whole transaction.
+        // returns a sharing violation (os error 32) or ACCESS_DENIED (os
+        // error 5, 2026-12-11 "工位电脑") on the rename for a few hundred ms.
+        // Bounded retry; transient exhaustion degrades instead of failing.
         let mut renamed = false;
         let mut last_err: Option<std::io::Error> = None;
-        for attempt in 0..3 {
+        for attempt in 0..FORGET_RENAME_ATTEMPTS {
             match fs::rename(ws_dir, &target) {
                 Ok(()) => {
                     renamed = true;
                     break;
                 }
                 Err(e) => {
-                    if attempt == 2 {
+                    if attempt + 1 == FORGET_RENAME_ATTEMPTS {
                         last_err = Some(e);
                     } else {
-                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            FORGET_RENAME_RETRY_MS,
+                        ));
                     }
                 }
             }
         }
-        if !renamed {
-            return Err(WorkbenchError::workspace_io().with_detail(format!(
-                "quarantine rename failed: {}",
-                last_err.map(|e| e.to_string()).unwrap_or_default()
-            )));
+        if renamed {
+            Some(target)
+        } else {
+            let err = last_err.unwrap_or_else(|| std::io::Error::other("rename failed"));
+            if forget_rename_blocked(&err) {
+                // Bounded retry exhausted: degrade instead of failing the whole
+                // transaction. The history record is still removed; the state
+                // dir stays in place for a later forget/cleanup to retry.
+                warnings.push(format!(
+                    "state-dir-rename-blocked: {err} (state kept at {})",
+                    ws_dir.display()
+                ));
+                None
+            } else {
+                return Err(WorkbenchError::workspace_io().with_detail(format!(
+                    "quarantine rename failed: {err}"
+                )));
+            }
         }
-        Some(target)
     } else {
         None
     };
@@ -487,7 +530,7 @@ fn forget_execute(
     }
 }
 
-/// Stop+remove AISC-OWNED containers bound to this workspace key before the
+/// Stop+remove AISC-OWNED containers bound to these workspace keys before the
 /// state-dir rename. Ownership labels (io.aisc.managed + owner=workbench +
 /// workspace-key) prove they are ours, and the lease-fresh check earlier
 /// already blocks LIVE other instances — their heartbeats keep
@@ -495,9 +538,9 @@ fn forget_execute(
 /// app died (e.g. a dev restart) so the lease went stale while the container
 /// kept running, holding bind-mount handles that make the rename fail with
 /// ACCESS_DENIED (2026-08-27 "bb", os error 5). The label value is the BARE
-/// hex key (no sha256-v1: prefix — see the inspect evidence).
-fn forget_stop_owned_containers(key: &str) -> Result<u32, String> {
-    let bare = key.strip_prefix("sha256-v1:").unwrap_or(key);
+/// hex key (no sha256-v1: prefix — see the inspect evidence); D-2 adds the
+/// machine-scoped key, so callers pass both and the ids are deduped.
+fn forget_stop_owned_containers(keys: &[String]) -> Result<u32, String> {
     let run = |args: Vec<String>| -> Result<std::process::Output, String> {
         let mut cmd = std::process::Command::new("docker");
         cmd.args(&args);
@@ -511,23 +554,30 @@ fn forget_stop_owned_containers(key: &str) -> Result<u32, String> {
         }
         cmd.output().map_err(|e| e.to_string())
     };
-    let out = run(vec![
-        "ps".into(),
-        "-aq".into(),
-        "--filter".into(),
-        "label=io.aisc.managed=true".into(),
-        "--filter".into(),
-        format!("label=io.aisc.workspace-key={bare}"),
-    ])?;
-    if !out.status.success() {
-        return Err(format!("docker ps exited {:?}", out.status.code()));
+    let mut ids: Vec<String> = Vec::new();
+    for key in keys {
+        let bare = key.strip_prefix("sha256-v1:").unwrap_or(key);
+        let out = run(vec![
+            "ps".into(),
+            "-aq".into(),
+            "--filter".into(),
+            "label=io.aisc.managed=true".into(),
+            "--filter".into(),
+            format!("label=io.aisc.workspace-key={bare}"),
+        ])?;
+        if !out.status.success() {
+            return Err(format!("docker ps exited {:?}", out.status.code()));
+        }
+        for id in String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+        {
+            if !ids.iter().any(|seen| seen.as_str() == id) {
+                ids.push(id.to_string());
+            }
+        }
     }
-    let ids: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect();
     let mut stopped = 0u32;
     for id in &ids {
         // Best-effort per container; a survivor surfaces via the rename's
@@ -864,7 +914,8 @@ pub async fn workspace_forget(
     // instances are already excluded by the blocked check above.
     let mut orphan_note: Option<String> = None;
     if g.data_present {
-        match forget_stop_owned_containers(&g.key) {
+        let keys = forget_container_keys(&g.key, machine_name.as_deref(), &path);
+        match forget_stop_owned_containers(&keys) {
             Ok(n) if n > 0 => orphan_note = Some(format!("orphaned-containers-stopped:{n}")),
             Ok(_) => {}
             Err(e) => orphan_note = Some(format!("orphan-container-check-failed:{e}")),
@@ -918,6 +969,18 @@ pub async fn workspace_forget(
         );
     }
     let (mut result, _had_data) = outcome?;
+    // Degraded/partial outcomes (e.g. a blocked quarantine rename left the
+    // state dir in place) must reach the diagnostics timeline, not only the
+    // wire result the dialog discards after a successful confirm.
+    for warning in &result.warnings {
+        crate::logging::append_event(
+            "warn",
+            "app",
+            "workspace_forget",
+            None,
+            serde_json::json!({ "workspace_key": g.key, "warning": warning }),
+        );
+    }
     result.workspace_key = g.key.clone();
     // D12: named toolchain volumes are KEPT — list them for manual cleanup.
     match named_toolchain_volumes(&g.key) {
@@ -4001,6 +4064,37 @@ mod s2_forget_tests {
         let h = crate::history::load(&history_dir).unwrap().0;
         assert!(h.workspaces.iter().any(|w| w.path == "/ws/c"));
         assert_eq!(h.revision, 0);
+    }
+
+    #[test]
+    fn forget_rename_blocked_only_transient_handle_errors() {
+        // Container bind mounts/watchers surface as ACCESS_DENIED (5) or a
+        // sharing violation (32); anything else is not transient.
+        assert!(forget_rename_blocked(&std::io::Error::from_raw_os_error(5)));
+        assert!(forget_rename_blocked(&std::io::Error::from_raw_os_error(32)));
+        assert!(forget_rename_blocked(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
+        assert!(!forget_rename_blocked(&std::io::Error::from_raw_os_error(2)));
+        assert!(!forget_rename_blocked(&std::io::Error::from(
+            std::io::ErrorKind::NotFound
+        )));
+    }
+
+    #[test]
+    fn forget_container_keys_cover_the_machine_dimension() {
+        let path_only = crate::data_root::workspace_hash_v1(Path::new("/ws/remote"));
+        assert_eq!(
+            forget_container_keys(&path_only, None, "/ws/remote"),
+            vec![path_only.clone()]
+        );
+        let keys = forget_container_keys(&path_only, Some("工位电脑"), "/ws/remote");
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0], path_only);
+        assert_eq!(
+            keys[1],
+            crate::data_root::workspace_key_for(Path::new("/ws/remote"), Some("工位电脑"))
+        );
     }
 
     #[test]

@@ -79,6 +79,13 @@ function machineForRecent(record: {
   }
   return null;
 }
+/** D-2: the forget transaction keys its history removal by machine+path and
+ * queries machine-scoped container labels, so the record's identity must
+ * ride along — the path alone would leave the remote record in history. */
+function machineForPath(path: string): string | null {
+  const record = store.recentWorkspaces.find((w) => w.path === path);
+  return record ? machineForRecent(record) : null;
+}
 async function onRecentClick(record: {
   path: string;
   machine_name?: string | null;
@@ -239,6 +246,8 @@ const menuStyle = computed(() =>
 );
 
 const forgetPreview = ref<ForgetPreview | null>(null);
+/** Machine identity captured when the forget dialog opens (D-2). */
+const forgetMachine = ref<string | null>(null);
 const forgetBusy = ref(false);
 const forgetError = ref<string | null>(null);
 /** Rejected Tauri commands arrive as serialized WorkbenchError OBJECTS —
@@ -253,6 +262,7 @@ function errText(e: unknown): string {
 }
 async function startForget(path: string): Promise<void> {
   closeMenu();
+  forgetMachine.value = machineForPath(path);
   forgetError.value = null;
   try {
     forgetPreview.value = await wsStore.forgetPreview(path);
@@ -281,7 +291,7 @@ async function confirmForget(): Promise<void> {
   if (!preview || forgetBusy.value) return;
   forgetBusy.value = true;
   try {
-    await wsStore.forgetWorkspace(preview.workspacePath);
+    await wsStore.forgetWorkspace(preview.workspacePath, forgetMachine.value ?? undefined);
     forgetPreview.value = null;
   } catch (e) {
     // CAS conflict / transient failure: keep the dialog open with the error

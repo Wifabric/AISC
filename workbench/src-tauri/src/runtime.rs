@@ -2963,6 +2963,30 @@ mod tests {
     }
 
     #[test]
+    fn machine_name_with_space_stays_one_argv_element() {
+        // D-2 regression guard: the profile name "工位电脑" carries a space but
+        // argv is an array end-to-end (ssh quoting / serve JSON), never a
+        // shell-joined string — it must never split into "工位" + "电脑".
+        let reconcile = runtime_reconcile_argv("/ws", "inst-1", Some("工位电脑"));
+        let idx = reconcile.iter().position(|a| a == "--machine").unwrap();
+        assert_eq!(reconcile[idx + 1], "工位电脑");
+
+        let lease = lease_argv(
+            "heartbeat", "/ws", Some("inst-1"), Some("l-1"), Some("工位电脑"),
+        );
+        let idx = lease.iter().position(|a| a == "--machine").unwrap();
+        assert_eq!(lease[idx + 1], "工位电脑");
+
+        let list = runtime_list_argv("/ws", None, Some("工位电脑"));
+        let idx = list.iter().position(|a| a == "--machine").unwrap();
+        assert_eq!(list[idx + 1], "工位电脑");
+
+        for argv in [&reconcile, &lease, &list] {
+            assert!(!argv.iter().any(|a| a == "工位" || a == "电脑"));
+        }
+    }
+
+    #[test]
     fn lease_argv_shapes() {
         // claim: workspace + instance, no lease id
         assert_eq!(
