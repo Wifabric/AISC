@@ -42,7 +42,7 @@ ARG GH_MIRRORS="https://ghfast.top/ https://gh-proxy.com/ https://github.moeyy.x
 # cannot even OPEN a db the desktop cc-switch has migrated (daemon dead,
 # provider add/switch/edit all refused). Asset names carry the version tag
 # since ~5.10 — the old pattern 404s.
-ARG CC_SWITCH_VERSION=v5.11.4
+ARG CC_SWITCH_VERSION=v5.13.0
 ARG CC_SWITCH_RESOLVED_VERSION=
 ARG CC_SWITCH_RELEASE_COMMIT=
 ARG CC_SWITCH_ASSET_URL=
