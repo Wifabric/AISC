@@ -15,6 +15,11 @@ if [ -f "$CODEX_SETTINGS" ]; then
     env_inject "$CODEX_SETTINGS"
 fi
 
+# Both the Workbench tab and Bash pass here before update/factory selection.
+if [[ -n ${CC_SWITCH_CONFIG_DIR:-} && -f ${CODEX_HOME:-$CODEX_CONFIG_DIR}/config.toml ]]; then
+    CODEX_CONFIG_DIR="$CODEX_CONFIG_DIR" python3 /usr/local/bin/lib/default_mcp.py --repair-codex || :
+fi
+
 # 2.1.9 O9-反馈 #5a (2026-09-02): 清屏（含回滚缓冲）——bash/zsh 手动唤起
 # 清屏；Workbench codex 页签直启（AISC_AGENT=codex）不受影响（详见
 # claude-wrapper 同段注释）。

@@ -24,4 +24,20 @@ if [ -t 1 ] && [ "${AISC_AGENT:-manual}" != "cc-switch" ]; then
     clear 2>/dev/null || printf '\033[H\033[2J\033[3J'
 fi
 
+# A native MCP write regenerates Codex TOML from SQLite, including generic
+# headers meant for Claude. Reconcile only the existing owned GitHub entry.
+operation="${1:-} ${2:-}"
+case "${1:-}" in
+    -a|--app) operation="${3:-} ${4:-}" ;;
+    --app=*) operation="${2:-} ${3:-}" ;;
+esac
+case "$operation" in
+    "mcp sync"|"mcp enable"|"mcp disable"|"mcp set-apps"|"provider switch"|"daemon start")
+        cc-switch-real "$@"
+        if [[ -n ${CC_SWITCH_CONFIG_DIR:-} && -n ${CODEX_HOME:-${CODEX_CONFIG_DIR:-}} ]]; then
+            python3 /usr/local/bin/lib/default_mcp.py --repair-codex || :
+        fi
+        exit 0
+        ;;
+esac
 exec cc-switch-real "$@"
