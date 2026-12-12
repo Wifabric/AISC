@@ -32,11 +32,7 @@ def configured(tmp_path, monkeypatch):
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
     # D-20: mode 动作现在总是 op_switch 重指活动供应商；夹具的 catalog 是
     # mock，真 adapter 查不到这些 provider id，这里把副作用一并 mock 掉。
-    monkeypatch.setattr(routes, "adapter", lambda: {
-        "op_switch": lambda agent, pid: None,
-        "_point_stub_at_shim": lambda agent: None,
-        "read_snapshot": lambda agent: [],
-    })
+    monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
     for agent in ("claude", "codex"):
         assert not routes.routing(agent)
         routes.control(agent, {"action": "save", "model": "model-id", "mode": "routing", "targets": ["B", "A"]})
@@ -158,11 +154,7 @@ def test_aggregate_models_is_a_ordered_deduplicated_union(tmp_path, monkeypatch)
                      ["hidden"]),
     }
     monkeypatch.setattr(routes, "catalog", lambda agent: (providers, True))
-    monkeypatch.setattr(routes, "adapter", lambda: {
-        "op_switch": lambda agent, pid: None,
-        "_point_stub_at_shim": lambda agent: None,
-        "read_snapshot": lambda agent: [],
-    })
+    monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(providers))
     assert routes.aggregate_models("claude") == ["shared", "only-first", "second-only"]
     # Reordering the providers reorders the union; the disabled pool never shows.
     routes.control("claude", {"action": "reorder", "order": ["second", "first"]})
@@ -711,8 +703,10 @@ def test_claude_picker_compatibility_pins():
 
 
 @pytest.fixture
-def failover_proxy(tmp_path, monkeypatch):
+def failover_proxy(tmp_path, monkeypatch, request):
     """Exercise the real HTTP shim, isolating the catalog and cc-switch endpoints."""
+    agent = getattr(request, "param", "codex")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     rows = _ordered_rows(tmp_path, monkeypatch)
     api = routes.adapter()
     api["AdapterError"] = RuntimeError
@@ -745,7 +739,7 @@ def failover_proxy(tmp_path, monkeypatch):
             return server.server_port
 
         ports = {pid: serve(Upstream, pid) for pid in rows}
-        port = serve(type("Codex", (shim.ShimHandler,), {"agent": "codex"}))
+        port = serve(type("Proxy", (shim.ShimHandler,), {"agent": agent}))
 
         def endpoint(agent, provider):
             pid = provider["id"]
@@ -754,14 +748,18 @@ def failover_proxy(tmp_path, monkeypatch):
                 raise failure
             return nullcontext(f"http://127.0.0.1:{ports[pid]}")
 
-        def request(session=""):
+        def start_request(session="", model="m"):
             client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-            client.request("POST", "/v1/responses", b'{"model":"m","input":"hello"}',
-                           {"session-id": session})
+            if agent == "claude":
+                client.request("POST", "/v1/messages", json.dumps({"model": model, "messages": []}),
+                               {"x-claude-code-session-id": session})
+            else:
+                client.request("POST", "/v1/responses", json.dumps({"model": model, "input": "hello"}),
+                               {"session-id": session})
             return client
 
-        def send(session=""):
-            client = request(session)
+        def send(session="", model="m"):
+            client = start_request(session, model)
             try:
                 response = client.getresponse()
                 return response.status, response.read()
@@ -769,9 +767,50 @@ def failover_proxy(tmp_path, monkeypatch):
                 client.close()
 
         monkeypatch.setattr(shim.model_route_worker, "endpoint", endpoint)
-        proxy.request = request
+        proxy.request = start_request
         proxy.send = send
         yield proxy
+
+
+@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+@pytest.mark.parametrize("failover_proxy", ["claude"], indirect=True)
+def test_claude_priority_refresh_in_same_session(failover_proxy, mode, monkeypatch):
+    proxy = failover_proxy
+    rows = proxy.rows
+    native = "claude-opus-5"
+    other = "routing" if mode == "aggregate" else "aggregate"
+    rows["A"][0].update(routing_policy="inherit", aggregate_policy="inherit")
+    rows["B"][0][other + "_policy"] = "inherit"
+    rows["A"][1].clear()
+    rows["B"][1][:] = [native, "custom"]
+    rows["C"][1][:] = [native, "custom"]
+    rows["C"][0].update(routing_policy="disabled", aggregate_policy="disabled")
+
+    def switch(agent, selected):
+        for pid, (view, _) in rows.items():
+            view["is_current"] = pid == selected
+
+    # Like cc-switch, each read returns a snapshot, not mutable live rows.
+    routes.adapter()["op_switch"] = switch
+    monkeypatch.setattr(routes, "catalog", lambda agent: (
+        {pid: (view.copy(), models) for pid, (view, models) in rows.items()}, True))
+
+    def check(change, expected, enabled):
+        snapshot = routes.control("claude", change)
+        cards = snapshot["providers"]
+        assert [p["id"] for p in cards if p["enabled"]] == list(enabled)
+        assert [p["id"] for p in cards if p["current"]] == [expected]
+        assert proxy.send("same", native) == (200, expected.encode())
+
+    check({"action": "mode", "mode": mode}, "A", "AB")
+    assert proxy.send("same", "custom") == (200, b"B")
+    check({"action": "reorder", "order": ["C", "B", "A"]}, "B", "BA")
+    toggle = {"action": "eligibility", "provider": "B", "mode": mode}
+    check({**toggle, "policy": "disabled"}, "A", "A")
+    check({**toggle, "policy": "enabled"}, "B", "BA")
+    check({"action": "mode", "mode": other}, "A", "A")
+    assert proxy.seen == [("A", native), ("B", "custom"), ("B", native),
+                          ("A", native), ("B", native), ("A", native)]
 
 
 @pytest.mark.parametrize("mode", ["routing", "aggregate"])
