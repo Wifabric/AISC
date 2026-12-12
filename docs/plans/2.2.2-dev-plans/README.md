@@ -1,6 +1,6 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 4（第 8 批 b24、b25 已合入本地集成分支，待预览产物及真机复测）**
+**状态：阶段 4（第 9 批 b26 已合入本地集成分支，待 Rust 验证、预览产物及真机复测）**
 
 ## 目标
 
@@ -30,6 +30,9 @@ Workbench 2.2.2（PATCH），共 20 项 D-1…D-22：8 悬账/WRITEBACK + 11 反
 | 6 | implementation | b18–b20 preview.2 修复批次（HANDTEST T1–T5 FAIL） | 无 | Matt | 已完成 |
 | 7 | implementation | b21–b23 preview.3 修复批次（HANDTEST 复测 T3/T5 FAIL） | 无 | Matt | 已完成 |
 | 8 | implementation | [b24](owners/implementation/tickets/b24.md) Claude 默认派发与聚合选模、[b25](owners/implementation/tickets/b25.md) Codex 自更新启动 | b24 承接 b22、b23，b25 承接 b21 | Matt | 已完成 |
+| 9 | implementation | [b26](owners/implementation/tickets/b26.md) 开工基点、门禁、Docker 验证、版本契约与启动诊断 | b24、b25 | Matt | 已完成 |
+
+[第 9 批证据](owners/b26.evidence.md) · [开发验证入口](../../agents/dev-test.md)。本地集成提交 e49dec4a。PARTIAL 仅代表开发侧已跑项通过，发布仍受阻。
 
 ### 第 7 批复核与第 8 批衔接（2026-12-13）
 

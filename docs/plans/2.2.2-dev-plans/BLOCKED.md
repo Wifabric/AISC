@@ -17,3 +17,7 @@
 - 发布凭据探测未通过。无令牌 HTTPS 地址无法证明外部凭据助手的授权状态，本次未读取凭据或尝试发布，发布权限 UNKNOWN。
 
 [第 8 批裁定与技术问题](decisions.md) · [复核命令及结果](owners/preview2-recheck.md) · [复测草案](HANDTEST-supplement.md)
+
+## 第 9 批 · 2026-12-13
+
+b26 已在本地集成。开发镜像没有 Cargo，发布前在有完整工具链的环境跑 Rust 测试，或用同一干净候选提交成功的 Workbench CI 运行补证。当前无远端 CI 结果。安装包、真实供应商和 Workbench 界面复测仍为 NOT RUN。见[批次证据](owners/b26.evidence.md)。
