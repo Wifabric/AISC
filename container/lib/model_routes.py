@@ -270,7 +270,8 @@ def picker_before_switch(agent):
     if agent == "claude" and root:
         path = Path(root) / "settings.json"
         if path.is_file():
-            return json.loads(path.read_text(encoding="utf-8")).get("modelPicker")
+            settings = json.loads(path.read_text(encoding="utf-8"))
+            return settings.get("modelPicker"), settings.get("model")
     return ...
 
 
@@ -291,6 +292,27 @@ def refresh_claude_picker(before=...):
             _sync_picker(db, "claude", _mode_row(db, "claude") or "aggregate", before)
 
 
+def _personal_picker(current, saved):
+    """Remove only unchanged injected options from a picker edited in place."""
+    applied = json.loads(saved["applied"])
+    original = json.loads(saved["original"])
+    if current == applied:
+        return original
+    if not isinstance(current, dict) or not isinstance(current.get("options"), list):
+        return current
+    additions = [row for row in current["options"] if row not in applied["options"]]
+    if len(additions) == len(current["options"]):
+        return current  # User supplied a replacement picker.
+    personal = dict(original or {})
+    if additions:
+        personal["options"] = [row for row in personal.get("options", [])
+                               if row not in additions] + additions
+    for key, value in current.items():
+        if key != "options" and value != applied.get(key):
+            personal[key] = value
+    return personal or original
+
+
 def _sync_picker(db, agent, mode, before=...):
     root = os.environ.get("CLAUDE_CONFIG_DIR")
     if agent != "claude" or not root:
@@ -302,26 +324,47 @@ def _sync_picker(db, agent, mode, before=...):
     saved = db.execute("SELECT original, applied FROM picker WHERE path=?", (str(path),)).fetchone()
     settings = json.loads(path.read_text(encoding="utf-8"))
     current = settings.get("modelPicker")
-    original = current if before is ... else before
-    if saved and (original == json.loads(saved["applied"]) or (before is ... and current is None)):
-        original = json.loads(saved["original"])
+    current_model = settings.get("model")
+    original, selected = (current, current_model) if before is ... else before
+    if saved:
+        if before is ... and current is None:
+            original = json.loads(saved["original"])
+        else:
+            original = _personal_picker(original, saved)
     pool = {}
     if mode == "aggregate":
         providers, active = catalog(agent)
         if active:
             pool = _aggregate_pool(db, agent, providers)
     options = [{"model": model} for model in _aggregate_ids(pool.values())]
+    # Claude saves a native /model selection separately and appends it to
+    # the menu even if that option has since been withdrawn.
+    db.execute("CREATE TABLE IF NOT EXISTS picker_default(path TEXT PRIMARY KEY, model TEXT)")
+    default = db.execute("SELECT model FROM picker_default WHERE path=?", (str(path),)).fetchone()
+    if not saved and not options:
+        selected = current_model
+    personal_model = selected
+    if saved and {"model": selected} in json.loads(saved["applied"])["options"]:
+        personal_model = default["model"] if default else None
+        if {"model": selected} not in options:
+            selected = personal_model
     if options:
+        db.execute("INSERT OR REPLACE INTO picker_default VALUES(?,?)", (str(path), personal_model))
         target = {"options": options, "replaceBuiltInOptions": all(ids for _, ids in pool.values())}
         db.execute("INSERT OR REPLACE INTO picker VALUES(?,?,?)",
                    (str(path), json.dumps(original), json.dumps(target)))
     elif saved or before is not ...:
         target = original
         db.execute("DELETE FROM picker WHERE path=?", (str(path),))
+        db.execute("DELETE FROM picker_default WHERE path=?", (str(path),))
     else:
         return
-    if current == target:
+    if current == target and current_model == selected:
         return
+    if selected is None:
+        settings.pop("model", None)
+    else:
+        settings["model"] = selected
     if target is None:
         settings.pop("modelPicker", None)
     else:

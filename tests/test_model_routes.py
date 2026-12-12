@@ -5,6 +5,8 @@ import importlib.util
 import io
 import json
 import os
+import re
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
@@ -663,13 +665,13 @@ def test_claude_default_head_and_aggregate_picker(tmp_path, monkeypatch):
     routes.control("claude", {"action": "mode", "mode": "direct"})
     assert json.loads(path.read_text()) == original
 
-@pytest.mark.parametrize("user_action", ["keep", "edit", "remove"])
+@pytest.mark.parametrize("user_action", ["keep", "edit", "remove", "append"])
 def test_picker_survives_provider_rewrites(tmp_path, monkeypatch, user_action):
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     original = {"options": [{"model": "personal"}]}
     path = tmp_path / "settings.json"
-    path.write_text(json.dumps({"modelPicker": original}))
+    path.write_text(json.dumps({"modelPicker": original, "model": "personal"}))
     rows = {"first": (dict(name="first", is_current=True), ["model-a"])}
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
     monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
@@ -680,15 +682,25 @@ def test_picker_survives_provider_rewrites(tmp_path, monkeypatch, user_action):
     routes.control("claude", {"action": "mode", "mode": "aggregate"})
     assert json.loads(path.read_text())["modelPicker"]["options"] == [{"model": "model-a"}]
     expected = original
+    settings = json.loads(path.read_text())
+    settings["model"] = "model-a"
+    path.write_text(json.dumps(settings))
+    if user_action == "append":
+        settings = json.loads(path.read_text())
+        settings["modelPicker"]["options"].append({"model": "mine"})
+        path.write_text(json.dumps(settings))
+        routes.refresh_claude_picker()
+        expected = {"options": [{"model": "personal"}, {"model": "mine"}]}
     if user_action == "remove":
         path.write_text("{}")
         expected = None
     if user_action == "edit":
         expected = {"options": [{"model": "mine"}]}
-        path.write_text(json.dumps({"modelPicker": expected}))
+        path.write_text(json.dumps({"modelPicker": expected, "model": "mine"}))
     routes.control("claude", {"action": "mode", "mode": "direct"})
     result = json.loads(path.read_text())
     assert result.get("modelPicker") == expected
+    assert result.get("model") == {"edit": "mine", "remove": None}.get(user_action, "personal")
     assert result["env"]["existing"] == "keep"
 
 
@@ -773,6 +785,7 @@ def failover_proxy(tmp_path, monkeypatch, request):
         proxy.worker = shim.model_route_worker.endpoint
         proxy.ports = ports
         monkeypatch.setattr(shim.model_route_worker, "endpoint", endpoint)
+        proxy.url = f"http://127.0.0.1:{port}"
         proxy.request = start_request
         proxy.send = send
         yield proxy
@@ -928,6 +941,120 @@ def test_failover_client_disconnect_stops_native_retry(failover_proxy, mode, tmp
         time.sleep(0.02)
     assert status == 400 and b"disconnected" in body
     assert proxy.seen == [("A", "m")]
+
+
+@pytest.mark.skipif(os.getenv("AISC_NATIVE_PICKER") != "1",
+                    reason="Requires isolated Linux image with pinned Claude Code and tmux")
+@pytest.mark.parametrize("failover_proxy", ["claude"], indirect=True)
+def test_native_picker_dispatch(tmp_path, failover_proxy):
+    proxy = failover_proxy
+    proxy.rows["A"][1][:] = ["alpha", "shared"]
+    proxy.rows["B"][1][:] = ["beta", "shared"]
+    proxy.rows["C"][1][:] = ["hidden"]
+    proxy.rows["C"][0]["aggregate_policy"] = "disabled"
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"modelPicker": {"options": [{"model": "personal"}]}}))
+    routes.control("claude", {"action": "mode", "mode": "aggregate"})
+    (tmp_path / ".claude.json").write_text(json.dumps({
+        "theme": "dark", "hasCompletedOnboarding": True,
+        "projects": {str(tmp_path): {"hasTrustDialogAccepted": True}},
+    }))
+
+    def respond(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.end_headers()
+        events = [
+            ("message_start", {"message": {"id": "msg_test", "type": "message",
+              "role": "assistant", "content": [], "model": proxy.seen[-1][1],
+              "usage": {"input_tokens": 1, "output_tokens": 1}}}),
+            ("content_block_start", {"index": 0, "content_block": {"type": "text", "text": ""}}),
+            ("content_block_delta", {"index": 0, "delta": {"type": "text_delta",
+                                                           "text": f"receipt-{len(proxy.seen)}"}}),
+            ("content_block_stop", {"index": 0}),
+            ("message_delta", {"delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}}),
+            ("message_stop", {}),
+        ]
+        for name, body in events:
+            data = json.dumps({"type": name, **body})
+            handler.wfile.write(f"event: {name}\ndata: {data}\n\n".encode())
+
+    proxy.replies.update(dict.fromkeys(proxy.rows, respond))
+    env = dict(HOME=str(tmp_path), PATH=os.environ["PATH"], LANG="C.UTF-8",
+               CLAUDE_CONFIG_DIR=str(tmp_path), ANTHROPIC_BASE_URL=proxy.url,
+               ANTHROPIC_AUTH_TOKEN="local-test", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+
+    def tmux(*args):
+        return subprocess.check_output(["tmux", "-S", str(tmp_path / "socket"), *args],
+                                       cwd=tmp_path, env=env, text=True)
+
+    def wait_for(marker):
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            screen = tmux("capture-pane", "-p")
+            if marker in screen:
+                return screen
+            time.sleep(.1)
+        pytest.fail(f"Missing {marker} in {screen}, seen={proxy.seen}")
+
+    def submit(text):
+        tmux("send-keys", "-l", text)
+        time.sleep(.3)
+        tmux("send-keys", "Enter")
+
+    def picker():
+        submit("/model")
+        screen = wait_for("Select model")
+        assert "Default (recommended)" in screen
+        return re.findall(r"(\d+)\. (\S+).*?Custom model", screen)
+
+    expected = []
+
+    def launch():
+        tmux("new-session", "-d", "-x", "130", "-y", "44", "claude --permission-mode=default")
+        wait_for("for shortcuts")
+
+    launch()
+    try:
+        for order in ("ABC", "BAC"):
+            routes.control("claude", {"action": "reorder", "order": list(order)})
+            time.sleep(2)
+            first, second = ("alpha", "beta") if order == "ABC" else ("beta", "alpha")
+            options = [("2", first), ("3", "shared"), ("4", second)]
+            for (number, model), pid in zip(options, [order[0], order[0], order[1]]):
+                assert picker() == options
+                tmux("send-keys", number)
+                time.sleep(.3)
+                if "Switch model?" in tmux("capture-pane", "-p"):
+                    tmux("send-keys", "Enter")
+                time.sleep(.3)
+                submit("hello")
+                expected.append((pid, model))
+                wait_for(f"receipt-{len(expected)}")
+                assert proxy.seen == expected
+
+        proxy.rows["B"][1][0] = "edited"
+        routes.refresh_claude_picker()
+        time.sleep(2)
+        assert picker() == [("2", "edited"), ("3", "shared"), ("4", "alpha")]
+    finally:
+        tmux("kill-server")
+
+    def reopen():
+        launch()
+        try:
+            return picker()
+        finally:
+            tmux("kill-server")
+
+    routes.control("claude", {"action": "eligibility", "provider": "B", "policy": "disabled"})
+    assert reopen() == [("2", "alpha"), ("3", "shared")]
+    routes.control("claude", {"action": "eligibility", "provider": "B", "policy": "enabled"})
+    routes.refresh_claude_picker()
+    assert reopen() == [("2", "edited"), ("3", "shared"), ("4", "alpha")]
+    for mode in ("routing", "direct"):
+        routes.control("claude", {"action": "mode", "mode": mode})
+        assert [name for _, name in reopen()] == ["personal"]
 
 
 @pytest.mark.parametrize("mode", ["routing", "aggregate"])
