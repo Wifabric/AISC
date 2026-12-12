@@ -139,6 +139,29 @@
 - **根因（方向）**：安装包 bundle 的内嵌件未按 `config/versions.env` 刷新——`CODEX_VERSION=0.174.0`（ca6b287f）未带进安装产物，装出 codex 0.166；`docker.io`（`container/Dockerfile:92` 已声明）未进最终镜像。
 - **修复方向**：修 NSIS bundle 的 stage 链（`scripts/stage-npm.sh` + `packaging/artifact.py`）与 Dockerfile codex 离线闭包，确保每次构建按 `versions.env` 实时刷新 codex/docker；`scripts/check-release-deps.sh` 作门禁。
 
+## Preview.3 修复轮次（2026-12-12）
+
+触发：HANDTEST T1–T5 复测回填（preview.2 产物），T1/T2/T4 PASS，T3 FAIL（路由核心已通，剩「高级模式不对称切换」+「聚合无并集显示」）、T5 FAIL（codex 0.177.3 启动报错）。三处均判**当期**：T5/T3-① 确定性小修；T3-② 由主开发裁定范围扩展入当期（聚合语义 grill 结论见 `decisions.md`）。分 3 张工单 b21–b23。
+
+### b21 · T5 codex MCP github 配置破坏启动（D-16 内嵌联动）
+
+- **现象**：codex 0.177.3 启动即报 `Error: url is not supported for stdio in mcp_servers.github`，页签/终端表现为「光标无反馈、卡住」。
+- **根因（方向）**：cc-switch 生成 codex `config.toml` 的 `[mcp_servers.github]` 带 `command = ""`（空串）。codex ≥0.174.0 严格校验 MCP 条目：出现 `command` 键即按 stdio 处理，随后拒绝同段 `url`。上一提交 `58311dd4` 只补了 `type="http"` 未删 `command`，实测 `command=""`+`type="http"` 仍报同样错误，故那次修复无效。
+- **修复方向**：`container/lib/default_mcp.py::_codex_text` 写 `[mcp_servers.github]` 前 pop 掉 `command`/`args`/`env`/`cwd`（HTTP MCP 条目不得带 command 键）。
+
+### b22 · T3-① 高级模式不对称切换（D-20 子项 5）
+
+- **现象**：供应商1高级模式配了 Opus/Sonnet/Haiku/默认模型，供应商2留空；2→1 生效，1→2 后供应商2仍残留供应商1的 role 模型；两个都配时互不残留、可自由切（grill Q1=是）。
+- **根因（方向）**：切到「高级模式留空」的供应商时，上一个供应商的 `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` 等 role env 未清空——cc-switch `provider switch` 应用 settings_config env 时对空配置未覆盖/清除旧键（merge vs replace 语义）。
+- **修复方向**：定位 switch 的 env 应用路径；确保切到留空供应商时清掉上一个供应商的 role env（回落默认，不残留）。
+
+### b23 · T3-② 聚合模式并集显示（D-20 子项 8，主开发裁定范围扩展入当期）
+
+- **现象**：聚合模式看起来像路由，`/model` 看不到两个供应商的模型并集。
+- **根因（方向）**：Claude 原生 `/model` 是 env 四槽（`ANTHROPIC_MODEL` + 3 个 `ANTHROPIC_DEFAULT_*_MODEL`）驱动，不走 `/v1/models` 拉取（shim 无 `/models` 处理、`fetch_models` 仅 codex），无法注入并集；shim `_aggregate` 派发已按「模型归属供应商」分流，缺的是显示入口。
+- **修复方向**：自定义 slash 命令（`/models`）列出所有启用供应商的**去重并集**（不标注来源，同名去重），选中即切模型→供应商；派发复用 shim `_aggregate`（同名排序1优先）。
+- **不触契约**：派发语义不变；仅补显示入口，不改三模式派发契约。
+
 ## 测试与验收形态（seams）
 
 **测试 seam**（本容器可跑，绑定命令）：

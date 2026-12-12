@@ -134,3 +134,19 @@
 ## 流程违规写回（preview.2，2026-12-12）
 
 **U-12 · 修复批次跳 Gate（流程违规）**　preview.2 修复批次（Matt 流程）执行中，grill 澄清后未把 to-spec 的 seams/范围 与 to-tickets 的工单摆主开发确认，直接 auto 直达 implement。违反 Matt 修复批次 seam：to-spec 须先 check seams with user，to-tickets 拆出的工单须主开发确认范围才进 implement。主开发 2026-12-12 指正。落点：阶段 6 retro 写回成 `seams.md` 规则——修复批次 to-spec/to-tickets 产物必摆主开发确认，不得 grill 后 auto 直达。**→ 已写回（2026-12-12：seams.md 新增「Matt 修复批次的 Gate」+ version-cycle 0.5.12）。**
+
+
+## 批次流程裁定（阶段 4 修复批次 preview.3，2026-12-12）
+
+主开发选定 **默认 Matt 流程**（未选自定义/成熟流程）。修复批次走完整 seam：`/grill-with-docs`（裁修复范围 + 技术澄清）→ `/to-spec`（SPEC 更新「Preview.3 修复轮次」节）→ `/to-tickets`（拆工单）→ 逐张 `/implement`。to-spec seams 与 to-tickets 工单均已摆主开发确认（遵守 U-12 写回的 Gate）。
+
+- **触发**：HANDTEST T1–T5 复测回填（preview.2 产物，2026-12-12）：T1/T2/T4 PASS，T3 FAIL（路由核心已通，剩「高级模式不对称切换」+「聚合无并集显示」）、T5 FAIL（codex 0.177.3 启动报错）。
+- **分流（3 张工单，全部当期）**：
+  - b21（T5）codex MCP github `command=""` 破坏启动（确定性小修）；
+  - b22（T3-①）高级模式不对称切换（切留空供应商残留 role env）；
+  - b23（T3-②）聚合模式并集显示（`/models` 去重并集）。
+- **T3-② 范围扩展裁定**：初判「聚合=并集标注来源」超出 2.2.2「不重做三模式语义」契约、建议转下版 U-N；**主开发裁定入当期**，语义修正为：聚合显示**去重并集、不标注来源**（同名去重、同名派发排序1优先），落地面为自定义 `/models` slash 命令，派发复用 shim `_aggregate`。
+- **grill 结论（2026-12-12）**：
+  - T3-① 症状确认（Q1=是）：切到「高级模式留空」的供应商时，上一个供应商的 role 模型（Opus/Sonnet/Haiku/默认）未清空；两个供应商都配高级模式时互不残留、可自由切。
+  - T3-② 语义（Q1–Q3）：并集去重、不标注来源；派发按「模型归属供应商」；同名模型排序1优先。
+  - T3-② 落地面（Q2）：自定义 slash 命令（选项 A），不依赖 Claude 原生 `/model`（env 四槽驱动、非 `/v1/models` 拉取，shim 无 `/models` 处理、`fetch_models` 仅 codex）。
