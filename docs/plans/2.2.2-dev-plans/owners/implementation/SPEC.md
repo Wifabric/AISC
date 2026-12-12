@@ -59,3 +59,20 @@
 ## 第 9 批
 
 [b26 开发验证与诊断](tickets/b26.md) 承接 b24、b25，按门禁、运行环境、故障诊断串行验证。工具链缺项记 PARTIAL。安装验收见 T5-D。
+
+## 第 12 批工单图
+
+2026-12-13 主开发已确认 8 张工单，取代技术澄清前的 5 张草案。[父规格 #123](https://github.com/Wifabric/AISC/issues/123) 与[本地规格](../../SPEC.md)一致。已回读 GitHub 原生父子关系、阻塞关系、正文和 ready-for-agent 标签。
+
+| 工单 | GitHub | 交付行为 | 前置 | 手测 |
+|---|---|---|---|---|
+| [b29](tickets/b29.md) | [#124](https://github.com/Wifabric/AISC/issues/124) | Codex 双入口启动修复 | 无 | T5-A |
+| [b30](tickets/b30.md) | [#125](https://github.com/Wifabric/AISC/issues/125) | 工作区标签切换限制 | 无 | T3-F |
+| [b31](tickets/b31.md) | [#126](https://github.com/Wifabric/AISC/issues/126) | 供应商优先级与即时刷新 | 无 | T3-A、T3-D、T3-G |
+| [b32](tickets/b32.md) | [#127](https://github.com/Wifabric/AISC/issues/127) | 多供应商自动故障回退 | 无 | T3-G |
+| [b33](tickets/b33.md) | [#128](https://github.com/Wifabric/AISC/issues/128) | 聚合原生选模与去重 | 无 | T3-B、T3-C、T3-E |
+| [b34](tickets/b34.md) | [#129](https://github.com/Wifabric/AISC/issues/129) | 分段超时与故障回退 | b32 | T3-H |
+| [b35](tickets/b35.md) | [#130](https://github.com/Wifabric/AISC/issues/130) | 故障回退提示与诊断 | b32 | T3-I |
+| [b36](tickets/b36.md) | [#131](https://github.com/Wifabric/AISC/issues/131) | 在途请求与供应商重排 | b31, b32 | T3-J |
+
+首轮可启动 b29–b33。b32 完成后解锁 b34、b35，b31 和 b32 都完成后解锁 b36。共享代理、界面及容器校验清单的修改在合入时逐项复验。交付仍按 D-23 核验 develop CI 和标签构建。

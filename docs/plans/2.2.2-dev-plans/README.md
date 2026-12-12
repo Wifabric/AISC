@@ -1,6 +1,8 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 4（第 11 批 b28 已合入本地集成分支，preview.3 已在 Windows 覆盖安装，待真实供应商和标签页复测）**
+**状态：阶段 4（blocked-at-gate，preview.3 本地包 T5-A 失败，第 12 批工单 #124–#131 实施中，缺 develop 合入及 CI 预览证据）**
+
+[第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
 
 ## 目标
 
