@@ -51,6 +51,7 @@ def state():
                       pid TEXT NOT NULL)""")
         # Separate table keeps B4 confirmations readable across upgrades.
         db.execute("CREATE TABLE IF NOT EXISTS model_choice(id TEXT PRIMARY KEY, options TEXT, selected TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS failover_notice(scope TEXT PRIMARY KEY, expires REAL)")
         yield db
 
 
@@ -484,6 +485,13 @@ def check_entrypoint(agent):
         raise RouteError("Re-activate a third-party provider and reopen sessions using the old connection")
 
 
+def notify_failover():
+    # Coalesce bursts into one transient notice per container. Never store request data.
+    with state() as db:
+        db.execute("INSERT OR REPLACE INTO failover_notice VALUES(?,?)",
+                   (socket.gethostname(), time.time() + 30))
+
+
 def control(agent, request):
     action = request.get("action", "get")
     scope = socket.gethostname()
@@ -493,7 +501,12 @@ def control(agent, request):
                                  LEFT JOIN model_choice USING(id)
                                  WHERE scope=? AND decision IS NULL AND expires>? ORDER BY expires""",
                               (scope, time.time()))
-            return {"pending": [{**dict(r), "options": json.loads(r["options"] or "[]")} for r in rows]}
+            result = {"pending": [{**dict(r), "options": json.loads(r["options"] or "[]")} for r in rows]}
+            if db.execute("SELECT 1 FROM failover_notice WHERE scope=?", (scope,)).fetchone():
+                notice = db.execute("DELETE FROM failover_notice WHERE scope=? RETURNING expires", (scope,)).fetchone()
+                if notice and notice[0] > time.time():
+                    result["failover"] = True
+            return result
         if action == "decide":
             decision = request.get("decision")
             if decision not in ("confirm", "cancel"):

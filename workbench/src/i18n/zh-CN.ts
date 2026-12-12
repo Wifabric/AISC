@@ -552,6 +552,7 @@ export const zhCN = {
   "ccswitch.routingOn": "当前使用按模型路由。",
   "ccswitch.routingOff": "当前使用直连。",
   "ccswitch.routingActivate": "请先启用第三方 API 供应商。官方账号通过原生客户端登录。",
+  "ccswitch.failoverSuccess": "本次请求已自动切换到备用供应商并成功完成。",
   "ccswitch.routingQuestion": "{agent} · {session} · {model}。{preferred} 在回复前失败，仅将本次请求发送给 {alternate}？",
   "ccswitch.routingConfirm": "仅本次切换",
   "ccswitch.routingCancel": "取消",

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useToastStore } from "../../stores/toast";
 import { useRuntimeStore } from "../../stores/runtime";
 import { useCcSwitchUiStore } from "../../stores/ccSwitchUi";
 import type { ModelRoutingQuestion } from "../../lib/ipc";
 
 const store = useRuntimeStore();
+const toast = useToastStore();
 const ui = useCcSwitchUiStore();
 const { t } = useI18n();
 const pending = ref<ModelRoutingQuestion[]>([]);
@@ -17,9 +19,11 @@ let generation = 0;
 let timer: ReturnType<typeof setTimeout>;
 async function refresh(token: number) {
   try {
-    const result = await ui.routing<{pending: ModelRoutingQuestion[]}>(store.workspace!, store.runtimeId!, "claude",
+    const result = await ui.routing<{pending: ModelRoutingQuestion[]; failover?: boolean}>(store.workspace!, store.runtimeId!, "claude",
       {action: "pending"});
-    if (generation === token) pending.value = result.pending;
+    if (generation !== token) return;
+    pending.value = result.pending;
+    if (result.failover) toast.success(t("ccswitch.failoverSuccess"));
   } catch {
     // Older runtimes lack this command. No pending decision can be approved offline.
     if (generation === token) pending.value = [];
