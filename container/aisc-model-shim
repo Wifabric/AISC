@@ -376,8 +376,14 @@ class ShimHandler(BaseHTTPRequestHandler):
     agent = "claude"
     upstream = "http://127.0.0.1:15721"
 
-    def log_message(self, fmt: str, *args: Any) -> None:  # noqa: D401
-        sys.stderr.write(f"[model-shim:{self.agent}] {self.address_string()} {fmt % args}\n")
+    def log_request(self, code="-", size="-"):
+        # BaseHTTPRequestHandler includes the raw request target (possibly credentials).
+        self.log_message("HTTP %s", code)
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        # Parser errors may include untrusted input as well.
+        event = fmt % args if fmt == "HTTP %s" else "HTTP protocol error"
+        sys.stderr.write(f"[model-shim:{self.agent}] {self.log_date_time_string()} {event}\n")
 
     # -- core -------------------------------------------------------------
 
@@ -583,7 +589,7 @@ class ShimHandler(BaseHTTPRequestHandler):
         def attempt(target, data):
             matches = (provider for provider, models in providers.values()
                        if model_routes.offers(self.agent, models, target))
-            return self._try_providers(matches, data, valid)
+            return self._try_providers(matches, data, valid, "aggregate")
 
         if attempt(model, body):
             return
@@ -603,15 +609,24 @@ class ShimHandler(BaseHTTPRequestHandler):
         def valid():
             return connected() and (targets, providers) == model_routes.candidates(self.agent, model)
 
-        if not self._try_providers((providers[pid] for pid in targets), body, valid):
+        if not self._try_providers((providers[pid] for pid in targets), body, valid, "routing"):
             raise model_routes.RouteError("All enabled providers failed for this model")
 
-    def _try_providers(self, providers, body, valid):
-        for provider in providers:
+    def _try_providers(self, providers, body, valid, mode):
+        for attempt, provider in enumerate(providers, 1):
             if not valid():
                 raise model_routes.RouteError("Routing changed or the client disconnected")
             try:
                 if self._attempt(provider, body, valid):
+                    if attempt > 1 and not self._interrupted:
+                        # The client already has the response. Feedback must never trigger replay.
+                        try:
+                            print(f"{self.log_date_time_string()} failover success agent={self.agent} "
+                                  f"mode={mode} attempts={attempt}",
+                                  file=sys.stderr, flush=True)
+                            model_routes.notify_failover()
+                        except (OSError, sqlite3.Error):
+                            pass
                     return True
             except (OSError, subprocess.SubprocessError):
                 # Worker startup can fail before forwarding, or teardown after output.

@@ -552,6 +552,7 @@ export const enUS: Record<string, string> = {
   "ccswitch.routingOn": "Model routing is active.",
   "ccswitch.routingOff": "Direct connection is active.",
   "ccswitch.routingActivate": "Activate a third-party API provider to use model routing. Official accounts use their native login.",
+  "ccswitch.failoverSuccess": "A backup provider completed this request after automatic failover.",
   "ccswitch.routingQuestion": "{agent} · {session} · {model}. {preferred} failed before replying. Send this request to {alternate}?",
   "ccswitch.routingConfirm": "Switch for this request",
   "ccswitch.routingCancel": "Cancel",

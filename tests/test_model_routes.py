@@ -730,6 +730,9 @@ def failover_proxy(tmp_path, monkeypatch, request):
     proxy = SimpleNamespace(rows=rows, seen=[], replies={})
 
     class Upstream(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass  # Capture only the production shim's diagnostic output.
+
         def do_POST(self):
             model = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
             pid = self.server.pid
@@ -770,7 +773,8 @@ def failover_proxy(tmp_path, monkeypatch, request):
                 client.request("POST", "/v1/messages", json.dumps({"model": model, "messages": []}),
                                {"x-claude-code-session-id": session})
             else:
-                client.request("POST", "/v1/responses", json.dumps({"model": model, "input": "hello"}),
+                client.request("POST", "/v1/responses" + getattr(proxy, "query", ""),
+                               json.dumps({"model": model, "input": "hello"}),
                                {"session-id": session})
             return client
 
@@ -903,6 +907,7 @@ def test_aggregate_failover_requires_a_choice_after_exhaustion(failover_proxy, d
         routes.control("codex", {"action": "decide", "decision": decision,
                                  "id": question["id"], "model": "other"})
         status, body = response.result()
+    assert not routes.control("claude", {"action": "pending"}).get("failover")
     if decision == "cancel":
         assert status == 400 and b"cancelled" in body
         assert proxy.seen == [("A", "m"), ("B", "m")]
@@ -940,6 +945,7 @@ def test_failover_client_disconnect_stops_native_retry(failover_proxy, mode, tmp
             break
         time.sleep(0.02)
     assert status == 400 and b"disconnected" in body
+    assert not routes.control("claude", {"action": "pending"}).get("failover")
     assert proxy.seen == [("A", "m")]
 
 
@@ -1175,3 +1181,32 @@ def test_empty_setup_is_not_output_but_normal_completion_is(failover_proxy, mode
     proxy.replies["A"] = done
     assert proxy.send() == (200, done)
     assert proxy.seen == [("A", "m")]
+
+
+@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+def test_failover_feedback_only_for_completed_retry(failover_proxy, mode, capsys):
+    proxy = failover_proxy
+    routes.control("codex", {"action": "mode", "mode": mode})
+    proxy.query = "?key=private-query"
+    proxy.rows["B"][0].update(name="private-config", api_key="secret-key")
+
+    def poll():
+        # Workbench polls once for both engines.
+        return routes.control("claude", {"action": "pending"}).get("failover")
+
+    assert proxy.send() == (200, b"A")
+    assert not poll()
+    proxy.replies.update(A=503, B=401)
+    assert proxy.send("private-session") == (200, b"C")
+    deadline = time.monotonic() + 2
+    while not poll():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert not poll()
+    proxy.replies["C"] = 503
+    assert proxy.send()[0] == 400
+    assert not poll()
+    log = capsys.readouterr().err
+    assert log.count("failover") == 1
+    assert f"failover success agent=codex mode={mode} attempts=3" in log
+    assert all(value not in log for value in ("private-session", "private-config", "secret-key", "private-query", "hello"))
