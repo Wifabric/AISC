@@ -588,7 +588,7 @@ dd55a51bc69316d8673b8f2a60ed841fecd7e98bf81b65858725c7f165b03af7  container/cc-s
 094e3984dff7f4fef635e5f2c62c62539d296be860446f105b7bc8d599c7a95d  container/claude-wrapper
 a3b2f3da1c147bc603e50996ed6016c373699981e9c95f22a5b666780e4f9914  container/codex-wrapper
 212b69f9d01120137867fca59486dbc890f934d00fe0fcc504b3e8f117716066  container/downloads/.gitkeep
-027a8c68b1ee85123ede966be74e1b08ebfb2b99e2549e35c1bc266ba9fa3191  container/downloads/cc-switch-cli-v5.11.4-linux-x64-musl.tar.gz
+ab7445fd71fff0f61a52356e87f198d5f1aaab6da6dd28eaf9cc7f68118bcf71  container/downloads/cc-switch-cli-v5.13.0-linux-x64-musl.tar.gz
 298987a2587517b4039e68fa3e01394ec0bfe3be727dff1e113f74218c32fd0e  container/downloads/claude-code-2.1.346.tgz
 3bcbeb5c8384cd6bce9f1c1e77bab745622eea9aa089940e05cb371f3092618c  container/downloads/codex-0.177.3.tgz
 9a485c40b6fda868f3d3b981f928b8ab3d1e400fac1bf9cc8d27ebc08ae9bb0b  container/downloads/country.mmdb
