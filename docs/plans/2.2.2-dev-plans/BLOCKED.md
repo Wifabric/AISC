@@ -37,3 +37,9 @@ b26 已在本地集成。开发镜像没有 Cargo，发布前在有完整工具�
 - 从 `851ec9b9` 开始的 8 张工单已合入集成分支。[PR #132](https://github.com/Wifabric/AISC/pull/132) 的早期提交 `6ab71cb1` 通过 Windows 发布门禁和 [PR CI](https://github.com/Wifabric/AISC/actions/runs/49021613413)。这两项结果仅对应该提交。
 - 代码更新至 `854b5d52`，已修复两轮评审发现的 3 项规范问题和 5 项规格问题。见[修复证据](owners/b12-review.evidence.md)与[交接](owners/implementation/HANDOFF.md)。Docker 联测使用 mockIPC，未覆盖原生 WebView 和 Rust 命令桥。
 - 本地 preview.3 的 T5-A 仍为 FAIL。`854b5d52` 已通过 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/49023394732) 和 Windows 发布门禁。待核验交接文档提交的 PR CI、合入 develop 并核实同提交 CI。主开发发布递增预览标签后，核对 CI 安装包及哈希，分别新装和覆盖升级，按[手测补充](HANDTEST-supplement.md)复测 T5-A 与 T3。交付确认仍未通过。
+
+## 2026-12-13 · preview.4 交付确认
+
+PR #132 已合入 develop，三条 CI、标签构建、哈希核对、覆盖升级通过。[真机复测](preview4.md)已覆盖桌面回退提示及六向守卫。供应商卡片显示 FAIL，完整双机、新装、个人账号等场景未签收。按 D-23 计 .1、.2、.4 三次预览，停止追加预览，等待 U-19 裁定。
+
+- U-20 · D-22 同一容器 stop/restart 仍保留已关的 Docker socket。新建后不挂载，见 [T4 对照](preview4.md)。处理方式待主开发确认。

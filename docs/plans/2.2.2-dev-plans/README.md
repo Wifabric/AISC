@@ -1,8 +1,8 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 4（blocked-at-gate，preview.3 本地包 T5-A 失败，第 12 批 8 张工单及评审修复已集成，待合入 develop、核验同提交 CI 和复测 CI 预览安装包）**
+**状态：阶段 4（blocked-at-gate，develop 同提交 CI 通过，preview.4 已发布并覆盖升级，供应商卡片和 Docker 挂载关闭后原容器重启 FAIL，待主开发裁定 U-19、U-20 和剩余验收范围）**
 
-[第 12 批交接](owners/implementation/HANDOFF.md) · [评审修复复核](owners/b12-review.evidence.md) · [第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
+[preview.4 真机复测](preview4.md) · [第 12 批交接](owners/implementation/HANDOFF.md) · [评审修复复核](owners/b12-review.evidence.md) · [第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
 
 ## 目标
 
@@ -35,13 +35,13 @@ Workbench 2.2.2（PATCH），共 20 项 D-1…D-22：8 悬账/WRITEBACK + 11 反
 | 9 | implementation | [b26](owners/implementation/tickets/b26.md) 开工基点、门禁、Docker 验证、版本契约与启动诊断 | b24、b25 | Matt | 已完成 |
 | 10 | implementation | [b27](owners/b27.evidence.md) 跨平台发布门禁和测试夹具 | b26 | Matt | 已完成 |
 | 11 | implementation | [b28](owners/b28.evidence.md) 2.2.1 升级残留包清理与安装复测 | b27 | Matt | 已完成 |
-| 12 | implementation | [b29–b36](owners/implementation/HANDOFF.md) Codex 启动、模式切换、供应商派发、聚合选模与回退 | b34、b35 等 b32，b36 等 b31 和 b32 | Matt | 已集成，待交付验证 |
+| 12 | implementation | [b29–b36](owners/implementation/HANDOFF.md) Codex 启动、模式切换、供应商派发、聚合选模与回退 | b34、b35 等 b32，b36 等 b31 和 b32 | Matt | 已合入 develop，preview.4 已复测，待裁定 |
 
 [第 9 批证据](owners/b26.evidence.md) · [开发验证入口](../../agents/dev-test.md)。本地集成提交 e49dec4a。当时的 PARTIAL 已由[第 10 批 Windows 发布门禁 PASS](owners/b27.evidence.md)补齐。真实手测状态见[第 11 批证据](owners/b28.evidence.md)。
 
 ### 第 7 批复核与第 8 批衔接（2026-12-13）
 
-第 7 批的「已完成」指工单代码合入 `2.2.2-implementation-integration`，尚未进入 `develop`。交付确认仍未通过。见[差异与门禁](BLOCKED.md)、[复核记录](owners/preview2-recheck.md)和[复测草案](HANDTEST-supplement.md)。
+第 7 批的「已完成」指工单代码合入 `2.2.2-implementation-integration`，当时尚未进入 `develop`。交付确认仍未通过。见[差异与门禁](BLOCKED.md)、[复核记录](owners/preview2-recheck.md)和[复测草案](HANDTEST-supplement.md)。
 
 [第 8 批流程裁定](decisions.md)已记录。聚合模式改用原生 `/model` 直接选模，不显示来源，取消自定义 `/models`。旧实验补丁只用于复现对照。主开发已按 U-12 确认[工单图](owners/implementation/SPEC.md)。
 
@@ -49,7 +49,7 @@ Workbench 2.2.2（PATCH），共 20 项 D-1…D-22：8 悬账/WRITEBACK + 11 反
 
 - 实施记录：[b24](owners/b24.evidence.md) 合入 `1d84a8a7`，[b25](owners/b25.evidence.md) 合入 `a979e709`。已核对容器、测试和校验清单，隔离门禁副本与合入代码一致（忽略 Windows 换行差异）。
 - Docker 内运行 `bash scripts/local-gates.sh`，退出 0，`LOCAL GATES: ALL GREEN`。Python 1909 passed、217 skipped、48 warnings、251 subtests passed。Vitest 116 个文件、1078 项通过。vue-tsc、615 项容器校验和计划一致性通过。i18n 孤立键非阻断告警。容器未安装 Cargo，脚本跳过 Rust 测试，记 NOT RUN。
-- 当前仅本地集成，未合入 develop，未发布。原 preview.2 手测结果保留。安装升级、Workbench 图形入口和外部供应商复测仍待主开发执行。
+- 第 8 批当时仅本地集成，未合入 develop，未发布。原 preview.2 手测结果保留。安装升级、Workbench 图形入口和外部供应商复测仍待主开发执行。
 
 ## 共享写冲突检查
 
