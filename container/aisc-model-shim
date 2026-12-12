@@ -446,6 +446,11 @@ class ShimHandler(BaseHTTPRequestHandler):
         model = payload.get("model") if isinstance(payload, dict) else None
         if not isinstance(model, str):
             raise model_routes.RouteError("A model ID is required in routing mode")
+        if self.agent == "claude":
+            resolved = model_routes.claude_wire_model(model, policy[0])
+            if resolved != model:
+                model = payload["model"] = resolved
+                body = json.dumps(payload, ensure_ascii=False).encode()
         session, key = turn_identity(self.agent, self.headers, self.path, payload)
         check_stopped(key, reserve=True)
         self._interrupted = False
@@ -488,7 +493,7 @@ class ShimHandler(BaseHTTPRequestHandler):
                 return False  # isolated worker could not start
 
         for pid, (_, models) in providers.items():
-            if model in models:
+            if model_routes.offers(self.agent, models, model):
                 if attempt(pid, body):
                     return
         options = sorted({m for _, models in providers.values() for m in models if m != model})

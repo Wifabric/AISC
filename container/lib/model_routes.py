@@ -1,10 +1,12 @@
 """Model routing policy and one-shot confirmations shared by the UI adapter and shim."""
+import hashlib
 import json
 import os
 import re
 import runpy
 import socket
 import sqlite3
+import tempfile
 import time
 import tomllib
 import uuid
@@ -77,10 +79,11 @@ def invalidate(agent):
         changed(db, agent)
 
 
-def pin_direct(agent):
+def pin_direct(agent, before=...):
     with state() as db:
         db.execute("INSERT OR REPLACE INTO mode VALUES(?, 'direct')", (agent,))
         changed(db, agent)
+        _sync_picker(db, agent, "direct", before)
 
 
 @lru_cache(maxsize=1)
@@ -222,11 +225,119 @@ def _save_direct_selection(db, agent):
                    (agent, current))
 
 
+def claude_wire_model(model, mode):
+    """Resolve cc-switch's synthetic role ID only for the active provider."""
+    root = os.environ.get("CLAUDE_CONFIG_DIR")
+    if not root or not model.startswith("claude-"):
+        return model
+    try:
+        env = json.loads((Path(root) / "settings.json").read_text(encoding="utf-8")).get("env") or {}
+    except (OSError, ValueError):
+        return model
+    for role in ("OPUS", "SONNET", "HAIKU"):
+        key = f"ANTHROPIC_DEFAULT_{role}_MODEL"
+        if env.get(key) != model or not env.get(key + "_NAME"):
+            continue
+        providers, _ = catalog("claude")
+        for view, models in providers.values():
+            if view.get("is_current") and eligible(view, mode):
+                roles = view.get("role_env") or {}
+                target = roles.get(key) or roles.get("ANTHROPIC_MODEL")
+                if target:
+                    target = re.sub(r"\[1m\]$", "", target, flags=re.I)
+                    if target in models:
+                        return target
+        break
+    return model
+
+
+# Native role IDs from the bundled Claude Code 2.1.346 and cc-switch 5.13.0
+# stubs. A blank mapping must never accept arbitrary third-party IDs.
+_NATIVE_ROLES = frozenset({
+    "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5",
+    "claude-haiku-5-5", "claude-haiku-4-5", "claude-fable-5-2", "claude-fable-5",
+})
+
+
+def offers(agent, models, model):
+    return model in models or (agent == "claude" and not models and model in _NATIVE_ROLES)
+
+
+
+def picker_before_switch(agent):
+    # cc-switch can replace settings.json wholesale, including user edits.
+    root = os.environ.get("CLAUDE_CONFIG_DIR")
+    if agent == "claude" and root:
+        path = Path(root) / "settings.json"
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8")).get("modelPicker")
+    return ...
+
+
+def refresh_claude_picker(before=...):
+    """Reconcile the picker after a provider edit or container restart."""
+    root = os.environ.get("CLAUDE_CONFIG_DIR")
+    if root:
+        obsolete = Path(root) / "commands" / "models.md"
+        # Only the exact b23 factory file. Do not follow a user's command links.
+        if (not obsolete.parent.is_symlink() and not obsolete.is_symlink()
+                and obsolete.is_file() and obsolete.stat().st_size == 648
+                and hashlib.sha256(obsolete.read_bytes()).hexdigest()
+                == "2750e565f1340ff3ff455088dca332d5a48a4518be8359115dff3eea1a096eb8"):
+            obsolete.unlink(missing_ok=True)
+    path = state_path()
+    if path and path.is_file():
+        with state() as db:
+            _sync_picker(db, "claude", _mode_row(db, "claude") or "aggregate", before)
+
+
+def _sync_picker(db, agent, mode, before=...):
+    root = os.environ.get("CLAUDE_CONFIG_DIR")
+    if agent != "claude" or not root:
+        return
+    path = Path(root) / "settings.json"
+    if not path.is_file():
+        return
+    db.execute("CREATE TABLE IF NOT EXISTS picker(path TEXT PRIMARY KEY, original TEXT, applied TEXT)")
+    saved = db.execute("SELECT original, applied FROM picker WHERE path=?", (str(path),)).fetchone()
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    current = settings.get("modelPicker")
+    original = current if before is ... else before
+    if saved and (original == json.loads(saved["applied"]) or (before is ... and current is None)):
+        original = json.loads(saved["original"])
+    pool = {}
+    if mode == "aggregate":
+        providers, active = catalog(agent)
+        if active:
+            pool = _aggregate_pool(db, agent, providers)
+    options = [{"model": model} for model in _aggregate_ids(pool.values())]
+    if options:
+        target = {"options": options, "replaceBuiltInOptions": all(ids for _, ids in pool.values())}
+        db.execute("INSERT OR REPLACE INTO picker VALUES(?,?,?)",
+                   (str(path), json.dumps(original), json.dumps(target)))
+    elif saved or before is not ...:
+        target = original
+        db.execute("DELETE FROM picker WHERE path=?", (str(path),))
+    else:
+        return
+    if current == target:
+        return
+    if target is None:
+        settings.pop("modelPicker", None)
+    else:
+        settings["modelPicker"] = target
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        tmp = Path(directory) / "settings.json"
+        tmp.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.chmod(0o600)
+        os.replace(tmp, path)
+
+
 def _dispatchable_ordered(db, agent, mode):
     """Eligible third-party providers in the user's card order."""
     third, _ = catalog(agent)
     dispatchable = {pid: entry for pid, entry in third.items()
-                    if eligible(entry[0], mode) and entry[1]}
+                    if eligible(entry[0], mode) and (agent == "claude" or entry[1])}
     if not dispatchable:
         return []
     return [pid for pid, _ in _ordered_items(db, agent, dispatchable)]
@@ -250,9 +361,13 @@ def aggregate_providers(agent):
     providers, active = catalog(agent)
     if not active:
         raise RouteError("Aggregate routing requires an active third-party connection")
-    pool = {pid: entry for pid, entry in providers.items() if eligible(entry[0])}
     with state() as db:
-        return dict(_ordered_items(db, agent, pool))
+        return _aggregate_pool(db, agent, providers)
+
+
+def _aggregate_pool(db, agent, providers):
+    pool = {pid: entry for pid, entry in providers.items() if eligible(entry[0])}
+    return dict(_ordered_items(db, agent, pool))
 
 
 def aggregate_models(agent):
@@ -263,8 +378,12 @@ def aggregate_models(agent):
     providers keeps the first position and appears once. No provider source is
     attached here — dispatch still happens in ``aisc-model-shim._aggregate``,
     which sends a name to the first provider that offers it."""
+    return _aggregate_ids(aggregate_providers(agent).values())
+
+
+def _aggregate_ids(entries):
     seen = {}
-    for _, models in aggregate_providers(agent).values():
+    for _, models in entries:
         for model in models:
             seen.setdefault(model, None)
     return list(seen)
@@ -284,7 +403,7 @@ def candidates(agent, model):
         raise RouteError("Model routing requires an active third-party connection")
     with state() as db:
         chain = [pid for pid, (view, models) in _ordered_items(db, agent, providers)
-                 if model in models and eligible(view, "routing")]
+                 if offers(agent, models, model) and eligible(view, "routing")]
     if not chain:
         raise RouteError("No enabled provider offers this model")
     return chain, {pid: providers[pid][0] for pid in chain}
@@ -333,6 +452,9 @@ def control(agent, request):
                 raise RouteError("This request is no longer waiting")
             return {}
         providers, active = candidate_catalog(agent)
+        changing = action in ("mode", "save", "eligibility", "reorder")
+        if changing:
+            before = picker_before_switch(agent)
         if action == "save":
             model = request.get("model")
             targets = request.get("targets")
@@ -394,12 +516,8 @@ def control(agent, request):
             if previous_mode == "direct" and mode != "direct":
                 _save_direct_selection(db, agent)
             if mode in ("routing", "aggregate"):
-                # D-19: routing/aggregate 派发走 shim。需要至少一个可派发的
-                # 第三方（eligible + 提供模型），并且入口指到 shim。
-                third, _ = catalog(agent)
-                dispatchable = [pid for pid, (view, models) in third.items()
-                                if eligible(view, mode) and models]
-                if not dispatchable:
+                ordered = _dispatchable_ordered(db, agent, mode)
+                if not ordered:
                     raise RouteError(
                         "Activate a third-party provider and enable it for routing"
                         if mode == "routing"
@@ -408,8 +526,6 @@ def control(agent, request):
                 # 不是 catalog 的 sort_index 序；且无论是否已有 current 都要
                 # 重指，否则直连遗留的旧 is_current 会继续被 cc-switch 代理
                 # 当作活动供应商，与侧边栏排序1分叉。
-                ordered = [pid for pid, _ in _ordered_items(
-                    db, agent, {pid: third[pid] for pid in dispatchable})]
                 adapter()["op_switch"](agent, ordered[0])
                 # preview.5 手测：入口必须指到 shim。_point_stub_at_shim 幂等
                 # 改指入口、无副作用；op_switch 之后再调只是兜底，不重挂。
@@ -434,6 +550,8 @@ def control(agent, request):
             changed(db, agent)
         mode = (db.execute("SELECT value FROM mode WHERE agent=?", (agent,)).fetchone()
                 or ("aggregate",))[0]
+        if changing:
+            _sync_picker(db, agent, mode, before)
         pool = mode if mode in ("routing", "aggregate") else "aggregate"
         return {"mode": mode, "active": active, "rules": rules(db, agent),
                 "providers": [{"id": pid, "name": view["name"], "models": models,

@@ -138,7 +138,7 @@ def test_aggregate_default_and_enabled_catalog(tmp_path, monkeypatch):
 
 
 def test_aggregate_models_is_a_ordered_deduplicated_union(tmp_path, monkeypatch):
-    """b23 / D-20 subitem 8: /models shows the aggregate pool's model union.
+    """b23 / D-20 subitem 8: The native picker shows the aggregate pool's model union.
 
     No provider annotation, same-name models collapse to one entry, and the
     order follows the provider fallback order (the first provider that offers
@@ -164,27 +164,30 @@ def test_aggregate_models_is_a_ordered_deduplicated_union(tmp_path, monkeypatch)
     assert routes.aggregate_models("claude") == ["second-only", "shared", "only-first"]
 
 
-def _load_model_list():
-    loader = importlib.machinery.SourceFileLoader(
-        "aisc_model_list", str(container / "aisc-model-list"))
-    module = importlib.util.module_from_spec(
-        importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
-    return module
-
-
-def test_model_list_cli_prints_union_and_reports_route_errors(monkeypatch, capsys):
-    module = _load_model_list()
-    monkeypatch.setattr(module.model_routes, "aggregate_models",
-                        lambda agent: ["model-a", "model-b"])
-    assert module.main([]) == 0
-    assert capsys.readouterr().out == "model-a\nmodel-b\n"
-
-    def unavailable(_agent):
-        raise module.model_routes.RouteError("no active provider")
-    monkeypatch.setattr(module.model_routes, "aggregate_models", unavailable)
-    assert module.main([]) == 1
-    assert "no active provider" in capsys.readouterr().err
+def test_factory_command_migration_only_removes_unmodified_copy(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("CC_SWITCH_CONFIG_DIR", raising=False)
+    command = tmp_path / "commands" / "models.md"
+    command.parent.mkdir()
+    factory = (
+        '---\n'
+        'description: 列出聚合候选池所有启用供应商的模型去重并集（不标注来源）\n'
+        'allowed-tools: Bash(aisc-model-list:*)\n'
+        'argument-hint: [可选：要切换到的模型名]\n'
+        '---\n'
+        '聚合模式模型并集（所有启用供应商去重、不标注来源）：\n'
+        '\n'
+        '!`aisc-model-list`\n'
+        '\n'
+        '把上面的输出整理成简洁的模型列表呈现给用户，**不要标注模型来自哪个供应商**（同名已去重）。若用户提供了模型名 `$ARGUMENTS`，提示其用 `/model <模型名>` 切换；后续请求会经既有聚合派发（`_aggregate`）交给提供该模型的供应商，同名时按供应商排序第 1 优先。\n'
+    )
+    command.write_text(factory + "user edits", encoding="utf-8")
+    routes.refresh_claude_picker()
+    assert command.read_text(encoding="utf-8") == factory + "user edits"
+    command.write_bytes(factory.encode())
+    routes.refresh_claude_picker()
+    assert not command.exists()
+    routes.refresh_claude_picker()
 
 
 def _fake_adapter(rows):
@@ -611,3 +614,78 @@ def test_reorder_in_active_mode_repoints_dispatch(tmp_path, monkeypatch):
     assert switched[-1] == "A"
     routes.control("claude", {"action": "reorder", "order": ["C", "B", "A"]})
     assert switched[-1] == "C"
+
+
+def test_claude_default_head_and_aggregate_picker(tmp_path, monkeypatch):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    path = tmp_path / "settings.json"
+    original = {"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:15721"},
+                "modelPicker": {"options": [{"model": "personal"}]}, "theme": "dark"}
+    path.write_text(json.dumps(original))
+    rows = {pid: (dict(id=pid, name=pid, routing_policy="enabled",
+                       aggregate_policy="enabled", is_current=pid == "blank"), models)
+            for pid, models in [("a", ["alpha", "shared"]), ("blank", []),
+                                ("b", ["beta", "shared"])]}
+    monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    switched, _ = _stateful_dispatch(monkeypatch, rows, "a")
+    routes.control("claude", {"action": "mode", "mode": "routing"})
+    routes.control("claude", {"action": "reorder", "order": ["blank", "b", "a"]})
+    assert switched[-1] == "blank"
+    assert routes.candidates("claude", "claude-sonnet-5")[0] == ["blank"]
+    rows["b"][1].append("claude-sonnet-5")
+    assert routes.candidates("claude", "claude-sonnet-5")[0] == ["blank", "b"]
+    rows["b"][1].pop()
+    assert routes.candidates("claude", "alpha")[0] == ["a"]
+    with pytest.raises(routes.RouteError):
+        routes.candidates("claude", "unrelated")
+    routes.control("claude", {"action": "mode", "mode": "aggregate"})
+    assert switched[-1] == "blank"
+
+    def picker():
+        options = json.loads(path.read_text())["modelPicker"]["options"]
+        assert all(set(r) == {"model"} for r in options)
+        return [r["model"] for r in options]
+
+    assert picker() == ["beta", "shared", "alpha"]
+    assert not json.loads(path.read_text())["modelPicker"]["replaceBuiltInOptions"]
+    with pytest.raises(routes.RouteError):
+        routes.candidates("claude", "claude-opus-999")
+    rows["b"][0]["aggregate_policy"] = "disabled"
+    routes.control("claude", {"action": "reorder", "order": ["blank", "a", "b"]})
+    assert picker() == ["alpha", "shared"]
+    rows["a"][1][:] = ["edited"]
+    routes.refresh_claude_picker()
+    assert picker() == ["edited"]
+    routes.control("claude", {"action": "mode", "mode": "direct"})
+    assert json.loads(path.read_text()) == original
+
+@pytest.mark.parametrize("user_action", ["keep", "edit", "remove"])
+def test_picker_survives_provider_rewrites(tmp_path, monkeypatch, user_action):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    original = {"options": [{"model": "personal"}]}
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"modelPicker": original}))
+    rows = {"first": (dict(name="first", is_current=True), ["model-a"])}
+    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    _, api = _stateful_dispatch(monkeypatch, rows, "first")
+    # cc-switch replaces the settings document during a provider switch.
+    api["op_switch"] = lambda agent, pid: path.write_text('{"env":{"existing":"keep"}}')
+    routes.control("claude", {"action": "mode", "mode": "aggregate"})
+    assert json.loads(path.read_text())["modelPicker"]["options"] == [{"model": "model-a"}]
+    expected = original
+    if user_action == "remove":
+        path.write_text("{}")
+        expected = None
+    if user_action == "edit":
+        expected = {"options": [{"model": "mine"}]}
+        path.write_text(json.dumps({"modelPicker": expected}))
+    routes.control("claude", {"action": "mode", "mode": "direct"})
+    result = json.loads(path.read_text())
+    assert result.get("modelPicker") == expected
+    assert result["env"]["existing"] == "keep"
