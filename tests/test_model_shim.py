@@ -194,6 +194,50 @@ class HttpRoundTripTests(unittest.TestCase):
         if cls._prev_cc is not None:
             os.environ["CC_SWITCH_CONFIG_DIR"] = cls._prev_cc
 
+    def test_default_and_explicit_models_reach_ordered_upstream(self):
+        from contextlib import nullcontext
+
+        role = "ANTHROPIC_DEFAULT_OPUS_MODEL"
+        native = "claude-opus-5"
+        providers = {
+            "blank": (dict(id="blank", is_current=True), []),
+            "custom": (dict(id="custom", role_env={role: "opus-a"},
+                            aggregate_policy="enabled", routing_policy="enabled"),
+                       ["opus-a", native]),
+        }
+        selected = []
+
+        def endpoint(agent, provider):
+            selected.append(provider["id"])
+            return nullcontext(f"http://127.0.0.1:{self.up.server_address[1]}")
+
+        def send(model, expected, wire):
+            data = json.dumps({"model": model, "messages": []}).encode()
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.shim_port}/v1/messages",
+                                        data=data, timeout=4) as resp:
+                self.assertIn(b"delta", resp.read())
+            self.assertEqual(selected, [expected])
+            selected.clear()
+            self.assertEqual(json.loads(self.seen["body"])["model"], wire)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+                "os.environ", CC_SWITCH_CONFIG_DIR=tmp, CLAUDE_CONFIG_DIR=tmp), \
+                mock.patch.object(S.model_routes, "catalog", return_value=(providers, True)), \
+                mock.patch.object(S.model_route_worker, "endpoint", endpoint):
+            settings = Path(tmp) / "settings.json"
+            for mode in ("routing", "aggregate"):
+                with S.model_routes.state() as db:
+                    db.execute("INSERT OR REPLACE INTO mode VALUES('claude',?)", (mode,))
+                settings.write_text("{}")
+                providers["blank"][0].update(is_current=True)
+                providers["custom"][0].update(is_current=False)
+                send(native, "blank", native)
+                send("opus-a", "custom", "opus-a")
+                providers["blank"][0].update(is_current=False)
+                providers["custom"][0].update(is_current=True)
+                settings.write_text(json.dumps({"env": {role: native, role + "_NAME": "opus-a"}}))
+                send(native, "custom", "opus-a")
+
     def test_rewrite_and_stream(self) -> None:
         # Prime the tables cache with a mapping decision.
         S._CACHE.update({
