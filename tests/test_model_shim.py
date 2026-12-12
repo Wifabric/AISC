@@ -209,7 +209,7 @@ class HttpRoundTripTests(unittest.TestCase):
 
         def endpoint(agent, provider):
             selected.append(provider["id"])
-            return nullcontext(f"http://127.0.0.1:{self.up.server_address[1]}")
+            return nullcontext(S.model_route_worker.Endpoint(self.up.server_address[1]))
 
         def send(model, expected, wire):
             data = json.dumps({"model": model, "messages": []}).encode()

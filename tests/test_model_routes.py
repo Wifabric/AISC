@@ -102,7 +102,10 @@ def test_pending_requests_are_one_shot_and_independent(configured):
 ])
 def test_stream_setup_can_fail_before_content(start, failed, content):
     def frame(kind):
-        return f'event: {kind}\ndata: {json.dumps({"type": kind})}\n\n'.encode()
+        event = {"type": kind}
+        if kind == content:
+            event["delta"] = {"text": "hello"} if kind == "content_block_delta" else "hello"
+        return f'event: {kind}\ndata: {json.dumps(event)}\n\n'.encode()
     assert not shim.stream_prefix(io.BytesIO(frame(start) + frame(failed)))
     assert not shim.stream_prefix(io.BytesIO(frame(start)))
     stream = io.BytesIO(frame(start) + frame(content) + frame(failed))
@@ -759,7 +762,7 @@ def failover_proxy(tmp_path, monkeypatch, request):
             failure = proxy.replies.get(pid)
             if isinstance(failure, OSError):
                 raise failure
-            return nullcontext(f"http://127.0.0.1:{ports[pid]}")
+            return nullcontext(shim.model_route_worker.Endpoint(ports[pid]))
 
         def start_request(session="", model="m"):
             client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -779,6 +782,8 @@ def failover_proxy(tmp_path, monkeypatch, request):
             finally:
                 client.close()
 
+        proxy.worker = shim.model_route_worker.endpoint
+        proxy.ports = ports
         monkeypatch.setattr(shim.model_route_worker, "endpoint", endpoint)
         proxy.url = f"http://127.0.0.1:{port}"
         proxy.request = start_request
@@ -937,6 +942,7 @@ def test_failover_client_disconnect_stops_native_retry(failover_proxy, mode, tmp
     assert status == 400 and b"disconnected" in body
     assert proxy.seen == [("A", "m")]
 
+
 @pytest.mark.skipif(os.getenv("AISC_NATIVE_PICKER") != "1",
                     reason="Requires isolated Linux image with pinned Claude Code and tmux")
 @pytest.mark.parametrize("failover_proxy", ["claude"], indirect=True)
@@ -1049,3 +1055,123 @@ def test_native_picker_dispatch(tmp_path, failover_proxy):
     for mode in ("routing", "direct"):
         routes.control("claude", {"action": "mode", "mode": mode})
         assert [name for _, name in reopen()] == ["personal"]
+
+
+@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+def test_first_response_deadline_ignores_setup_and_heartbeats(failover_proxy, mode, monkeypatch):
+    proxy = failover_proxy
+    routes.control("codex", {"action": "mode", "mode": mode})
+    monkeypatch.setattr(shim, "FIRST_RESPONSE_TIMEOUT", .35)
+
+    def delayed(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.end_headers()
+        try:
+            for _ in range(14):
+                handler.wfile.write(b': alive\n\ndata: {"type":"response.created"}\n\n'
+                                    b'data: {"type":"ping"}\n\ndata: {"type":"response.output_text.delta","delta":""}\n\n')
+                time.sleep(.05)
+            handler.wfile.write(b'data: {"type":"response.completed"}\n\n')
+        except OSError:
+            pass
+
+    proxy.replies["A"] = delayed
+    assert proxy.send() == (200, b"B")
+    assert proxy.seen == [("A", "m"), ("B", "m")]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux worker process")
+@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+def test_upstream_connection_deadline_excludes_local_listener(failover_proxy, mode, monkeypatch, tmp_path):
+    proxy = failover_proxy
+    routes.control("codex", {"action": "mode", "mode": mode})
+    monkeypatch.setattr(shim, "CONNECT_TIMEOUT", .4)
+    # A real isolated worker accepts the POST immediately. Delay its outgoing
+    # connect, then delay headers longer than the connect budget in both cases.
+    fake = tmp_path / "cc-switch"
+    source = (Path(__file__).parent / "fixtures/cc-switch/fake-cc-switch").read_text()
+    local = shim.model_route_worker.endpoint
+    monkeypatch.setattr(shim.model_route_worker, "endpoint",
+                        lambda agent, provider: proxy.worker(agent, provider) if provider["id"] == "A"
+                        else local(agent, provider))
+    proxy.rows["A"][0].update(base_url="http://127.0.0.1", api_key="test", api_format="openai",
+                              transport_meta={})
+    for delay, expected in ((.05, "A"), (.85, "B")):
+        marker = tmp_path / expected
+        fake.write_text(source.replace("        while True:\n            time.sleep(1)", f"""
+        client, _ = srv.accept()
+        request = client.recv(8192)
+        while not request.endswith(b'}}'):
+            data = client.recv(8192)
+            if not data:
+                return 1
+            request += data
+        open({str(marker)!r}, 'w').close()
+        time.sleep({delay})
+        upstream = socket.create_connection(('127.0.0.1', {proxy.ports["A"]}))
+        time.sleep(.65)
+        upstream.sendall(request)
+        while chunk := upstream.recv(8192):
+            client.sendall(chunk)
+        client.close()
+"""))
+        fake.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+        assert proxy.send() == (200, expected.encode())
+        assert marker.exists()
+        assert proxy.seen == [(expected, "m")]
+        proxy.seen.clear()
+
+
+@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+def test_idle_timeout_reports_without_replay(failover_proxy, mode, monkeypatch):
+    proxy = failover_proxy
+    routes.control("codex", {"action": "mode", "mode": mode})
+    monkeypatch.setattr(shim, "FIRST_RESPONSE_TIMEOUT", .3)
+    monkeypatch.setattr(shim, "IDLE_TIMEOUT", .5)
+    tool = b'data: {"type":"response.output_item.added","item":{"type":"function_call"}}\n\n'
+    delta = b'data: {"type":"response.function_call_arguments.delta","delta":"{}"}\n\n'
+    done = b'data: {"type":"response.completed"}\n\n'
+
+    def stream(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.end_headers()
+        handler.wfile.write(tool)
+        time.sleep(.35)
+        handler.wfile.write(delta)
+        time.sleep(delay)
+        try:
+            handler.wfile.write(done)
+        except OSError:
+            pass
+
+    proxy.replies["A"] = stream
+    delay = .35
+    assert proxy.send() == (200, tool + delta + done)
+    delay = .85
+    session = f"idle-{mode}"
+    status, data = proxy.send(session)
+    assert status == 200 and data.startswith(tool + delta) and b"timed out" in data and done not in data
+    status, data = proxy.send(session)
+    assert status == 400 and b"timed out" in data
+    assert proxy.seen == [("A", "m"), ("A", "m")]
+
+
+@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+def test_empty_setup_is_not_output_but_normal_completion_is(failover_proxy, mode):
+    proxy = failover_proxy
+    routes.control("codex", {"action": "mode", "mode": mode})
+    setup = (b'data: {"type":"content_block_start","content_block":{"type":"thinking","thinking":""}}\n\n'
+             b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":""}}\n\n'
+             b'data: {"type":"response.output_item.added","item":{"type":"reasoning"}}\n\n'
+             b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n')
+    proxy.replies["A"] = setup
+    assert proxy.send() == (200, b"B")
+    assert proxy.seen == [("A", "m"), ("B", "m")]
+    proxy.seen.clear()
+    done = setup + b'data: {"type":"response.completed"}\n\n'
+    proxy.replies["A"] = done
+    assert proxy.send() == (200, done)
+    assert proxy.seen == [("A", "m")]

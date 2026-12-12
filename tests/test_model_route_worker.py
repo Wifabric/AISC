@@ -48,8 +48,8 @@ def _put_cc_switch_on_path(tmp_path, script: str, monkeypatch) -> None:
 def test_endpoint_yields_a_per_provider_worker_url(tmp_path, monkeypatch):
     _put_cc_switch_on_path(tmp_path, _FAKE.read_text(encoding="utf-8"), monkeypatch)
     with mw.endpoint("claude", _PROVIDER) as base:
-        assert base.startswith("http://127.0.0.1:")
-        port = int(base.rsplit(":", 1)[1])
+        assert base.pid
+        port = base.port
         assert 1024 <= port <= 65535
 
 
