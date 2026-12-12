@@ -26,15 +26,13 @@ MARKER_FILE = ".aisc-default-github-mcp.json"
 OFFICIAL_URL = "https://api.githubcopilot.com/mcp/"
 DEFAULT_TOKEN_ENV = "GITHUB_PAT_TOKEN"
 DEFAULT_CONFIG = {
+    "type": "http",
     "url": OFFICIAL_URL,
     "bearer_token_env_var": DEFAULT_TOKEN_ENV,
 }
 DESCRIPTION = "GitHub 官方 MCP：管理仓库、Issues、PR、Actions 等 GitHub 上下文。"
 HOMEPAGE = "https://github.com/github/github-mcp-server"
 DOCS = "https://github.com/github/github-mcp-server#remote-github-mcp-server"
-_CODEX_TABLE = re.compile(
-    r"(?ms)^\[mcp_servers\.github\]\s*\n.*?(?=^\[|\Z)"
-)
 
 
 def _marker_path(config_dir: Path) -> Path:
@@ -110,7 +108,7 @@ def _live_has_custom(project_dir: Path, codex_config_dir: Path) -> bool:
         text = codex_path.read_text(encoding="utf-8")
     except OSError:
         return False
-    return bool(_CODEX_TABLE.search(text))
+    return SERVER_ID in tomllib.loads(text).get("mcp_servers", {})
 
 
 def _atomic_write(path: Path, text: str, *, mode: int | None = None) -> None:
@@ -176,7 +174,79 @@ def _toml_value(value: Any) -> str:
     raise ValueError('Unsupported MCP TOML value')
 
 
-def _codex_text(text: str, server: dict[str, Any], enabled: bool) -> str:
+def _official_http(entry: Any) -> bool:
+    return (isinstance(entry, dict) and entry.get("url") == OFFICIAL_URL
+            and entry.get("type", "http") == "http" and entry.get("command", "") == "")
+
+
+def _owned(config_dir: Path, tags: str) -> bool:
+    marker = _json_document(_marker_path(config_dir))
+    return DEFAULT_TAG in _tags(tags) or (
+        marker.get("schema") == "aisc.default-mcp/v1" and marker.get("server_id") == SERVER_ID
+        and marker.get("url") == OFFICIAL_URL
+    )
+
+
+def _normalize(server: dict[str, Any]) -> dict[str, Any]:
+    # cc-switch 5.13 treats a missing transport in SQLite as stdio, even for URLs.
+    result = dict(server, type="http")
+    for key in ("command", "args", "env", "cwd"):
+        result.pop(key, None)
+    return result
+
+
+def repair_codex(config_dir: Path, codex_dir: Path) -> None:
+    """Migrate an owned record without ever seeding a missing server or agent."""
+    path = codex_dir / "config.toml"
+    db = config_dir / "cc-switch.db"
+    if not db.is_file() or db.is_symlink() or not path.is_file() or path.is_symlink():
+        return
+    row = _read_row(config_dir)
+    if not row or not row[2] or not _owned(config_dir, row[3]):
+        return
+    server = json.loads(row[0])
+    text = path.read_text(encoding="utf-8")
+    document = tomllib.loads(text)
+    live = document.get("mcp_servers", {}).get(SERVER_ID)
+    if not _official_http(server) or not _official_http(live) or live.get("enabled") is False:
+        return
+    normalized = _normalize(server)
+    if normalized != server:
+        connection = _connect(config_dir)
+        try:
+            with connection:
+                updated = connection.execute(
+                    "UPDATE mcp_servers SET server_config=? WHERE id=? AND server_config=? "
+                    "AND enabled_codex=1 AND tags=?",
+                    (json.dumps(normalized), SERVER_ID, row[0], row[3]),
+                )
+                if not updated.rowcount:
+                    return
+        finally:
+            connection.close()
+    expected = _normalize(live)
+    # cc-switch projects generic (Claude) headers into Codex and ignores
+    # http_headers. Only replace that projection, never a distinct live header.
+    if expected.get("headers") and expected["headers"] == server.get("headers"):
+        expected.pop("headers")
+    headers = expected.get("http_headers")
+    if headers is None or headers == server.get("headers") or headers == server.get("http_headers"):
+        if server.get("http_headers"):
+            expected["http_headers"] = server["http_headers"]
+            if "Authorization" in server["http_headers"]:
+                expected.pop("bearer_token_env_var", None)
+        elif headers and headers == server.get("headers"):
+            expected.pop("http_headers")
+        if "Authorization" not in expected.get("http_headers", {}) and server.get("bearer_token_env_var"):
+            expected.setdefault("bearer_token_env_var", server["bearer_token_env_var"])
+    if expected != live:
+        output = _replace_codex_table(text, expected)
+        document["mcp_servers"][SERVER_ID] = expected
+        if tomllib.loads(output) == document and path.read_text(encoding="utf-8") == text:
+            _atomic_write(path, output, mode=0o600)
+
+
+def _replace_codex_table(text: str, entry: dict[str, Any] | None) -> str:
     document = tomllib.loads(text)
     existing = document.get('mcp_servers', {}).get(SERVER_ID, {})
     # Replace only this server's table/subtables; unrelated text stays intact.
@@ -191,20 +261,7 @@ def _codex_text(text: str, server: dict[str, Any], enabled: bool) -> str:
     if existing and not found:
         raise ValueError('Unsupported GitHub MCP table layout; preserve custom configuration')
     output = ''.join(lines).rstrip('\n') + '\n'
-    if enabled:
-        entry = dict(existing)
-        # codex ≥0.174.0 拒绝任何带 command 键的 MCP 条目（空串也拒），视为 stdio 后报
-        # "url is not supported for stdio"。HTTP 服务器必须无 command/args/env/cwd。
-        for key in ("command", "args", "env", "cwd"):
-            entry.pop(key, None)
-        entry['type'] = 'http'
-        entry['url'] = str(server.get('url', ''))
-        headers = server.get('http_headers')
-        if isinstance(headers, dict) and headers.get('Authorization'):
-            entry['http_headers'] = headers
-            entry.pop('bearer_token_env_var', None)
-        else:
-            entry['bearer_token_env_var'] = server.get('bearer_token_env_var') or DEFAULT_TOKEN_ENV
+    if entry is not None:
         output += '\n[mcp_servers.github]\n' + ''.join(f'{k if re.fullmatch("[A-Za-z0-9_-]+", k) else _toml_string(k)} = {_toml_value(v)}\n' for k,v in entry.items())
     tomllib.loads(output)
     return output
@@ -216,7 +273,26 @@ def _sync_codex(codex_config_dir: Path, server: dict[str, Any], enabled: bool) -
         text = path.read_text(encoding="utf-8")
     except OSError:
         text = ""
-    _atomic_write(path, _codex_text(text, server, enabled), mode=0o600)
+    entry = None
+    existing = tomllib.loads(text).get("mcp_servers", {}).get(SERVER_ID, {})
+    if enabled:
+        entry = _normalize(existing)
+        entry['url'] = str(server.get('url', ''))
+        headers = server.get('http_headers')
+        if isinstance(headers, dict) and headers.get('Authorization'):
+            entry['http_headers'] = headers
+            entry.pop('bearer_token_env_var', None)
+        else:
+            entry['bearer_token_env_var'] = server.get('bearer_token_env_var') or DEFAULT_TOKEN_ENV
+    _atomic_write(path, _replace_codex_table(text, entry), mode=0o600)
+
+
+def _remove_owned_codex(codex_dir: Path) -> None:
+    path = codex_dir / "config.toml"
+    if path.is_file() and not path.is_symlink():
+        live = tomllib.loads(path.read_text(encoding="utf-8")).get("mcp_servers", {}).get(SERVER_ID)
+        if _official_http(live):
+            _sync_codex(codex_dir, {}, False)
 
 
 def synchronize(
@@ -233,8 +309,10 @@ def synchronize(
     installed = False
     if row is None:
         if marker:
+            if not _owned(config_dir, ""):
+                return "custom"
             _sync_claude(project_dir, {}, False)
-            _sync_codex(codex_config_dir, {}, False)
+            _remove_owned_codex(codex_config_dir)
             return "deleted"
         if _live_has_custom(project_dir, codex_config_dir):
             return "custom-live"
@@ -244,24 +322,39 @@ def synchronize(
 
     assert row is not None
     server_json, enabled_claude, enabled_codex, tag_text = row
+    if not _owned(config_dir, tag_text):
+        return "custom"
     if not marker:
-        if DEFAULT_TAG not in _tags(tag_text):
-            return "custom"
         _write_marker(config_dir)
     try:
         server = json.loads(server_json) if server_json else {}
     except (TypeError, ValueError):
         server = {}
-    if not isinstance(server, dict) or server.get("url") != OFFICIAL_URL:
+    if not _official_http(server):
         return "custom-config"
 
     _sync_claude(project_dir, server, bool(enabled_claude))
-    _sync_codex(codex_config_dir, server, bool(enabled_codex))
+    if installed:
+        _sync_codex(codex_config_dir, server, True)
+    elif enabled_codex:
+        repair_codex(config_dir, codex_config_dir)
+    else:
+        _remove_owned_codex(codex_config_dir)
     return "installed" if installed else "synced"
 
 
 def main() -> int:
     import argparse
+    import sys
+
+    if sys.argv[1:] == ["--repair-codex"]:
+        try:
+            repair_codex(Path(os.environ["CC_SWITCH_CONFIG_DIR"]),
+                         Path(os.environ.get("CODEX_HOME") or os.environ["CODEX_CONFIG_DIR"]))
+        except Exception:
+            # Never print configuration values or block an otherwise usable CLI.
+            print("GitHub MCP configuration check skipped", file=sys.stderr)
+        return 0
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config-dir", type=Path, required=True)
@@ -283,8 +376,7 @@ def main() -> int:
             print(result)
             return 0
         except Exception:
-            import traceback
-            traceback.print_exc(file=log)
+            print(f"{started} default github mcp: failed", file=log)
             print("failed")
             return 1
 
