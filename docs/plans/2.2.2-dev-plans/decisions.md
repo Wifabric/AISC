@@ -126,3 +126,7 @@
   - b2（T2+T3）cc-switch routing usage 报错 + 路由/聚合排序派发 + 「路由/聚合能否复用直连配置方式」调查；
   - b3（T4+T5）容器镜像缺 docker CLI + codex 0.166 未联动 0.174。
 - **T3 调查**：主开发选「当场 grill 澄清」路由/聚合配置预期，再拆工单；若触及共享契约，该项转下版 U-N。
+
+## 发布前 bump 裁定（preview.2，2026-12-12）
+
+主开发裁定：preview.2 构建前跑 `scripts/refresh-offline-deps.sh`，把内嵌工具 bump 到 npm/GitHub latest（codex 0.174.0→0.177.1、claude 2.1.337→2.1.341、cc-switch v5.11.4→v5.13.0 等），满足 D-16「安装包更新时内嵌工具 bump 到构建时最新稳定版」。执行时机：b18–b20 合入集成分支后、preview.2 tag 前。
