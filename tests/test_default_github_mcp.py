@@ -212,6 +212,29 @@ class DefaultGithubMcpTests(unittest.TestCase):
                                  dict(type="http", url=server["url"], http_headers=server["http_headers"]))
                 self.assertEqual(json.loads(self._row(config)[0]), dict(server, type="http"))
 
+    def test_personal_auth_survives_managed_sync_and_deletion(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config, project, codex = self._layout(Path(temp))
+            self._sync(config, project, codex)
+            path = codex / "config.toml"
+            for state in ("managed", "disabled", "deleted"):
+                with contextlib.closing(sqlite3.connect(config / "cc-switch.db")) as db:
+                    if state == "deleted":
+                        db.execute("DELETE FROM mcp_servers")
+                    else:
+                        server = {"url": DEFAULT_MCP.OFFICIAL_URL,
+                                  "http_headers": {"Authorization": "Bearer synthetic"}}
+                        db.execute("UPDATE mcp_servers SET server_config=?, enabled_codex=?",
+                                   (json.dumps(server), state == "managed"))
+                    db.commit()
+                for auth in ('http_headers={X="mine"}', 'bearer_token_env_var="PERSONAL"'):
+                    with self.subTest(state=state, auth=auth):
+                        text = '[mcp_servers.github]\nurl="https://api.githubcopilot.com/mcp/"\n' + auth + '\n'
+                        path.write_text(text)
+                        DEFAULT_MCP.repair_codex(config, codex)
+                        self._sync(config, project, codex)
+                        self.assertEqual(path.read_text(), text)
+
     def test_invalid_marker_cannot_remove_an_unowned_entry(self):
         with tempfile.TemporaryDirectory() as temp:
             config, project, codex = self._layout(Path(temp))
