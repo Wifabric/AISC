@@ -15,6 +15,10 @@ from pathlib import Path
 
 import pytest
 
+# This Linux container module uses select() on a pipe and a shebang executable.
+# Windows select() only accepts sockets. Run both handshakes in the Linux gate.
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX worker handshake, run via dev-test")
+
 
 _CONTAINER = Path(__file__).resolve().parents[1] / "container"
 _loader = importlib.machinery.SourceFileLoader(

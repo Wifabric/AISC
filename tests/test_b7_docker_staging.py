@@ -105,11 +105,18 @@ def npm_install(root: Path, arch: str = "amd64", **overrides: str) -> subprocess
 dpkg() { echo "$AISC_TEST_ARCH"; }
 npm() { printf '%s\n' "$*" >> "$AISC_TEST_ROOT/npm.log"; }
 ln() { :; }
-claude() { :; }
-codex() { :; }
+claude() { test "$1" = --version && echo "${TEST_CLAUDE_ACTUAL:-$CLAUDE_CODE_VERSION} (Claude Code)"; }
+codex() { test "$1" = --version && echo "codex-cli ${TEST_CODEX_ACTUAL:-$CODEX_VERSION}"; }
 '''
     return shell(commands + remap(run_block("npm config set registry"), root), root,
                  AISC_TEST_ARCH=arch, **overrides)
+
+
+@pytest.mark.parametrize("cli", ["CLAUDE", "CODEX"])
+def test_npm_rejects_installed_version_drift(sandbox: Path, cli: str):
+    npm_family(sandbox, "claude-code", PINS["CLAUDE_CODE_VERSION"])
+    npm_family(sandbox, "codex", PINS["CODEX_VERSION"])
+    assert npm_install(sandbox, **{f"TEST_{cli}_ACTUAL": "0.0.1"}).returncode != 0
 
 
 def test_npm_uses_exact_pin_and_declared_codex_alias_despite_old_archives(sandbox: Path):

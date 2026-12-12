@@ -43,7 +43,12 @@ done
 
 if $RELEASE && $SCOPED; then echo "release requires full checks" >&2; exit 2; fi
 py="$root/.venv/bin/python"
-if [[ "$OSTYPE" == msys* ]]; then py="$(command -v python)" || exit 1; fi
+if [[ "$OSTYPE" == msys* ]]; then
+    # Git Bash puts mingw64/bin first. Tests locate the sibling bin/bash.exe
+    # from Git for Windows' public cmd/git.exe entry point.
+    if [[ -x /cmd/git.exe ]]; then export PATH="/cmd:$PATH"; fi
+    py="$(command -v python)" || exit 1
+fi
 [ -x "$py" ] || py="$(command -v python3)" || { echo "no python found" >&2; exit 1; }
 
 # rustup 用户安装时非交互 shell 可能没有 ~/.cargo/bin

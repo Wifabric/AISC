@@ -11,10 +11,15 @@ $options = @()
 if ($Scoped) { $options += '--scoped' }
 if ($Release) { $options += '--release' }
 # Keep Windows fixture paths short without deleting another test run's temp files.
-$short = Join-Path 'C:\' ('pt' + $PID)
+$short = 'C:\pt'
 try {
     New-Item -ItemType Directory -Path $short -Force | Out-Null
     $env:TMP = $env:TEMP = $short
+    $base = Join-Path $short ([guid]::NewGuid().ToString("N").Substring(0, 7))
+    if (Test-Path -LiteralPath $base) { throw "Temporary path already exists" }
+    # pytest tokenizes PYTEST_ADDOPTS with shlex, which consumes backslashes.
+    $base = $base.Replace('\', '/')
+    $env:PYTEST_ADDOPTS = "$env:PYTEST_ADDOPTS --basetemp=$base"
 } catch { Write-Warning 'Using default temp path. Long fixtures may exceed MAX_PATH.' }
 & $bash "$PSScriptRoot/local-gates.sh" @options
 exit $LASTEXITCODE

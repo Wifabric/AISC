@@ -148,7 +148,15 @@ class ReconcileTests(unittest.TestCase):
         external = self.root / "external-skill"
         external.mkdir()
         (external / "SKILL.md").write_text("---\nname: external\n---\n")
-        (self.root / "skills" / "linked").symlink_to(external, target_is_directory=True)
+        link = self.root / "skills" / "linked"
+        try:
+            link.symlink_to(external, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            # A directory junction also resolves to an external skill without elevation.
+            import _winapi
+            _winapi.CreateJunction(str(external), str(link))
         runner = FakeRunner()
         sync.reconcile(self.root, only="linked", runner=runner)
         row = self.conn.execute(
@@ -164,6 +172,7 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(runner.calls, [["skills", "sync"]])
 
     def test_missing_database_is_a_noop(self) -> None:
+        self.conn.close()  # Windows locks open database files.
         (self.root / "cc-switch.db").unlink()
         runner = FakeRunner()
         result = sync.reconcile(self.root, runner=runner)
