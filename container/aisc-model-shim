@@ -56,6 +56,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
@@ -252,6 +253,77 @@ def turn_identity(agent, headers, path, payload):
     return session, hashlib.sha256(signature).digest()
 
 
+CONNECT_TIMEOUT = 10
+FIRST_RESPONSE_TIMEOUT = 120
+IDLE_TIMEOUT = 600
+IDLE_ERROR = "The response stream timed out after output and was not replayed"
+
+
+INTERRUPTED = "The response stream was interrupted; this request was not replayed"
+
+
+class AttemptDeadline:
+    """Interrupt blocked headers and partial lines even when bytes keep arriving."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.phase = "connect"
+        self.until = time.monotonic() + CONNECT_TIMEOUT
+        self.expired = False
+        self.cancelled = False
+        self.finished = False
+
+    def output(self):
+        with self.lock:
+            if self.expired or time.monotonic() > self.until:
+                self.expired = True
+                return False
+            self.phase = "idle"
+            self.until = time.monotonic() + IDLE_TIMEOUT
+            return True
+
+    @contextmanager
+    def monitor(self, sock, connected, endpoint):
+        stop = threading.Event()
+
+        def watch():
+            while not stop.is_set():
+                if not connected() and not self.finished:
+                    self.cancelled = True
+                if self.finished:
+                    return
+                if self.cancelled or time.monotonic() >= self.until:
+                    self.expired = not self.cancelled
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    return
+                if self.phase == "connect":
+                    try:
+                        established = endpoint.upstream_connected()
+                    except OSError:
+                        established = False
+                    with self.lock:
+                        if established and self.phase == "connect" and time.monotonic() <= self.until:
+                            self.phase = "first"
+                            self.until = time.monotonic() + FIRST_RESPONSE_TIMEOUT
+                stop.wait(max(0, min(.025 if self.phase == "connect" else .1,
+                                     self.until - time.monotonic())))
+
+        thread = threading.Thread(target=watch, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join()
+
+
+def object_or_empty(value):
+    return value if isinstance(value, dict) else {}
+
+
 def stream_prefix(response):
     """Hold protocol setup frames until content, a tool call, or a terminal frame."""
     prefix = bytearray()
@@ -265,21 +337,42 @@ def stream_prefix(response):
         try:
             event = json.loads(line[5:])
         except ValueError:
-            break
+            if line[5:].strip() == b"[DONE]":
+                break
+            return b""  # e.g. an upstream that disconnected mid-frame
+        if not isinstance(event, dict):
+            return b""
         kind = event.get("type")
         if kind in ("error", "response.failed", "response.incomplete"):
             return b""
-        if kind in ("ping", "message_start", "response.created", "response.in_progress"):
-            continue
-        if kind == "response.output_item.added" and event.get("item", {}).get("type") == "message":
-            continue
-        if kind == "response.content_part.added" and not event.get("part", {}).get("text"):
-            continue
+        if kind in ("message_stop", "response.completed"):
+            break
         if kind == "content_block_start":
-            block = event.get("content_block", {})
-            if block.get("type") == "text" and not block.get("text"):
+            block = object_or_empty(event.get("content_block"))
+            if block.get("type") in ("tool_use", "server_tool_use") or block.get("text") or block.get("thinking"):
+                break
+        if kind == "response.output_item.added" and object_or_empty(event.get("item")).get("type") in (
+                "function_call", "custom_tool_call", "computer_call", "web_search_call", "mcp_call"):
+            break
+        if kind == "response.content_part.added" and object_or_empty(event.get("part")).get("text"):
+            break
+        delta = event.get("delta")
+        if isinstance(delta, dict):
+            if any(delta.get(k) for k in ("text", "thinking", "partial_json", "tool_calls", "stop_reason")):
+                break
+        elif isinstance(delta, str) and delta:
+            break
+        choices = event.get("choices")
+        if not isinstance(choices, list):
+            continue
+        for choice in choices:
+            if not isinstance(choice, dict):
                 continue
-        break
+            change = object_or_empty(choice.get("delta"))
+            if choice.get("finish_reason") or change.get("content") or change.get("tool_calls"):
+                return bytes(prefix)
+    else:
+        return b""
     return bytes(prefix)
 
 
@@ -296,13 +389,36 @@ def check_stopped(key, reserve=False):
             _inflight.add(key)
 
 
+def dispatch_view(provider):
+    # Repointing the head changes is_current and pins inherited policies.
+    # Eligibility has already been applied to both snapshots. Keep checking
+    # membership and all other fields, including credentials and transport.
+    return {k: v for k, v in provider.items()
+            if k not in ("is_current", "routing_policy", "aggregate_policy")}
+
+
+def snapshot_guard(connected, providers, refresh):
+    def snapshot(rows):
+        return {pid: (dispatch_view(provider), tuple(models))
+                for pid, (provider, models) in rows.items()}
+
+    initial = snapshot(providers)
+    return lambda: connected() and initial == snapshot(refresh())
+
+
 class ShimHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     agent = "claude"
     upstream = "http://127.0.0.1:15721"
 
-    def log_message(self, fmt: str, *args: Any) -> None:  # noqa: D401
-        sys.stderr.write(f"[model-shim:{self.agent}] {self.address_string()} {fmt % args}\n")
+    def log_request(self, code="-", size="-"):
+        # BaseHTTPRequestHandler includes the raw request target (possibly credentials).
+        self.log_message("HTTP %s", code)
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        # Parser errors may include untrusted input as well.
+        event = fmt % args if fmt == "HTTP %s" else "HTTP protocol error"
+        sys.stderr.write(f"[model-shim:{self.agent}] {self.log_date_time_string()} {event}\n")
 
     # -- core -------------------------------------------------------------
 
@@ -325,7 +441,10 @@ class ShimHandler(BaseHTTPRequestHandler):
             except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError,
                     model_routes.adapter()["AdapterError"]) as exc:
                 message = str(exc) if isinstance(exc, model_routes.RouteError) else "Model routing failed"
-                self._route_error(message)
+                if self._connected():
+                    self._route_error(message)
+                else:
+                    self.close_connection = True
                 return
         out_body = body
         try:
@@ -363,7 +482,7 @@ class ShimHandler(BaseHTTPRequestHandler):
         with resp:
             self._stream(resp)
 
-    def _stream(self, resp, first=b"", *, events=False) -> None:
+    def _stream(self, resp, first=b"", *, events=False, deadline=None) -> None:
         self._committed = True
         self.send_response(resp.status)
         for key, value in resp.headers.items():
@@ -374,23 +493,55 @@ class ShimHandler(BaseHTTPRequestHandler):
         try:
             self.end_headers()
             terminal = not events
+            failed = False
             while True:
-                chunk = first or (resp.readline(1024 * 1024) if events else resp.read1(8192))
+                try:
+                    chunk = first or (resp.readline(1024 * 1024) if events else resp.read1(8192))
+                except (OSError, http.client.HTTPException):
+                    if not events:
+                        raise
+                    chunk = b""
                 first = b""
+                if deadline and deadline.cancelled:
+                    self._interrupted = True
+                    self.close_connection = True
+                    return
+                if deadline and not deadline.output():
+                    self._idle_timeout = True
+                    terminal = False
+                    chunk = b""
                 if not chunk:
                     break
-                if events and (b"message_stop" in chunk or b"response.completed" in chunk):
+                if events:
                     for line in chunk.splitlines():
-                        if line.startswith(b"data:"):
-                            try:
-                                terminal |= json.loads(line[5:]).get("type") in ("message_stop", "response.completed")
-                            except (ValueError, AttributeError):
-                                pass
+                        if not line.startswith(b"data:"):
+                            continue
+                        if line[5:].strip() == b"[DONE]":
+                            terminal = True
+                            continue
+                        try:
+                            kind = object_or_empty(json.loads(line[5:])).get("type")
+                        except ValueError:
+                            continue
+                        terminal |= kind in ("message_stop", "response.completed")
+                        failed |= kind in ("error", "response.failed", "response.incomplete")
                 self.wfile.write(f"{len(chunk):X}\r\n".encode() + chunk + b"\r\n")
                 self.wfile.flush()
+            # Once the terminating chunk is sent a normal client may close immediately.
+            if deadline:
+                deadline.finished = True
+            self._interrupted = failed or not terminal or bool(resp.length) or not self._connected()
+            if self._interrupted and not events:
+                self.close_connection = True
+                return
+            if events and not terminal and not failed:
+                code, message = ("timeout", IDLE_ERROR) if self._idle_timeout else ("interrupted", INTERRUPTED)
+                error = json.dumps({"type": "error", "code": code, "message": message,
+                                    "error": {"type": code, "message": message}})
+                frame = f"\n\nevent: error\ndata: {error}\n\n".encode()
+                self.wfile.write(f"{len(frame):X}\r\n".encode() + frame + b"\r\n")
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
-            self._interrupted = not terminal
         except Exception:  # noqa: BLE001 — client went away mid-stream
             self._interrupted = True
             self.close_connection = True
@@ -405,39 +556,45 @@ class ShimHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _connected(self):
-        if not select.select([self.connection], [], [], 0)[0]:
-            return True
-        return bool(self.connection.recv(1, socket.MSG_PEEK))
+        try:
+            if not select.select([self.connection], [], [], 0)[0]:
+                return True
+            return bool(self.connection.recv(1, socket.MSG_PEEK))
+        except OSError:
+            return False
 
     def _attempt(self, provider, body, valid):
-        with model_route_worker.endpoint(self.agent, provider) as base:
+        with model_route_worker.endpoint(self.agent, provider) as endpoint:
             if not valid():
                 raise model_routes.RouteError("Routing changed or the client disconnected")
-            request = urllib.request.Request(base + self.path, data=body, method="POST")
             # Credentials come only from the selected row in the private worker.
-            for name in ("Content-Type", "Accept", "anthropic-version", "anthropic-beta"):
-                if name in self.headers:
-                    request.add_header(name, self.headers[name])
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            try:
-                with opener.open(request, timeout=600) as response:
-                    if "text/event-stream" in response.headers.get("Content-Type", ""):
-                        first = stream_prefix(response)
-                        if not first:
-                            return False
-                        # Once headers or content reach the client, this attempt is final.
-                        self._stream(response, bytes(first), events=True)
-                    else:
-                        first = response.read1(8192)
-                        if not first:
-                            return False
-                        self._stream(response, first)
+            headers = {name: self.headers[name] for name in
+                       ("Content-Type", "Accept", "anthropic-version", "anthropic-beta")
+                       if name in self.headers}
+            with closing(http.client.HTTPConnection("127.0.0.1", endpoint.port, timeout=CONNECT_TIMEOUT)) as conn:
+                try:
+                    conn.connect()
+                    conn.sock.settimeout(None)
+                    deadline = AttemptDeadline()
+                    # HTTPConnection can release its socket on receiving Connection: close.
+                    with closing(conn.sock.dup()) as sock, deadline.monitor(sock, self._connected, endpoint):
+                        conn.request("POST", self.path, body, headers)
+                        response = conn.getresponse()
+                        with response:
+                            if response.status in (401, 403, 429) or response.status >= 500:
+                                return False
+                            if response.status >= 300:
+                                raise model_routes.RouteError(f"Upstream rejected the request (HTTP {response.status})")
+                            events = "text/event-stream" in response.headers.get("Content-Type", "")
+                            first = stream_prefix(response) if events else response.read1(8192)
+                            if not first or not self._connected() or not deadline.output():
+                                return False
+                            self._stream(response, first, events=events, deadline=deadline)
+                    if deadline.cancelled or deadline.expired:
+                        self._interrupted = True
                     return True
-            except urllib.error.HTTPError as exc:
-                exc.close()
-                return False
-            except (urllib.error.URLError, ConnectionError, TimeoutError, http.client.HTTPException):
-                return False
+                except (ConnectionError, TimeoutError, http.client.HTTPException):
+                    return False
 
     def _route(self, body, policy):
         if self.headers.get("Content-Encoding") not in (None, "identity"):
@@ -446,11 +603,17 @@ class ShimHandler(BaseHTTPRequestHandler):
         model = payload.get("model") if isinstance(payload, dict) else None
         if not isinstance(model, str):
             raise model_routes.RouteError("A model ID is required in routing mode")
+        if self.agent == "claude":
+            resolved = model_routes.claude_wire_model(model, policy[0])
+            if resolved != model:
+                model = payload["model"] = resolved
+                body = json.dumps(payload, ensure_ascii=False).encode()
         session, key = turn_identity(self.agent, self.headers, self.path, payload)
         check_stopped(key, reserve=True)
         self._interrupted = False
         self._committed = False
-        failure = "The response stream was interrupted; this request was not replayed"
+        self._idle_timeout = False
+        failure = INTERRUPTED
 
         def connected():
             return self._connected() and model_routes.policy(self.agent) == policy
@@ -459,7 +622,7 @@ class ShimHandler(BaseHTTPRequestHandler):
             if policy[0] == "aggregate":
                 self._aggregate(model, session, payload, body, connected)
             else:
-                self._dispatch(model, session, body, connected)
+                self._dispatch(model, body, connected)
         except model_routes.RouteError as exc:
             self._interrupted = True
             failure = str(exc)
@@ -468,59 +631,67 @@ class ShimHandler(BaseHTTPRequestHandler):
             with _stopped_lock:
                 _inflight.discard(key)
                 if key and self._interrupted:
-                    _stopped[key] = (time.monotonic() + 600, failure)
+                    _stopped[key] = (time.monotonic() + 600, IDLE_ERROR if self._idle_timeout else failure)
 
     def _aggregate(self, model, session, payload, body, connected):
         providers = model_routes.aggregate_providers(self.agent)
 
-        def valid():
-            return connected() and providers == model_routes.aggregate_providers(self.agent)
+        valid = snapshot_guard(connected, providers, lambda: model_routes.aggregate_providers(self.agent))
 
-        def attempt(pid, data):
-            if not valid():
-                raise model_routes.RouteError("Routing changed or the client disconnected")
-            try:
-                return self._attempt(providers[pid][0], data, valid)
-            except (OSError, subprocess.SubprocessError):
-                if self._committed:
-                    self._interrupted = True
-                    return True
-                return False  # isolated worker could not start
+        def attempt(target, data):
+            matches = (provider for provider, models in providers.values()
+                       if model_routes.offers(self.agent, models, target))
+            return self._try_providers(matches, data, valid, "aggregate")
 
-        for pid, (_, models) in providers.items():
-            if model in models:
-                if attempt(pid, body):
-                    return
-        options = sorted({m for _, models in providers.values() for m in models if m != model})
+        if attempt(model, body):
+            return
+        options = sorted({m for _, models in providers.values()
+                          for m in model_routes.offered_models(self.agent, models) if m != model})
         if not options:
             raise model_routes.RouteError("No enabled provider is available for this model")
         selected = model_routes.wait_for_decision(self.agent, model, "", "", session, valid, options=options)
         if not selected:
             raise model_routes.RouteError("Model selection cancelled or expired")
         selected_body = json.dumps({**payload, "model": selected}, ensure_ascii=False).encode()
-        for pid, (_, models) in providers.items():
-            if selected in models and attempt(pid, selected_body):
-                return
-        raise model_routes.RouteError("The selected model is unavailable")
+        if not attempt(selected, selected_body):
+            raise model_routes.RouteError("The selected model is unavailable")
 
-    def _dispatch(self, model, session, body, connected):
+    def _dispatch(self, model, body, connected):
         targets, providers = model_routes.candidates(self.agent, model)
 
-        def valid():
-            return connected() and (targets, providers) == model_routes.candidates(self.agent, model)
+        def for_target(rows):
+            return {pid: (provider, (model,)) for pid, provider in rows.items()}
 
-        preferred = targets[0]
-        if preferred in providers and self._attempt(providers[preferred], body, valid):
-            return
-        alternate = next((p for p in targets[1:] if p in providers), None)
-        if not alternate:
-            raise model_routes.RouteError("Preferred provider unavailable; no allowed alternate for this model")
-        if not model_routes.wait_for_decision(self.agent, model, preferred, alternate, session, valid):
-            raise model_routes.RouteError("Fallback cancelled or expired")
+        valid = snapshot_guard(connected, for_target(providers),
+                               lambda: for_target(model_routes.candidates(self.agent, model)[1]))
+
+        if not self._try_providers((providers[pid] for pid in targets), body, valid, "routing"):
+            raise model_routes.RouteError("All enabled providers failed for this model")
+
+    def _try_providers(self, providers, body, valid, mode):
+        for attempt, provider in enumerate(providers, 1):
+            if not valid():
+                raise model_routes.RouteError("Routing changed or the client disconnected")
+            try:
+                if self._attempt(provider, body, valid):
+                    if attempt > 1 and not self._interrupted:
+                        # The client already has the response. Feedback must never trigger replay.
+                        try:
+                            print(f"{self.log_date_time_string()} failover success agent={self.agent} "
+                                  f"mode={mode} attempts={attempt}",
+                                  file=sys.stderr, flush=True)
+                            model_routes.notify_failover()
+                        except (OSError, sqlite3.Error):
+                            pass
+                    return True
+            except (OSError, subprocess.SubprocessError):
+                # Worker startup can fail before forwarding, or teardown after output.
+                if self._committed:
+                    self._interrupted = True
+                    return True
         if not valid():
-            raise model_routes.RouteError("Model routing changed while the request was waiting")
-        if not self._attempt(providers[alternate], body, valid):
-            raise model_routes.RouteError("The selected alternate is unavailable")
+            raise model_routes.RouteError("Routing changed or the client disconnected")
+        return False
 
     do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _relay
 

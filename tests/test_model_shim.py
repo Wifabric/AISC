@@ -160,13 +160,13 @@ class HttpRoundTripTests(unittest.TestCase):
             def do_POST(self) -> None:
                 n = int(self.headers.get("Content-Length") or 0)
                 seen["body"] = self.rfile.read(n).decode()
-                payload = (b'data: {"delta":1}\n\n' * 3)
+                payload = (b'data: {"delta":"ok"}\n\n' * 3)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 for i in range(3):
-                    self.wfile.write(b'data: {"delta":1}\n\n')
+                    self.wfile.write(b'data: {"delta":"ok"}\n\n')
                     self.wfile.flush()
 
             def log_message(self, *a) -> None:
@@ -194,6 +194,50 @@ class HttpRoundTripTests(unittest.TestCase):
         if cls._prev_cc is not None:
             os.environ["CC_SWITCH_CONFIG_DIR"] = cls._prev_cc
 
+    def test_default_and_explicit_models_reach_ordered_upstream(self):
+        from contextlib import nullcontext
+
+        role = "ANTHROPIC_DEFAULT_OPUS_MODEL"
+        native = "claude-opus-5"
+        providers = {
+            "blank": (dict(id="blank", is_current=True), []),
+            "custom": (dict(id="custom", role_env={role: "opus-a"},
+                            aggregate_policy="enabled", routing_policy="enabled"),
+                       ["opus-a", native]),
+        }
+        selected = []
+
+        def endpoint(agent, provider):
+            selected.append(provider["id"])
+            return nullcontext(S.model_route_worker.Endpoint(self.up.server_address[1]))
+
+        def send(model, expected, wire):
+            data = json.dumps({"model": model, "messages": []}).encode()
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.shim_port}/v1/messages",
+                                        data=data, timeout=4) as resp:
+                self.assertIn(b"delta", resp.read())
+            self.assertEqual(selected, [expected])
+            selected.clear()
+            self.assertEqual(json.loads(self.seen["body"])["model"], wire)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+                "os.environ", CC_SWITCH_CONFIG_DIR=tmp, CLAUDE_CONFIG_DIR=tmp), \
+                mock.patch.object(S.model_routes, "catalog", return_value=(providers, True)), \
+                mock.patch.object(S.model_route_worker, "endpoint", endpoint):
+            settings = Path(tmp) / "settings.json"
+            for mode in ("routing", "aggregate"):
+                with S.model_routes.state() as db:
+                    db.execute("INSERT OR REPLACE INTO mode VALUES('claude',?)", (mode,))
+                settings.write_text("{}")
+                providers["blank"][0].update(is_current=True)
+                providers["custom"][0].update(is_current=False)
+                send(native, "blank", native)
+                send("opus-a", "custom", "opus-a")
+                providers["blank"][0].update(is_current=False)
+                providers["custom"][0].update(is_current=True)
+                settings.write_text(json.dumps({"env": {role: native, role + "_NAME": "opus-a"}}))
+                send(native, "custom", "opus-a")
+
     def test_rewrite_and_stream(self) -> None:
         # Prime the tables cache with a mapping decision.
         S._CACHE.update({
@@ -212,7 +256,7 @@ class HttpRoundTripTests(unittest.TestCase):
         resp = urllib.request.urlopen(req, timeout=10)
         self.assertEqual(resp.status, 200)
         streamed = resp.read().decode()
-        self.assertEqual(streamed.count('data: {"delta":1}'), 3)  # SSE intact
+        self.assertEqual(streamed.count('data: {"delta":"ok"}'), 3)  # SSE intact
         sent = json.loads(self.seen["body"])
         self.assertEqual(sent["model"], "glm-4.6")  # rewritten
         self.assertEqual(sent["messages"][0]["content"], "hi")  # rest intact

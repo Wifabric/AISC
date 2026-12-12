@@ -116,5 +116,8 @@ def pytest_collection_modifyitems(config, items):
         stem = (module.__name__.rsplit(".", 1)[-1]
                 if module is not None
                 else os.path.basename(str(item.fspath)).rsplit(".", 1)[0])
+        # Executes Dockerfile fragments with local fixtures, no daemon needed.
+        if stem == "test_b7_docker_staging":
+            continue
         if "docker" in stem or stem in _DOCKER_ONLY_MODULES:
             item.add_marker(skip)

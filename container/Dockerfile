@@ -356,6 +356,7 @@ RUN mkdir -p /opt/aisc/factory/.claude/skills
 # 1. 注入全局 CLAUDE.md
 COPY container/global-claude.md /opt/aisc/factory/.claude/CLAUDE.md
 
+
 # b2 (2.2.0 D-3): the image presets no skills/MCP/plugins. Extension
 # configuration is installed explicitly through the extension market at runtime.
 # The official plugin marketplace catalog stays bundled offline so search/install
@@ -453,7 +454,8 @@ COPY container/aisc-extensions-adapter /usr/local/bin/aisc-extensions-adapter
 COPY --chmod=755 container/aisc-proxy-nodes /usr/local/bin/aisc-proxy-nodes
 # P3 热切换：模型映射 shim（15711/15712 → 15721/15722，见 entrypoint）
 COPY container/aisc-model-shim /usr/local/bin/aisc-model-shim
-RUN chmod +x /usr/local/bin/aisc-cc-provider /usr/local/bin/aisc-extensions-adapter /usr/local/bin/aisc-model-shim
+RUN chmod +x /usr/local/bin/aisc-cc-provider /usr/local/bin/aisc-extensions-adapter \
+        /usr/local/bin/aisc-model-shim
 
 # AISC web 服务访问（svc-1，docs/plans/container-service-access.md）：
 #   aisc-web-gateway  容器内 0.0.0.0:45871，按 Host: p<port>.localhost 把字节流

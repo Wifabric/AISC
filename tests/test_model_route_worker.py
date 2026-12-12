@@ -15,6 +15,10 @@ from pathlib import Path
 
 import pytest
 
+# This Linux container module uses select() on a pipe and a shebang executable.
+# Windows select() only accepts sockets. Run both handshakes in the Linux gate.
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX worker handshake, run via dev-test")
+
 
 _CONTAINER = Path(__file__).resolve().parents[1] / "container"
 _loader = importlib.machinery.SourceFileLoader(
@@ -44,8 +48,8 @@ def _put_cc_switch_on_path(tmp_path, script: str, monkeypatch) -> None:
 def test_endpoint_yields_a_per_provider_worker_url(tmp_path, monkeypatch):
     _put_cc_switch_on_path(tmp_path, _FAKE.read_text(encoding="utf-8"), monkeypatch)
     with mw.endpoint("claude", _PROVIDER) as base:
-        assert base.startswith("http://127.0.0.1:")
-        port = int(base.rsplit(":", 1)[1])
+        assert base.pid
+        port = base.port
         assert 1024 <= port <= 65535
 
 

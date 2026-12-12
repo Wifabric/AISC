@@ -10,6 +10,8 @@ topical plans under their own directories.
 
 ## Current active plan
 
+- [Workbench 2.2.2](2.2.2-dev-plans/README.md) 预览验证受阻。本地 preview.3 的 T5-A 失败。第 12 批 8 张工单与评审修复已集成，待合入 develop、核验同提交 CI 并复测 CI 预览安装包。见[切片交接](2.2.2-dev-plans/owners/implementation/HANDOFF.md)。
+
 - Workbench 2.2.1 已正式发布（2026-12-06，tag `v2.2.1`）。Provider 配置页重设计、路由/聚合回退链、远程 SSH 体验等，经 preview.4 → preview.7 四轮真机验证，交付确认 P1–P24 全 PASS；计划已[归档](../archive/2.2.1-dev-plans/README.md)，结项 [WRITEBACK](../../WRITEBACK.md)。
 
 - Workbench 2.1.20 已正式发布。11 项用户验收、公开安装包和反馈回写见[归档交付记录](../archive/2.1.20-dev-plans/DELIVERY.md)。

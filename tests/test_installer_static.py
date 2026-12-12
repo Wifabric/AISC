@@ -31,6 +31,21 @@ class NsisStaticTests(unittest.TestCase):
         self.lines = _lines(NSIS)
         self.text = "\n".join(self.lines)
 
+    def test_upgrade_removes_only_superseded_221_downloads_before_copy(self):
+        section = self.text.split("  Call CaptureOldImageId\n", 1)[1].split("  ; Copy resources", 1)[0]
+        self.assertIn(r'IfFileExists "$INSTDIR\aisc-bundle\manifest.json"', section)
+        prefix = 'Delete "$INSTDIR\\aisc-bundle\\container\\downloads\\'
+        self.assertCountEqual(
+            [line.strip() for line in section.splitlines() if line.strip().startswith("Delete ")],
+            [prefix + name + '"' for name in (
+                "cc-switch-cli-v5.11.4-linux-x64-musl.tar.gz",
+                "claude-code-2.1.337.tgz",
+                "claude-code-linux-x64-2.1.337.tgz",
+                "codex-0.174.0.tgz",
+                "codex-linux-x64-0.174.0-linux-x64.tgz",
+            )],
+        )
+
     def test_routes_cleanup_through_the_maintenance_service(self):
         self.assertIn("maintenance docker-cleanup --context uninstall", self.text)
         self.assertIn("maintenance docker-cleanup --context upgrade", self.text)

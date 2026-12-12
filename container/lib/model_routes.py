@@ -1,10 +1,12 @@
 """Model routing policy and one-shot confirmations shared by the UI adapter and shim."""
+import hashlib
 import json
 import os
 import re
 import runpy
 import socket
 import sqlite3
+import tempfile
 import time
 import tomllib
 import uuid
@@ -49,6 +51,7 @@ def state():
                       pid TEXT NOT NULL)""")
         # Separate table keeps B4 confirmations readable across upgrades.
         db.execute("CREATE TABLE IF NOT EXISTS model_choice(id TEXT PRIMARY KEY, options TEXT, selected TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS failover_notice(scope TEXT PRIMARY KEY, expires REAL)")
         yield db
 
 
@@ -77,10 +80,11 @@ def invalidate(agent):
         changed(db, agent)
 
 
-def pin_direct(agent):
+def pin_direct(agent, before=...):
     with state() as db:
         db.execute("INSERT OR REPLACE INTO mode VALUES(?, 'direct')", (agent,))
         changed(db, agent)
+        _sync_picker(db, agent, "direct", before)
 
 
 @lru_cache(maxsize=1)
@@ -222,14 +226,187 @@ def _save_direct_selection(db, agent):
                    (agent, current))
 
 
-def _dispatchable_ordered(db, agent, mode):
+def claude_wire_model(model, mode):
+    """Resolve cc-switch's synthetic role ID only for the active provider."""
+    root = os.environ.get("CLAUDE_CONFIG_DIR")
+    if not root or not model.startswith("claude-"):
+        return model
+    try:
+        env = json.loads((Path(root) / "settings.json").read_text(encoding="utf-8")).get("env") or {}
+    except (OSError, ValueError):
+        return model
+    for role in ("OPUS", "SONNET", "HAIKU"):
+        key = f"ANTHROPIC_DEFAULT_{role}_MODEL"
+        if env.get(key) != model or not env.get(key + "_NAME"):
+            continue
+        providers, _ = catalog("claude")
+        for view, models in providers.values():
+            if view.get("is_current") and eligible(view, mode):
+                roles = view.get("role_env") or {}
+                target = roles.get(key) or roles.get("ANTHROPIC_MODEL")
+                if target:
+                    target = re.sub(r"\[1m\]$", "", target, flags=re.I)
+                    if target in models:
+                        return target
+        break
+    return model
+
+
+# Native role IDs from the bundled Claude Code 2.1.346 and cc-switch 5.13.0
+# stubs. A blank mapping must never accept arbitrary third-party IDs.
+_NATIVE_ROLES = frozenset({
+    "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5",
+    "claude-haiku-5-5", "claude-haiku-4-5", "claude-fable-5-2", "claude-fable-5",
+})
+
+
+def offered_models(agent, models):
+    return _NATIVE_ROLES if agent == "claude" and not models else models
+
+
+def offers(agent, models, model):
+    return model in offered_models(agent, models)
+
+
+
+def picker_before_switch(agent):
+    # cc-switch can replace settings.json wholesale, including user edits.
+    root = os.environ.get("CLAUDE_CONFIG_DIR")
+    if agent == "claude" and root:
+        path = Path(root) / "settings.json"
+        if path.is_file():
+            settings = json.loads(path.read_text(encoding="utf-8"))
+            return settings.get("modelPicker"), settings.get("model")
+    return ...
+
+
+def refresh_claude_picker(before=...):
+    """Reconcile the picker after a provider edit or container restart."""
+    root = os.environ.get("CLAUDE_CONFIG_DIR")
+    if root:
+        obsolete = Path(root) / "commands" / "models.md"
+        # Only the exact b23 factory file. Do not follow a user's command links.
+        if (not obsolete.parent.is_symlink() and not obsolete.is_symlink()
+                and obsolete.is_file() and obsolete.stat().st_size == 648
+                and hashlib.sha256(obsolete.read_bytes()).hexdigest()
+                == "2750e565f1340ff3ff455088dca332d5a48a4518be8359115dff3eea1a096eb8"):
+            obsolete.unlink(missing_ok=True)
+    path = state_path()
+    if path and path.is_file():
+        with state() as db:
+            _sync_picker(db, "claude", _mode_row(db, "claude") or "aggregate", before)
+
+
+def _personal_picker(current, saved):
+    """Remove only unchanged injected options from a picker edited in place."""
+    applied = json.loads(saved["applied"])
+    original = json.loads(saved["original"])
+    if current == applied:
+        return original
+    if not isinstance(current, dict) or not isinstance(current.get("options"), list):
+        return current
+    additions = [row for row in current["options"] if row not in applied["options"]]
+    if len(additions) == len(current["options"]):
+        return current  # User supplied a replacement picker.
+    personal = dict(original or {})
+    if additions:
+        personal["options"] = [row for row in personal.get("options", [])
+                               if row not in additions] + additions
+    for key, value in current.items():
+        if key != "options" and value != applied.get(key):
+            personal[key] = value
+    return personal or original
+
+
+def _sync_picker(db, agent, mode, before=...):
+    root = os.environ.get("CLAUDE_CONFIG_DIR")
+    if agent != "claude" or not root:
+        return
+    path = Path(root) / "settings.json"
+    if not path.is_file():
+        return
+    db.execute("CREATE TABLE IF NOT EXISTS picker(path TEXT PRIMARY KEY, original TEXT, applied TEXT)")
+    saved = db.execute("SELECT original, applied FROM picker WHERE path=?", (str(path),)).fetchone()
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    current = settings.get("modelPicker")
+    current_model = settings.get("model")
+    original, selected = (current, current_model) if before is ... else before
+    if saved:
+        if before is ... and current is None:
+            original = json.loads(saved["original"])
+        else:
+            original = _personal_picker(original, saved)
+    pool = {}
+    if mode == "aggregate":
+        providers, active = catalog(agent)
+        if active:
+            pool = _aggregate_pool(db, agent, providers)
+    options = [{"model": model} for model in _aggregate_ids(pool.values())]
+    # Claude saves a native /model selection separately and appends it to
+    # the menu even if that option has since been withdrawn.
+    db.execute("CREATE TABLE IF NOT EXISTS picker_default(path TEXT PRIMARY KEY, model TEXT)")
+    default = db.execute("SELECT model FROM picker_default WHERE path=?", (str(path),)).fetchone()
+    if not saved and not options:
+        selected = current_model
+    personal_model = selected
+    if saved and {"model": selected} in json.loads(saved["applied"])["options"]:
+        personal_model = default["model"] if default else None
+        if {"model": selected} not in options:
+            selected = personal_model
+    if options:
+        db.execute("INSERT OR REPLACE INTO picker_default VALUES(?,?)", (str(path), personal_model))
+        target = {"options": options, "replaceBuiltInOptions": all(ids for _, ids in pool.values())}
+        db.execute("INSERT OR REPLACE INTO picker VALUES(?,?,?)",
+                   (str(path), json.dumps(original), json.dumps(target)))
+    elif saved or before is not ...:
+        target = original
+        db.execute("DELETE FROM picker WHERE path=?", (str(path),))
+        db.execute("DELETE FROM picker_default WHERE path=?", (str(path),))
+    else:
+        return
+    if current == target and current_model == selected:
+        return
+    if selected is None:
+        settings.pop("model", None)
+    else:
+        settings["model"] = selected
+    if target is None:
+        settings.pop("modelPicker", None)
+    else:
+        settings["modelPicker"] = target
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        tmp = Path(directory) / "settings.json"
+        tmp.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.chmod(0o600)
+        os.replace(tmp, path)
+
+
+def _dispatchable_ordered(db, agent, mode, third):
     """Eligible third-party providers in the user's card order."""
-    third, _ = catalog(agent)
     dispatchable = {pid: entry for pid, entry in third.items()
-                    if eligible(entry[0], mode) and entry[1]}
+                    if eligible(entry[0], mode) and (agent == "claude" or entry[1])}
     if not dispatchable:
         return []
     return [pid for pid, _ in _ordered_items(db, agent, dispatchable)]
+
+
+def _switch_pool_head(agent, third, head):
+    # A change of dispatch head must not remove the former current provider
+    # or enroll the new one in the other mode. Pin only inherited memberships
+    # that would flip as a side effect of cc-switch updating is_current.
+    api = adapter()
+    for pid, (view, _) in third.items():
+        current = bool(view.get("is_current"))
+        if current == (pid == head) or view.get("queue_enabled"):
+            continue
+        pins = {key: "enabled" if current else "disabled"
+                for mode, key in (("routing", "aiscRoutingPolicy"),
+                                  ("aggregate", "aiscAggregatePolicy"))
+                if view.get(f"{mode}_policy", "inherit") == "inherit"}
+        if pins:
+            api["_db_merge_meta"](agent, pid, pins)
+    api["op_switch"](agent, head)
+    api["_point_stub_at_shim"](agent)
 
 
 def _repoint_active_pool(db, agent, mode):
@@ -239,20 +416,42 @@ def _repoint_active_pool(db, agent, mode):
     means the documented default mode, aggregate."""
     if (_mode_row(db, agent) or "aggregate") != mode:
         return
-    ordered = _dispatchable_ordered(db, agent, mode)
-    if not ordered:
-        return
-    adapter()["op_switch"](agent, ordered[0])
-    adapter()["_point_stub_at_shim"](agent)
+    third, _ = catalog(agent)
+    ordered = _dispatchable_ordered(db, agent, mode, third)
+    if ordered:
+        _switch_pool_head(agent, third, ordered[0])
 
 
 def aggregate_providers(agent):
     providers, active = catalog(agent)
     if not active:
         raise RouteError("Aggregate routing requires an active third-party connection")
-    pool = {pid: entry for pid, entry in providers.items() if eligible(entry[0])}
     with state() as db:
-        return dict(_ordered_items(db, agent, pool))
+        return _aggregate_pool(db, agent, providers)
+
+
+def _aggregate_pool(db, agent, providers):
+    pool = {pid: entry for pid, entry in providers.items() if eligible(entry[0])}
+    return dict(_ordered_items(db, agent, pool))
+
+
+def aggregate_models(agent):
+    """The aggregate pool's model names as one ordered, deduplicated union.
+
+    Display-only counterpart to ``aggregate_providers`` (b23 / D-20 subitem 8):
+    provider order is the user's fallback order, so a model offered by several
+    providers keeps the first position and appears once. No provider source is
+    attached here — dispatch still happens in ``aisc-model-shim._aggregate``,
+    which sends a name to the first provider that offers it."""
+    return _aggregate_ids(aggregate_providers(agent).values())
+
+
+def _aggregate_ids(entries):
+    seen = {}
+    for _, models in entries:
+        for model in models:
+            seen.setdefault(model, None)
+    return list(seen)
 
 
 def rules(db, agent):
@@ -269,7 +468,7 @@ def candidates(agent, model):
         raise RouteError("Model routing requires an active third-party connection")
     with state() as db:
         chain = [pid for pid, (view, models) in _ordered_items(db, agent, providers)
-                 if model in models and eligible(view, "routing")]
+                 if offers(agent, models, model) and eligible(view, "routing")]
     if not chain:
         raise RouteError("No enabled provider offers this model")
     return chain, {pid: providers[pid][0] for pid in chain}
@@ -290,6 +489,13 @@ def check_entrypoint(agent):
         raise RouteError("Re-activate a third-party provider and reopen sessions using the old connection")
 
 
+def notify_failover():
+    # Coalesce bursts into one transient notice per container. Never store request data.
+    with state() as db:
+        db.execute("INSERT OR REPLACE INTO failover_notice VALUES(?,?)",
+                   (socket.gethostname(), time.time() + 30))
+
+
 def control(agent, request):
     action = request.get("action", "get")
     scope = socket.gethostname()
@@ -299,7 +505,12 @@ def control(agent, request):
                                  LEFT JOIN model_choice USING(id)
                                  WHERE scope=? AND decision IS NULL AND expires>? ORDER BY expires""",
                               (scope, time.time()))
-            return {"pending": [{**dict(r), "options": json.loads(r["options"] or "[]")} for r in rows]}
+            result = {"pending": [{**dict(r), "options": json.loads(r["options"] or "[]")} for r in rows]}
+            if db.execute("SELECT 1 FROM failover_notice WHERE scope=?", (scope,)).fetchone():
+                notice = db.execute("DELETE FROM failover_notice WHERE scope=? RETURNING expires", (scope,)).fetchone()
+                if notice and notice[0] > time.time():
+                    result["failover"] = True
+            return result
         if action == "decide":
             decision = request.get("decision")
             if decision not in ("confirm", "cancel"):
@@ -318,6 +529,9 @@ def control(agent, request):
                 raise RouteError("This request is no longer waiting")
             return {}
         providers, active = candidate_catalog(agent)
+        changing = action in ("mode", "save", "eligibility", "reorder")
+        if changing:
+            before = picker_before_switch(agent)
         if action == "save":
             model = request.get("model")
             targets = request.get("targets")
@@ -347,7 +561,6 @@ def control(agent, request):
             key = "aiscRoutingPolicy" if pool == "routing" else "aiscAggregatePolicy"
             adapter()["_db_merge_meta"](agent, pid, {key: setting})
             changed(db, agent)
-            providers, active = candidate_catalog(agent)
             # Enabling the rank-1 provider (or disabling the current head)
             # must move cc-switch's current to the new ordered head.
             _repoint_active_pool(db, agent, pool)
@@ -365,7 +578,8 @@ def control(agent, request):
             db.execute("DELETE FROM provider_order WHERE agent=?", (agent,))
             db.executemany("INSERT INTO provider_order VALUES(?,?,?)",
                            [(agent, seq, pid) for seq, pid in enumerate(order)])
-            changed(db, agent)
+            # Order is captured per request. Keep pending choices and the
+            # policy revision intact so an in-flight fallback can continue.
             active_mode = _mode_row(db, agent) or "aggregate"
             if active_mode in ("routing", "aggregate"):
                 _repoint_active_pool(db, agent, active_mode)
@@ -379,12 +593,9 @@ def control(agent, request):
             if previous_mode == "direct" and mode != "direct":
                 _save_direct_selection(db, agent)
             if mode in ("routing", "aggregate"):
-                # D-19: routing/aggregate 派发走 shim。需要至少一个可派发的
-                # 第三方（eligible + 提供模型），并且入口指到 shim。
                 third, _ = catalog(agent)
-                dispatchable = [pid for pid, (view, models) in third.items()
-                                if eligible(view, mode) and models]
-                if not dispatchable:
+                ordered = _dispatchable_ordered(db, agent, mode, third)
+                if not ordered:
                     raise RouteError(
                         "Activate a third-party provider and enable it for routing"
                         if mode == "routing"
@@ -393,12 +604,7 @@ def control(agent, request):
                 # 不是 catalog 的 sort_index 序；且无论是否已有 current 都要
                 # 重指，否则直连遗留的旧 is_current 会继续被 cc-switch 代理
                 # 当作活动供应商，与侧边栏排序1分叉。
-                ordered = [pid for pid, _ in _ordered_items(
-                    db, agent, {pid: third[pid] for pid in dispatchable})]
-                adapter()["op_switch"](agent, ordered[0])
-                # preview.5 手测：入口必须指到 shim。_point_stub_at_shim 幂等
-                # 改指入口、无副作用；op_switch 之后再调只是兜底，不重挂。
-                adapter()["_point_stub_at_shim"](agent)
+                _switch_pool_head(agent, third, ordered[0])
                 check_entrypoint(agent)
             if mode == "direct":
                 # Restore the direct-mode choice saved when the user left it;
@@ -419,6 +625,11 @@ def control(agent, request):
             changed(db, agent)
         mode = (db.execute("SELECT value FROM mode WHERE agent=?", (agent,)).fetchone()
                 or ("aggregate",))[0]
+        if changing:
+            _sync_picker(db, agent, mode, before)
+            # op_switch can change both current and inherited eligibility.
+            # Return the post-switch snapshot to the sidebar in this response.
+            providers, active = candidate_catalog(agent)
         pool = mode if mode in ("routing", "aggregate") else "aggregate"
         return {"mode": mode, "active": active, "rules": rules(db, agent),
                 "providers": [{"id": pid, "name": view["name"], "models": models,

@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import os
+import subprocess
+import sys
+import tomllib
 import json
 import sqlite3
 import tempfile
@@ -85,6 +90,7 @@ class DefaultGithubMcpTests(unittest.TestCase):
             server_config, claude, codex, tags = self._row(config_dir)
             self.assertEqual(json.loads(server_config), {
                 "url": "https://api.githubcopilot.com/mcp/",
+                "type": "http",
                 "bearer_token_env_var": "GITHUB_PAT_TOKEN",
             })
             self.assertTrue(claude)
@@ -99,6 +105,145 @@ class DefaultGithubMcpTests(unittest.TestCase):
             self.assertIn('type = "http"', codex_text)
             self.assertIn('url = "https://api.githubcopilot.com/mcp/"', codex_text)
             self.assertIn('bearer_token_env_var = "GITHUB_PAT_TOKEN"', codex_text)
+            self.assertNotIn('command', codex_text)
+
+    def test_codex_config_drops_stdio_keys_from_existing_github_entry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config_dir, project_dir, codex_dir = self._layout(Path(temp))
+            self._sync(config_dir, project_dir, codex_dir)
+            # cc-switch 曾写出带空 command 的 stdio 形态条目；codex >=0.174.0 见 command 即拒绝 url。
+            (codex_dir / "config.toml").write_text(
+                '[mcp_servers.github]\n'
+                'command = ""\n'
+                'args = []\n'
+                'env = {}\n'
+                'cwd = "/tmp"\n'
+                'url = "https://api.githubcopilot.com/mcp/"\n',
+                encoding="utf-8",
+            )
+
+            self.assertEqual(self._sync(config_dir, project_dir, codex_dir), "synced")
+
+            codex_text = (codex_dir / "config.toml").read_text(encoding="utf-8")
+            self.assertIn('[mcp_servers.github]', codex_text)
+            self.assertIn('url = "https://api.githubcopilot.com/mcp/"', codex_text)
+            for key in ("command", "args", "env", "cwd"):
+                self.assertNotIn(f"{key} =", codex_text)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux container wrappers")
+    def test_both_launchers_repair_historical_cc_switch_output_before_exec(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config, project, codex = self._layout(Path(temp))
+            self._sync(config, project, codex)
+            wrapper = (ROOT / "container/codex-wrapper").read_text().replace(
+                "/usr/local/bin/lib", str(MODULE_PATH.parent))
+            binary = Path(temp) / "codex-real"
+            binary.write_text("#!/bin/bash\n! grep -q command \"$CODEX_HOME/config.toml\"\n")
+            binary.chmod(0o755)
+            path = codex / "config.toml"
+            for agent in ("codex", "manual"):
+                with self.subTest(agent=agent):
+                    with contextlib.closing(sqlite3.connect(config / "cc-switch.db")) as db:
+                        db.execute("UPDATE mcp_servers SET server_config=?", (json.dumps({
+                            "url": DEFAULT_MCP.OFFICIAL_URL, "bearer_token_env_var": "MY_ENV",
+                        }),))
+                        db.commit()
+                    path.write_text('[mcp_servers.github]\ncommand=""\nargs=[]\nenv={}\ncwd="/"\n'
+                                    'url="https://api.githubcopilot.com/mcp/"\n'
+                                    'bearer_token_env_var="MY_ENV"\n[features]\nkeep=true\n')
+                    env = dict(os.environ, AISC_AGENT=agent, CODEX_HOME=str(codex),
+                               CODEX_CONFIG_DIR=str(codex), CC_SWITCH_CONFIG_DIR=str(config),
+                               NPM_CONFIG_PREFIX=temp, PATH=temp + ":" + os.environ["PATH"])
+                    result = subprocess.run(["bash", "-c", wrapper], env=env, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn(b"MY_ENV", result.stderr + result.stdout)
+                    self.assertEqual(json.loads(self._row(config)[0])["type"], "http")
+                    live = tomllib.loads(path.read_text())
+                    self.assertTrue(live["features"]["keep"])
+                    self.assertEqual(live["mcp_servers"]["github"], {
+                        "type": "http", "url": DEFAULT_MCP.OFFICIAL_URL,
+                        "bearer_token_env_var": "MY_ENV",
+                    })
+
+    def test_resync_and_startup_leave_custom_disabled_or_deleted_entries_untouched(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config, project, codex = self._layout(Path(temp))
+            self._sync(config, project, codex)
+            path = codex / "config.toml"
+            official = 'url="https://api.githubcopilot.com/mcp/"\n'
+            for fields in ('url="https://custom.example/mcp"\ncommand=""\n',
+                           'command="stdio"\n', official + 'command="real"\n',
+                           official + 'enabled=false\ncommand=""\n', ''):
+                with self.subTest(fields=fields):
+                    text = '[mcp_servers.github]\n' + fields if fields else 'model="keep"\n'
+                    path.write_text(text)
+                    DEFAULT_MCP.repair_codex(config, codex)
+                    self._sync(config, project, codex)
+                    self.assertEqual(path.read_text(), text)
+            (config / DEFAULT_MCP.MARKER_FILE).unlink()
+            with contextlib.closing(sqlite3.connect(config / "cc-switch.db")) as db:
+                db.execute("UPDATE mcp_servers SET tags='[]'")
+                db.commit()
+            text = '[mcp_servers.github]\n' + official + 'command=""\n'
+            path.write_text(text)
+            DEFAULT_MCP.repair_codex(config, codex)
+            self.assertEqual(self._sync(config, project, codex), "custom")
+            self.assertEqual(path.read_text(), text)
+
+    def test_repeated_sync_restores_codex_auth_after_cc_switch_projects_claude_headers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config, project, codex = self._layout(Path(temp))
+            self._sync(config, project, codex)
+            server = {"url": DEFAULT_MCP.OFFICIAL_URL,
+                      "headers": {"Authorization": "Bearer synthetic-claude"},
+                      "http_headers": {"Authorization": "Bearer synthetic-codex"}}
+            with contextlib.closing(sqlite3.connect(config / "cc-switch.db")) as db:
+                db.execute("UPDATE mcp_servers SET server_config=?", (json.dumps(server),))
+                db.commit()
+            path = codex / "config.toml"
+            path.write_text('[mcp_servers.github]\ncommand=""\n'
+                            'url="https://api.githubcopilot.com/mcp/"\n'
+                            'headers={Authorization="Bearer synthetic-claude"}\n'
+                            'http_headers={Authorization="Bearer synthetic-claude"}\n'
+                            'bearer_token_env_var="GITHUB_PAT_TOKEN"\n')
+            for _ in range(2):
+                self._sync(config, project, codex)
+                self.assertEqual(tomllib.loads(path.read_text())["mcp_servers"]["github"],
+                                 dict(type="http", url=server["url"], http_headers=server["http_headers"]))
+                self.assertEqual(json.loads(self._row(config)[0]), dict(server, type="http"))
+
+    def test_personal_auth_survives_managed_sync_and_deletion(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config, project, codex = self._layout(Path(temp))
+            self._sync(config, project, codex)
+            path = codex / "config.toml"
+            for state in ("managed", "disabled", "deleted"):
+                with contextlib.closing(sqlite3.connect(config / "cc-switch.db")) as db:
+                    if state == "deleted":
+                        db.execute("DELETE FROM mcp_servers")
+                    else:
+                        server = {"url": DEFAULT_MCP.OFFICIAL_URL,
+                                  "http_headers": {"Authorization": "Bearer synthetic"}}
+                        db.execute("UPDATE mcp_servers SET server_config=?, enabled_codex=?",
+                                   (json.dumps(server), state == "managed"))
+                    db.commit()
+                for auth in ('http_headers={X="mine"}', 'bearer_token_env_var="PERSONAL"'):
+                    with self.subTest(state=state, auth=auth):
+                        text = '[mcp_servers.github]\nurl="https://api.githubcopilot.com/mcp/"\n' + auth + '\n'
+                        path.write_text(text)
+                        DEFAULT_MCP.repair_codex(config, codex)
+                        self._sync(config, project, codex)
+                        self.assertEqual(path.read_text(), text)
+
+    def test_invalid_marker_cannot_remove_an_unowned_entry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config, project, codex = self._layout(Path(temp))
+            (config / DEFAULT_MCP.MARKER_FILE).write_text("{}")
+            path = codex / "config.toml"
+            text = '[mcp_servers.github]\nurl="https://api.githubcopilot.com/mcp/"\n'
+            path.write_text(text)
+            self._sync(config, project, codex)
+            self.assertEqual(path.read_text(), text)
 
     def test_existing_custom_database_row_is_never_replaced_or_synced(self):
         with tempfile.TemporaryDirectory() as temp:
