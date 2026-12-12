@@ -138,7 +138,7 @@ class CcSwitchRuntimeTests(unittest.TestCase):
         self.assertIn("--dangerously-bypass-approvals-and-sandbox", wrapper)
         self.assertIn("--dangerously-bypass-hook-trust", wrapper)
         self.assertIn("has_permission_flag", wrapper)
-        self.assertIn('exec codex-real "${full_access_flags[@]}" "$@"', wrapper)
+        self.assertIn('exec codex-real "$@"', wrapper)
 
     def test_cc_switch_wrapper_maps_temp_scope_and_defaults_project_to_root_app(self):
         wrapper = (ROOT / "container" / "cc-switch-wrapper").read_text(
@@ -1351,9 +1351,9 @@ class ContainerToolUpdateContractTests(unittest.TestCase):
         self.assertIn('/opt/aisc/toolchain/npm-global/bin/codex', wrapper)
         self.assertIn('/tmp/aisc-toolchain/npm-global/bin/codex', wrapper)
         # 命中即 exec，并保持默认全权限 flag 注入
-        self.assertIn('exec "$real_bin" "${full_access_flags[@]}" "$@"', wrapper)
+        self.assertIn('exec "$real_bin" "$@"', wrapper)
         # 全部未命中回退出厂二进制
-        self.assertIn('exec codex-real "${full_access_flags[@]}" "$@"', wrapper)
+        self.assertIn('exec codex-real "$@"', wrapper)
 
     def test_claude_wrapper_resolves_toolchain_bins_before_factory_real(self):
         wrapper = (ROOT / "container" / "claude-wrapper").read_text(encoding="utf-8")
@@ -1395,14 +1395,128 @@ class ContainerToolUpdateContractTests(unittest.TestCase):
         self.assertIn('export PATH="$TC/bin:$PATH:$TC/npm-global/bin:$TC/cargo/bin"', entrypoint)
         self.assertNotIn('export PATH="$TC/bin:$TC/npm-global/bin:$TC/cargo/bin:$PATH"', entrypoint)
 
+@unittest.skipUnless(os.name == "posix" and all(shutil.which(x) for x in
+                     ("bash", "node", "flock", "timeout")), "Linux toolchain")
 class CodexProjectMountUpdateShadowTests(unittest.TestCase):
-    def test_project_mount_updates_through_container_shadow(self):
-        wrapper = (ROOT / "container" / "codex-wrapper").read_text(encoding="utf-8")
-        self.assertIn('shadow_entry="$shadow_root/$revision/@openai/codex/bin/codex.js"', wrapper)
-        self.assertNotIn('rm -rf "$shadow_root"', wrapper)
-        self.assertIn("CODEX_MANAGED_BY_NPM=1", wrapper)
-        self.assertIn('node "$shadow_entry"', wrapper)
-        self.assertIn('cp -a "$scope_root"', wrapper)
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        prefix = self.root / "npm-global"
+        scope = prefix / "lib/node_modules/@openai"
+        entry = scope / "codex/bin/codex.js"
+        entry.parent.mkdir(parents=True)
+        (scope / "codex/package.json").write_text("{}")
+        self.platform = scope / "codex-linux-x64/package.json"
+        self.platform.parent.mkdir()
+        self.platform.write_text('{"version":"fixture"}')
+        entry.write_text("""
+const version = require("@openai/codex-linux-x64/package.json").version;
+if (process.argv[2] === "--version") console.log(version);
+else {
+    console.log("updated", ...process.argv.slice(2));
+    process.exit(Number(process.env.TASK_EXIT || "0"));
+}
+""")
+        entry.chmod(0o755)
+        (prefix / "bin").mkdir()
+        (prefix / "bin/codex").symlink_to(entry)
+        factory = self.root / "codex-real"
+        factory.write_text("""#!/bin/bash
+if [ "$1" = --version ]; then echo factory-1; exit 0; fi
+echo "factory $*"
+exit "${FACTORY_EXIT:-0}"
+""")
+        factory.chmod(0o755)
+        self.env = dict(os.environ, NPM_CONFIG_PREFIX=str(prefix), CODEX_CONFIG_DIR=temp.name,
+                        NODE_PATH="", PATH=f"{temp.name}:{os.environ['PATH']}")
+        self.cache = self.root / "shadow"
+        self.wrapper = (ROOT / "container/codex-wrapper").read_text(encoding="utf-8").replace(
+            "/opt/aisc/toolchain", temp.name).replace("/run/aisc/codex-packages", str(self.cache)
+        ).replace("/usr/local/bin/lib/env-inject.sh", "/dev/null")
+
+    def launch(self, args=("-s", "read-only", "hello"), **env):
+        return subprocess.run(["bash", "-c", self.wrapper, "codex", *args],
+                              cwd=self.root, env={**self.env, **env}, timeout=8,
+                              text=True, capture_output=True)
+
+    def test_default_permissions_apply_to_update_and_fallback(self):
+        self.assertEqual(self.launch(args=()).stdout,
+                         "updated --dangerously-bypass-approvals-and-sandbox\n")
+        self.platform.unlink()
+        shutil.rmtree(self.cache)
+        self.assertEqual(self.launch(args=()).stdout,
+                         "factory --dangerously-bypass-approvals-and-sandbox\n")
+
+    def test_shadow_resolves_sibling_platform_package(self):
+        for _ in range(2):
+            result = self.launch()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "updated -s read-only hello\n")
+
+
+    def assert_factory(self, result):
+        self.assertEqual(result.stdout, "factory -s read-only hello\n", result.stderr)
+        self.assertIn("factory-1", result.stderr)
+
+    def test_missing_platform_falls_back_once_then_retries(self):
+        self.platform.unlink()
+        result = self.launch(FACTORY_EXIT="17")
+        self.assert_factory(result)
+        self.assertEqual(result.returncode, 17)
+        self.platform.write_text('{"version":"repaired"}')
+        self.assertEqual(self.launch().stdout, "updated -s read-only hello\n")
+
+    def test_same_version_rebuilds_broken_cached_platform(self):
+        self.assertEqual(self.launch().returncode, 0)
+        cached = next(self.cache.rglob("codex-linux-x64/package.json"))
+        cached.unlink()
+        self.assertEqual(self.launch().stdout, "updated -s read-only hello\n")
+
+    def test_concurrent_first_start(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(self.launch) for _ in range(2)]
+            for future in futures:
+                self.assertEqual(future.result().stdout, "updated -s read-only hello\n")
+
+    def test_failed_copy_and_unavailable_factory(self):
+        copy = self.root / "cp"
+        copy.write_text("#!/bin/bash\nexit 1\n")
+        copy.chmod(0o755)
+        self.assert_factory(self.launch())
+        (self.root / "codex-real").write_text("#!/bin/bash\nexit 1\n")
+        result = self.launch()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("also unavailable", result.stderr)
+
+    def test_no_replay_after_task_failure_or_cancel(self):
+        for status in (1, 130):
+            result = self.launch(TASK_EXIT=str(status))
+            self.assertEqual(result.returncode, status)
+            self.assertEqual(result.stdout, "updated -s read-only hello\n")
+
+    def test_install_lock_timeout(self):
+        import fcntl
+        self.cache.mkdir()
+        with (self.cache / "install.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.wrapper = self.wrapper.replace("wait_seconds=120", "wait_seconds=1")
+            result = self.launch()
+            self.assert_factory(result)
+            self.assertIn("lock", result.stderr)
+        self.assertEqual(self.launch().returncode, 0)
+
+    def test_copy_timeout_then_retry(self):
+        copy = self.root / "cp"
+        copy.write_text("#!/bin/bash\nsleep 4\n")
+        copy.chmod(0o755)
+        self.wrapper = self.wrapper.replace("wait_seconds=120", "wait_seconds=1")
+        result = self.launch()
+        self.assert_factory(result)
+        self.assertIn("copy", result.stderr)
+        copy.unlink()
+        self.assertEqual(self.launch().stdout, "updated -s read-only hello\n")
 
 
 class ResolvedCcSwitchAssetPresetTests(unittest.TestCase):

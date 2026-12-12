@@ -61,52 +61,85 @@ for candidate in \
     fi
 done
 
-if [ -n "$real_bin" ]; then
-    # b13: Docker Desktop's project bind mount cannot rename the @openai/codex
-    # directory while Codex is executing from it (`codex update` → EACCES).
-    # Copy the complete @openai scope into the container filesystem and run
-    # that shadow entrypoint; npm still installs to the persistent prefix.
-    case "$real_bin" in
-        /opt/aisc/toolchain/npm-global/bin/codex)
-            resolved_bin="$(readlink -f "$real_bin")"
-            pkg_root="$(dirname "$(dirname "$resolved_bin")")"
-            scope_root="$(dirname "$pkg_root")"
-            # Other tabs can still be executing an older copy. Publish once
-            # per npm release and keep its executable until the container exits.
-            shadow_root=/run/aisc/codex-packages
-            revision="$(sha256sum < "$pkg_root/package.json")"
-            revision="${revision%% *}"
-            shadow_entry="$shadow_root/$revision/@openai/codex/bin/codex.js"
-            if [ ! -f "$shadow_entry" ]; then
-                mkdir -p -m 0700 "$shadow_root"
-                (
-                    flock -x 9
-                    [ ! -f "$shadow_entry" ] || exit 0
-                    stage="$(mktemp -d "$shadow_root/.install.XXXXXXXX")"
-                    trap 'rm -rf -- "$stage"' EXIT
-                    cp -a "$scope_root" "$stage/"
-                    mv -T "$stage" "$shadow_root/$revision"
-                ) 9>"$shadow_root/install.lock"
-            fi
-            export CODEX_MANAGED_BY_NPM=1
-            if [ "$has_permission_flag" = "0" ]; then
-                exec node "$shadow_entry" "${full_access_flags[@]}" "$@"
-            else
-                exec node "$shadow_entry" "$@"
-            fi
-            ;;
-        *)
-            if [ "$has_permission_flag" = "0" ]; then
-                exec "$real_bin" "${full_access_flags[@]}" "$@"
-            else
-                exec "$real_bin" "$@"
-            fi
-            ;;
-    esac
-fi
+# Only probe before handing over the user's arguments. Once exec succeeds,
+# the task owns its exit status and must never be replayed.
+wait_seconds=120
+shadow_root=/run/aisc/codex-packages
+entry=node_modules/@openai/codex/bin/codex.js
+
+probe_codex() {
+    timeout -k 2s 10s "$@" --version </dev/null 2>/dev/null
+}
+
+prepare_shadow() (
+    # The subshell owns the lock and removes only its private staging area.
+    if [ -t 2 ]; then echo "Codex: waiting for the installation lock..." >&2; fi
+    flock -x -w "$wait_seconds" 9 || return 71
+    if [ -f "$shadow_entry" ] && probe_codex node "$shadow_entry" >/dev/null; then
+        return 0
+    fi
+    stage="$(mktemp -d "$shadow_root/.install.XXXXXXXX")" || return 72
+    trap 'rm -rf -- "$stage"' EXIT
+    mkdir "$stage/node_modules" || return 72
+    if [ -t 2 ]; then echo "Codex: copying the updated runtime..." >&2; fi
+    timeout -k 5s "${wait_seconds}s" cp -a "$scope_root" "$stage/node_modules/" || return 72
+    # Node finds the sibling platform package only below node_modules.
+    probe_codex node "$stage/$entry" >/dev/null || return 73
+    # Another tab may still be running an old, incomplete copy. Keep it
+    # until container teardown instead of deleting files it could use.
+    if [ -d "$shadow_root/$revision" ]; then
+        retired="$(mktemp -d "$shadow_root/.retired.XXXXXXXX")" || return 72
+        mv -T "$shadow_root/$revision" "$retired/runtime" || return 72
+    fi
+    mv -T "$stage" "$shadow_root/$revision" || return 72
+)
+
+project_runtime() {
+    local resolved pkg_root scope_root revision
+    resolved="$(readlink -f "$real_bin")" || return 73
+    pkg_root="$(dirname "$(dirname "$resolved")")"
+    scope_root="$(dirname "$pkg_root")"
+    revision="$(sha256sum < "$pkg_root/package.json")" || return 73
+    revision="${revision%% *}"
+    shadow_entry="$shadow_root/$revision/$entry"
+    if [ ! -f "$shadow_entry" ] || ! probe_codex node "$shadow_entry" >/dev/null; then
+        mkdir -p -m 0700 "$shadow_root" || return 72
+        prepare_shadow 9>"$shadow_root/install.lock" || return $?
+    fi
+}
 
 if [ "$has_permission_flag" = "0" ]; then
-    exec codex-real "${full_access_flags[@]}" "$@"
-else
-    exec codex-real "$@"
+    set -- "${full_access_flags[@]}" "$@"
 fi
+
+if [ -n "$real_bin" ]; then
+    # Cancel during preparation must not launch the factory version.
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    status=0
+    if [ "$real_bin" = /opt/aisc/toolchain/npm-global/bin/codex ]; then
+        project_runtime || status=$?
+        if [ "$status" = 0 ]; then
+            export CODEX_MANAGED_BY_NPM=1
+            exec node "$shadow_entry" "$@"
+        fi
+    elif probe_codex "$real_bin" >/dev/null; then
+        exec "$real_bin" "$@"
+    else
+        status=73
+    fi
+
+    case "$status" in
+        71) reason="installation lock failed or timed out" ;;
+        72) reason="runtime copy failed or timed out" ;;
+        *)  reason="updated runtime or platform package unavailable" ;;
+    esac
+    echo "Codex warning: $reason. Falling back to the bundled version." >&2
+    if ! version="$(probe_codex codex-real)"; then
+        echo "Codex: bundled runtime is also unavailable." >&2
+        exit 1
+    fi
+    echo "Codex: using $version" >&2
+fi
+
+exec codex-real "$@"
