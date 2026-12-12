@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -984,6 +985,7 @@ def start_runtime(
     max_cpus: Optional[float] = None,
     machine: Optional[str] = None,
     mount_docker_sock: bool = True,
+    _replacement: Optional[Dict[str, Any]] = None,
 ) -> RuntimeStartResult:
     """Start a Workbench runtime per contract §5.2.
 
@@ -1055,7 +1057,8 @@ def start_runtime(
         proxy_config_sha256=_proxy_config_sha256(network, resolved_proxy),
         mount_docker_sock=mount_docker_sock,
     )
-    ws_key = workspace_key_for(canonical_workspace, machine)
+    ws_key = (_replacement["workspace_key"] if _replacement else
+              workspace_key_for(canonical_workspace, machine))
     container_name = container_name_for(runtime_id)
     reg_root = _resolve_registry_root(canonical_workspace, registry_root)
 
@@ -1091,7 +1094,7 @@ def start_runtime(
         # Timeout must exceed ready_timeout so a concurrent project start on the same
         # workspace waits for the winner (then sees its registry entry -> conflict)
         # rather than spuriously failing with STATE_LOCK_TIMEOUT.
-        with workspace_lock(reg_root, ws_key, timeout=ready_timeout + 30.0):
+        with workspace_lock(reg_root, ws_key, timeout=ready_timeout + 30.0), ExitStack() as stack:
             # Re-validate inside the lock; do not trust client preflight.
             # conflict_check (PreflightCheck) is advisory only and unused here;
             # start decides from matching_runtime_id / conflicts / matching_state.
@@ -1106,8 +1109,20 @@ def start_runtime(
                     docker_available=True,
                     executor=executor,
                     proxy_config=resolved_proxy,
+                    mount_docker_sock=mount_docker_sock,
                 )
             )
+
+            if _replacement:
+                # The lock was acquired after inspect. Never replace a concurrent
+                # winner or suppress conflicts involving any other container.
+                current = list_containers_readonly(reg_root).get(container_name)
+                if current != _replacement or any(
+                    c.get("container_name") != container_name for c in conflicts
+                ):
+                    raise _restart_error("Runtime changed during restart; retry")
+                matching_runtime_id = None
+                conflicts = []
 
             # Idempotent reuse: same runtime_id + same fingerprint already registered.
             if matching_runtime_id == runtime_id:
@@ -1302,6 +1317,11 @@ def start_runtime(
                     argv.extend(["-v", f"{resolved_proxy}:/etc/mihomo/config.yaml:ro"])
             argv.append(image)
 
+            if _replacement:
+                stack.enter_context(_stage_replacement(
+                    executor, container_name, _replacement["container_id"]
+                ))
+
             base_argv = argv[:-1]  # everything except the image; publish goes last
             proc = None
             for _attempt in range(5):
@@ -1393,7 +1413,10 @@ def start_runtime(
                         "persistent_toolchain" if scope == "project" else "ephemeral_toolchain"
                     ),
                     "toolchain_storage": toolchain_storage,
-                })
+                    **{k: _replacement[k] for k in (
+                        "label", "lifecycle", "retention", "workbench_instance_id",
+                    ) if _replacement and k in _replacement},
+                }, set_default=_replacement is None)
             except CliError:
                 # register raises CliError(STATE_LOCK_TIMEOUT) if the registry lock
                 # times out. Cleanup the just-created container but preserve the
@@ -1782,20 +1805,84 @@ def stop_runtime(
     )
 
 
+def _restart_error(message: str) -> CliError:
+    return CliError(message=message,
+                    exit_code=RuntimeExitCode.RUNTIME_OPERATION_FAILED,
+                    error_code=RuntimeErrorCode.RUNTIME_OPERATION_FAILED)
+
+
+@contextmanager
+def _stage_replacement(executor: Any, name: str, cid: str):
+    """Keep the stopped container until create, ready and register succeed."""
+    if _get_container_state(cid, executor) != "stopped":
+        raise _restart_error("Stop the runtime before changing its Docker socket mount")
+    if executor.run_captured(["rename", cid, f"{name}-old-{cid[:12]}"], timeout=30).exit_code:
+        raise _restart_error("Could not stage stopped runtime for replacement")
+    try:
+        yield
+    except BaseException:
+        if executor.run_captured(["rename", cid, name], timeout=30).exit_code:
+            raise _restart_error(f"Failed to restore stopped runtime {cid} as {name}")
+        raise
+    if executor.remove_container(cid, force=False).exit_code:
+        raise _restart_error(f"Replacement running; failed to remove stopped runtime {cid}")
+
+
 def restart_runtime(
     runtime_id: str,
     executor: Any,
     registry_root: Path,
     ready_timeout: float = _READY_DEFAULT_TIMEOUT,
+    workspace: Optional[str] = None,
 ) -> RuntimeSnapshot:
-    """Restart the same container with its original config per §5.5.
+    """Reuse unchanged mounts; immutable Docker binds require replacement on drift."""
+    from aisc.application.config_service import effective_defaults
+    from aisc.domain.docker_ownership import LABEL_RUNTIME_ID, runtime_labels
 
-    Waits for readiness before returning.
-    """
     name, container_id, meta, registry_state = _resolve_container_for_lifecycle(
         runtime_id, executor, registry_root
     )
-    result = executor.run_captured(["start", name], timeout=30.0)
+    ws = workspace or meta.get("workspace")
+    if workspace and meta.get("workspace") and Path(workspace) != Path(meta["workspace"]):
+        raise _restart_error("Runtime registry workspace mismatch")
+    enabled = effective_defaults(workspace=ws).get("mount_docker_sock") is not False
+    inspected = executor.inspect_container(name)
+    try:
+        info, = json.loads(inspected.stdout) if not inspected.exit_code else []
+        cid = info["Id"]
+        labels = info["Config"]["Labels"]
+        mounted = any(m["Destination"] == "/var/run/docker.sock" for m in info["Mounts"])
+        if (not container_id or not cid.startswith(container_id)
+                or labels.get(LABEL_RUNTIME_ID) != runtime_id):
+            raise ValueError
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise _restart_error("Cannot verify runtime identity and Docker socket mount") from None
+
+    if mounted != enabled:
+        key = meta.get("workspace_key")
+        owner = meta.get("owner")
+        if (not re.fullmatch(r"[0-9a-f]{64}", key or "") or not owner or not ws
+                or cid != container_id
+                or name != container_name_for(runtime_id)
+                or not runtime_labels(runtime_id, owner, key).items() <= labels.items()):
+            raise _restart_error("Cannot safely replace an unverified runtime")
+        # Recover creation-only options in memory. Never persist the MCP token.
+        host = info["HostConfig"]
+        mcp = next((v.partition("=")[2] for v in info["Config"]["Env"]
+                    if v.startswith("AISC_HOST_MCP_URL=")), None)
+        suffix = ":/etc/mihomo/config.yaml:ro"
+        proxy = next((b.removesuffix(suffix) for b in host.get("Binds") or []
+                      if b.endswith(suffix)), None)
+        start_runtime(
+            runtime_id, ws, meta["image"], meta["network"], meta["scope"], owner,
+            executor, registry_root, ready_timeout, proxy_config=proxy, host_mcp_url=mcp,
+            max_memory=str(host["Memory"]) if host["Memory"] else None,
+            max_cpus=host["NanoCpus"] / 1e9 if host["NanoCpus"] else None,
+            mount_docker_sock=enabled, _replacement=meta,
+        )
+        return inspect_runtime(runtime_id, executor, registry_root)
+
+    result = executor.run_captured(["start", cid], timeout=30.0)
     if result.exit_code != 0:
         raise CliError(
             message=f"Failed to restart runtime: {(result.stderr or '').strip()}",
