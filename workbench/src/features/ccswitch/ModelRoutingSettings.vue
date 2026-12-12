@@ -106,7 +106,7 @@ onMounted(() => { void update({ action: "get" }); });
 /* b11 (D-5): shadcn-style segmented control — a muted track with a raised,
  * accent-ringed selected segment. Visual only; mode wiring is unchanged. */
 .mode-switch {
-  display: flex; align-self: stretch; gap: 2px;
+  display: flex; flex-wrap: wrap; align-self: stretch; gap: 2px;
   margin: 0; padding: 3px;
   background: var(--surface-2);
   border: var(--border-w) solid var(--border);
@@ -116,7 +116,7 @@ onMounted(() => { void update({ action: "get" }); });
 .mode-switch button {
   flex: 1;
   display: inline-flex; align-items: center; justify-content: center;
-  min-height: var(--control-h-sm); padding: 0 var(--space-3);
+  min-height: var(--control-h-sm); padding: 0 var(--space-1);
   background: none; border: none; border-radius: var(--radius-sm);
   color: var(--text-muted); font-size: var(--font-sm); font-weight: 500; cursor: pointer;
   transition: color var(--duration-fast) var(--ease),
