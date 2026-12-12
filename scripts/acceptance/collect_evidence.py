@@ -1,0 +1,163 @@
+"""Offline checks against only the installed bundle, never the checkout's container/."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+
+
+def cases(full):
+    for agent in ("codex", "manual"):
+        yield f"accept/codex_startup.py::test_startup[{agent}]"
+    if full:
+        for fault in ("lock", "copy"):
+            yield f"accept/codex_startup.py::test_fallback[{fault}]"
+    for mode in ("routing", "aggregate"):
+        yield f"accept/provider_mocks.py::test_dispatch[claude-{mode}]"
+        yield f"tests/test_model_routes.py::test_failover_in_order_then_restart_at_preferred[{mode}]"
+        if full:
+            for name in ("idle", "first_response", "connect"):
+                yield f"accept/routing_timeouts.py::test_{name}[{mode}]"
+
+
+def stage(directory):
+    # Share only the fixture modules and pure Python pytest dependencies.
+    for module in ("pytest", "_pytest", "pluggy", "packaging", "iniconfig", "pygments"):
+        source = Path(importlib.util.find_spec(module).origin).parent
+        shutil.copytree(source, directory / "site" / module, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copyfile(importlib.util.find_spec("py").origin, directory / "site" / "py.py")
+    for relative in ("test_model_routes.py", "test_default_github_mcp.py",
+                     "fixtures/cc-switch/fake-cc-switch"):
+        dest = directory / "tests" / relative
+        dest.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(ROOT / "tests" / relative, dest)
+
+
+def run_case(node, bundle, image, directory):
+    name = "preview-qa-" + uuid.uuid4().hex
+    cmd = ["docker", "run", "--rm", "--network", "none", "--pull=never", "--name", name,
+           "--entrypoint", "python3", "-e", "PYTHONPATH=/qa/site:/qa/tests",
+           "-e", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1", "-w", "/qa"]
+    for folder, target in [(bundle / "container", "container"), (bundle / "config", "config"),
+                           (HERE, "accept"), (directory / "tests", "tests"), (directory / "site", "site")]:
+        cmd.extend(["-v", f"{folder}:/qa/{target}:ro"])
+    cmd.extend([image, "-B", "-m", "pytest", "-p", "no:cacheprovider",
+                "--durations=2", "--durations-min=0", "-q", "-s", node])
+    start = time.monotonic()
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=690, text=True, errors="replace")
+        passed = proc.returncode == 0 and re.search(r"^1 passed in ", proc.stdout, re.M)
+        result = {"case": node, "status": "PASS" if passed else "FAIL"}
+        duration = re.search(r"([0-9.]+)s call\s+", proc.stdout)
+        if duration:
+            result["call_seconds"] = float(duration[1])
+        for line in proc.stdout.splitlines():
+            if line.startswith("EVIDENCE="):
+                result["observed"] = json.loads(line.split("=", 1)[1])
+        if not passed:
+            result["exit_code"] = proc.returncode
+            result["error"] = (proc.stdout + proc.stderr)[-1600:]
+    except subprocess.TimeoutExpired:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
+        result = {"case": node, "status": "FAIL", "error": "timeout"}
+    result["seconds"] = round(time.monotonic() - start, 2)
+    return result
+
+
+def installer_info(installer):
+    match = re.fullmatch(r"AISC-Workbench-(\d+\.\d+\.\d+(?:-[\w.-]+)?)-setup\.exe", installer.name)
+    if not match:
+        raise ValueError("unexpected installer name")
+    checksum = Path(f"{installer}.sha256").read_text(encoding="utf-8-sig").strip()
+    with installer.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if not re.fullmatch(rf"{digest}\s+\*?{re.escape(installer.name)}", checksum, re.I):
+        raise ValueError("installer SHA256 or filename mismatch")
+    return {"version": match[1], "sha256": digest}
+
+
+def output(cmd, **kwargs):
+    return subprocess.check_output(cmd, text=True, timeout=120, **kwargs).strip()
+
+
+def verify_install(install, installer, bundle):
+    info = installer_info(installer)
+    windows = json.loads(output(["pwsh", "-NoProfile", "-File", HERE / "verify-install.ps1", install]))
+    if windows != {"registry": info["version"], "product": info["version"]}:
+        raise ValueError("installer, registry and product versions differ")
+    info.update(windows)
+    verify = output([sys.executable, "-B", ROOT / "packaging/artifact.py", "verify", "--bundle", bundle])
+    if "VERIFICATION: PASSED" not in verify:
+        raise ValueError("bundle verification failed")
+    with tempfile.TemporaryDirectory() as temp:
+        env = {key: os.environ[key] for key in ("SYSTEMROOT", "TEMP", "TMP", "PATH") if key in os.environ}
+        for key in ("USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "AISC_DATA_ROOT"):
+            env[key] = temp
+        cli = json.loads(output([install / "aisc.exe", "--format", "json", "version"],
+                                cwd=temp, env=env))["data"]
+    version = (bundle / "VERSION").read_text().strip()
+    compatible = json.loads((bundle / "manifest.json").read_text())["compatible_cli_versions"]
+    if cli["bundle_version"] != version or cli["cli_version"] not in compatible:
+        raise ValueError("CLI and bundle versions incompatible")
+    info.update(cli=cli["cli_version"], bundle=version, artifact_verify="PASS")
+    return info
+
+
+def verify_image(bundle, image):
+    identity = output(["docker", "image", "inspect", "--format", "{{.Id}}", image])
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", identity):
+        raise ValueError("missing local image identity")
+    result = json.loads(output(["docker", "run", "--rm", "--network", "none", "--pull=never",
+                                "--entrypoint", "python3", "-v", f"{bundle / 'container'}:/qa/container:ro",
+                                "-v", f"{bundle / 'config'}:/qa/config:ro", "-v", f"{HERE}:/qa/accept:ro",
+                                identity, "-B", "/qa/accept/verify_image.py"]))
+    result.update(id=identity, tag=image)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("install", type=Path)
+    parser.add_argument("installer", type=Path)
+    parser.add_argument("image")
+    parser.add_argument("--full", action="store_true")
+    args = parser.parse_args()
+    report = {"started": datetime.now(timezone.utc).isoformat(), "status": "FAIL",
+              "suite": "full" if args.full else "smoke", "checks": []}
+    try:
+        install = args.install.resolve(strict=True)
+        bundle = install / "aisc-bundle"
+        report["install"] = verify_install(install, args.installer, bundle)
+        report["image"] = verify_image(bundle, args.image)
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            stage(directory)
+            with ThreadPoolExecutor(8) as pool:
+                jobs = [pool.submit(run_case, node, bundle, report["image"]["id"], directory)
+                        for node in cases(args.full)]
+                report["checks"] = [job.result() for job in jobs]
+        if report["checks"] and all(item["status"] == "PASS" for item in report["checks"]):
+            report["status"] = "PASS"
+    except Exception as exc:
+        report["error"] = str(exc)
+    report["not_run"] = sorted(set(cases(True)) - {item["case"] for item in report["checks"]})
+    report["finished"] = datetime.now(timezone.utc).isoformat()
+    print(json.dumps(report, indent=2))
+    return int(report["status"] != "PASS")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
