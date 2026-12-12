@@ -12,3 +12,11 @@
 - 清理 superseded 的 prerelease：`gh release delete <tag> --yes`（删 GitHub Release 条目，git tag 保留不删）
 - 清理开发分支：删当次产生的 `<version>-*` 分支（本地 `git branch -D` + 远端 `git push origin --delete`），保留 develop/main 与 tag
 - 回写反馈站状态：`Wifabric/aisc-issues-feedback`，改 `status`/`updated_at` + 追加「开发者回复」，索引不手改（自动同步）
+
+## 主开发预览入口
+
+用 `pwsh -File scripts/release-preview.ps1 -Version <X.Y.Z-preview.N> -Commit <40位SHA>` 执行只读预检。确认产品版本、干净 HEAD、远端 develop 和预览编号。已有三次预览时须先由主开发决定是否例外，用 -Decision 传入裁定记录位置。API 配额不足可通过进程环境 GH_TOKEN 提供访问权限，禁止把令牌放进命令行或证据。
+
+仅在主开发授权后追加 `-Publish -Evidence <gate-result.json>`，要求同一提交干净的发布门禁及 develop 的 Workbench、CLI、Linux/macOS 三条 push 构建均为 success。任一缺失、跳过或未完成均停止。推送目标仅为新标签，NSIS workflow 构建并发布预览。等候中断时用同样的版本和提交加 `-VerifyOnly` 校验既有标签、CI、预发布状态与安装包 SHA256，不重复推送。成功后安装包与校验文件在 .tools/previews 下。禁止用本地打包代替。
+
+安装后运行 `pwsh -File scripts/acceptance/preview.ps1 -InstallDir 'E:/AISC Workbench' -Installer '<完整安装包路径>' -Full > .tools/acceptance.json`。同目录保留配套 .sha256。省略 -Full 只做快速验收。保留失败、跳过、未测项，另核对 Windows WebView、实际账号和多主机场景。

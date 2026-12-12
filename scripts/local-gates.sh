@@ -221,6 +221,8 @@ fi
 
 # 发布前门禁（D-28）：3 件离线依赖版本差 + 备用镜像联通探活（需要网络）
 if [ "$RELEASE" = true ]; then
+    step "provider layout" npm --prefix workbench run test:layout
+    step "native picker, failover and socket restart" "$py" scripts/release-runtime.py
     step "check-version-sync (发布前禁 .dev)" bash -c 'cd "$1" && "$2" scripts/check-version-sync.py --reject-dev' _ "$root" "$py"
     step "check-release-deps (发布前)" bash -c 'cd "$1" && bash scripts/check-release-deps.sh' _ "$root"
 fi

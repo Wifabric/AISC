@@ -15,6 +15,10 @@ check_runtime() (
 )
 check_runtime
 case "$1" in
+    picker)
+        export PATH="/opt/test-cli/node_modules/.bin:$PATH" AISC_NATIVE_PICKER=1
+        python -m pytest -p no:cacheprovider -q tests/test_model_routes.py::test_native_picker_dispatch
+        ;;
     smoke)
         bash tools/vendor-verify.sh
         python -m pytest -q tests/test_model_routes.py tests/test_model_shim.py \

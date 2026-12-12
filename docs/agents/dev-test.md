@@ -28,3 +28,14 @@ Linux 可用 `python3 scripts/dev-test.py smoke`、`scoped`、`full`，原生门
 在项目作用域的 Bash 中运行 `AISC_CODEX_DIAGNOSTICS=1 codex --version`，或在启动标签页前为容器设置同名变量。默认关闭。查看 `$CODEX_CONFIG_DIR/aisc-startup.log`，按 id 关联同一次启动。项目模式使用宿主挂载的 Codex 数据目录，临时模式随容器退出丢弃。
 
 记录入口、阶段起止、毫秒耗时、退出码、回退类型和解析出的版本号。无法识别的版本记 unknown。仅记录交给 CLI 前的准备过程。文件接近 64 KiB 时清空旧记录，锁忙或不可写时允许丢记录。复测后取消变量。
+
+## Windows 工作树与分层验证
+
+在工作树根目录运行 `. ./scripts/agent-env.ps1`。Git common dir 用来定位主检出，当前工作树的 src 优先。便携工具默认兼容主检出的 .tools/preview3，可用 -ToolRoot 或 AISC_TOOL_ROOT 改路径。设置仅对当前进程及其子进程有效。每个工作树单独运行 `npm --prefix workbench ci`，首次在 workbench 安装 `npx playwright install chromium --only-shell`。
+
+- 工单验证用 `pwsh -File scripts/agent-gates.ps1 -Scoped -Base <集成起点SHA>`，包含提交差异、暂存、未暂存和未追踪路径。省略 Base 用 origin/develop。运行前先确认引用已更新。
+- 集成验证省略参数跑全量。涉及前端布局时额外执行 `npm --prefix workbench run test:layout`。Workbench CI 的 frontend 任务也运行 Chromium 布局矩阵。
+- 发布前在干净的目标提交运行 `pwsh -File scripts/agent-gates.ps1 -Release`。需要 Docker Linux、super-claude:latest 和 aisc-dev-test:local。测试镜像缺失或版本过期时在仓库根执行 `python scripts/dev-test.py prepare`，使用最小构建上下文更新本地测试镜像标签。版本取自 config/versions.env。
+- 发布门禁强制执行真实版本检查、tmux 原生选择并派发、两种模式的 Docker 回退提示、重启双向撤挂与复用、浏览器布局和依赖检查。可单跑 `python scripts/release-runtime.py` 诊断容器部分。安装后按[发布验收](release-close.md)运行独立检查。
+
+每次执行都输出 .tools/gates 下独立目录的 gate.log、gate-result.json 和 evidence.md。缺结束标记或运行期间 HEAD、分支、工作区状态改变为 UNKNOWN。工具缺项的 PARTIAL 返回 3。仅 PASS 返回 0。记录包含本机路径，外发前先脱敏。

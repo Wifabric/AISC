@@ -48,7 +48,7 @@ def snapshot(directory):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["full", "scoped", "smoke"])
+    parser.add_argument("mode", choices=["full", "scoped", "smoke", "prepare"])
     parser.add_argument("--base", default="super-claude:latest")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="aisc-dev-") as tmp:
@@ -65,6 +65,9 @@ def main():
             "--build-arg", "CLAUDE_VERSION=" + pins["CLAUDE_CODE_VERSION"],
             "--build-arg", "CODEX_VERSION=" + pins["CODEX_VERSION"],
             "-f", context / "dev-test.Dockerfile", context)
+        if args.mode == "prepare":
+            run("docker", "tag", image.read_text().strip(), "aisc-dev-test:local")
+            return
         archive, tree = snapshot(directory)
         command = ("git init -q && git index-pack --stdin && "
                    "git read-tree $SOURCE_TREE && git checkout-index -af && "
