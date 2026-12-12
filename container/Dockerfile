@@ -42,7 +42,7 @@ ARG GH_MIRRORS="https://ghfast.top/ https://gh-proxy.com/ https://github.moeyy.x
 # cannot even OPEN a db the desktop cc-switch has migrated (daemon dead,
 # provider add/switch/edit all refused). Asset names carry the version tag
 # since ~5.10 — the old pattern 404s.
-ARG CC_SWITCH_VERSION=v5.11.4
+ARG CC_SWITCH_VERSION=v5.13.0
 ARG CC_SWITCH_RESOLVED_VERSION=
 ARG CC_SWITCH_RELEASE_COMMIT=
 ARG CC_SWITCH_ASSET_URL=
@@ -51,10 +51,10 @@ ARG CC_SWITCH_ASSET_NAME=
 ARG CC_SWITCH_BUILD_MANIFEST=
 
 # Claude Code npm 版本（@anthropic-ai/claude-code）——A5：随 versions.env 出厂 pin（node>=22）
-ARG CLAUDE_CODE_VERSION=2.1.337
+ARG CLAUDE_CODE_VERSION=2.1.346
 
 # Codex CLI npm 版本（@openai/codex）——A5：随 versions.env 出厂 pin
-ARG CODEX_VERSION=0.174.0
+ARG CODEX_VERSION=0.177.3
 
 # AISC geodata snapshot date (not an upstream tag); immutable payload commit.
 ARG GEODATA_VERSION=20261030
@@ -95,6 +95,7 @@ RUN set -eux; \
         echo "⚠️  apt 第 ${apt_try} 次失败，重试..."; sleep 3; \
     done; \
     [ "$apt_ok" = "1" ] || { echo "❌ apt 安装失败（连续 3 次；可检查网络，或 --build-arg USE_CN_MIRROR=0 切官方源重试）"; exit 1; }; \
+    docker --version; \
     # D-16 (b13): zsh 本体改走 release 二进制（见下方 zsh 段）。这里只取两个
     # zsh 插件的文件；apt-get download 不解析依赖，故不会拉入未 pin 的
     # Debian zsh。dpkg -x 只解包，不执行安装脚本。
@@ -256,6 +257,8 @@ RUN mkdir -p /opt/aisc/toolchain/npm-global /opt/aisc/toolchain/bin /opt/aisc/to
 #   codex 平台包还是 npm alias，file: 清单按别名键装才能全离线；实测
 #   node:20-slim + file: 清单零 registry 通过）；② 外层重试 ×2 + 显式
 #   --fetch-retries（npm 内建默认仅 2 次且仅限单请求）。
+# b20（T5）：装完必须自检版本 == versions.env pin。此前只打印版本，旧
+# bundle 里 codex 0.166 的镜像照样构建成功；现在不匹配即整层失败。
 RUN set -eux; \
     if [ "$USE_CN_MIRROR" = "1" ]; then \
         npm config set registry https://registry.npmmirror.com/ ; echo "npm: 淘宝镜像" ; \
@@ -310,8 +313,9 @@ RUN set -eux; \
         done; \
         [ "$npm_ok" = "1" ] || { echo "❌ npm 安装失败（可运行 bash scripts/stage-npm.sh 预下载离线包到 container/downloads/ 后重建，或检查 npmmirror 可达性）"; exit 1; }; \
     fi; \
-    claude --version \
-    && codex --version
+    claude --version | grep -F "${CLAUDE_CODE_VERSION}" \
+    && codex --version | grep -F "${CODEX_VERSION}" \
+    && echo "✔ 出厂 CLI 版本与 versions.env pin 一致（claude ${CLAUDE_CODE_VERSION} / codex ${CODEX_VERSION}）"
 
 # ==========================================
 # Claude/Codex 出厂目录：/opt/aisc/factory（不会被 /root bind mount 遮蔽）
@@ -659,7 +663,7 @@ RUN set -eux; \
     cd /; rm -rf /tmp/zsh.tar.xz /tmp/zsh-build; \
     apt-get purge -y --auto-remove build-essential libncurses-dev; \
     rm -rf /var/lib/apt/lists/*; \
-    /usr/local/bin/zsh --version
+    /usr/local/bin/zsh --version | grep -F "${ZSH_VERSION}"
 
 # ==========================================
 # v2.1.8 T2: yazi 文件管理器（静态二进制，GitHub release，CN mirror fallback）

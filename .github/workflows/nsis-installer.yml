@@ -62,6 +62,12 @@ jobs:
           bash scripts/stage-npm.sh --yazi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python packaging/artifact.py stage --root . --output workbench/src-tauri/nsis/bundle
+          # b20: stage 已内建 pin 联动校验；显式再验一次并打印内嵌件版本，
+          # 旧 bundle（Dockerfile ARG 与 versions.env 不同 pin）会在此失败。
+          python packaging/artifact.py verify --bundle workbench/src-tauri/nsis/bundle/aisc-bundle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content workbench/src-tauri/nsis/bundle/aisc-bundle/config/versions.env |
+            Select-String -Pattern '^(CODEX_VERSION|CLAUDE_CODE_VERSION|ZSH_VERSION|YAZI_VERSION)='
           Get-ChildItem workbench/src-tauri/nsis/bundle/aisc-bundle | Select-Object -First 5 Name
 
       - name: Set up Node

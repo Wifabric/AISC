@@ -282,6 +282,42 @@ describe("forget flow (⑦)", () => {
     expect(w.find('[role="dialog"]').exists()).toBe(false);
   });
 
+  it("forwards the recent record's machine identity to the forget IPC (D-2)", async () => {
+    const ws = useWorkspacesStore();
+    ws.history = {
+      schema_version: 2,
+      revision: 1,
+      workspaces: [{
+        path: "/home/dev/ws",
+        machine_name: "工位电脑",
+        last_used_at: "2026-12-11T00:00:00Z",
+        last_agent: "claude",
+        pinned: false,
+        runtime: null,
+        layout: null,
+      }],
+    };
+    ws.historyRevision = 1;
+    mockIpc.workspaceForgetPreview.mockResolvedValue({
+      ...PREVIEW_OK,
+      workspacePath: "/home/dev/ws",
+    });
+    mockIpc.workspaceForget.mockResolvedValue({
+      workspaceKey: "sha256-v1:abc", historyRemoved: true, dataRemoved: true,
+      quarantineLeft: null, namedVolumesKept: [], warnings: [],
+    });
+    mockIpc.loadHistory.mockResolvedValue(historyWith(0));
+    const w = mountPicker();
+
+    await w.find(".kebab").trigger("click");
+    await w.find(".ctx-item").trigger("click");
+    await flushPromises();
+    await w.findAll(".foot button")[2].trigger("click"); // 彻底忘记
+    await flushPromises();
+    // The machine dimension keys the history record and the container labels.
+    expect(mockIpc.workspaceForget).toHaveBeenCalledWith("/home/dev/ws", "工位电脑", 1);
+  });
+
   it("disables the destructive button while the workspace is active", async () => {
     const ws = useWorkspacesStore();
     ws.history = historyWith(1);
