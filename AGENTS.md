@@ -41,6 +41,7 @@
 - worktree 基点可能陈旧（不一定是集成分支 tip）。子代理开工前先 `git rev-parse HEAD` 与集成分支 tip 比对，不一致先 `git fetch origin <integration> && git reset --hard origin/<integration>` 再开始。
 - 上述 symlink + 基点校验一次性执行：`bash scripts/setup-subagent-worktree.sh [<integration-branch>]`。
 - 并行子代理须各自落在隔离 worktree（`isolation: "worktree"`）；开工第一步 `git worktree list` 自证自己在 `.claude/worktrees/` 下、不在主 checkout。主 checkout 只归编排者，勿在上面实施（曾发生 b36 落在主 checkout 致污染）。
+- implementer 子代理跑门禁/测试要**前台跑完再 commit evidence**（别放 background——后台完成不保证唤醒子代理 finalize，会卡在 staged evidence，需编排者手动补 commit + TaskStop）。
 
 ## 禁区
 
@@ -69,6 +70,7 @@
 - **发布后验证**：全新安装 + 覆盖升级由主开发在 Windows 执行、或明确裁定跳过（容器无 Windows，不可做）。
 - 发布前门禁：`bash scripts/local-gates.sh --release`（全量门禁 + `scripts/check-release-deps.sh`：3 件离线依赖当前版 vs 最新版 + 备用镜像探活；红即停）
 - 监听 CI 构建：轮询 `gh run view <id> --json conclusion` 判 `success/failure`；别用 `gh run watch --exit-status | tail`（管道退出码被 tail 吞掉，误判成败）
+- **任何判断成败的命令都别接 `| tail`**：`bash scripts/local-gates.sh 2>&1 | tail` 同理，门禁 `exit 1` 被 `tail` 的 `exit 0` 吞掉；要判成败就 `set -o pipefail` 或直接看 `ALL GREEN`/`FAILED` 标记。
 
 ### 结项归档
 

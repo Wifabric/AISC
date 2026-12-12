@@ -47,6 +47,12 @@ if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then
     export PATH="$HOME/.cargo/bin:$PATH"
 fi
 
+# rust toolchain 装在 /opt/aisc/toolchain/rustup（非默认 ~/.rustup）：自动 export，
+# 否则 cargo shim 报「rustup could not choose a version of cargo ... no default」。
+if [ -z "${RUSTUP_HOME:-}" ] && [ -d /opt/aisc/toolchain/rustup/toolchains ]; then
+    export RUSTUP_HOME=/opt/aisc/toolchain/rustup
+fi
+
 # 项目 Node 版本：.nvmrc（nvm 管理，绕过 `nvm use` 的 ~/.npmrc prefix 检查——
 # 直接把 nvm 的版本 bin 目录前置到 PATH，效果与 nvm use 等价，不触碰全局配置）。
 if [ -s "$root/.nvmrc" ] && [ -s "$HOME/.nvm/nvm.sh" ]; then

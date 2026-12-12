@@ -133,4 +133,4 @@
 
 ## 流程违规写回（preview.2，2026-12-12）
 
-**U-12 · 修复批次跳 Gate（流程违规）**　preview.2 修复批次（Matt 流程）执行中，grill 澄清后未把 to-spec 的 seams/范围 与 to-tickets 的工单摆主开发确认，直接 auto 直达 implement。违反 Matt 修复批次 seam：to-spec 须先 check seams with user，to-tickets 拆出的工单须主开发确认范围才进 implement。主开发 2026-12-12 指正。落点：阶段 6 retro 写回成 `seams.md` 规则——修复批次 to-spec/to-tickets 产物必摆主开发确认，不得 grill 后 auto 直达。
+**U-12 · 修复批次跳 Gate（流程违规）**　preview.2 修复批次（Matt 流程）执行中，grill 澄清后未把 to-spec 的 seams/范围 与 to-tickets 的工单摆主开发确认，直接 auto 直达 implement。违反 Matt 修复批次 seam：to-spec 须先 check seams with user，to-tickets 拆出的工单须主开发确认范围才进 implement。主开发 2026-12-12 指正。落点：阶段 6 retro 写回成 `seams.md` 规则——修复批次 to-spec/to-tickets 产物必摆主开发确认，不得 grill 后 auto 直达。**→ 已写回（2026-12-12：seams.md 新增「Matt 修复批次的 Gate」+ version-cycle 0.5.12）。**
