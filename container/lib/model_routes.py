@@ -255,6 +255,21 @@ def aggregate_providers(agent):
         return dict(_ordered_items(db, agent, pool))
 
 
+def aggregate_models(agent):
+    """The aggregate pool's model names as one ordered, deduplicated union.
+
+    Display-only counterpart to ``aggregate_providers`` (b23 / D-20 subitem 8):
+    provider order is the user's fallback order, so a model offered by several
+    providers keeps the first position and appears once. No provider source is
+    attached here — dispatch still happens in ``aisc-model-shim._aggregate``,
+    which sends a name to the first provider that offers it."""
+    seen = {}
+    for _, models in aggregate_providers(agent).values():
+        for model in models:
+            seen.setdefault(model, None)
+    return list(seen)
+
+
 def rules(db, agent):
     return {r["model"]: json.loads(r["targets"]) for r in db.execute(
         "SELECT model, targets FROM rule WHERE agent=?", (agent,))}

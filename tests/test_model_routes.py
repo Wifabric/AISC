@@ -137,6 +137,56 @@ def test_aggregate_default_and_enabled_catalog(tmp_path, monkeypatch):
     assert routes.policy("claude")[0] == "aggregate"
 
 
+def test_aggregate_models_is_a_ordered_deduplicated_union(tmp_path, monkeypatch):
+    """b23 / D-20 subitem 8: /models shows the aggregate pool's model union.
+
+    No provider annotation, same-name models collapse to one entry, and the
+    order follows the provider fallback order (the first provider that offers
+    a name wins, matching `_aggregate`)."""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    providers = {
+        "first": (dict(id="first", name="first", aggregate_policy="enabled"),
+                  ["shared", "only-first"]),
+        "second": (dict(id="second", name="second", aggregate_policy="enabled"),
+                   ["second-only", "shared"]),
+        "disabled": (dict(id="disabled", name="disabled", aggregate_policy="disabled"),
+                     ["hidden"]),
+    }
+    monkeypatch.setattr(routes, "catalog", lambda agent: (providers, True))
+    monkeypatch.setattr(routes, "adapter", lambda: {
+        "op_switch": lambda agent, pid: None,
+        "_point_stub_at_shim": lambda agent: None,
+        "read_snapshot": lambda agent: [],
+    })
+    assert routes.aggregate_models("claude") == ["shared", "only-first", "second-only"]
+    # Reordering the providers reorders the union; the disabled pool never shows.
+    routes.control("claude", {"action": "reorder", "order": ["second", "first"]})
+    assert routes.aggregate_models("claude") == ["second-only", "shared", "only-first"]
+
+
+def _load_model_list():
+    loader = importlib.machinery.SourceFileLoader(
+        "aisc_model_list", str(container / "aisc-model-list"))
+    module = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def test_model_list_cli_prints_union_and_reports_route_errors(monkeypatch, capsys):
+    module = _load_model_list()
+    monkeypatch.setattr(module.model_routes, "aggregate_models",
+                        lambda agent: ["model-a", "model-b"])
+    assert module.main([]) == 0
+    assert capsys.readouterr().out == "model-a\nmodel-b\n"
+
+    def unavailable(_agent):
+        raise module.model_routes.RouteError("no active provider")
+    monkeypatch.setattr(module.model_routes, "aggregate_models", unavailable)
+    assert module.main([]) == 1
+    assert "no active provider" in capsys.readouterr().err
+
+
 def _fake_adapter(rows):
     """Observe mode-policy writes without touching the real cc-switch DB.
 

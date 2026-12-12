@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Print the aggregate-mode model union (b23 / D-20 subitem 8).
+
+Display-only: Claude's native /model is driven by four env slots, so it never
+shows the cross-provider union the shim's `_aggregate` can dispatch. This
+prints every enabled aggregate provider's models, deduplicated and in the
+user's fallback order, with no provider annotation. Dispatch is unchanged:
+`aisc-model-shim._aggregate` sends a name to the first provider that offers it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import model_routes
+
+
+def main(argv=None) -> int:
+    default_agent = os.environ.get("AISC_AGENT")
+    if default_agent not in ("claude", "codex"):
+        default_agent = "claude"
+    parser = argparse.ArgumentParser(prog="aisc-model-list", description=__doc__)
+    parser.add_argument("--agent", default=default_agent,
+                        help="claude (default) or codex")
+    args = parser.parse_args(argv)
+    try:
+        models = model_routes.aggregate_models(args.agent)
+    except model_routes.RouteError as exc:
+        print(f"aisc-model-list: {exc}", file=sys.stderr)
+        return 1
+    for model in models:
+        print(model)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
