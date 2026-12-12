@@ -1,8 +1,8 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 4（blocked-at-gate，preview.3 本地包 T5-A 失败，第 12 批工单 #124–#131 实施中，缺 develop 合入及 CI 预览证据）**
+**状态：阶段 4（blocked-at-gate，preview.3 本地包 T5-A 失败，第 12 批 8 张工单及评审修复已集成，待合入 develop、核验同提交 CI 和复测 CI 预览安装包）**
 
-[第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
+[第 12 批交接](owners/implementation/HANDOFF.md) · [评审修复复核](owners/b12-review.evidence.md) · [第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
 
 ## 目标
 
@@ -35,6 +35,7 @@ Workbench 2.2.2（PATCH），共 20 项 D-1…D-22：8 悬账/WRITEBACK + 11 反
 | 9 | implementation | [b26](owners/implementation/tickets/b26.md) 开工基点、门禁、Docker 验证、版本契约与启动诊断 | b24、b25 | Matt | 已完成 |
 | 10 | implementation | [b27](owners/b27.evidence.md) 跨平台发布门禁和测试夹具 | b26 | Matt | 已完成 |
 | 11 | implementation | [b28](owners/b28.evidence.md) 2.2.1 升级残留包清理与安装复测 | b27 | Matt | 已完成 |
+| 12 | implementation | [b29–b36](owners/implementation/HANDOFF.md) Codex 启动、模式切换、供应商派发、聚合选模与回退 | b34、b35 等 b32，b36 等 b31 和 b32 | Matt | 已集成，待交付验证 |
 
 [第 9 批证据](owners/b26.evidence.md) · [开发验证入口](../../agents/dev-test.md)。本地集成提交 e49dec4a。当时的 PARTIAL 已由[第 10 批 Windows 发布门禁 PASS](owners/b27.evidence.md)补齐。真实手测状态见[第 11 批证据](owners/b28.evidence.md)。
 

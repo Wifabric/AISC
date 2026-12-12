@@ -31,3 +31,9 @@ b26 已在本地集成。开发镜像没有 Cargo，发布前在有完整工具�
 - 阶段 4 要求基线合入和绿色 CI。集成点 851ec9b9，`git rev-list --count develop..HEAD` 为 26，`git ls-remote origin refs/heads/develop` 指向 44a94866。远端 `git ls-remote --tags origin 'v2.2.2-preview.*'` 仅见 .1 和 .2。b28 的 .3 是本地包，不能据此签收。候选 CI 结论 UNKNOWN。
 - T5-A FAIL，见[实测补充](HANDTEST-supplement.md)。供应商验收未通过交付门，见[第 12 批规格](SPEC.md)。U-17、U-18 见 [decisions](decisions.md)。
 - 范围、两轮技术裁定、四个验收入口及 CI 安排已确认。第 12 批规格正文已确认并发布至 [GitHub #123](https://github.com/Wifabric/AISC/issues/123)。8 张子工单及依赖关系已确认并发布。剩余条件为完成修复和门禁、合入 develop 并核验同提交 CI，再由主开发发布递增的 CI 预览包，核对安装包与哈希，完成新装及升级复测。
+
+## 2026-12-13 · 第 12 批集成后仍缺交付证据
+
+- 从 `851ec9b9` 开始的 8 张工单已合入集成分支。[PR #132](https://github.com/Wifabric/AISC/pull/132) 的早期提交 `6ab71cb1` 通过 Windows 发布门禁和 [PR CI](https://github.com/Wifabric/AISC/actions/runs/49021613413)。这两项结果仅对应该提交。
+- 代码更新至 `854b5d52`，已修复两轮评审发现的 3 项规范问题和 5 项规格问题。见[修复证据](owners/b12-review.evidence.md)与[交接](owners/implementation/HANDOFF.md)。Docker 联测使用 mockIPC，未覆盖原生 WebView 和 Rust 命令桥。
+- 本地 preview.3 的 T5-A 仍为 FAIL。`854b5d52` 已通过 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/49023394732) 和 Windows 发布门禁。待核验交接文档提交的 PR CI、合入 develop 并核实同提交 CI。主开发发布递增预览标签后，核对 CI 安装包及哈希，分别新装和覆盖升级，按[手测补充](HANDTEST-supplement.md)复测 T5-A 与 T3。交付确认仍未通过。
