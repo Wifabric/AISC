@@ -941,7 +941,7 @@ class TestMountDockerSockConfig(unittest.TestCase):
     def test_effective_defaults_on(self):
         from aisc.application.config_service import effective_defaults
         with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as xdg:
-            with patch.dict(_os.environ, {"XDG_CONFIG_HOME": xdg}, clear=False):
+            with patch.dict(_os.environ, {"XDG_CONFIG_HOME": xdg, "APPDATA": xdg}, clear=False):
                 defaults = effective_defaults(workspace=ws)
             self.assertIs(defaults.get("mount_docker_sock"), True)
 
@@ -949,17 +949,17 @@ class TestMountDockerSockConfig(unittest.TestCase):
         from aisc.application.config_service import effective_defaults
         with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as xdg:
             self._write_user_config(xdg, {"mount_docker_sock": False})
-            with patch.dict(_os.environ, {"XDG_CONFIG_HOME": xdg}, clear=False):
+            with patch.dict(_os.environ, {"XDG_CONFIG_HOME": xdg, "APPDATA": xdg}, clear=False):
                 defaults = effective_defaults(workspace=ws)
             self.assertIs(defaults.get("mount_docker_sock"), False)
 
     def test_cli_resolver_reads_config(self):
         from aisc.cli.commands.runtime import _resolve_mount_docker_sock
         with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as xdg:
-            with patch.dict(_os.environ, {"XDG_CONFIG_HOME": xdg}, clear=False):
+            with patch.dict(_os.environ, {"XDG_CONFIG_HOME": xdg, "APPDATA": xdg}, clear=False):
                 self.assertIs(_resolve_mount_docker_sock(Path(ws)), True)
             self._write_user_config(xdg, {"mount_docker_sock": False})
-            with patch.dict(_os.environ, {"XDG_CONFIG_HOME": xdg}, clear=False):
+            with patch.dict(_os.environ, {"XDG_CONFIG_HOME": xdg, "APPDATA": xdg}, clear=False):
                 self.assertIs(_resolve_mount_docker_sock(Path(ws)), False)
 
 
