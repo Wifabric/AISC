@@ -265,7 +265,11 @@ def stream_prefix(response):
         try:
             event = json.loads(line[5:])
         except ValueError:
-            break
+            if line[5:].strip() == b"[DONE]":
+                break
+            return b""  # e.g. an upstream that disconnected mid-frame
+        if not isinstance(event, dict):
+            return b""
         kind = event.get("type")
         if kind in ("error", "response.failed", "response.incomplete"):
             return b""
@@ -325,7 +329,10 @@ class ShimHandler(BaseHTTPRequestHandler):
             except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError,
                     model_routes.adapter()["AdapterError"]) as exc:
                 message = str(exc) if isinstance(exc, model_routes.RouteError) else "Model routing failed"
-                self._route_error(message)
+                if self._connected():
+                    self._route_error(message)
+                else:
+                    self.close_connection = True
                 return
         out_body = body
         try:
@@ -405,9 +412,12 @@ class ShimHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _connected(self):
-        if not select.select([self.connection], [], [], 0)[0]:
-            return True
-        return bool(self.connection.recv(1, socket.MSG_PEEK))
+        try:
+            if not select.select([self.connection], [], [], 0)[0]:
+                return True
+            return bool(self.connection.recv(1, socket.MSG_PEEK))
+        except OSError:
+            return False
 
     def _attempt(self, provider, body, valid):
         with model_route_worker.endpoint(self.agent, provider) as base:
@@ -435,7 +445,9 @@ class ShimHandler(BaseHTTPRequestHandler):
                     return True
             except urllib.error.HTTPError as exc:
                 exc.close()
-                return False
+                if exc.code in (401, 403, 429) or 500 <= exc.code < 600:
+                    return False
+                raise model_routes.RouteError(f"Upstream rejected the request (HTTP {exc.code})") from None
             except (urllib.error.URLError, ConnectionError, TimeoutError, http.client.HTTPException):
                 return False
 
@@ -464,7 +476,7 @@ class ShimHandler(BaseHTTPRequestHandler):
             if policy[0] == "aggregate":
                 self._aggregate(model, session, payload, body, connected)
             else:
-                self._dispatch(model, session, body, connected)
+                self._dispatch(model, body, connected)
         except model_routes.RouteError as exc:
             self._interrupted = True
             failure = str(exc)
@@ -481,21 +493,13 @@ class ShimHandler(BaseHTTPRequestHandler):
         def valid():
             return connected() and providers == model_routes.aggregate_providers(self.agent)
 
-        def attempt(pid, data):
-            if not valid():
-                raise model_routes.RouteError("Routing changed or the client disconnected")
-            try:
-                return self._attempt(providers[pid][0], data, valid)
-            except (OSError, subprocess.SubprocessError):
-                if self._committed:
-                    self._interrupted = True
-                    return True
-                return False  # isolated worker could not start
+        def attempt(target, data):
+            matches = (provider for provider, models in providers.values()
+                       if model_routes.offers(self.agent, models, target))
+            return self._try_providers(matches, data, valid)
 
-        for pid, (_, models) in providers.items():
-            if model_routes.offers(self.agent, models, model):
-                if attempt(pid, body):
-                    return
+        if attempt(model, body):
+            return
         options = sorted({m for _, models in providers.values() for m in models if m != model})
         if not options:
             raise model_routes.RouteError("No enabled provider is available for this model")
@@ -503,29 +507,33 @@ class ShimHandler(BaseHTTPRequestHandler):
         if not selected:
             raise model_routes.RouteError("Model selection cancelled or expired")
         selected_body = json.dumps({**payload, "model": selected}, ensure_ascii=False).encode()
-        for pid, (_, models) in providers.items():
-            if selected in models and attempt(pid, selected_body):
-                return
-        raise model_routes.RouteError("The selected model is unavailable")
+        if not attempt(selected, selected_body):
+            raise model_routes.RouteError("The selected model is unavailable")
 
-    def _dispatch(self, model, session, body, connected):
+    def _dispatch(self, model, body, connected):
         targets, providers = model_routes.candidates(self.agent, model)
 
         def valid():
             return connected() and (targets, providers) == model_routes.candidates(self.agent, model)
 
-        preferred = targets[0]
-        if preferred in providers and self._attempt(providers[preferred], body, valid):
-            return
-        alternate = next((p for p in targets[1:] if p in providers), None)
-        if not alternate:
-            raise model_routes.RouteError("Preferred provider unavailable; no allowed alternate for this model")
-        if not model_routes.wait_for_decision(self.agent, model, preferred, alternate, session, valid):
-            raise model_routes.RouteError("Fallback cancelled or expired")
+        if not self._try_providers((providers[pid] for pid in targets), body, valid):
+            raise model_routes.RouteError("All enabled providers failed for this model")
+
+    def _try_providers(self, providers, body, valid):
+        for provider in providers:
+            if not valid():
+                raise model_routes.RouteError("Routing changed or the client disconnected")
+            try:
+                if self._attempt(provider, body, valid):
+                    return True
+            except (OSError, subprocess.SubprocessError):
+                # Worker startup can fail before forwarding, or teardown after output.
+                if self._committed:
+                    self._interrupted = True
+                    return True
         if not valid():
-            raise model_routes.RouteError("Model routing changed while the request was waiting")
-        if not self._attempt(providers[alternate], body, valid):
-            raise model_routes.RouteError("The selected alternate is unavailable")
+            raise model_routes.RouteError("Routing changed or the client disconnected")
+        return False
 
     do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _relay
 
