@@ -447,7 +447,7 @@ def provider_view(agent: str, row: dict[str, Any],
         role_env = {
             key: str(value)
             for key, value in env.items()
-            if key in _CLAUDE_ROLE_ENV_KEYS and value is not None
+            if key in _CLAUDE_ROLE_ENV_KEYS and value is not None and value != ""
         }
         known_models = _preset_known_models(str(row["id"]))
     else:
@@ -1563,7 +1563,8 @@ def _merge_patch(
         extras = patch.get("env")
         if isinstance(extras, dict):
             for key, value in extras.items():
-                if value is None:
+                # 空串与 None 同义：高级模式「留空」= 清除该 role 键，而非写空串。
+                if value is None or value == "":
                     env.pop(str(key), None)
                 else:
                     env[str(key)] = str(value)
@@ -2767,7 +2768,7 @@ def _edit_official_claude(
         for key, value in extras.items():
             if not isinstance(key, str):
                 continue
-            if value is None:
+            if value is None or value == "":
                 env.pop(key, None)
             else:
                 env[key] = str(value)

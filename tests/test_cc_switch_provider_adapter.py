@@ -518,6 +518,29 @@ class OfficialClaudeEditTests(AdapterTestCase):
         self.assertNotIn("CLAUDE_AUTO_COMPACT_ENABLED", env)
         self.assertNotIn("CLAUDE_AUTO_COMPACT_WINDOW", env)
 
+    def test_edit_clears_role_slot_on_empty_string(self):
+        seed_provider(self.dir, "claude-official", {
+            "ANTHROPIC_MODEL": "old-model",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "opus-old",
+        })
+        # 空串与 None 同义：高级模式「留空」清除 role 键，而非写 ""。
+        A.op_edit("claude", "claude-official", {"patch": {
+            "env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": ""},
+        }})
+        env = stored_settings(self.dir, "claude-official")["env"]
+        self.assertNotIn("ANTHROPIC_DEFAULT_OPUS_MODEL", env)
+        view = A.provider_view("claude", next(
+            r for r in A.read_snapshot("claude") if r["id"] == "claude-official"))
+        self.assertNotIn("ANTHROPIC_DEFAULT_OPUS_MODEL", view["role_env"])
+
+    def test_merge_patch_clears_role_slot_on_empty_string(self):
+        settings = {"env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": "opus-old",
+                            "KEEP_ME": "yes"}}
+        merged = A._merge_patch("claude", settings, "deepseek",
+                                {"env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": ""}}, "")
+        self.assertNotIn("ANTHROPIC_DEFAULT_OPUS_MODEL", merged["env"])
+        self.assertEqual(merged["env"]["KEEP_ME"], "yes")
+
 
 class EditDanceTests(AdapterTestCase):
     def _seed_two(self):
