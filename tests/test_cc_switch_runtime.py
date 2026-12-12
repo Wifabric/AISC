@@ -1496,6 +1496,38 @@ exit "${FACTORY_EXIT:-0}"
             self.assertEqual(result.returncode, status)
             self.assertEqual(result.stdout, "updated -s read-only hello\n")
 
+    def test_opt_in_bounded_startup_log(self):
+        log = self.root / "aisc-startup.log"
+        self.assertEqual(self.launch().returncode, 0)
+        self.assertFalse(log.exists())
+        shutil.rmtree(self.cache)
+        self.platform.write_text('{"version":"codex-cli 1.2.3"}')
+        result = self.launch(AISC_CODEX_DIAGNOSTICS="1", AISC_AGENT="codex",
+                             OPENAI_API_KEY="sensitive", args=("secret-prompt",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = log.read_text()
+        for field in ("entry=workbench", "stage=lock", "stage=copy", "stage=probe",
+                      "elapsed_ms=", "version=1.2.3", "stage=exec-update"):
+            self.assertIn(field, data)
+        self.assertIn("version=1.2.3", data.splitlines()[-1])
+        self.assertNotIn("secret", data)
+        self.assertNotIn("sensitive", data)
+        log.write_text("x" * 65536)
+        self.platform.unlink()
+        shutil.rmtree(self.cache)
+        self.assert_factory(self.launch(AISC_CODEX_DIAGNOSTICS="1"))
+        self.assertLess(log.stat().st_size, 65536)
+        self.assertIn("stage=fallback-probe", log.read_text())
+        self.assertIn("stage=exec-factory", log.read_text())
+        self.assertIn("entry=manual", log.read_text())
+
+    def test_log_destination_failure_is_nonfatal(self):
+        target = self.root / "unrelated"
+        target.write_text("untouched")
+        (self.root / "aisc-startup.log").symlink_to(target)
+        self.assertEqual(self.launch(AISC_CODEX_DIAGNOSTICS="1").returncode, 0)
+        self.assertEqual(target.read_text(), "untouched")
+
     def test_install_lock_timeout(self):
         import fcntl
         self.cache.mkdir()

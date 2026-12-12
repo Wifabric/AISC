@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
 # setup-subagent-worktree.sh — implementer 子代理在 worktree 里的开工第一步（retro 落实）。
 #
-# 用法：bash scripts/setup-subagent-worktree.sh [<integration-branch>]
-# 默认集成分支：develop；可用环境变量 AISC_MAIN_CHECKOUT 覆盖主 checkout 路径。
-#
-# 作用：
-#   1) symlink 主 checkout 的三处 gitignored 构建产物（AGENTS.md「子代理 worktree」）
-#   2) 校验 worktree HEAD 与集成分支 tip 一致，不一致打印 reset 命令（不自动 reset）
-#   3) 打印 Python 测试环境提示（.venv 缺失时用 PYTHONPATH=src）
+# 用法：bash scripts/setup-subagent-worktree.sh [--check-only] [<integration-branch>]
+# 当前计划推断唯一集成分支，先验基点，再准备依赖。只读模式用于主实施者。
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,8 +20,39 @@ if [ -z "$main" ]; then
   printf '[setup] FATAL: 无法解析主 checkout（git rev-parse --git-common-dir 失败）；可设 AISC_MAIN_CHECKOUT 指定\n' >&2
   exit 1
 fi
-integration="${1:-develop}"
-
+cd "$root" || exit 1
+check_only=false
+if [[ ${1:-} == --check-only ]]; then check_only=true; shift; fi
+plans=()
+for plan in docs/plans/*-dev-plans/README.md; do
+    if [[ -f "$plan" ]] && grep -qE '^\*\*状态：阶段 [1-6]' "$plan"; then
+        dir="${plan%/README.md}"
+        plans+=("$(basename "$dir" -dev-plans)")
+    fi
+done
+if (( ${#plans[@]} != 1 )); then echo "Expected one active plan" >&2; exit 1; fi
+version=${plans[0]}
+integration=${1:-}
+if [[ -z "$integration" ]]; then
+    mapfile -t branches < <(git for-each-ref --format='%(refname:strip=2)' "refs/heads/$version-*-integration")
+    if (( ${#branches[@]} != 1 )); then echo "Specify integration branch for $version" >&2; exit 1; fi
+    integration=${branches[0]}
+fi
+[[ "$integration" == "$version"-*-integration || "$integration" == "origin/$version"-*-integration ]] || {
+    echo "Wrong integration for $version" >&2; exit 1;
+}
+head=$(git rev-parse HEAD) || exit 1
+ref="refs/heads/$integration"
+if [[ "$integration" == origin/* ]]; then ref="refs/remotes/$integration"; fi
+tip=$(git rev-parse --verify "$ref^{commit}") || exit 1
+echo "[setup] version=$version integration=$integration tip=$tip HEAD=$head"
+flags=()
+if [[ "$OSTYPE" == msys* ]]; then flags=(-c core.filemode=false); fi
+git "${flags[@]}" status --short --branch || exit 1
+git rev-list --left-right --count "$tip...$head" || exit 1
+if [[ "$head" != "$tip" ]]; then echo "Base mismatch. Preserve changes and start from $integration." >&2; exit 1; fi
+$check_only && exit 0
+if [[ "$root" -ef "$main" ]]; then echo "Use a linked worktree for implementation" >&2; exit 1; fi
 echo "[setup] worktree      = $root"
 echo "[setup] main checkout = $main"
 
@@ -39,7 +65,7 @@ for rel in \
   dst="$root/$rel"
   if [ -e "$src" ] && [ ! -e "$dst" ] && [ ! -L "$dst" ]; then
     mkdir -p "$(dirname "$dst")"
-    ln -s "$src" "$dst"
+    ln -s "$src" "$dst" || exit 1
     echo "[setup] symlinked $rel"
   elif [ -L "$dst" ]; then
     echo "[setup] $rel 已是 symlink"
@@ -55,16 +81,6 @@ if [ ! -e "$root/workbench/node_modules" ]; then
   printf '[setup] FATAL: workbench/node_modules 不可用（主 checkout: %s/workbench/node_modules）\n' "$main" >&2
   printf '        子代理无法跑 vitest。检查主 checkout 是否装过依赖，或用 AISC_MAIN_CHECKOUT 指对主 checkout。\n' >&2
   exit 1
-fi
-
-# 2) 基点校验
-head="$(git -C "$root" rev-parse HEAD 2>/dev/null)"
-tip="$(git -C "$root" rev-parse "$integration" 2>/dev/null)"
-if [ -n "$head" ] && [ -n "$tip" ] && [ "$head" = "$tip" ]; then
-  echo "[setup] OK: HEAD == $integration tip（$head）"
-else
-  echo "[setup] WARN: HEAD（$head）!= $integration tip（$tip）——开工前先："
-  echo "        git -C '$root' fetch origin $integration && git -C '$root' reset --hard origin/$integration"
 fi
 
 # 3) Python 测试环境

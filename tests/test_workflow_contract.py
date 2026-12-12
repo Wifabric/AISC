@@ -75,6 +75,12 @@ WORKBENCH_ONLY_PATHS = [
 ]
 
 
+def test_picker_upgrade_triggers_workbench_checks():
+    data = yaml.safe_load((WORKFLOW_DIR / "workbench-ci.yml").read_text(encoding="utf-8"))
+    for event in ("push", "pull_request"):
+        assert {"config/versions.env", "container/Dockerfile"} <= set((data.get("on") or data[True])[event]["paths"])
+
+
 def test_workbench_ci_covers_baseline_and_fixture_paths():
     """Changes to baseline tooling / contract fixtures must trigger CI."""
     paths = _push_paths("workbench-ci.yml")

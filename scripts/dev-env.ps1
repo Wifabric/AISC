@@ -40,4 +40,6 @@ if (Test-Path (Join-Path $sourceDir 'aisc')) {
 $activate = Join-Path $root '.venv\Scripts\Activate.ps1'
 if (Test-Path $activate) { & $activate }
 
-Write-Host "dev env: node $(node --version 2>$null) | cargo $(cargo --version 2>$null) | python $(python --version 2>$null)"
+foreach ($tool in 'node', 'cargo', 'python') {
+    if (Get-Command $tool -ErrorAction SilentlyContinue) { & $tool --version }
+}

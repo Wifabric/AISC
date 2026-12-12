@@ -689,3 +689,17 @@ def test_picker_survives_provider_rewrites(tmp_path, monkeypatch, user_action):
     result = json.loads(path.read_text())
     assert result.get("modelPicker") == expected
     assert result["env"]["existing"] == "keep"
+
+
+def test_claude_picker_compatibility_pins():
+    """Upgrade only after rerunning the native picker and dispatch smoke tests."""
+    expected = {"CLAUDE_CODE_VERSION": "2.1.346", "CC_SWITCH_VERSION": "v5.13.0"}
+    for source, prefix in ((container.parent / "config/versions.env", ""),
+                           (container / "Dockerfile", "ARG ")):
+        lines = source.read_text(encoding="utf-8").splitlines()
+        for key, value in expected.items():
+            pins = [line for line in lines if line.startswith(f"{prefix}{key}=")]
+            assert pins == [f"{prefix}{key}={value}"], (
+                f"{source}: revalidate native /model, dispatch and personal settings "
+                "before accepting new pins (docs/agents/dev-test.md)"
+            )

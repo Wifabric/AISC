@@ -67,24 +67,68 @@ wait_seconds=120
 shadow_root=/run/aisc/codex-packages
 entry=node_modules/@openai/codex/bin/codex.js
 
+# Never pass argv, environment contents or raw probe output to the log.
+diagnostics=false
+if [[ ${AISC_CODEX_DIAGNOSTICS:-0} == 1 ]]; then diagnostics=true; fi
+startup_id=$$-${EPOCHREALTIME/./}
+startup_entry=manual
+if [[ ${AISC_AGENT:-} == codex ]]; then startup_entry=workbench; fi
+
+record_startup() {
+    $diagnostics || return 0
+    (
+        umask 077
+        local log="$CODEX_CONFIG_DIR/aisc-startup.log" size=0 version=unknown value=${4:-}
+        if [[ "$value" =~ ^(codex-cli\ )?([0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})$ ]]; then
+            version=${BASH_REMATCH[2]}
+        fi
+        [[ ! -L "$log" && ( ! -e "$log" || -f "$log" ) ]] || exit 0
+        exec 8>>"$log" || exit 0
+        flock -n 8 || exit 0
+        [[ $(stat -Lc %h /proc/self/fd/8) == 1 ]] || exit 0
+        size=$(stat -Lc %s /proc/self/fd/8) || exit 0
+        if (( size > 65000 )); then
+            truncate -s 0 /proc/self/fd/8 || exit 0
+        fi
+        printf 'ts=%s id=%s entry=%s stage=%s elapsed_ms=%s status=%s version=%s\n' \
+            "$EPOCHSECONDS" "$startup_id" "$startup_entry" "$1" "$2" "$3" "$version" >&8
+    ) 2>/dev/null || :
+}
+
+timed_startup() {
+    local phase=$1 started=${EPOCHREALTIME/./} rc=0 value=
+    shift
+    if ! $diagnostics; then "$@"; return $?; fi
+    record_startup "$phase-start" 0 pending
+    if [[ "$phase" == probe ]]; then
+        value=$("$@") || rc=$?
+        printf '%s\n' "$value"
+    else
+        "$@" || rc=$?
+    fi
+    record_startup "$phase" "$(( (${EPOCHREALTIME/./} - started) / 1000 ))" "$rc" "$value"
+    return "$rc"
+}
+
 probe_codex() {
-    timeout -k 2s 10s "$@" --version </dev/null 2>/dev/null
+    timed_startup probe timeout -k 2s 10s "$@" --version </dev/null 2>/dev/null
 }
 
 prepare_shadow() (
     # The subshell owns the lock and removes only its private staging area.
     if [ -t 2 ]; then echo "Codex: waiting for the installation lock..." >&2; fi
-    flock -x -w "$wait_seconds" 9 || return 71
-    if [ -f "$shadow_entry" ] && probe_codex node "$shadow_entry" >/dev/null; then
+    timed_startup lock flock -x -w "$wait_seconds" 9 || return 71
+    if [ -f "$shadow_entry" ] && checked=$(probe_codex node "$shadow_entry"); then
+        printf '%s\n' "$checked"
         return 0
     fi
     stage="$(mktemp -d "$shadow_root/.install.XXXXXXXX")" || return 72
     trap 'rm -rf -- "$stage"' EXIT
     mkdir "$stage/node_modules" || return 72
     if [ -t 2 ]; then echo "Codex: copying the updated runtime..." >&2; fi
-    timeout -k 5s "${wait_seconds}s" cp -a "$scope_root" "$stage/node_modules/" || return 72
+    timed_startup copy timeout -k 5s "${wait_seconds}s" cp -a "$scope_root" "$stage/node_modules/" || return 72
     # Node finds the sibling platform package only below node_modules.
-    probe_codex node "$stage/$entry" >/dev/null || return 73
+    probe_codex node "$stage/$entry" || return 73
     # Another tab may still be running an old, incomplete copy. Keep it
     # until container teardown instead of deleting files it could use.
     if [ -d "$shadow_root/$revision" ]; then
@@ -102,9 +146,9 @@ project_runtime() {
     revision="$(sha256sum < "$pkg_root/package.json")" || return 73
     revision="${revision%% *}"
     shadow_entry="$shadow_root/$revision/$entry"
-    if [ ! -f "$shadow_entry" ] || ! probe_codex node "$shadow_entry" >/dev/null; then
+    if [ ! -f "$shadow_entry" ] || ! version=$(probe_codex node "$shadow_entry"); then
         mkdir -p -m 0700 "$shadow_root" || return 72
-        prepare_shadow 9>"$shadow_root/install.lock" || return $?
+        version=$(prepare_shadow 9>"$shadow_root/install.lock") || return $?
     fi
 }
 
@@ -121,18 +165,20 @@ if [ -n "$real_bin" ]; then
         project_runtime || status=$?
         if [ "$status" = 0 ]; then
             export CODEX_MANAGED_BY_NPM=1
+            record_startup exec-update 0 0 "$version"
             exec node "$shadow_entry" "$@"
         fi
-    elif probe_codex "$real_bin" >/dev/null; then
+    elif version=$(probe_codex "$real_bin"); then
+        record_startup exec-update 0 0 "$version"
         exec "$real_bin" "$@"
     else
         status=73
     fi
 
     case "$status" in
-        71) reason="installation lock failed or timed out" ;;
-        72) reason="runtime copy failed or timed out" ;;
-        *)  reason="updated runtime or platform package unavailable" ;;
+        71) record_startup fallback-lock 0 "$status"; reason="installation lock failed or timed out" ;;
+        72) record_startup fallback-copy 0 "$status"; reason="runtime copy failed or timed out" ;;
+        *) record_startup fallback-probe 0 "$status"; reason="updated runtime or platform package unavailable" ;;
     esac
     echo "Codex warning: $reason. Falling back to the bundled version." >&2
     if ! version="$(probe_codex codex-real)"; then
@@ -140,6 +186,9 @@ if [ -n "$real_bin" ]; then
         exit 1
     fi
     echo "Codex: using $version" >&2
+elif $diagnostics; then
+    version=$(probe_codex codex-real) || version=
 fi
 
+record_startup exec-factory 0 0 "${version:-}"
 exec codex-real "$@"
