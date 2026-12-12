@@ -187,6 +187,22 @@ def _owned(config_dir: Path, tags: str) -> bool:
     )
 
 
+def _managed_codex(live: Any, server: dict[str, Any]) -> bool:
+    # A URL/marker alone does not identify a cc-switch projection.
+    if not _official_http(live) or live.get("enabled") is False:
+        return False
+    for key, value in live.items():
+        if key in ("type", "url", "command", "args", "env", "cwd", "enabled"):
+            continue
+        if key == "bearer_token_env_var" and value == DEFAULT_TOKEN_ENV:
+            continue
+        if key == "http_headers" and value == server.get("headers"):
+            continue
+        if value != server.get(key):
+            return False
+    return True
+
+
 def _normalize(server: dict[str, Any]) -> dict[str, Any]:
     # cc-switch 5.13 treats a missing transport in SQLite as stdio, even for URLs.
     result = dict(server, type="http")
@@ -208,7 +224,7 @@ def repair_codex(config_dir: Path, codex_dir: Path) -> None:
     text = path.read_text(encoding="utf-8")
     document = tomllib.loads(text)
     live = document.get("mcp_servers", {}).get(SERVER_ID)
-    if not _official_http(server) or not _official_http(live) or live.get("enabled") is False:
+    if not _official_http(server) or not _managed_codex(live, server):
         return
     normalized = _normalize(server)
     if normalized != server:
@@ -287,11 +303,11 @@ def _sync_codex(codex_config_dir: Path, server: dict[str, Any], enabled: bool) -
     _atomic_write(path, _replace_codex_table(text, entry), mode=0o600)
 
 
-def _remove_owned_codex(codex_dir: Path) -> None:
+def _remove_owned_codex(codex_dir: Path, server: dict[str, Any]) -> None:
     path = codex_dir / "config.toml"
     if path.is_file() and not path.is_symlink():
         live = tomllib.loads(path.read_text(encoding="utf-8")).get("mcp_servers", {}).get(SERVER_ID)
-        if _official_http(live):
+        if _managed_codex(live, server):
             _sync_codex(codex_dir, {}, False)
 
 
@@ -311,8 +327,7 @@ def synchronize(
         if marker:
             if not _owned(config_dir, ""):
                 return "custom"
-            _sync_claude(project_dir, {}, False)
-            _remove_owned_codex(codex_config_dir)
+            # Without the row the historical marker cannot identify a recreated live entry.
             return "deleted"
         if _live_has_custom(project_dir, codex_config_dir):
             return "custom-live"
@@ -339,7 +354,7 @@ def synchronize(
     elif enabled_codex:
         repair_codex(config_dir, codex_config_dir)
     else:
-        _remove_owned_codex(codex_config_dir)
+        _remove_owned_codex(codex_config_dir, server)
     return "installed" if installed else "synced"
 
 

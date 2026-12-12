@@ -260,8 +260,12 @@ _NATIVE_ROLES = frozenset({
 })
 
 
+def offered_models(agent, models):
+    return _NATIVE_ROLES if agent == "claude" and not models else models
+
+
 def offers(agent, models, model):
-    return model in models or (agent == "claude" and not models and model in _NATIVE_ROLES)
+    return model in offered_models(agent, models)
 
 
 

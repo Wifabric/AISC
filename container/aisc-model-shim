@@ -259,6 +259,9 @@ IDLE_TIMEOUT = 600
 IDLE_ERROR = "The response stream timed out after output and was not replayed"
 
 
+INTERRUPTED = "The response stream was interrupted; this request was not replayed"
+
+
 class AttemptDeadline:
     """Interrupt blocked headers and partial lines even when bytes keep arriving."""
 
@@ -267,6 +270,8 @@ class AttemptDeadline:
         self.phase = "connect"
         self.until = time.monotonic() + CONNECT_TIMEOUT
         self.expired = False
+        self.cancelled = False
+        self.finished = False
 
     def output(self):
         with self.lock:
@@ -283,8 +288,12 @@ class AttemptDeadline:
 
         def watch():
             while not stop.is_set():
-                if time.monotonic() >= self.until or not connected():
-                    self.expired = time.monotonic() >= self.until
+                if not connected() and not self.finished:
+                    self.cancelled = True
+                if self.finished:
+                    return
+                if self.cancelled or time.monotonic() >= self.until:
+                    self.expired = not self.cancelled
                     try:
                         sock.shutdown(socket.SHUT_RDWR)
                     except OSError:
@@ -311,6 +320,10 @@ class AttemptDeadline:
             thread.join()
 
 
+def object_or_empty(value):
+    return value if isinstance(value, dict) else {}
+
+
 def stream_prefix(response):
     """Hold protocol setup frames until content, a tool call, or a terminal frame."""
     prefix = bytearray()
@@ -335,22 +348,27 @@ def stream_prefix(response):
         if kind in ("message_stop", "response.completed"):
             break
         if kind == "content_block_start":
-            block = event.get("content_block") or {}
+            block = object_or_empty(event.get("content_block"))
             if block.get("type") in ("tool_use", "server_tool_use") or block.get("text") or block.get("thinking"):
                 break
-        if kind == "response.output_item.added" and (event.get("item") or {}).get("type") in (
+        if kind == "response.output_item.added" and object_or_empty(event.get("item")).get("type") in (
                 "function_call", "custom_tool_call", "computer_call", "web_search_call", "mcp_call"):
             break
-        if kind == "response.content_part.added" and (event.get("part") or {}).get("text"):
+        if kind == "response.content_part.added" and object_or_empty(event.get("part")).get("text"):
             break
         delta = event.get("delta")
         if isinstance(delta, dict):
             if any(delta.get(k) for k in ("text", "thinking", "partial_json", "tool_calls", "stop_reason")):
                 break
-        elif delta:
+        elif isinstance(delta, str) and delta:
             break
-        for choice in event.get("choices") or []:
-            change = choice.get("delta") or {}
+        choices = event.get("choices")
+        if not isinstance(choices, list):
+            continue
+        for choice in choices:
+            if not isinstance(choice, dict):
+                continue
+            change = object_or_empty(choice.get("delta"))
             if choice.get("finish_reason") or change.get("content") or change.get("tool_calls"):
                 return bytes(prefix)
     else:
@@ -377,6 +395,15 @@ def dispatch_view(provider):
     # membership and all other fields, including credentials and transport.
     return {k: v for k, v in provider.items()
             if k not in ("is_current", "routing_policy", "aggregate_policy")}
+
+
+def snapshot_guard(connected, providers, refresh):
+    def snapshot(rows):
+        return {pid: (dispatch_view(provider), tuple(models))
+                for pid, (provider, models) in rows.items()}
+
+    initial = snapshot(providers)
+    return lambda: connected() and initial == snapshot(refresh())
 
 
 class ShimHandler(BaseHTTPRequestHandler):
@@ -466,39 +493,55 @@ class ShimHandler(BaseHTTPRequestHandler):
         try:
             self.end_headers()
             terminal = not events
+            failed = False
             while True:
                 try:
                     chunk = first or (resp.readline(1024 * 1024) if events else resp.read1(8192))
                 except (OSError, http.client.HTTPException):
-                    if not deadline or not deadline.expired:
+                    if not events:
                         raise
                     chunk = b""
+                first = b""
+                if deadline and deadline.cancelled:
+                    self._interrupted = True
+                    self.close_connection = True
+                    return
                 if deadline and not deadline.output():
                     self._idle_timeout = True
-                    self._interrupted = True
-                    if not events:
-                        self.close_connection = True
-                        return
-                    error = json.dumps({"type": "error", "code": "timeout", "message": IDLE_ERROR,
-                                        "error": {"type": "timeout", "message": IDLE_ERROR}})
-                    frame = f"\n\nevent: error\ndata: {error}\n\n".encode()
-                    self.wfile.write(f"{len(frame):X}\r\n".encode() + frame + b"\r\n")
-                    break
-                first = b""
+                    terminal = False
+                    chunk = b""
                 if not chunk:
                     break
-                if events and (b"message_stop" in chunk or b"response.completed" in chunk):
+                if events:
                     for line in chunk.splitlines():
-                        if line.startswith(b"data:"):
-                            try:
-                                terminal |= json.loads(line[5:]).get("type") in ("message_stop", "response.completed")
-                            except (ValueError, AttributeError):
-                                pass
+                        if not line.startswith(b"data:"):
+                            continue
+                        if line[5:].strip() == b"[DONE]":
+                            terminal = True
+                            continue
+                        try:
+                            kind = object_or_empty(json.loads(line[5:])).get("type")
+                        except ValueError:
+                            continue
+                        terminal |= kind in ("message_stop", "response.completed")
+                        failed |= kind in ("error", "response.failed", "response.incomplete")
                 self.wfile.write(f"{len(chunk):X}\r\n".encode() + chunk + b"\r\n")
                 self.wfile.flush()
+            # Once the terminating chunk is sent a normal client may close immediately.
+            if deadline:
+                deadline.finished = True
+            self._interrupted = failed or not terminal or bool(resp.length) or not self._connected()
+            if self._interrupted and not events:
+                self.close_connection = True
+                return
+            if events and not terminal and not failed:
+                code, message = ("timeout", IDLE_ERROR) if self._idle_timeout else ("interrupted", INTERRUPTED)
+                error = json.dumps({"type": "error", "code": code, "message": message,
+                                    "error": {"type": code, "message": message}})
+                frame = f"\n\nevent: error\ndata: {error}\n\n".encode()
+                self.wfile.write(f"{len(frame):X}\r\n".encode() + frame + b"\r\n")
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
-            self._interrupted = not terminal or bool(deadline and deadline.expired)
         except Exception:  # noqa: BLE001 — client went away mid-stream
             self._interrupted = True
             self.close_connection = True
@@ -547,7 +590,9 @@ class ShimHandler(BaseHTTPRequestHandler):
                             if not first or not self._connected() or not deadline.output():
                                 return False
                             self._stream(response, first, events=events, deadline=deadline)
-                            return True
+                    if deadline.cancelled or deadline.expired:
+                        self._interrupted = True
+                    return True
                 except (ConnectionError, TimeoutError, http.client.HTTPException):
                     return False
 
@@ -568,7 +613,7 @@ class ShimHandler(BaseHTTPRequestHandler):
         self._interrupted = False
         self._committed = False
         self._idle_timeout = False
-        failure = "The response stream was interrupted; this request was not replayed"
+        failure = INTERRUPTED
 
         def connected():
             return self._connected() and model_routes.policy(self.agent) == policy
@@ -591,13 +636,7 @@ class ShimHandler(BaseHTTPRequestHandler):
     def _aggregate(self, model, session, payload, body, connected):
         providers = model_routes.aggregate_providers(self.agent)
 
-        def valid():
-            if not connected():
-                return False
-            current = model_routes.aggregate_providers(self.agent)
-            return providers.keys() == current.keys() and all(
-                models == current[pid][1] and dispatch_view(provider) == dispatch_view(current[pid][0])
-                for pid, (provider, models) in providers.items())
+        valid = snapshot_guard(connected, providers, lambda: model_routes.aggregate_providers(self.agent))
 
         def attempt(target, data):
             matches = (provider for provider, models in providers.values()
@@ -606,7 +645,8 @@ class ShimHandler(BaseHTTPRequestHandler):
 
         if attempt(model, body):
             return
-        options = sorted({m for _, models in providers.values() for m in models if m != model})
+        options = sorted({m for _, models in providers.values()
+                          for m in model_routes.offered_models(self.agent, models) if m != model})
         if not options:
             raise model_routes.RouteError("No enabled provider is available for this model")
         selected = model_routes.wait_for_decision(self.agent, model, "", "", session, valid, options=options)
@@ -619,13 +659,11 @@ class ShimHandler(BaseHTTPRequestHandler):
     def _dispatch(self, model, body, connected):
         targets, providers = model_routes.candidates(self.agent, model)
 
-        def valid():
-            if not connected():
-                return False
-            _, current = model_routes.candidates(self.agent, model)
-            return providers.keys() == current.keys() and all(
-                dispatch_view(provider) == dispatch_view(current[pid])
-                for pid, provider in providers.items())
+        def for_target(rows):
+            return {pid: (provider, (model,)) for pid, provider in rows.items()}
+
+        valid = snapshot_guard(connected, for_target(providers),
+                               lambda: for_target(model_routes.candidates(self.agent, model)[1]))
 
         if not self._try_providers((providers[pid] for pid in targets), body, valid, "routing"):
             raise model_routes.RouteError("All enabled providers failed for this model")

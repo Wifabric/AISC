@@ -752,6 +752,7 @@ def failover_proxy(tmp_path, monkeypatch, request):
     with ExitStack() as stack:
         def serve(handler, pid=None):
             server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
+            server.daemon_threads = False  # Finish post-response notification before scope teardown.
             server.pid = pid
             Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
             stack.callback(server.shutdown)
@@ -936,7 +937,9 @@ def test_failover_before_output_only(failover_proxy, mode):
     proxy = failover_proxy
     routes.control("codex", {"action": "mode", "mode": mode})
     setup = b'data: {"type":"response.created"}\n\n'
-    for failure in (401, 403, 429, 500, 599, b"", "disconnect", setup, setup + b'data: {"ty'):
+    for failure in (401, 403, 429, 500, 599, b"", "disconnect", setup, setup + b'data: {"ty',
+                    b'data: {"delta":1}\n\n', b'data: {"choices":[null]}\n\n', b'data: {"choices":[{"delta":true}]}\n\n',
+                    b'data: {"type":"content_block_start","content_block":42}\n\n'):
         proxy.replies["A"] = failure
         assert proxy.send() == (200, b"B"), failure
         assert proxy.seen == [("A", "m"), ("B", "m")]
@@ -948,10 +951,96 @@ def test_failover_before_output_only(failover_proxy, mode):
     stream = setup + b'data: {"type":"response.output_text.delta","delta":"hello"}\n\n'
     proxy.replies["A"] = stream
     session = f"interrupted-{mode}"
-    assert proxy.send(session) == (200, stream)
+    status, body = proxy.send(session)
+    assert status == 200 and body.startswith(stream)
+    assert b"event: error" in body and b"interrupted" in body
     status, body = proxy.send(session)
     assert status == 400 and b"interrupted" in body
     assert proxy.seen == [("A", "m")]
+
+
+@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+def test_truncated_retry_does_not_complete_or_notify(failover_proxy, mode):
+    proxy = failover_proxy
+    routes.control("codex", {"action": "mode", "mode": mode})
+
+    def truncated(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Length", "12")
+        handler.end_headers()
+        handler.wfile.write(b"{")
+
+    proxy.replies.update(A=503, B=truncated)
+    with pytest.raises(http.client.IncompleteRead):
+        proxy.send("truncated-" + mode)
+    status, body = proxy.send("truncated-" + mode)
+    assert status == 400 and b"interrupted" in body
+    assert proxy.seen == [("A", "m"), ("B", "m")]
+    assert not routes.control("claude", {"action": "pending"}).get("failover")
+
+
+def test_client_disconnect_after_retry_output_does_not_notify(failover_proxy):
+    proxy = failover_proxy
+    release = Event()
+
+    def hold(handler):
+        handler.send_response(200)
+        handler.end_headers()
+        handler.wfile.write(b"x")
+        release.wait(3)
+
+    proxy.replies.update(A=503, B=hold)
+    client = proxy.request("cancelled-output")
+    try:
+        with client.getresponse() as response:
+            assert response.read(1) == b"x"
+        client.close()
+        time.sleep(.25)  # Let the disconnect monitor close its duplicate before upstream EOF.
+        release.set()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            status, body = proxy.send("cancelled-output")
+            if b"already in progress" not in body:
+                break
+            time.sleep(.025)
+        assert status == 400 and b"interrupted" in body
+        assert not routes.control("claude", {"action": "pending"}).get("failover")
+        assert proxy.seen == [("A", "m"), ("B", "m")]
+    finally:
+        release.set()
+        client.close()
+
+
+@pytest.mark.parametrize("failover_proxy", ["claude"], indirect=True)
+@pytest.mark.parametrize("decision", ["cancel", "confirm"])
+def test_aggregate_offers_native_defaults_only_after_user_choice(failover_proxy, decision):
+    proxy = failover_proxy
+    proxy.rows["B"][1].clear()
+    proxy.rows["C"][0]["aggregate_policy"] = "disabled"
+    proxy.rows["C"][1][:] = ["hidden"]
+    proxy.replies.update(A=503)
+    with ThreadPoolExecutor() as pool:
+        response = pool.submit(proxy.send)
+        deadline = time.monotonic() + 3
+        pending = []
+        while time.monotonic() < deadline and not response.done():
+            pending = routes.control("claude", {"action": "pending"})["pending"]
+            if pending:
+                break
+            time.sleep(.02)
+        question, = pending
+        assert "claude-opus-5" in question["options"]
+        assert "hidden" not in question["options"] and "m" not in question["options"]
+        assert proxy.seen == [("A", "m")]
+        routes.control("claude", {"action": "decide", "decision": decision,
+                                  "id": question["id"], "model": "claude-opus-5"})
+        status, body = response.result()
+    if decision == "cancel":
+        assert status == 400 and b"cancelled" in body
+        assert proxy.seen == [("A", "m")]
+    else:
+        assert (status, body) == (200, b"B")
+        assert proxy.seen == [("A", "m"), ("B", "claude-opus-5")]
 
 
 @pytest.mark.parametrize("decision", ["cancel", "confirm"])
@@ -1250,6 +1339,17 @@ def test_empty_setup_is_not_output_but_normal_completion_is(failover_proxy, mode
     proxy.replies["A"] = done
     assert proxy.send() == (200, done)
     assert proxy.seen == [("A", "m")]
+
+
+@pytest.mark.skipif(os.environ.get("AISC_FAILOVER_DOCKER") != "1", reason="Workbench Docker integration")
+def test_workbench_notice_source(failover_proxy, tmp_path):
+    # Expose this temporary scope to the separate docker exec adapter process.
+    Path("/tmp/notice").symlink_to(tmp_path, target_is_directory=True)
+    routes.control("codex", {"action": "mode", "mode": os.environ["AISC_TEST_MODE"]})
+    proxy = failover_proxy
+    proxy.replies.update(A=503, B=401)
+    assert proxy.send() == (200, b"C")
+    assert proxy.seen == [("A", "m"), ("B", "m"), ("C", "m")]
 
 
 @pytest.mark.parametrize("mode", ["routing", "aggregate"])

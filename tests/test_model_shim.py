@@ -160,13 +160,13 @@ class HttpRoundTripTests(unittest.TestCase):
             def do_POST(self) -> None:
                 n = int(self.headers.get("Content-Length") or 0)
                 seen["body"] = self.rfile.read(n).decode()
-                payload = (b'data: {"delta":1}\n\n' * 3)
+                payload = (b'data: {"delta":"ok"}\n\n' * 3)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 for i in range(3):
-                    self.wfile.write(b'data: {"delta":1}\n\n')
+                    self.wfile.write(b'data: {"delta":"ok"}\n\n')
                     self.wfile.flush()
 
             def log_message(self, *a) -> None:
@@ -256,7 +256,7 @@ class HttpRoundTripTests(unittest.TestCase):
         resp = urllib.request.urlopen(req, timeout=10)
         self.assertEqual(resp.status, 200)
         streamed = resp.read().decode()
-        self.assertEqual(streamed.count('data: {"delta":1}'), 3)  # SSE intact
+        self.assertEqual(streamed.count('data: {"delta":"ok"}'), 3)  # SSE intact
         sent = json.loads(self.seen["body"])
         self.assertEqual(sent["model"], "glm-4.6")  # rewritten
         self.assertEqual(sent["messages"][0]["content"], "hi")  # rest intact
