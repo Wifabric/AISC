@@ -53,9 +53,10 @@ def _process_alive(pid: int) -> bool:
             return True
     r = subprocess.run(
         ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-        capture_output=True, text=True, timeout=10,
+        capture_output=True, check=True, timeout=10,
     )
-    return str(pid) in r.stdout
+    # tasklist localizes its no-match message using the console code page.
+    return str(pid).encode("ascii") in r.stdout.split()
 
 
 class TestRunStreamingCapturedCrossPlatform(unittest.TestCase):
