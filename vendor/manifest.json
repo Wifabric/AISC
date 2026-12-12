@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated": "2026-12-06",
+  "generated": "2026-12-12",
   "components": [
     {
       "name": "mihomo",
@@ -70,29 +70,29 @@
     },
     {
       "name": "cc-switch-cli",
-      "version": "v5.11.4",
-      "source": "https://github.com/SaladDay/cc-switch-cli/releases/tag/v5.11.4",
+      "version": "v5.13.0",
+      "source": "https://github.com/SaladDay/cc-switch-cli/releases/tag/v5.13.0",
       "license": "MIT",
       "files": [
-        "container/downloads/cc-switch-cli-v5.11.4-linux-x64-musl.tar.gz"
+        "container/downloads/cc-switch-cli-v5.13.0-linux-x64-musl.tar.gz"
       ]
     },
     {
       "name": "claude-code",
       "license": "SEE_PACKAGE",
-      "version": "2.1.337",
+      "version": "2.1.346",
       "source": "https://www.npmjs.com/package/@anthropic-ai/claude-code",
       "files": [
-        "container/downloads/claude-code-2.1.337.tgz"
+        "container/downloads/claude-code-2.1.346.tgz"
       ]
     },
     {
       "name": "codex",
       "license": "Apache-2.0",
-      "version": "0.174.0",
+      "version": "0.177.3",
       "source": "https://www.npmjs.com/package/@openai/codex",
       "files": [
-        "container/downloads/codex-0.174.0.tgz"
+        "container/downloads/codex-0.177.3.tgz"
       ]
     },
     {
