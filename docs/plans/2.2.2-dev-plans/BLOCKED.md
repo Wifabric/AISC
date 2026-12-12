@@ -1,0 +1,19 @@
+# 交付待验项与第 7 批复核差异 · 2026-12-13
+
+第 8 批已解决下表 T3、T5 的可复现代码问题，见[集成验证](README.md)。原现场根因仍未知。当前待验项是发布环境、安装升级和真实 Workbench 手测。下表记录第 7 批复核时的基线。
+
+| 检查 | 记录与现场 | 解除条件 |
+|---|---|---|
+| 基线 | `git rev-parse develop 'v2.2.2-preview.2^{commit}'` 均为 `44a94866`。集成 HEAD 为 `fdba1ec5`。本地不存在后续预览标签。 | 复测和审查以集成内容为准，勿用 develop 上的独立实验覆盖。 |
+| T3 | b22 的空串清除测试通过。空模型列表仍在排序中被跳过。b23 仅提供自定义命令，旧实验补丁在原生选择器显示来源，两者均不满足第 8 批裁定。 | U-13 已纳入，U-15 已明确留空按默认参与排序，按 b24 验证聚合模式原生选模、无来源及旧入口移除。 |
+| T5 | b21 的 MCP 生成测试通过。自更新目录可独立复现 Node 包解析失败，原容器已不存在。 | U-14 已纳入，已选自动回退，U-16 已确认，分别验证出厂与自更新入口。历史原因保持 UNKNOWN。 |
+| 环境 | Git Bash 执行 version-cycle 的 `scripts/check-configured.sh .` 返回 1，地图、环境、发布凭据检测均未通过。各项见下。 | 在交付环境复核配置并跑项目门禁，保存实际输出。 |
+| 交付 | 集成点仅复跑 3 个测试模块。完整门禁、安装升级及真实供应商复测未在本次核验中执行。 | 规格与工单图均已确认，集成门禁已执行。交付待预览产物和字段级证据。 |
+
+## 配置检查的适用范围
+
+- `check-boundaries.sh .` 通过。`check-map.sh .` 报 2 条路径未解析，分别是独立工作树的 `.venv/bin/python` 与 `workbench/node_modules`。测试容器只读挂载主仓虚拟环境，不代表本工作树两项已配齐。
+- `check-env.sh .` 报 Python、pytest、vitest、vue-tsc 及 Docker。脚本读取 PROJECT_MAP 的旧容器 `NOT RUN` 标记判 Docker 缺失。本机 `docker --version` 及 `docker info --format "{{.ServerVersion}}"` 实测均为 29.10.1，隔离测试实际运行成功。两个环境的证据分开记。
+- 发布凭据探测未通过。无令牌 HTTPS 地址无法证明外部凭据助手的授权状态，本次未读取凭据或尝试发布，发布权限 UNKNOWN。
+
+[第 8 批裁定与技术问题](decisions.md) · [复核命令及结果](owners/preview2-recheck.md) · [复测草案](HANDTEST-supplement.md)
