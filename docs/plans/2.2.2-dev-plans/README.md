@@ -1,6 +1,6 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 4（预览验证中，preview.3 修复批次 b21–b23）**
+**状态：阶段 4（预览验证中，preview.3 修复批次 b21–b23 已合入，待构建 preview.3）**
 
 ## 目标
 
@@ -28,7 +28,7 @@ Workbench 2.2.2（PATCH），共 20 项 D-1…D-22：8 悬账/WRITEBACK + 11 反
 | 4 | implementation | b12–b15 扩展/内嵌/脚本/文档（D-17、D-16、D-6、D-7/8） | b13 等 b8 | Matt | 已完成 |
 | 5 | implementation | b16–b17 阶段4 入口追加裁定（b12 删除级联 + zsh 5.9.2） | b16 等 b12，b17 等 b13 | Matt | 已完成 |
 | 6 | implementation | b18–b20 preview.2 修复批次（HANDTEST T1–T5 FAIL） | 无 | Matt | 已完成 |
-| 7 | implementation | b21–b23 preview.3 修复批次（HANDTEST 复测 T3/T5 FAIL） | 无 | Matt | 进行中 |
+| 7 | implementation | b21–b23 preview.3 修复批次（HANDTEST 复测 T3/T5 FAIL） | 无 | Matt | 已完成 |
 
 ## 共享写冲突检查
 
