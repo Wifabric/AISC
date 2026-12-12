@@ -1,11 +1,16 @@
 """Routing uses explicit model IDs, request-scoped choices and the native stream boundary."""
+import http.client
 import importlib.machinery
 import importlib.util
 import io
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Event, Thread
+from types import SimpleNamespace
 
 import pytest
 
@@ -703,3 +708,178 @@ def test_claude_picker_compatibility_pins():
                 f"{source}: revalidate native /model, dispatch and personal settings "
                 "before accepting new pins (docs/agents/dev-test.md)"
             )
+
+
+@pytest.fixture
+def failover_proxy(tmp_path, monkeypatch):
+    """Exercise the real HTTP shim, isolating the catalog and cc-switch endpoints."""
+    rows = _ordered_rows(tmp_path, monkeypatch)
+    api = routes.adapter()
+    api["AdapterError"] = RuntimeError
+    monkeypatch.setattr(routes, "adapter", lambda: api)
+    proxy = SimpleNamespace(rows=rows, seen=[], replies={})
+
+    class Upstream(BaseHTTPRequestHandler):
+        def do_POST(self):
+            model = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
+            pid = self.server.pid
+            proxy.seen.append((pid, model))
+            status = proxy.replies.get(pid, 200)
+            if callable(status):
+                return status(self)
+            if status == "disconnect":
+                return
+            stream = isinstance(status, bytes)
+            self.send_response(200 if stream else status)
+            if stream:
+                self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(status if stream else pid.encode())
+
+    with ExitStack() as stack:
+        def serve(handler, pid=None):
+            server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
+            server.pid = pid
+            Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+            stack.callback(server.shutdown)
+            return server.server_port
+
+        ports = {pid: serve(Upstream, pid) for pid in rows}
+        port = serve(type("Codex", (shim.ShimHandler,), {"agent": "codex"}))
+
+        def endpoint(agent, provider):
+            pid = provider["id"]
+            failure = proxy.replies.get(pid)
+            if isinstance(failure, OSError):
+                raise failure
+            return nullcontext(f"http://127.0.0.1:{ports[pid]}")
+
+        def request(session=""):
+            client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            client.request("POST", "/v1/responses", b'{"model":"m","input":"hello"}',
+                           {"session-id": session})
+            return client
+
+        def send(session=""):
+            client = request(session)
+            try:
+                response = client.getresponse()
+                return response.status, response.read()
+            finally:
+                client.close()
+
+        monkeypatch.setattr(shim.model_route_worker, "endpoint", endpoint)
+        proxy.request = request
+        proxy.send = send
+        yield proxy
+
+
+@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+def test_failover_in_order_then_restart_at_preferred(failover_proxy, mode):
+    proxy = failover_proxy
+    routes.control("codex", {"action": "mode", "mode": mode})
+    for attempts in ("A", "AB", "ABC"):
+        pid = attempts[-1]
+        assert proxy.send() == (200, pid.encode())
+        assert proxy.seen == [(p, "m") for p in attempts]
+        proxy.seen.clear()
+        proxy.replies[pid] = 503
+    status, data = proxy.send()
+    assert status == 400 and b"provider" in data
+    assert proxy.seen == [("A", "m"), ("B", "m"), ("C", "m")]
+    proxy.seen.clear()
+    proxy.replies.clear()
+    assert proxy.send() == (200, b"A")
+    assert proxy.seen == [("A", "m")]
+
+
+@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+def test_failover_rejects_bad_request_without_replay(failover_proxy, mode):
+    proxy = failover_proxy
+    routes.control("codex", {"action": "mode", "mode": mode})
+    proxy.replies["A"] = 400
+    status, data = proxy.send()
+    assert status == 400 and b"400" in data
+    assert proxy.seen == [("A", "m")]
+
+
+@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+def test_failover_before_output_only(failover_proxy, mode):
+    proxy = failover_proxy
+    routes.control("codex", {"action": "mode", "mode": mode})
+    setup = b'data: {"type":"response.created"}\n\n'
+    for failure in (401, 403, 429, 500, 599, b"", "disconnect", setup, setup + b'data: {"ty'):
+        proxy.replies["A"] = failure
+        assert proxy.send() == (200, b"B"), failure
+        assert proxy.seen == [("A", "m"), ("B", "m")]
+        proxy.seen.clear()
+    proxy.replies.update(A=ConnectionRefusedError(), B=TimeoutError())
+    assert proxy.send() == (200, b"C")
+    assert proxy.seen == [("C", "m")]
+    proxy.seen.clear()
+    stream = setup + b'data: {"type":"response.output_text.delta","delta":"hello"}\n\n'
+    proxy.replies["A"] = stream
+    session = f"interrupted-{mode}"
+    assert proxy.send(session) == (200, stream)
+    status, body = proxy.send(session)
+    assert status == 400 and b"interrupted" in body
+    assert proxy.seen == [("A", "m")]
+
+
+@pytest.mark.parametrize("decision", ["cancel", "confirm"])
+def test_aggregate_failover_requires_a_choice_after_exhaustion(failover_proxy, decision):
+    proxy = failover_proxy
+    proxy.rows["C"][1][:] = ["other"]
+    proxy.replies.update(A=503, B=429)
+    with ThreadPoolExecutor() as pool:
+        response = pool.submit(proxy.send)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            pending = routes.control("codex", {"action": "pending"})["pending"]
+            if pending:
+                break
+            time.sleep(0.02)
+        question, = pending
+        assert question["options"] == ["other"]
+        assert proxy.seen == [("A", "m"), ("B", "m")]
+        routes.control("codex", {"action": "decide", "decision": decision,
+                                 "id": question["id"], "model": "other"})
+        status, body = response.result()
+    if decision == "cancel":
+        assert status == 400 and b"cancelled" in body
+        assert proxy.seen == [("A", "m"), ("B", "m")]
+    else:
+        assert (status, body) == (200, b"C")
+        assert proxy.seen == [("A", "m"), ("B", "m"), ("C", "other")]
+
+
+@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+@pytest.mark.parametrize("has_alternate", [False, True])
+def test_failover_client_disconnect_stops_native_retry(failover_proxy, mode, tmp_path, has_alternate):
+    proxy = failover_proxy
+    routes.control("codex", {"action": "mode", "mode": mode})
+    if not has_alternate:
+        proxy.rows["B"][1][:] = ["other"]
+        proxy.rows["C"][1][:] = ["other"]
+    started, release = Event(), Event()
+
+    def hold(handler):
+        started.set()
+        release.wait(3)
+        handler.send_response(503)
+        handler.end_headers()
+
+    proxy.replies["A"] = hold
+    session = str(tmp_path)
+    client = proxy.request(session)
+    assert started.wait(3)
+    client.close()
+    release.set()
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        status, body = proxy.send(session)
+        if b"already in progress" not in body:
+            break
+        time.sleep(0.02)
+    assert status == 400 and b"disconnected" in body
+    assert proxy.seen == [("A", "m")]
