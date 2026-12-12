@@ -9,6 +9,36 @@ import tempfile
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import NamedTuple
+
+
+class Endpoint(NamedTuple):
+    port: int
+    pid: int | None = None
+
+    def upstream_connected(self):
+        """Only count established outbound TCP sockets of this single-use Linux worker."""
+        if self.pid is None:  # Test servers that serve the request directly.
+            return True
+        proc = Path("/proc") / str(self.pid)
+        sockets = set()
+        for fd in (proc / "fd").iterdir():
+            try:
+                sockets.add(os.readlink(fd))
+            except FileNotFoundError:
+                continue  # fd closed during enumeration
+        for family in ("tcp", "tcp6"):
+            table = proc / "net" / family
+            if not table.exists():
+                continue
+            with table.open() as rows:
+                next(rows, None)
+                for row in rows:
+                    fields = row.split()
+                    if (fields[3] == "01" and int(fields[1].split(":")[1], 16) != self.port
+                            and f"socket:[{fields[9]}]" in sockets):
+                        return True
+        return False
 
 
 @contextmanager
@@ -35,6 +65,12 @@ def endpoint(agent, provider):
                         + "base_url = " + json.dumps(provider["base_url"]) + "\n",
                         "auth": {"OPENAI_API_KEY": provider["api_key"]}}
         with closing(sqlite3.connect(config / "cc-switch.db")) as db, db:
+            # The native 60/90 s first-byte and 120/180 s idle limits must
+            # not preempt the shim. Only the temporary worker DB is touched.
+            if db.execute("PRAGMA table_info(proxy_config)").fetchone():
+                db.execute("""UPDATE proxy_config SET max_retries=0,
+                              streaming_first_byte_timeout=135, streaming_idle_timeout=610,
+                              non_streaming_timeout=740 WHERE app_type=?""", (agent,))
             db.execute("DELETE FROM providers")
             db.execute("""INSERT INTO providers(id,app_type,name,settings_config,meta,is_current)
                           VALUES('route',?,'route',?,?,1)""",
@@ -53,7 +89,7 @@ def endpoint(agent, provider):
                         output += chunk
                         match = re.search(rb"http://127\.0\.0\.1:(\d+)\b", output)
                         if match:
-                            yield "http://127.0.0.1:" + match[1].decode()
+                            yield Endpoint(int(match[1]), worker.pid)
                             return
                 raise OSError("Isolated provider worker failed to start")
             finally:
