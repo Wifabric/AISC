@@ -333,14 +333,32 @@ def _sync_picker(db, agent, mode, before=...):
         os.replace(tmp, path)
 
 
-def _dispatchable_ordered(db, agent, mode):
+def _dispatchable_ordered(db, agent, mode, third):
     """Eligible third-party providers in the user's card order."""
-    third, _ = catalog(agent)
     dispatchable = {pid: entry for pid, entry in third.items()
                     if eligible(entry[0], mode) and (agent == "claude" or entry[1])}
     if not dispatchable:
         return []
     return [pid for pid, _ in _ordered_items(db, agent, dispatchable)]
+
+
+def _switch_pool_head(agent, third, head):
+    # A change of dispatch head must not remove the former current provider
+    # or enroll the new one in the other mode. Pin only inherited memberships
+    # that would flip as a side effect of cc-switch updating is_current.
+    api = adapter()
+    for pid, (view, _) in third.items():
+        current = bool(view.get("is_current"))
+        if current == (pid == head) or view.get("queue_enabled"):
+            continue
+        pins = {key: "enabled" if current else "disabled"
+                for mode, key in (("routing", "aiscRoutingPolicy"),
+                                  ("aggregate", "aiscAggregatePolicy"))
+                if view.get(f"{mode}_policy", "inherit") == "inherit"}
+        if pins:
+            api["_db_merge_meta"](agent, pid, pins)
+    api["op_switch"](agent, head)
+    api["_point_stub_at_shim"](agent)
 
 
 def _repoint_active_pool(db, agent, mode):
@@ -350,11 +368,10 @@ def _repoint_active_pool(db, agent, mode):
     means the documented default mode, aggregate."""
     if (_mode_row(db, agent) or "aggregate") != mode:
         return
-    ordered = _dispatchable_ordered(db, agent, mode)
-    if not ordered:
-        return
-    adapter()["op_switch"](agent, ordered[0])
-    adapter()["_point_stub_at_shim"](agent)
+    third, _ = catalog(agent)
+    ordered = _dispatchable_ordered(db, agent, mode, third)
+    if ordered:
+        _switch_pool_head(agent, third, ordered[0])
 
 
 def aggregate_providers(agent):
@@ -484,7 +501,6 @@ def control(agent, request):
             key = "aiscRoutingPolicy" if pool == "routing" else "aiscAggregatePolicy"
             adapter()["_db_merge_meta"](agent, pid, {key: setting})
             changed(db, agent)
-            providers, active = candidate_catalog(agent)
             # Enabling the rank-1 provider (or disabling the current head)
             # must move cc-switch's current to the new ordered head.
             _repoint_active_pool(db, agent, pool)
@@ -516,7 +532,8 @@ def control(agent, request):
             if previous_mode == "direct" and mode != "direct":
                 _save_direct_selection(db, agent)
             if mode in ("routing", "aggregate"):
-                ordered = _dispatchable_ordered(db, agent, mode)
+                third, _ = catalog(agent)
+                ordered = _dispatchable_ordered(db, agent, mode, third)
                 if not ordered:
                     raise RouteError(
                         "Activate a third-party provider and enable it for routing"
@@ -526,10 +543,7 @@ def control(agent, request):
                 # 不是 catalog 的 sort_index 序；且无论是否已有 current 都要
                 # 重指，否则直连遗留的旧 is_current 会继续被 cc-switch 代理
                 # 当作活动供应商，与侧边栏排序1分叉。
-                adapter()["op_switch"](agent, ordered[0])
-                # preview.5 手测：入口必须指到 shim。_point_stub_at_shim 幂等
-                # 改指入口、无副作用；op_switch 之后再调只是兜底，不重挂。
-                adapter()["_point_stub_at_shim"](agent)
+                _switch_pool_head(agent, third, ordered[0])
                 check_entrypoint(agent)
             if mode == "direct":
                 # Restore the direct-mode choice saved when the user left it;
@@ -552,6 +566,9 @@ def control(agent, request):
                 or ("aggregate",))[0]
         if changing:
             _sync_picker(db, agent, mode, before)
+            # op_switch can change both current and inherited eligibility.
+            # Return the post-switch snapshot to the sidebar in this response.
+            providers, active = candidate_catalog(agent)
         pool = mode if mode in ("routing", "aggregate") else "aggregate"
         return {"mode": mode, "active": active, "rules": rules(db, agent),
                 "providers": [{"id": pid, "name": view["name"], "models": models,
