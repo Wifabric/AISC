@@ -130,3 +130,7 @@
 ## 发布前 bump 裁定（preview.2，2026-12-12）
 
 主开发裁定：preview.2 构建前跑 `scripts/refresh-offline-deps.sh`，把内嵌工具 bump 到 npm/GitHub latest（codex 0.174.0→0.177.1、claude 2.1.337→2.1.341、cc-switch v5.11.4→v5.13.0 等），满足 D-16「安装包更新时内嵌工具 bump 到构建时最新稳定版」。执行时机：b18–b20 合入集成分支后、preview.2 tag 前。
+
+## 流程违规写回（preview.2，2026-12-12）
+
+**U-12 · 修复批次跳 Gate（流程违规）**　preview.2 修复批次（Matt 流程）执行中，grill 澄清后未把 to-spec 的 seams/范围 与 to-tickets 的工单摆主开发确认，直接 auto 直达 implement。违反 Matt 修复批次 seam：to-spec 须先 check seams with user，to-tickets 拆出的工单须主开发确认范围才进 implement。主开发 2026-12-12 指正。落点：阶段 6 retro 写回成 `seams.md` 规则——修复批次 to-spec/to-tickets 产物必摆主开发确认，不得 grill 后 auto 直达。
