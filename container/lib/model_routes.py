@@ -32,7 +32,15 @@ def state():
         raise RouteError("Missing provider configuration directory")
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
         db.row_factory = sqlite3.Row
+        # entrypoint opens this before cc-switch creates its own database.
+        # Record both defaults at once so the second engine still sees a
+        # fresh workspace after the first login creates provider rows.
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
+            db.execute("BEGIN IMMEDIATE")
+        fresh = db.in_transaction and not path.with_name("cc-switch.db").exists()
         db.execute("CREATE TABLE IF NOT EXISTS mode(agent TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        if fresh:
+            db.execute("INSERT OR IGNORE INTO mode VALUES('claude','direct'), ('codex','direct')")
         db.execute("""CREATE TABLE IF NOT EXISTS rule(agent TEXT, model TEXT, targets TEXT NOT NULL,
                       PRIMARY KEY(agent, model))""")
         db.execute("""CREATE TABLE IF NOT EXISTS confirmation(id TEXT PRIMARY KEY, scope TEXT,
@@ -52,17 +60,19 @@ def state():
         # Separate table keeps B4 confirmations readable across upgrades.
         db.execute("CREATE TABLE IF NOT EXISTS model_choice(id TEXT PRIMARY KEY, options TEXT, selected TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS failover_notice(scope TEXT PRIMARY KEY, expires REAL)")
+        db.execute("CREATE TABLE IF NOT EXISTS pending_route(agent TEXT PRIMARY KEY)")
+        db.commit()
         yield db
 
 
 def policy(agent):
     path = state_path()
     if not path or not path.exists():
-        return "aggregate", 0
+        return "direct", 0
     with state() as db:
         row = db.execute("""SELECT (SELECT value FROM mode WHERE agent=?),
                             (SELECT value FROM revision WHERE agent=?)""", (agent, agent)).fetchone()
-        return row[0] or "aggregate", row[1] or 0
+        return row[0] or "direct", row[1] or 0
 
 
 def routing(agent):
@@ -294,7 +304,7 @@ def refresh_claude_picker(before=...):
     path = state_path()
     if path and path.is_file():
         with state() as db:
-            _sync_picker(db, "claude", _mode_row(db, "claude") or "aggregate", before)
+            _sync_picker(db, "claude", _mode_row(db, "claude") or "direct", before)
 
 
 def _personal_picker(current, saved):
@@ -394,17 +404,48 @@ def native_route(agent, mode):
     return agent in ("claude", "codex") and mode == "routing"
 
 
-def restore_native_route(agent, before=...):
-    if not native_route(agent, "routing") or not routing(agent):
+def prepare_upgrade(agent):
+    """Freeze the legacy pool before cc-switch changes current or queue flags."""
+    with state() as db:
+        db.execute("BEGIN IMMEDIATE")
+        mode = _mode_row(db, agent)
+        if mode in (None, "aggregate"):
+            third, _ = catalog(agent)
+            items = _ordered_items(db, agent, third)
+            for pid, (view, _) in items:
+                policy = "enabled" if eligible(view, "aggregate") else "disabled"
+                adapter()["_db_merge_meta"](agent, pid, {"aiscRoutingPolicy": policy})
+            # Native queue moves also mutate sort_index. Freeze the implicit
+            # tail, including inactive cards, before the first such move.
+            _append_order(db, agent, items)
+            db.execute("INSERT OR REPLACE INTO mode VALUES(?, 'routing')", (agent,))
+            db.execute("INSERT OR REPLACE INTO pending_route VALUES(?)", (agent,))
+            changed(db, agent)
+        return bool(db.execute("SELECT 1 FROM pending_route WHERE agent=?", (agent,)).fetchone())
+
+
+def _append_order(db, agent, items):
+    offset = db.execute("SELECT COALESCE(MAX(seq), -1)+1 FROM provider_order WHERE agent=?",
+                        (agent,)).fetchone()[0]
+    db.executemany("INSERT OR IGNORE INTO provider_order VALUES(?,?,?)",
+                   [(agent, offset + i, pid) for i, (pid, _) in enumerate(items)])
+
+
+def restore_native_route(agent, before=..., *, pending_only=False):
+    pending = prepare_upgrade(agent)
+    if (pending_only and not pending) or not native_route(agent, "routing") or not routing(agent):
         return False
     with state() as db:
         db.execute("BEGIN IMMEDIATE")
         if not native_route(agent, _mode_row(db, agent)):
             return False
+        if pending_only and not db.execute("SELECT 1 FROM pending_route WHERE agent=?", (agent,)).fetchone():
+            return False
         if before is ...:
             before = picker_before_switch(agent)
         _repoint_active_pool(db, agent, "routing")
         _sync_picker(db, agent, "routing", before)
+        db.execute("DELETE FROM pending_route WHERE agent=?", (agent,))
     return True
 
 
@@ -419,12 +460,9 @@ def _switch_pool_head(agent, third, ordered, mode):
         if native_route(agent, mode):
             # Queue membership and is_current both feed legacy inheritance.
             # Freeze inherited policies before changing either native flag.
-            pins = {key: "enabled" if eligible(view, pool) else "disabled"
-                    for pool, key in (("routing", "aiscRoutingPolicy"),
-                                      ("aggregate", "aiscAggregatePolicy"))
-                    if view.get(f"{pool}_policy", "inherit") == "inherit"}
-            if pins:
-                api["_db_merge_meta"](agent, pid, pins)
+            if view.get("routing_policy", "inherit") == "inherit":
+                setting = "enabled" if eligible(view, "routing") else "disabled"
+                api["_db_merge_meta"](agent, pid, {"aiscRoutingPolicy": setting})
             continue
         if current == (pid == head) or view.get("queue_enabled"):
             continue
@@ -447,11 +485,8 @@ def _switch_pool_head(agent, third, ordered, mode):
 
 
 def _repoint_active_pool(db, agent, mode):
-    """D-20 subitem 8: while routing/aggregate is active, the sidebar's rank-1
-    enabled provider IS what cc-switch dispatches to. Re-point after a pool
-    membership or order change so /model and the CLI agree. No persisted row
-    means the documented default mode, aggregate."""
-    if (_mode_row(db, agent) or "aggregate") != mode:
+    """Refresh the dispatch head after changing order or membership."""
+    if (_mode_row(db, agent) or "direct") != mode:
         return
     third, _ = catalog(agent)
     ordered = _dispatchable_ordered(db, agent, mode, third)
@@ -535,6 +570,8 @@ def notify_failover():
 
 def control(agent, request):
     action = request.get("action", "get")
+    if action not in ("pending", "decide"):
+        restore_native_route(agent, pending_only=True)
     scope = socket.gethostname()
     with state() as db:
         if action == "pending":
@@ -587,15 +624,15 @@ def control(agent, request):
             db.execute("INSERT OR REPLACE INTO rule VALUES(?,?,?)", (agent, model, json.dumps(targets)))
         elif action == "eligibility":
             pid, setting = request.get("provider"), request.get("policy")
-            pool = request.get("mode", "aggregate")
-            if pool not in ("routing", "aggregate"):
+            pool = request.get("mode", "routing")
+            if pool != "routing":
                 raise RouteError("Invalid mode for the candidate pool")
             if pid not in providers or setting not in ("inherit", "enabled", "disabled"):
                 raise RouteError("Invalid candidate provider setting")
             if providers[pid][0].get("official"):
                 raise RouteError(
-                    "Official subscription is direct-only and cannot join routing or aggregate")
-            key = "aiscRoutingPolicy" if pool == "routing" else "aiscAggregatePolicy"
+                    "Official subscription is direct-only and cannot join routing")
+            key = "aiscRoutingPolicy"
             adapter()["_db_merge_meta"](agent, pid, {key: setting})
             changed(db, agent)
             # Enabling the rank-1 provider (or disabling the current head)
@@ -617,33 +654,22 @@ def control(agent, request):
                            [(agent, seq, pid) for seq, pid in enumerate(order)])
             # Order is captured per request. Keep pending choices and the
             # policy revision intact so an in-flight fallback can continue.
-            active_mode = _mode_row(db, agent) or "aggregate"
+            active_mode = _mode_row(db, agent) or "direct"
             if active_mode in ("routing", "aggregate"):
                 _repoint_active_pool(db, agent, active_mode)
         elif action not in ("get", "mode"):
             raise RouteError("Unknown routing operation")
         if action in ("save", "mode"):
             mode = request.get("mode")
-            if mode not in ("direct", "routing", "aggregate"):
+            if mode not in ("direct", "routing"):
                 raise RouteError("Invalid routing mode")
             previous_mode = _mode_row(db, agent)
-            if previous_mode == "direct" and mode != "direct":
+            if previous_mode in (None, "direct") and mode != "direct":
                 _save_direct_selection(db, agent)
-            if mode in ("routing", "aggregate"):
+            if mode == "routing":
                 third, _ = catalog(agent)
                 ordered = _dispatchable_ordered(db, agent, mode, third)
-                if not ordered:
-                    raise RouteError(
-                        "Activate a third-party provider and enable it for routing"
-                        if mode == "routing"
-                        else "Aggregate routing requires an active third-party connection")
-                # D-20: 活动供应商 = 侧边栏排序头（provider_order seq-0），
-                # 不是 catalog 的 sort_index 序；且无论是否已有 current 都要
-                # 重指，否则直连遗留的旧 is_current 会继续被 cc-switch 代理
-                # 当作活动供应商，与侧边栏排序1分叉。
                 _switch_pool_head(agent, third, ordered, mode)
-                if not native_route(agent, mode):
-                    check_entrypoint(agent)
             if mode == "direct":
                 # Restore the direct-mode choice saved when the user left it;
                 # fall back to cc-switch's current row (old behavior) when the
@@ -662,13 +688,13 @@ def control(agent, request):
             db.execute("INSERT OR REPLACE INTO mode VALUES(?,?)", (agent, mode))
             changed(db, agent)
         mode = (db.execute("SELECT value FROM mode WHERE agent=?", (agent,)).fetchone()
-                or ("aggregate",))[0]
+                or ("direct",))[0]
         if changing:
             _sync_picker(db, agent, mode, before)
             # op_switch can change both current and inherited eligibility.
             # Return the post-switch snapshot to the sidebar in this response.
             providers, active = candidate_catalog(agent)
-        pool = mode if mode in ("routing", "aggregate") else "aggregate"
+        pool = "routing"
         return {"mode": mode, "active": active, "rules": rules(db, agent),
                 "providers": [{"id": pid, "name": view["name"], "models": models,
                                "current": bool(view.get("is_current")),
@@ -709,3 +735,9 @@ def wait_for_decision(agent, model, preferred, alternate, session, connected, ti
         with state() as db:
             db.execute("DELETE FROM confirmation WHERE id=?", (key,))
             db.execute("DELETE FROM model_choice WHERE id=?", (key,))
+
+
+if __name__ == "__main__":
+    for engine in ("claude", "codex"):
+        prepare_upgrade(engine)
+    print(policy("codex")[0])

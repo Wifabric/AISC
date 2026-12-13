@@ -2181,6 +2181,10 @@ class OfficialCatalogTests(AdapterTestCase):
         self.assertFalse(self.managed.exists())
 
     def test_startup_codex_shim_repair_holds_catalog_write_lock(self):
+        # Only explicit direct modes still take the legacy shim repair path.
+        with catalog_test_db(self.dir / "aisc-model-routes.db") as db:
+            db.execute("CREATE TABLE mode(agent TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            db.execute("INSERT INTO mode VALUES('claude','direct'),('codex','direct')")
         self.config.write_text('model = "test"\n')
         seen = []
         def check_lock(agent):

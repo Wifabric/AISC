@@ -515,7 +515,7 @@ export interface ProviderStatus {
 
 /** R10 connection mode: one global single-select per agent. Shared by the
  * tab, the provider card and the routing settings panel. */
-export type RoutingMode = "direct" | "routing" | "aggregate";
+export type RoutingMode = "direct" | "routing";
 
 /** One provider row from the in-container adapter snapshot. The API key is
  * only ever represented as `api_key_mask` (**** + last 4). */

@@ -386,6 +386,9 @@ fi
 CC_SWITCH_DAEMON_LOG="/tmp/cc-switch-daemon.log"
 CC_SWITCH_CODEX_INIT_LOG="/tmp/cc-switch-codex-init.log"
 if command -v cc-switch >/dev/null 2>&1; then
+    # Capture inherited membership before daemon setup or import-live
+    # changes current providers. Reconcile applies it once the daemon is up.
+    CODEX_PROVIDER_MODE="$(python3 /usr/local/bin/lib/model_routes.py)"
     # P3 热切换拓扑（手测 r2）：daemon worker 默认绑 15721/15722——那两个
     # 端口属于 model-shim（存量会话的内存 env 指向那里）。daemon 启动
     # 【前】把 worker 端口持久化挪到 15701/15702（幂等；失败静默=按旧直连
@@ -441,7 +444,7 @@ if command -v cc-switch >/dev/null 2>&1; then
         # 全新数据库会预置 codex-official，但不会自动选为当前 provider。
         # 优先导入用户现有的 config.toml；仍无当前 provider 时才使用内置项，
         # 以便后续由用户显式管理 provider 或按需手动启用 Codex 路由。
-        if ! cc-switch -a codex provider current >/dev/null 2>&1; then
+        if [ "$CODEX_PROVIDER_MODE" = "direct" ] && ! cc-switch -a codex provider current >/dev/null 2>&1; then
             if [ -s "$CODEX_CONFIG_DIR/config.toml" ]; then
                 cc-switch -a codex provider import-live \
                     >>"$CC_SWITCH_CODEX_INIT_LOG" 2>&1 || true

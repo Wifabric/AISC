@@ -1,9 +1,7 @@
 <script setup lang="ts">
 /**
  * R10-2 (D-18/D-19): connection-mode picker + candidate-pool controller.
- * The per-model preferred/backup editor and the aggregate checkbox pool are
- * GONE — routing/aggregate fallback order is the card list order, persisted
- * through the backend's global `reorder` op by the tab.
+ * Card order is persisted through the backend's global `reorder` op by the tab.
  */
 import { onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -22,29 +20,27 @@ const ui = useCcSwitchUiStore();
 const settings = ref<ModelRoutingSettings>();
 const busy = ref(false);
 const error = ref("");
-// R4 (#3): direct / routing / aggregate is one global single-select PER
+// R4 (#3): direct / routing is one global single-select PER
 // engine — the segmented control is always visible, not folded away.
-const MODES: readonly RoutingMode[] = ["direct", "routing", "aggregate"];
+const MODES: readonly RoutingMode[] = ["direct", "routing"];
 type Mode = RoutingMode;
 const MODE_LABELS: Record<Mode, string> = {
   direct: "ccswitch.mode.direct",
   routing: "ccswitch.mode.routing",
-  aggregate: "ccswitch.mode.aggregate",
 };
 async function setMode(mode: Mode) {
   if (settings.value?.mode === mode) return;
   if (props.canSwitchMode && !(await props.canSwitchMode())) return;
   await update({ action: "mode", mode });
 }
-// R5 (#3): routing/aggregate enable is a multi-select candidate pool; the
-// pool lives per mode, so toggling here never touches the other mode.
+// R5 (#3): routing enable is a multi-select candidate pool.
 function setEligibility(providerId: string, enabled: boolean): Promise<void> {
   const mode = settings.value?.mode;
-  if (mode !== "routing" && mode !== "aggregate") return Promise.resolve();
+  if (mode !== "routing") return Promise.resolve();
   return update({ action: "eligibility", mode, provider: providerId,
     policy: enabled ? "enabled" : "disabled" });
 }
-// 误1 (#3): the card's 启用 button follows the mode. In routing/aggregate it
+// 误1 (#3): the card's 启用 button follows the mode. In routing it
 // flips this Provider's candidate-pool membership instead of cc-switch current.
 async function toggleCandidate(providerId: string): Promise<void> {
   const row = settings.value?.providers.find((p) => p.id === providerId);
@@ -94,13 +90,12 @@ onMounted(() => { void update({ action: "get" }); });
   </div>
   <p v-if="error" class="hint err" role="alert">{{ error }}</p>
   <p v-else-if="settings" class="hint">
-    {{ t(settings.mode === "aggregate" ? "ccswitch.aggregateOn" :
-      settings.mode === "routing" ? "ccswitch.routingOn" : "ccswitch.routingOff") }}
+    {{ t(settings.mode === "routing" ? "ccswitch.routingOn" : "ccswitch.routingOff") }}
   </p>
   <p v-if="agent === 'codex' && settings?.mode === 'routing'" class="hint">
     {{ t("ccswitch.codexRoutingRefresh") }}
   </p>
-  <p v-if="settings && !settings.active" class="hint warn">
+  <p v-if="settings?.mode === 'routing' && !settings.providers.some(p => p.enabled && !p.official)" class="hint warn">
     {{ t("ccswitch.routingActivate") }}
   </p>
 </template>
