@@ -82,13 +82,18 @@ def test_report_includes_each_requested_case_once(tmp_path, monkeypatch, capsys,
 
     def run_case(node, bundle, image, directory):
         assert image == "pinned"
-        return {"case": node, "status": "FAIL" if "fallback[copy]" in node else "PASS"}
+        if "fallback[copy]" in node:
+            raise OSError("sensitive")
+        return {"case": node, "status": "PASS"}
 
     monkeypatch.setattr(acceptance, "run_case", run_case)
     assert acceptance.main() == int(full)
     result = json.loads(capsys.readouterr().out)
     checks = [item["case"] for item in result["checks"]]
     assert len(checks) == len(set(checks)) == (14 if full else 12)
+    if full:
+        assert [item.get("error") for item in result["checks"] if item["status"] == "FAIL"] == ["OSError"]
+        assert "sensitive" not in json.dumps(result)
     assert len(result["not_run"]) == (0 if full else 2)
     assert result["status"] == ("FAIL" if full else "PASS")
 

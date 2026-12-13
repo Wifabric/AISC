@@ -63,6 +63,9 @@ def _exercise_restart(tmp_path, monkeypatch):
             assert cfg["provenance"]["defaults.mount_docker_sock"] == "workspace"
             if previous:
                 cli("runtime", "stop", "--runtime-id", rid)
+                report = cli("runtime", "preflight", "--runtime-id", rid, "--network", "direct")
+                assert report["recommended_action"] == "restart"
+                assert report["matching_runtime_id"] == rid
                 stopped = cli("runtime", "inspect", "--runtime-id", rid)
                 assert stopped.get("socket_rebuild_required", False) == (enabled != last_enabled)
                 if not rollback_checked:

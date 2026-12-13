@@ -555,6 +555,7 @@ export const zhCN = {
   "ccswitch.mode.direct": "直连",
   "ccswitch.mode.routing": "路由",
   "ccswitch.codexRoutingRefresh": "若 /model 列表未更新，请在任务完成后手动重启 Codex。",
+  "ccswitch.routingPending": "路由队列尚未同步。以下设置可能与实际派发不同。请调整供应商或切回直连。",
   "ccswitch.routingOn": "当前使用路由。",
   "ccswitch.routingOff": "当前使用直连。",
   "ccswitch.routingActivate": "尚未启用供应商。请手动启用第三方供应商以开始路由。",

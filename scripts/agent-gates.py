@@ -104,8 +104,8 @@ def main():
     output = re.sub(r"\x1b\[[0-9;]*m", "", output)
     result = verdict(code, output)
     after = state()
-    if result == "PASS" and (any(data[k] != after[k] for k in after)
-                             or (args.release and data["dirty"])):
+    if any(data[k] != after[k] for k in after) or (
+            args.release and result == "PASS" and data["dirty"]):
         result = "UNKNOWN"
     summary = [line.strip() for line in output.splitlines() if re.search(
         r"^=== |\d+ passed|test result:|\d+ skipped|\d+ warnings|LOCAL GATES:|^\[i18n\]", line)]

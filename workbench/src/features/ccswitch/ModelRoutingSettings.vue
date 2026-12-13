@@ -53,16 +53,25 @@ async function reorder(order: string[]): Promise<void> {
 }
 defineExpose({ toggleCandidate, reorder });
 
-async function update(request: object): Promise<void> {
+async function load(request: object): Promise<void> {
+  settings.value = await ui.routing<ModelRoutingSettings>(
+    props.workspace, props.runtimeId, props.agent, request);
+  emit("settings", settings.value);
+}
+
+async function update(request: { action: string; [key: string]: unknown }): Promise<void> {
   busy.value = true;
   error.value = "";
   try {
-    settings.value = await ui.routing<ModelRoutingSettings>(
-      props.workspace, props.runtimeId, props.agent, request);
-    emit("settings", settings.value);
+    await load(request);
   } catch (e) {
     error.value = (e as {technical_detail?: string; message?: string})?.technical_detail
       || (e as Error)?.message || String(e);
+    // A failed native write may have persisted a new mode or candidate set.
+    // Fetch that intent so the user can undo it without reopening the panel.
+    if (request.action !== "get") {
+      try { await load({ action: "get" }); } catch { /* keep the original error */ }
+    }
   } finally {
     busy.value = false;
   }
@@ -89,13 +98,14 @@ onMounted(() => { void update({ action: "get" }); });
     >{{ t(MODE_LABELS[m]) }}</button>
   </div>
   <p v-if="error" class="hint err" role="alert">{{ error }}</p>
-  <p v-else-if="settings" class="hint">
+  <p v-if="settings?.sync_pending" class="hint err" role="alert">{{ t("ccswitch.routingPending") }}</p>
+  <p v-else-if="settings && !error" class="hint">
     {{ t(settings.mode === "routing" ? "ccswitch.routingOn" : "ccswitch.routingOff") }}
   </p>
   <p v-if="agent === 'codex' && settings?.mode === 'routing'" class="hint">
     {{ t("ccswitch.codexRoutingRefresh") }}
   </p>
-  <p v-if="settings?.mode === 'routing' && !settings.providers.some(p => p.enabled && !p.official)" class="hint warn">
+  <p v-if="settings?.mode === 'routing' && !settings.sync_pending && !settings.providers.some(p => p.enabled && !p.official)" class="hint warn">
     {{ t("ccswitch.routingActivate") }}
   </p>
 </template>

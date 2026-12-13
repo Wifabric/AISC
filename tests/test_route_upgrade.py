@@ -1,6 +1,8 @@
 """Upgrade through the adapter's public settings and startup boundaries."""
 from contextlib import closing
+import json
 import sqlite3
+import tomllib
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +22,36 @@ def test_new_workspace_starts_direct_for_both_engines(tmp_path, monkeypatch):
         assert routes.policy(agent) == "direct"
         with pytest.raises(routes.RouteError):
             routes.control(agent, {"action": "mode", "mode": "aggregate"})
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_empty_route_returns_to_official_without_relogin(tmp_path, monkeypatch, agent):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("CODEX_CONFIG_DIR", str(tmp_path))
+    assert routes.control(agent, {})["mode"] == "direct"
+    create_db(tmp_path)
+    seed_provider(tmp_path, agent + "-official", {}, agent=agent, is_current=True)
+    login = tmp_path / ("auth.json" if agent == "codex" else ".credentials.json")
+    login.write_text('{"tokens":{"access_token":"fixture"}}')
+    api = routes.adapter()["sync_native_queue"].__globals__
+    monkeypatch.setitem(api, "_cli", lambda *args, **kw: None)
+    monkeypatch.setitem(api, "_proxy_listen_port", lambda name: api["NATIVE_PORTS"][name])
+    monkeypatch.setitem(api, "run_cli", lambda *args: subprocess.CompletedProcess([], 0, ""))
+
+    def endpoint():
+        if agent == "claude":
+            return json.loads((tmp_path / "settings.json").read_text())["env"].get("ANTHROPIC_BASE_URL")
+        config = tomllib.loads((tmp_path / "config.toml").read_text())
+        return config["model_providers"].get(config.get("model_provider"), {}).get("base_url")
+
+    routes.control(agent, {"action": "mode", "mode": "routing"})
+    assert endpoint().startswith("http://127.0.0.1:")
+    routes.control(agent, {"action": "mode", "mode": "direct"})
+    assert not endpoint()
+    if agent == "claude":
+        assert "ANTHROPIC_AUTH_TOKEN" not in json.loads((tmp_path / "settings.json").read_text())["env"]
+    assert login.read_text() == '{"tokens":{"access_token":"fixture"}}'
 
 
 @pytest.fixture
@@ -111,6 +143,62 @@ def test_pending_upgrade_retries_the_frozen_membership(tmp_path, native, monkeyp
     assert routes.control("claude", {})["mode"] == "direct"
 
 
+@pytest.mark.parametrize("action,expected", [
+    ({"action": "eligibility", "provider": "A", "policy": "disabled"}, ["B"]),
+    ({"action": "reorder", "order": ["B", "A"]}, ["B", "A"]),
+])
+def test_get_reconciles_interrupted_queue_change(tmp_path, native, monkeypatch, action, expected):
+    create_db(tmp_path)
+    seed(tmp_path, "claude", "A", current=True, aiscAggregatePolicy="enabled")
+    seed(tmp_path, "claude", "B", aiscAggregatePolicy="enabled")
+    routes.control("claude", {})
+    assert native == [("claude", ["A", "B"])]
+
+    def fail(agent, ordered):
+        assert ordered == expected
+        raise OSError("daemon unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setitem(routes.adapter(), "sync_native_queue", fail)
+        with pytest.raises(OSError):
+            routes.control("claude", action)
+        assert routes.control("claude", {})["sync_pending"]
+    result = routes.control("claude", {})
+    assert not result.get("sync_pending")
+    assert [p["id"] for p in result["providers"] if p["enabled"]] == expected
+    routes.control("claude", {})
+    assert native == [("claude", ["A", "B"]), ("claude", expected)]
+
+
+@pytest.mark.parametrize("correction", [
+    {"action": "eligibility", "provider": "B", "policy": "disabled"},
+    {"action": "mode", "mode": "direct"},
+])
+def test_bad_candidate_can_be_disabled_or_bypassed(tmp_path, native, monkeypatch, correction):
+    create_db(tmp_path)
+    seed(tmp_path, "claude", "A", current=True)
+    seed(tmp_path, "claude", "B")
+    routes.control("claude", {})
+    api = routes.adapter()
+    monkeypatch.setitem(api, "op_switch", lambda agent, target: native.append((agent, target)))
+
+    def sync(agent, ordered):
+        if "B" in ordered:
+            raise routes.RouteError("B rejected")
+        native.append((agent, ordered))
+
+    monkeypatch.setitem(api, "sync_native_queue", sync)
+    with pytest.raises(routes.RouteError):
+        routes.control("claude", {"action": "eligibility", "provider": "B", "policy": "enabled"})
+    pending = routes.control("claude", {})
+    assert pending["sync_pending"] and pending["mode"] == "routing"
+    assert [p["id"] for p in pending["providers"] if p["enabled"]] == ["A", "B"]
+    settings = routes.control("claude", correction)
+    assert not settings.get("sync_pending")
+    assert native[-1] == ("claude", "A" if settings["mode"] == "direct" else ["A"])
+    assert routes.control("claude", {}) == settings
+
+
 def test_native_moves_preserve_metadata_and_reordered_pool_after_restart(tmp_path, monkeypatch):
     """CLI 5.13 rewrites the moved rows, dropping unrecognized metadata."""
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
@@ -139,7 +227,11 @@ def test_native_moves_preserve_metadata_and_reordered_pool_after_restart(tmp_pat
     monkeypatch.setitem(api, "_proxy_listen_port", lambda agent: 15701)
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
     assert routes.restore_native_route("claude")
-    routes.control("claude", {"action": "reorder", "order": ["C", "B", "A"]})
+    with monkeypatch.context() as patch:
+        patch.setitem(api, "_cli", lambda *args, **kw: None)  # move silently ignored
+        with pytest.raises(routes.RouteError, match="queue"):
+            routes.control("claude", {"action": "reorder", "order": ["C", "B", "A"]})
+    routes.control("claude", {})
     assert queue == ["C", "A"]
     assert routes.restore_native_route("claude")
     rows = routes.control("claude", {})["providers"]

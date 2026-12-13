@@ -192,9 +192,14 @@ def main():
             directory = Path(temp)
             stage(directory)
             with ThreadPoolExecutor(3) as pool:
-                jobs = [pool.submit(run_case, node, bundle, report["image"]["id"], directory)
+                jobs = [(node, pool.submit(run_case, node, bundle, report["image"]["id"], directory))
                         for node in cases(args.full)]
-                report["checks"] = [job.result() for job in jobs]
+                for node, job in jobs:
+                    try:
+                        item = job.result()
+                    except Exception as exc:
+                        item = {"case": node, "status": "FAIL", "error": type(exc).__name__}
+                    report["checks"].append(item)
         if report["checks"] and all(item["status"] == "PASS" for item in report["checks"]):
             report["status"] = "PASS"
     except Exception as exc:

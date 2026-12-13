@@ -1071,6 +1071,41 @@ describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
     w.unmount();
   });
 
+  it("warns about unsynced settings after reopening and keeps direct recovery available", async () => {
+    setup();
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(
+      async (_ws, _rt, _agent, request) => (request as { mode?: string }).mode === "direct"
+        ? ROUTING("direct") : { ...ROUTING("routing"), sync_pending: true },
+    );
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.text()).toContain("路由队列尚未同步"));
+    expect(w.text()).not.toContain("当前使用路由。");
+    await w.get('[data-mode="direct"]').trigger("click");
+    await vi.waitFor(() => expect(w.get('[data-mode="direct"]').attributes("aria-checked")).toBe("true"));
+    expect(w.text()).not.toContain("路由队列尚未同步");
+    w.unmount();
+  });
+
+  it("reloads unsynced intent when a queue write fails", async () => {
+    setup();
+    let failed = false;
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(
+      async (_ws, _rt, _agent, request) => {
+        if ((request as { mode?: string }).mode === "routing") {
+          failed = true;
+          throw new Error("queue failure");
+        }
+        return failed ? { ...ROUTING("routing"), sync_pending: true } : ROUTING("direct");
+      },
+    );
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.get('[data-mode="direct"]').attributes("aria-checked")).toBe("true"));
+    await w.get('[data-mode="routing"]').trigger("click");
+    await vi.waitFor(() => expect(w.text()).toContain("路由队列尚未同步"));
+    expect(w.get('[data-mode="routing"]').attributes("aria-checked")).toBe("true");
+    w.unmount();
+  });
+
   it("only suggests a manual model list refresh in Codex routing", async () => {
     setup();
     vi.mocked(ipc.ccSwitchRouting).mockResolvedValue(ROUTING("routing"));
