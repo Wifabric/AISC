@@ -348,6 +348,8 @@ pub struct RuntimeSnapshot {
     pub observed_at: String,
     #[serde(default)]
     pub stale: bool,
+    #[serde(default)]
+    pub socket_rebuild_required: bool,
     /// runtime-lifecycle-ux 3a: advisory dependency policy + host-side
     /// toolchain health (absent on old CLIs — consumers render nothing).
     #[serde(default)]

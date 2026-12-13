@@ -1827,6 +1827,17 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     return null;
   }
 
+  async function restartWithNotice(ws: string, rid: string, inspected?: RuntimeSnapshot) {
+    const before = inspected ?? await ipc.runtimeInspect(ws, rid);
+    if (workspace.value.trim() !== ws || runtimeId.value !== rid) {
+      throw new Error(i18n.global.t("history.viewer.workspaceChanged"));
+    }
+    if (before.socket_rebuild_required) {
+      useToastStore().push(i18n.global.t("runtime.socketRebuild"), { durationMs: 8000 });
+    }
+    return ipc.runtimeRestart(ws, rid);
+  }
+
   /** A local transcript can outlive Docker and its PTY. Inspect before the
    * provider gate; restart only this existing stopped runtime, never delete it. */
   async function prepareConversationResume(): Promise<void> {
@@ -1847,7 +1858,7 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
         syncProjection(tab);
       }
       if (snap.state !== "stopped") throw new Error(i18n.global.t("history.viewer.runtimeUnavailable"));
-      snap = await ipc.runtimeRestart(requestWorkspace, requestRuntime);
+      snap = await restartWithNotice(requestWorkspace, requestRuntime, snap);
       if (workspace.value.trim() !== requestWorkspace || runtimeId.value !== requestRuntime || generation !== webServicesGeneration) throw new Error(i18n.global.t("history.viewer.workspaceChanged"));
       seq = ++requestSeq.value;
     }
@@ -2323,7 +2334,7 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
       runtimeId.value = report.matching_runtime_id;
       status.value = "starting";
       const seq = ++requestSeq.value;
-      const snap = await ipc.runtimeRestart(workspace.value.trim(), runtimeId.value);
+      const snap = await restartWithNotice(workspace.value.trim(), runtimeId.value);
       applyRuntimeSnapshot(snap, seq);
     } else {
       return false; // resolve_conflict - Start disabled, defensive
