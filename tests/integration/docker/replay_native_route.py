@@ -159,17 +159,26 @@ assert seen == [("A", "model-A")]
 # An existing workspace already serving requests through a legacy worker.
 legacy = 15722 if codex else 15721
 target = 15702 if codex else 15701
-for args in (["disable"], ["config", "--listen-port", str(legacy)], ["enable"]):
-    subprocess.run(["cc-switch", "proxy", "-a", agent, *args], check=True)
-subprocess.run(["cc-switch", "failover", "-a", agent, "enable"], check=True)
-request(port=legacy)
-assert seen == [("A", "model-A")]
 
 
-def failed_migration(reason):
-    order = list("bac" if codex else "BAC")
+def worker_status():
+    status = subprocess.check_output(["cc-switch", "daemon", "status"], text=True)
+    return next(line for line in status.splitlines()
+                if line.strip().startswith(f"worker[{agent}]:") and "(pid " in line)
+
+
+def start_legacy():
+    for args in (["disable"], ["config", "--listen-port", str(legacy)], ["enable"]):
+        subprocess.run(["cc-switch", "proxy", "-a", agent, *args], check=True)
+    subprocess.run(["cc-switch", "failover", "-a", agent, "enable"], check=True)
+    request(port=legacy)
+    assert seen == [("A", "model-A")]
+
+
+def pending_reorder(order, reason, *, has_open_tabs):
+    order = list(order.lower() if codex else order)
     result = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--agent", agent],
-                            input=json.dumps(dict(action="reorder", order=order, has_open_tabs=False)), text=True,
+                            input=json.dumps(dict(action="reorder", order=order, has_open_tabs=has_open_tabs)), text=True,
                             capture_output=True, timeout=30)
     assert result.returncode and reason in result.stdout, result.stdout
     state = route("get")
@@ -179,15 +188,48 @@ def failed_migration(reason):
     assert seen == [("A", "model-A")]
 
 
+# The visible order can change twice while a legacy worker still serves A.
+start_legacy()
+previous_worker = worker_status()
+for desired in ("CAB", "BAC"):
+    pending_reorder(desired, "close all workspace tabs", has_open_tabs=True)
+    for action in ("get", "auto_retry", "retry"):
+        state = route(action, has_open_tabs=True)
+        assert state["sync_state"] == "waiting_tabs" and state["retries_left"] == 0
+        assert worker_status() == previous_worker
+        request(port=legacy)
+        assert seen == [("A", "model-A")]
+
 with socket.socket() as blocker:
     blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     blocker.bind(("127.0.0.1", target))
     blocker.listen()
-    failed_migration("previous route verified")
+    state = route("resume")
+    assert state["sync_state"] == "rolled_back" and state["retries_left"] == 3
+    request(port=legacy)
+    assert seen == [("A", "model-A")]
+assert route("get")["sync_pending"]
+assert not route("auto_retry")["sync_pending"]
+request()
+assert seen == [("B", "model-B")]
+
+assert not route("reorder", order=list("ABC"))["sync_pending"]
+start_legacy()
+with socket.socket() as blocker:
+    blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    blocker.bind(("127.0.0.1", target))
+    blocker.listen()
+    pending_reorder("BAC", "previous route verified", has_open_tabs=False)
     for left in (3, 2, 1, 0, 0):
         state = route("get")
         assert state["sync_state"] == "rolled_back" and state["retries_left"] == left
         assert route("auto_retry")["sync_pending"]
+assert not route("retry")["sync_pending"]
+request()
+assert seen == [("B", "model-B")]
+assert not route("reorder", order=list("ABC"))["sync_pending"]
+start_legacy()
+
 # Interrupt after the queue has moved and the new worker has started.
 shim = home / "cc-switch"
 shim.write_text(f"""#!/bin/sh
@@ -205,11 +247,11 @@ shim.chmod(0o700)
 original_path = os.environ["PATH"]
 try:
     os.environ["PATH"] = f"{home}:{original_path}"
-    failed_migration("previous route restored")
+    pending_reorder("BAC", "previous route restored", has_open_tabs=False)
     assert "exit 91" in route("get")["sync_detail"]
     (home / "failed").unlink()
     (home / "unverified").touch()
-    failed_migration("rollback failed or unverified")
+    pending_reorder("BAC", "rollback failed or unverified", has_open_tabs=False)
     assert route("get")["sync_state"] == "rollback_failed"
 finally:
     os.environ["PATH"] = original_path
@@ -285,12 +327,6 @@ assert seen == [("C", default)]
     "theme": "dark", "hasCompletedOnboarding": True,
     "projects": {str(home): {"hasTrustDialogAccepted": True}},
 }))
-
-
-def worker_status():
-    status = subprocess.check_output(["cc-switch", "daemon", "status"], text=True)
-    return next(line for line in status.splitlines()
-                if line.strip().startswith(f"worker[{agent}]:") and "(pid " in line)
 
 
 def tmux(*args):
