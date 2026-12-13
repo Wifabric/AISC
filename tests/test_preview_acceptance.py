@@ -304,6 +304,22 @@ def test_signoff_requires_the_actual_matching_decision(tmp_path):
     (plan/"decisions.md").write_text(prefix+ok,encoding="utf8")
     status["check"](plan)
 
+    index = plan / "README.md"
+    index.write_text(index.read_text(encoding="utf8").replace("阶段 4", "阶段 5"), encoding="utf8")
+    with pytest.raises(ValueError, match="decision ID"):
+        status["check"](plan)
+    record.update(close_decision="D-4", fresh="NOT RUN", waivers={"fresh": "D-5"})
+    (plan/"preview6.md").write_text("<!-- acceptance\n"+json.dumps(record)+"\n-->", encoding="utf8")
+    (plan/"decisions.md").write_text(prefix + ok +
+        f"### D-4 · 收尾\n主开发「收尾」\ndecision|D-4|close|2.2.2|主开发|{version}|收尾\n"
+        f"### D-5 · 首装\n主开发「后补」\ndecision|D-5|waive|{version}|主开发|{digest}:fresh:NOT RUN|后补\n",
+        encoding="utf8")
+    status["check"](plan)
+    with pytest.raises(ValueError, match="original reports"):
+        status["check"](plan, [index, plan/"preview6.md"])
+    with pytest.raises(ValueError, match="duplicate"):
+        json.loads('{"fresh":"D-5","fresh":"D-6"}', object_pairs_hook=status["unique_fields"])
+
 
 def test_recovery_requires_continuity_and_clipboard():
     import runpy
@@ -330,3 +346,41 @@ def test_legacy_proof_is_bound_to_bytes_and_commit(tmp_path):
     path.write_bytes(b"{ }")
     with pytest.raises(ValueError):
         load(path,record)
+
+
+def test_waivers_are_individual_and_never_replace_signoff(tmp_path):
+    import runpy
+    summarize = runpy.run_path(str(HERE / "status.py"))["summarize"]
+    version, digest = "2.2.2-preview.7", "a" * 64
+    record = dict.fromkeys(("source", "release", "upgrade", "automation", "desktop", "manual"), "PASS")
+    record.update(version=version, sha256=digest, intervention="none", fresh="NOT RUN",
+                  recovery="FAIL", decision="ACCEPTED", decision_id="D-1")
+    decisions = tmp_path / "decisions.md"
+    text = "".join(f"### D-{n} · 裁定\n主开发「{quote}」\ndecision|D-{n}|{kind}|{version}|主开发|{scope}|{quote}\n"
+                   for n, kind, scope, quote in [
+                       (1, "accept", digest, "签收"),
+                       (2, "waive", digest + ":fresh:NOT RUN", "首装后补"),
+                       (3, "waive", digest + ":recovery:FAIL", "保留滚动失败")])
+    decisions.write_text(text, encoding="utf8")
+    assert summarize(record, tmp_path) == "BLOCKED"
+    record["waivers"] = {"fresh": "D-2"}
+    assert summarize(record, tmp_path) == "BLOCKED"
+    record["waivers"]["recovery"] = "D-3"
+    assert summarize(record, tmp_path) == "ACCEPTED"
+    assert (record["fresh"], record["recovery"]) == ("NOT RUN", "FAIL")
+    for change in (dict(desktop="FAIL"), dict(manual="NOT RUN"), dict(intervention="files"),
+                   dict(source="FAIL"), dict(release="NOT RUN"), dict(decision="REJECTED")):
+        assert summarize(dict(record, **change), tmp_path) == "BLOCKED"
+    assert summarize(dict(record, decision="PENDING"), tmp_path) == "PENDING"
+    for change in (dict(fresh="FAIL"), dict(recovery="PASS"), dict(recovery="PENDING"),
+                   dict(waivers={"fresh": "D-3"}), dict(waivers={"*": "D-2"}),
+                   dict(waivers={"manual": "D-2"}, manual="FAIL"), dict(waivers=True)):
+        with pytest.raises(ValueError):
+            summarize(dict(record, **change), tmp_path)
+    for bad in (text.replace("waive", "accept"), text.replace(":fresh:", ":upgrade:"),
+                text.replace(digest + ":fresh", "b"*64 + ":fresh"),
+                text.replace(version + "|主开发|" + digest + ":fresh", "2.2.2-preview.8|主开发|" + digest + ":fresh"),
+                text.replace("「首装后补」", "「未决定」"), text + text):
+        decisions.write_text(bad, encoding="utf8")
+        with pytest.raises(ValueError):
+            summarize(record, tmp_path)

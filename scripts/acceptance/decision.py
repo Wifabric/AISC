@@ -3,12 +3,15 @@ import re
 
 
 def require_decision(plan, ref, kind, version, scope=None):
-    if kind not in ("batch", "publish", "upgrade", "accept", "close"):
+    if kind not in ("batch", "publish", "upgrade", "accept", "close", "waive"):
         raise ValueError("unknown decision type")
     if not re.fullmatch(r"\d+\.\d+\.\d+(-preview\.[1-9]\d*)?", version):
         raise ValueError("invalid full version")
     if not scope or not scope.strip():
         raise ValueError("explicit scope required")
+    if kind == "waive" and ("-preview." not in version or not re.fullmatch(
+            r"[0-9a-f]{64}:(fresh|upgrade|automation|desktop|recovery):(FAIL|NOT RUN)", scope)):
+        raise ValueError("invalid single-item preview waiver")
     if kind == "accept" and not re.fullmatch("[0-9a-f]{64}", scope):
         raise ValueError("invalid artifact digest")
     if not re.fullmatch(r"D-[1-9]\d*", ref or ""):

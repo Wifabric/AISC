@@ -27,7 +27,17 @@ def summarize(record, plan=None):
         if plan is None:
             raise ValueError("signoff requires plan")
         require_decision(plan, record["decision_id"], "accept", record["version"], record["sha256"])
-    blocked = record.get("recovery", "NOT RUN") != "PASS" or any(record[k] != "PASS" for k in fields) or record["intervention"] != "none"
+    # Preserve the observed results. A waiver only removes its exact blocker.
+    blockers = {k for k in (*fields, "recovery") if record.get(k) != "PASS"}
+    waivers = record.get("waivers", {})
+    if not isinstance(waivers, dict):
+        raise ValueError("expected individual waiver references")
+    for item, ref in waivers.items():
+        if plan is None or item not in blockers or item not in record or not isinstance(ref, str):
+            raise ValueError("missing or stale waiver target")
+        scope = f"{record['sha256']}:{item}:{record[item]}"
+        require_decision(plan, ref, "waive", record["version"], scope)
+    blocked = bool(blockers - waivers.keys()) or record["intervention"] != "none"
     if blocked or record["decision"] == "REJECTED":
         return "BLOCKED"
     return "ACCEPTED" if record["decision"] == "ACCEPTED" else "PENDING"
@@ -148,6 +158,13 @@ def load_report(path, record):
     return report
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate acceptance field")
+    return fields
+
+
 def check(plan, reports=None):
     versions = [int(m[1]) for p in plan.glob("preview*.md")
                 if (m := re.fullmatch(r"preview([1-9]\d*)\.md", p.name))]
@@ -166,7 +183,7 @@ def check(plan, reports=None):
     blocks = re.findall(r"<!-- acceptance\n(.+?)\n-->", content, re.S)
     if len(blocks) != 1:
         raise ValueError("expected one acceptance block in " + name)
-    record = json.loads(blocks[0])
+    record = json.loads(blocks[0], object_pairs_hook=unique_fields)
     if "version" in record or reports or record.get("decision") == "ACCEPTED" or latest >= 6:
         base = plan.name.removesuffix("-dev-plans")
         if (record.get("version") != f"{base}-preview.{latest}"
@@ -182,6 +199,10 @@ def check(plan, reports=None):
     if reports:
         if not 2 <= len(reports) <= 5:
             raise ValueError('expected full report, desktop and optional recovery reports')
+        if record.get("waivers"):
+            digests = sorted(hashlib.sha256(path.read_bytes()).hexdigest() for path in reports)
+            if digests != record.get("report_sha256"):
+                raise ValueError("waived evidence differs from original reports")
         merged = from_reports(record, *(load_report(p, record) for p in reports))
         print(json.dumps({k:v for k,v in merged.items() if k != "legacy_reports"}, ensure_ascii=False))
         if merged != record:
@@ -191,6 +212,11 @@ def check(plan, reports=None):
         raise ValueError("preview pointer or status drift")
     if status != "ACCEPTED" and not statuses[0].startswith("**状态：阶段 4"):
         raise ValueError("pending preview requires stage 4")
+    if statuses[0].startswith("**状态：阶段 5"):
+        require_decision(plan, record.get("close_decision"), "close",
+                         plan.name.removesuffix("-dev-plans"), record["version"])
+    for item, ref in record.get("waivers", {}).items():
+        print(f"{item}: {record[item]} (waived by {ref})")
     print(name, status)
 
 

@@ -68,3 +68,11 @@ python -B scripts/acceptance/desktop/run.py $install $exe "$out/recovery-gl" --v
 2. 关闭基线，从宿主执行 pwsh -File scripts/acceptance/vm/clone.ps1 -Vmrun 路径 -Baseline 基线.vmx -Snapshot 快照名 -Destination 未使用的目录 -WhatIf。复核后去掉 -WhatIf 并按需加 -Start。每个场景创建全新克隆，禁用共享文件夹、复制、粘贴、拖放和 USB 自动连接。检查控制台剪贴板与宿主隔离。
 3. 在克隆的本地控制台核对 (Get-CimInstance Win32_ComputerSystemProduct).UUID。在项目根执行 pwsh -File scripts/acceptance/vm/guest.ps1 -Scenario Preflight -Installer 安装包 -GuestUUID 克隆UUID -OutputDir 新目录。默认只检查身份、引擎、版本、标签和摘要。预检失败时不执行。限制在本地 desktop-linux 引擎，禁止生产凭据、远程 Docker 和共享剪贴板。
 4. 单独授权后指定场景并加 -Execute。Fresh 使用空安装目录。ImageRetry 使用前版快照，按屏幕提示在来宾机中断 Docker、恢复、取消后重开并确认重试。LowSpace 指定独立限额卷，卷标 AISC-QA，剩余空间不超过 256 MiB。三个安装场景均用 -Decision D-N 指向匹配当前来宾机安装路径的授权。Recovery 在已装同一候选版本的克隆中运行两种渲染器并使用专用剪贴板。每轮另存 guest.json、安装和界面报告，保存原始失败。只将脱敏结果回写计划。人工核对原工作区和弹窗后由主开发签收。
+
+## 预览单项豁免
+
+主开发须对具体验收差异明确裁定。每项在 decisions.md 独立记录原话、依据及补验去向，结构行为 `decision|D-N|waive|完整预览版本|主开发|安装器小写SHA256:字段:原结果|原话`，正文用「」引用原话。脚本只验证记录一致性，执行人仍须核对真实授权。
+
+在验收块增加 `"waivers":{"fresh":"D-N"}` 等引用。仅限 fresh、upgrade、automation、desktop、recovery 的 FAIL 或 NOT RUN。保留原字段、原报告和缺测子项。用 --reports 复核时，report_sha256 必须是本次全部输入文件的小写 SHA-256 升序列表。不同结果、不同证据或不同候选不能沿用。无报告的计划校验仅核对登记内容。
+
+源码、发布、人工手测、干预、证据一致性和独立签收仍按原门禁执行。进入阶段 5 时另填 close_decision，引用本版本及已签收预览的 close 裁定。正式发布仍须另行授权。

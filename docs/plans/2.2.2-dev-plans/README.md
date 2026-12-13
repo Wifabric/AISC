@@ -1,14 +1,14 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 4 · preview.7 主开发已签收并裁定收尾，阶段 5 入口校验仍为 BLOCKED。**
+**状态：阶段 5 · 2.2.2 收尾，preview.7 已签收，正式发布等待主开发裁定。**
 
-第 15 批 [D-47 至 D-53](decisions.md#D-47) 覆盖 U-26、U-27。[PR #161](https://github.com/Wifabric/AISC/pull/161) 已合入 develop，CI 通过后发布 preview.7。[安装版 #160](https://github.com/Wifabric/AISC/issues/160) 已实测，路由主要场景通过，Claude 官方刷新和终端滚动验收仍有 [U-28](decisions.md#U-28)、[U-29](decisions.md#U-29)。按 [D-54 至 D-57](decisions.md#D-54) 准备收尾，U-28 转下一版，U-29 和缺测项[后续补验](BLOCKED.md)。[正式版说明草稿](../../releases/v2.2.2.md)已备，尚未授权正式发布。见[交接](owners/implementation/HANDOFF.md)、[批次记录](evidence/batch-15.txt)、[工单图](batch-15-tickets.md)及[复测单](owners/b62.evidence.md)。
+第 15 批 [D-47 至 D-53](decisions.md#D-47) 覆盖 U-26、U-27。[PR #161](https://github.com/Wifabric/AISC/pull/161) 已合入 develop，CI 通过后发布 preview.7。[安装版 #160](https://github.com/Wifabric/AISC/issues/160) 已实测，路由主要场景通过，Claude 官方刷新和终端滚动验收仍有 [U-28](decisions.md#U-28)、[U-29](decisions.md#U-29)。按 [D-54 至 D-59](decisions.md#D-54) 进入收尾，U-28 转下一版，U-29 和缺测项[后续补验](BLOCKED.md)。[正式版说明草稿](../../releases/v2.2.2.md)已备，尚未授权正式发布。见[交接](owners/implementation/HANDOFF.md)、[批次记录](evidence/batch-15.txt)、[工单图](batch-15-tickets.md)及[复测单](owners/b62.evidence.md)。
 
 U-23、U-24 的[八张工单](batch-14-tickets.md)已交付实现和验收工具。[PR #152](https://github.com/Wifabric/AISC/pull/152) 的代码提交 `b39fdd9b` 已通过完整本地检查和 CI。[安装版验收 #151](https://github.com/Wifabric/AISC/issues/151) 已完成自动验收和十组终端验证，[待补验及签收](decisions.md#U-25)。
 
 [preview.6 复盘落实](owners/preview6-retro.md) · [第 14 批交接与历史](owners/implementation/HANDOFF.md) · [规格 #143](https://github.com/Wifabric/AISC/issues/143) · [评审范围](decisions.md#D-44) · [评审结论](https://github.com/Wifabric/AISC/pull/152#issuecomment-7669436863) · [复测证据](owners/b14-review.evidence.md)
 
-**最新验收** [preview.7 · BLOCKED](preview7.md)
+**最新验收** [preview.7 · ACCEPTED](preview7.md)
 
 [preview.4 复盘落实与验收边界](owners/preview4-retro.md) · [preview.4 真机复测](preview4.md) · [第 12 批评审修复复核](owners/b12-review.evidence.md) · [第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
 
