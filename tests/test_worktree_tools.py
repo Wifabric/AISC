@@ -1,4 +1,5 @@
 import hashlib
+import os
 import importlib.util
 import json
 from pathlib import Path
@@ -117,3 +118,20 @@ def test_scan_never_follows_unregistered_junctions(tmp_path,monkeypatch):
     with pytest.raises(SystemExit,match="unsafe link"):
         tools.finish(source,"t1",True)
     assert outside.exists()
+
+
+@pytest.mark.skipif(os.name != "nt" or not shutil.which("pwsh"), reason="Windows PowerShell 7 required")
+def test_vm_identity_accepts_only_expected_local_console():
+    vm = ROOT / "scripts/acceptance/vm"
+    script = """
+    $ErrorActionPreference = 'Stop'
+    $env:SESSIONNAME = 'Console'
+    $env:GITHUB_ACTIONS = $null
+    $uuid = '12345678-1234-4321-8765-0123456789ab'
+    function Get-CimInstance { @{Model='VMware'; UUID=$uuid} }
+    & ./check-identity.ps1 -GuestUUID $uuid
+    $env:GITHUB_ACTIONS = 'true'
+    try { & ./check-identity.ps1 -GuestUUID $uuid } catch { exit 0 }
+    exit 1
+    """
+    subprocess.run(["pwsh", "-NoProfile", "-Command", script], cwd=vm, check=True)

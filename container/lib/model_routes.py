@@ -17,6 +17,10 @@ class RouteError(ValueError):
     pass
 
 
+class LastProviderError(RouteError):
+    code = "AISC_ERR_CC_SWITCH_LAST_PROVIDER"
+
+
 def state_path():
     root = os.environ.get("CC_SWITCH_CONFIG_DIR")
     return Path(root) / "aisc-model-routes.db" if root else None
@@ -318,15 +322,20 @@ def _diagnostic(error):
     # masked upstream output can contain credentials unknown to the adapter.
     known = re.search(
         r"(?:claude|codex) (?:port [0-9]{1,5} occupied|"
-        r"(?:proxy|failover) (?:enable|disable|config|add|remove|move) failed \(exit -?[0-9]{1,3}\))"
-        r"|Cannot (?:read|verify) (?:claude|codex) (?:proxy (?:configuration|status|"
-        r"listener on port [0-9]{1,5}|and automatic failover)|failover queue order)"
+        r"(?:proxy|failover|provider) (?:enable|disable|config|add|remove|move|clear|switch) failed \(exit -?[0-9]{1,3}\))"
+        r"|Route sync incomplete|Cannot verify (?:empty (?:claude|codex) failover queue|previous (?:claude|codex) route)"
+        r"|Cannot (?:read|verify) (?:claude|codex) (?:CLI endpoint on port [0-9]{1,5}|proxy (?:configuration|status|"
+        r"listener on port [0-9]{1,5}|and automatic failover)|failover queue(?: order)?)"
         r"|migrate port [0-9]{1,5} to [0-9]{1,5}", str(error))
     if known:
         return "cc-switch: " + known[0]
     if isinstance(error, subprocess.TimeoutExpired):
         return "cc-switch: timeout"
-    return "cc-switch: " + type(error).__name__
+    if isinstance(error, sqlite3.Error):
+        return "cc-switch: cannot access routing database"
+    if isinstance(error, OSError):
+        return "cc-switch: cannot access configuration or run command"
+    return "cc-switch: cannot apply or verify native routing"
 
 
 def _record_failure(db, agent, error, remaining):
@@ -341,7 +350,7 @@ def _record_failure(db, agent, error, remaining):
                (agent, status, detail, remaining))
 
 
-def restore_native_route(agent, before=..., *, pending_only=False, has_open_tabs=False, retry=None):
+def restore_native_route(agent, before=..., *, pending_only=False, has_open_tabs=True, retry=None):
     pending = prepare_upgrade(agent)
     if pending_only and not pending:
         return False
@@ -353,6 +362,9 @@ def restore_native_route(agent, before=..., *, pending_only=False, has_open_tabs
             return False
         # Check the budget and apply the latest intent under the same write lock.
         failure = _failure(db, agent)
+        # A patrol cannot infer tab state or start a new recovery round.
+        if retry == "patrol" and failure:
+            return False
         remaining = 3
         if retry == "resume" and (not failure or failure["status"] != "waiting_tabs"):
             return False
@@ -410,14 +422,14 @@ def check_native_url(agent, port):
         url = data.get("model_providers", {}).get(data.get("model_provider"), {}).get("base_url", "")
     expected = f"http://127.0.0.1:{port}" + ("/v1" if agent == "codex" else "")
     if url != expected:
-        raise RouteError("Re-activate a third-party provider and reopen sessions using the old connection")
+        raise RouteError(f"Cannot verify {agent} CLI endpoint on port {port}")
 
 
 def _check_remaining(providers, pid, setting):
     candidate = providers[pid][0]
     if (eligible(candidate) and not eligible(dict(candidate, routing_policy=setting))
             and not any(eligible(view) for other, (view, _) in providers.items() if other != pid)):
-        raise RouteError("Cannot disable the last enabled routing provider with open tabs")
+        raise LastProviderError("Cannot disable the last enabled routing provider with open tabs")
 
 
 def control(agent, request):
@@ -524,6 +536,13 @@ def control(agent, request):
                 if not _failure(db, agent) and _mode_row(db, agent) == "routing":
                     _record_failure(db, agent, exc, 3)
                 pending = True
+        if not changing and pending and not db.in_transaction and not _failure(db, agent):
+            # An older image or an interrupted write may leave only the intent.
+            # Recheck under the write lock so polling cannot refill a used budget.
+            db.execute("BEGIN IMMEDIATE")
+            pending = db.execute("SELECT 1 FROM pending_route WHERE agent=?", (agent,)).fetchone()
+            if pending and not _failure(db, agent):
+                _record_failure(db, agent, RouteError("Route sync incomplete"), 3)
         failure = _failure(db, agent) if pending else None
         return {"mode": mode, "active": active, "sync_pending": bool(pending),
                 **({"sync_state": failure["status"], "sync_detail": failure["detail"],
@@ -539,6 +558,13 @@ def control(agent, request):
 
 
 if __name__ == "__main__":
+    modes = []
     for engine in ("claude", "codex"):
-        prepare_upgrade(engine)
-    print(policy("codex"))
+        try:
+            prepare_upgrade(engine)
+            modes.append(policy(engine))
+        except Exception:
+            # Do not write ports or import providers on an unknown mode.
+            # restore-ports retries each engine independently after daemon startup.
+            modes.append("unknown")
+    print(*modes)

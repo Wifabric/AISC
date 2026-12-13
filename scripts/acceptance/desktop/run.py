@@ -96,11 +96,10 @@ def main():
     if args.test_clipboard and (not args.auto_recovery or os.getenv("AISC_DISPOSABLE_GUEST") != "YES"):
         parser.error("dedicated guest and --auto-recovery required")
     if args.test_clipboard:
-        check = sp.run(["pwsh", "-NoProfile", "-Command",
-                        "if ((Get-CimInstance Win32_ComputerSystem).Model -notmatch 'VMware' -or "
-                        "(Get-CimInstance Win32_ComputerSystemProduct).UUID -ne $env:AISC_GUEST_UUID "
-                        "-or $env:SESSIONNAME -ne 'Console') { exit 1 }"], timeout=20)
-        if check.returncode or not os.getenv("AISC_GUEST_UUID"):
+        identity = HERE.parent / "vm" / "check-identity.ps1"
+        check = sp.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(identity),
+                        "-GuestUUID", os.getenv("AISC_GUEST_UUID", "")], timeout=20)
+        if check.returncode:
             parser.error("VM console identity mismatch")
     if args.recovery and not args.visible:
         parser.error("--recovery requires --visible")

@@ -13,6 +13,8 @@ from tests.test_cc_switch_provider_adapter import create_db, seed_provider
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container/lib"))
 import model_routes as routes
+import cc_switch_preset_providers as presets
+import io
 
 
 def test_new_workspace_starts_direct_for_both_engines(tmp_path, monkeypatch):
@@ -86,6 +88,7 @@ def test_upgrade_only_active_legacy_pool(tmp_path, native, agent, other, other_m
         db.execute("INSERT INTO provider_order VALUES(?, 0, 'C')", (agent,))
         db.execute("INSERT INTO mode VALUES(?, ?)", (other, other_mode))
     assert routes.control(agent, {})["sync_pending"] and not native
+    assert routes.control(agent, {})["retries_left"] == 3
     assert routes.restore_native_route(agent)
     settings = routes.control(agent, {})
     assert settings["mode"] == "routing"
@@ -292,3 +295,64 @@ def test_waiting_retry_pauses_until_tabs_close(tmp_path, monkeypatch):
     monkeypatch.setitem(api, "sync_native_queue", lambda *args, **kw: True)
     monkeypatch.setattr(routes, "check_entrypoint", lambda *args: None)
     assert not routes.control("claude", {"action": "resume", "has_open_tabs": False})["sync_pending"]
+
+
+def test_patrol_protects_tabs_and_continues_after_one_engine_fails(tmp_path, native, monkeypatch):
+    create_db(tmp_path)
+    for name in ("claude", "codex"):
+        seed(tmp_path, name, "A", current=True)
+        routes.prepare_upgrade(name)
+
+    def sync(agent, ordered, *, has_open_tabs):
+        native.append((agent, has_open_tabs))
+        if agent == "claude":
+            raise OSError("daemon unavailable")
+        return True
+
+    monkeypatch.setitem(routes.adapter(), "sync_native_queue", sync)
+    presets.reconcile_runtime_state(tmp_path, io.StringIO())
+    assert native == [("claude", True), ("codex", True)]
+    assert routes.control("claude", {})["retries_left"] == 3
+    assert not routes.control("codex", {})["sync_pending"]
+
+
+def test_cold_start_has_one_attempt_per_engine_and_three_retries(tmp_path, native, monkeypatch):
+    create_db(tmp_path)
+    for name in ("claude", "codex"):
+        seed(tmp_path, name, "A", current=True)
+        routes.prepare_upgrade(name)
+
+    def sync(agent, ordered, *, has_open_tabs):
+        native.append((agent, has_open_tabs))
+        if agent == "claude":
+            raise OSError("daemon unavailable")
+        return True
+
+    monkeypatch.setitem(routes.adapter(), "sync_native_queue", sync)
+    presets.reconcile_runtime_state(tmp_path, io.StringIO(), defer_routes=True)
+    assert routes.adapter()["main"](["restore-ports"]) != 0
+    assert native == [("claude", False), ("codex", False)]
+    assert not routes.control("codex", {})["sync_pending"]
+    for left in (3, 2, 1, 0, 0):
+        assert routes.control("claude", {})["retries_left"] == left
+        routes.control("claude", {"action": "auto_retry", "has_open_tabs": False})
+    assert native.count(("claude", False)) == 4
+
+
+@pytest.mark.parametrize("message,detail", [
+    ("Cannot verify claude failover queue", "Cannot verify claude failover queue"),
+    ("Cannot verify empty claude failover queue", "Cannot verify empty claude failover queue"),
+    ("claude provider switch failed (exit 19): Bearer secret", "claude provider switch failed (exit 19)"),
+    ("Cannot verify claude CLI endpoint on port 15701", "Cannot verify claude CLI endpoint on port 15701"),
+    ("Route sync incomplete", "Route sync incomplete"),
+])
+def test_failure_shows_safe_operation_without_stderr(tmp_path, native, monkeypatch, message, detail):
+    create_db(tmp_path)
+    seed(tmp_path, "claude", "A", current=True)
+
+    def fail(*args, **kw):
+        raise routes.RouteError(message + " /home/private")
+
+    monkeypatch.setitem(routes.adapter(), "sync_native_queue", fail)
+    status = routes.control("claude", {"action": "retry"})
+    assert status["sync_detail"] == "cc-switch: " + detail

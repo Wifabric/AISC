@@ -387,11 +387,15 @@ CC_SWITCH_DAEMON_LOG="/tmp/cc-switch-daemon.log"
 CC_SWITCH_CODEX_INIT_LOG="/tmp/cc-switch-codex-init.log"
 if command -v cc-switch >/dev/null 2>&1; then
     # Capture inherited membership before daemon setup or import-live
-    # changes current providers. Reconcile applies it once the daemon is up.
-    CODEX_PROVIDER_MODE="$(python3 /usr/local/bin/lib/model_routes.py)"
-    # Configure native proxy ports before starting the daemon.
-    cc-switch proxy -a claude config --listen-port 15701 >/dev/null 2>&1 || true
-    cc-switch proxy -a codex config --listen-port 15702 >/dev/null 2>&1 || true
+    # changes current providers. Keep routing ports intact for restore-ports
+    # to verify and, if needed, roll back after daemon startup.
+    read -r CLAUDE_PROVIDER_MODE CODEX_PROVIDER_MODE < <(python3 /usr/local/bin/lib/model_routes.py)
+    if [ "$CLAUDE_PROVIDER_MODE" = "direct" ]; then
+        cc-switch proxy -a claude config --listen-port 15701 >/dev/null 2>&1 || true
+    fi
+    if [ "$CODEX_PROVIDER_MODE" = "direct" ]; then
+        cc-switch proxy -a codex config --listen-port 15702 >/dev/null 2>&1 || true
+    fi
     CC_SWITCH_DAEMON_READY=0
     if cc-switch daemon start --detach >"$CC_SWITCH_DAEMON_LOG" 2>&1; then
         # PERF P9 (D-13): was 40 × (cc-switch CLI spawn + 0.25s sleep) =
@@ -490,7 +494,7 @@ if command -v cc-switch >/dev/null 2>&1; then
             python3 /usr/local/bin/lib/cc_switch_preset_providers.py \
                 --config-dir "$CC_SWITCH_CONFIG_DIR" \
                 --log "$CC_SWITCH_RECONCILE_LOG" \
-                --reconcile
+                --reconcile --defer-routes
         )"; then
             case "$CC_SWITCH_RECONCILE_RESULT" in
                 reconciled)

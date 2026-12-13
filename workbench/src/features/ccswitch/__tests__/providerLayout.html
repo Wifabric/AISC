@@ -27,8 +27,14 @@ providers.push({
   base_url: "", is_current: false, enabled: false, model: "", models: [],
   has_api_key: false, api_key_mask: "", official: true,
 });
-mockIPC(cmd => {
-  if (cmd === "cc_switch_routing") return { mode, providers, active: true };
+let pending = mode === "routing";
+mockIPC((cmd, args) => {
+  if (cmd === "cc_switch_routing") {
+    if (args.request.action === "retry") pending = false;
+    return { mode, providers, active: true, sync_pending: pending,
+      sync_state: "rolled_back", retries_left: 2,
+      sync_detail: "cc-switch: " + agent + " proxy enable failed (exit 91)" };
+  }
   if (cmd === "cc_switch_providers") return { agent, providers, operation_id: "fixture" };
   if (cmd === "cc_switch_templates") return { templates: [] };
   throw new Error(cmd);

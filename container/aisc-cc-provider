@@ -1392,7 +1392,8 @@ def sync_native_queue(agent: str, ordered: list[str], *, has_open_tabs=False) ->
                 _cli_switch(agent, current, secrets)
             if running:
                 proxy("enable")
-            _cli(["failover", "-a", agent, "enable" if failover else "disable"], secrets=secrets)
+            verb = "enable" if failover else "disable"
+            _cli(["failover", "-a", agent, verb], secrets=secrets, what=f"{agent} failover {verb}")
             with ExitStack() as stack:
                 for path, data in saved.items():
                     if data is None:
@@ -1437,7 +1438,7 @@ def _apply_native_queue(agent, ordered, running, snapshot, secrets):
         # too, keeping unrelated live settings and the stored provider intact.
         _pin_current_route(agent, secrets)
         failover("clear", "--yes")
-        _cli(["proxy", "-a", agent, "disable"], secrets=secrets)
+        _cli(["proxy", "-a", agent, "disable"], secrets=secrets, what=f"{agent} proxy disable")
         if queued_ids():
             raise AdapterError(ERR_CLI, f"Cannot verify empty {agent} failover queue")
         if agent == "codex":
@@ -1492,7 +1493,7 @@ def _apply_native_queue(agent, ordered, running, snapshot, secrets):
             raise AdapterError(ERR_CLI, f"Cannot verify {agent} failover queue order")
     if not running:
         _cli_switch(agent, ordered[0], secrets)
-        _cli(["proxy", "-a", agent, "enable"], secrets=secrets)
+        _cli(["proxy", "-a", agent, "enable"], secrets=secrets, what=f"{agent} proxy enable")
     failover("enable")
     # Reapply the head under takeover. The daemon writes native role names
     # to the live picker here, whereas moving the queue alone leaves old names.
@@ -1552,7 +1553,7 @@ def _cli_switch(agent: str, provider_id: str, secrets: list[str]) -> None:
     _cli(
         ["-a", agent, "provider", "switch", provider_id],
         secrets=secrets,
-        what=f"provider switch {provider_id}",
+        what=f"{agent} provider switch",
     )
 
 
@@ -3819,12 +3820,24 @@ def main(argv: list[str] | None = None) -> int:
         # Migrate local stubs left by an older image.
         sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
         import model_routes
-        if not model_routes.restore_native_route("claude"):
-            _restore_native_port("claude")
-            _refresh_claude_picker()
-        if not model_routes.restore_native_route("codex") and (_codex_config_dir() / "config.toml").is_file():
-            with _catalog_transaction(advance=True):
-                _restore_native_port("codex")
+        failures = []
+        for agent in ("claude", "codex"):
+            try:
+                if model_routes.restore_native_route(agent, has_open_tabs=False):
+                    continue
+                if agent == "claude":
+                    _restore_native_port(agent)
+                    _refresh_claude_picker()
+                elif (_codex_config_dir() / "config.toml").is_file():
+                    with _catalog_transaction(advance=True):
+                        _restore_native_port(agent)
+            except Exception:
+                # A failed route is persisted independently for panel recovery.
+                failures.append(agent)
+        if failures:
+            print(json.dumps(_envelope("restore-ports", False, error={
+                "code": ERR_CLI, "message": "Port recovery failed for " + ", ".join(failures)})))
+            return 1
         print(json.dumps(_envelope("restore-ports", True)))
         return 0
 
@@ -3953,6 +3966,8 @@ def main(argv: list[str] | None = None) -> int:
             import model_routes
             try:
                 result = model_routes.control(args.agent, request)
+            except model_routes.LastProviderError as exc:
+                raise AdapterError(exc.code, str(exc)) from exc
             except (ValueError, KeyError, OSError, sqlite3.Error, subprocess.TimeoutExpired,
                     model_routes.adapter()["AdapterError"]) as exc:
                 raise AdapterError(ERR_BAD_REQUEST, str(exc)) from exc

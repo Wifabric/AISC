@@ -10,10 +10,7 @@ param(
     [switch]$Execute
 )
 $ErrorActionPreference = 'Stop'
-if (!$IsWindows -or $env:GITHUB_ACTIONS -or $env:SESSIONNAME -ne 'Console') { throw 'Interactive Windows VM console only' }
-$machine = Get-CimInstance Win32_ComputerSystem
-$id = (Get-CimInstance Win32_ComputerSystemProduct).UUID
-if ($machine.Model -notmatch 'VMware' -or $id -ne $GuestUUID -or $id -notmatch '^[a-f0-9-]{36}$') { throw 'Wrong guest identity' }
+& "$PSScriptRoot/check-identity.ps1" -GuestUUID $GuestUUID
 if ($env:DOCKER_HOST -or $env:DOCKER_CONTEXT -or (docker context show) -ne 'desktop-linux' -or
     (docker context inspect desktop-linux --format '{{.Endpoints.docker.Host}}') -ne 'npipe:////./pipe/dockerDesktopLinuxEngine') {
     throw 'Dedicated local Docker Desktop engine required'
@@ -49,7 +46,7 @@ New-Item -ItemType Directory -Path $OutputDir -ErrorAction Stop | Out-Null
 $oldFlag=$env:AISC_DISPOSABLE_GUEST
 $oldId=$env:AISC_GUEST_UUID
 $env:AISC_DISPOSABLE_GUEST='YES'
-$env:AISC_GUEST_UUID=$id
+$env:AISC_GUEST_UUID=$GuestUUID
 $record = [ordered]@{scenario=$Scenario;version=$version;commit=$manifest.commit;sha256=$manifest.sha256;status='FAIL'}
 try {
     if ($Scenario -eq 'Recovery') {
