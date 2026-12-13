@@ -446,3 +446,10 @@ D-35 对实施期的版本安排已执行。发布准备采用此前讨论的 Co
 ### D-44 · 2026-12-13 · 第 14 批（b14）评审起点
 
 主开发对 code-review 起点答「从 preview.5 的 develop 提交 c07fe4b7 开始，覆盖整个 PR 和 R1–R7（建议）」。以 `c07fe4b7037d0531b0a8c7ee793a2f05627c069d` 为基点，评审整个 PR，覆盖 U-23、U-24 和 R1–R7。
+
+<a id="D-45"></a>
+### D-45 · 2026-12-13 · 第 14 批合入与 preview.6 授权
+
+主开发原话「继续按 version-cycle 走，合入 develop，CI 通过后构建 preview.6，进行真机验收」。来源 preview.5，范围为第 14 批 U-23、U-24 及 R1–R7。批准 [PR #152](https://github.com/Wifabric/AISC/pull/152) 合入 develop，授权第五次 CI 预览。此前 CI 版本为 .1、.2、.4、.5，本地 .3 不计。
+
+核对同一干净 develop 提交的 Workbench、CLI、Linux/macOS 三条 push CI 成功及发布门禁 PASS 后，使用项目发布入口创建 v2.2.2-preview.6，由 CI 生成安装包和校验文件。核验 SHA-256 后按 [#151](https://github.com/Wifabric/AISC/issues/151) 执行安装版验收，保留首次结果和干预复测。本次不含验收签收、下一批开工、收尾或正式发布。
