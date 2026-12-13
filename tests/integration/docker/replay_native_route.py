@@ -30,6 +30,8 @@ os.environ.update(API_MAX_RETRIES="0", TERM="xterm-256color", HOME=str(home), CC
                   CODEX_HOME=str(home / ".codex"), CLAUDE_CONFIG_DIR=str(home / ".claude"),
                   CODEX_CONFIG_DIR=str(home / ".codex"), NO_PROXY="*", IS_SANDBOX="1",
                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1")
+receipts = []
+menus = {}
 seen = []
 turns = []
 down = set()
@@ -103,6 +105,7 @@ def request(model=default):
                        "Authorization": "Bearer " + env["ANTHROPIC_AUTH_TOKEN"]})
     with urlopen(req, timeout=20) as response:
         assert response.status == 200
+    receipts.append(dict(requested=model, received=seen.copy(), status=200))
     print("requested", model, "received", seen, flush=True)
 
 
@@ -141,6 +144,7 @@ down.add("C")
 try:
     request()
 except HTTPError as err:
+    receipts.append(dict(requested=default, received=seen.copy(), status=err.code))
     print(err.code, seen)
     assert err.code == 503 and seen == [("A", "model-A"), ("B", "model-B"), ("C", default)]
 else:
@@ -219,6 +223,7 @@ try:
             launch()
             screen = show_menu()
         assert "model-" + order[0] in screen and "model-" + order[1] not in screen, screen
+        menus[order] = "model-" + order[0]
         print([row for row in screen.splitlines() if "model-" in row])
         tmux("send-keys", "Escape")
         time.sleep(.3)
@@ -290,4 +295,6 @@ route("eligibility", mode="routing", provider="C", policy="enabled")
 request()
 assert seen == [("C", default)]
 
+print("EVIDENCE=" + json.dumps(dict(http=receipts, menus=menus, selected=selected,
+                                   after_reorder=refreshed, cli_turns=turns, empty_queue_hits=0)))
 print("native route PASS", agent)

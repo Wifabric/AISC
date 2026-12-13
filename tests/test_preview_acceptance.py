@@ -88,6 +88,53 @@ def test_report_includes_each_requested_case_once(tmp_path, monkeypatch, capsys,
     assert acceptance.main() == int(full)
     result = json.loads(capsys.readouterr().out)
     checks = [item["case"] for item in result["checks"]]
-    assert len(checks) == len(set(checks)) == (16 if full else 8)
-    assert len(result["not_run"]) == (0 if full else 8)
+    assert len(checks) == len(set(checks)) == (14 if full else 12)
+    assert len(result["not_run"]) == (0 if full else 2)
     assert result["status"] == ("FAIL" if full else "PASS")
+
+
+def test_replay_uses_only_installed_bundle_and_sibling_fixtures(tmp_path, monkeypatch):
+    acceptance.stage(tmp_path)
+    staged = tmp_path / "tests/integration/docker"
+    assert {p.name for p in staged.iterdir()} == {"replay_native_route.py", "native_sse.py"}
+    assert not (tmp_path / "container").exists()
+    assert not (tmp_path / "tests/fixtures").exists()
+    for agent in ("claude", "codex"):
+        def run(cmd, **kwargs):
+            assert f"{tmp_path / 'bundle/container'}:/qa/container:ro" in cmd
+            assert cmd[-2:] == ["tests/integration/docker/replay_native_route.py", agent]
+            turns = 'EVIDENCE={"cli_turns":[["42","A","model-A"],["43","C","model-X"]]}'
+            return subprocess.CompletedProcess(cmd, 0, f"{turns}\nnative route PASS {agent}\n", "")
+        monkeypatch.setattr(acceptance.subprocess, "run", run)
+        assert acceptance.run_case("native/" + agent, tmp_path / "bundle", "img", tmp_path)["status"] == "PASS"
+
+
+def test_cold_boot_reuses_only_private_volume_with_default_entrypoint(tmp_path, monkeypatch):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, 'EVIDENCE={"mode":"routing"}\n', "")
+
+    monkeypatch.setattr(acceptance.subprocess, "run", run)
+    result = acceptance.run_case("cold/implicit", tmp_path, "pinned", tmp_path)
+    assert result["status"] == "PASS"
+    create, seed, first, second, cleanup = calls
+    assert create[:3] == ["docker", "volume", "create"]
+    assert cleanup == ["docker", "volume", "rm", create[-1]]
+    for cmd in (seed, first, second):
+        assert f"{create[-1]}:/root/app" in cmd
+        assert "pinned" in cmd and "--pull=never" in cmd and "none" in cmd
+        assert "docker.sock" not in str(cmd)
+    assert "--entrypoint" not in first + second
+    assert result["observed"] == [{"mode": "routing"}, {"mode": "routing"}]
+
+
+def test_native_requires_receipts_and_redacts_failure(tmp_path, monkeypatch):
+    def run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, "native route PASS claude\n", "sensitive")
+
+    monkeypatch.setattr(acceptance.subprocess, "run", run)
+    result = acceptance.run_case("native/claude", tmp_path, "img", tmp_path)
+    assert result["status"] == "FAIL"
+    assert "sensitive" not in json.dumps(result)

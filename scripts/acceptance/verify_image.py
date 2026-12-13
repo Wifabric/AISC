@@ -8,10 +8,11 @@ import subprocess
 FILES = {
     "codex-wrapper": "codex",
     "claude-wrapper": "claude",
-    "aisc-model-shim": "aisc-model-shim",
+    "entrypoint.sh": "entrypoint.sh",
+    "aisc-cc-provider": "aisc-cc-provider",
     "lib/default_mcp.py": "lib/default_mcp.py",
     "lib/model_routes.py": "lib/model_routes.py",
-    "lib/model_route_worker.py": "lib/model_route_worker.py",
+    "lib/cc_switch_preset_providers.py": "lib/cc_switch_preset_providers.py",
 }
 TOOLS = {
     "CODEX": ["codex-real", "--version"],

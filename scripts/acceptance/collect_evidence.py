@@ -23,15 +23,16 @@ def cases(full):
     for agent in ("codex", "manual"):
         yield f"accept/codex_startup.py::test_startup[{agent}]"
         yield f"accept/codex_startup.py::test_deleted_default_startup[{agent}]"
+    for name in ("resync_and_startup_leave_custom_disabled_or_deleted_entries_untouched",
+                 "deleted_default_does_not_claim_custom_or_disabled_live_or_backup"):
+        yield "tests/test_default_github_mcp.py::DefaultGithubMcpTests::test_" + name
     if full:
         for fault in ("lock", "copy"):
             yield f"accept/codex_startup.py::test_fallback[{fault}]"
-    for mode in ("routing", "aggregate"):
-        yield f"accept/provider_mocks.py::test_dispatch[claude-{mode}]"
-        yield f"tests/test_model_routes.py::test_failover_in_order_then_restart_at_preferred[{mode}]"
-        if full:
-            for name in ("idle", "first_response", "connect"):
-                yield f"accept/routing_timeouts.py::test_{name}[{mode}]"
+    for agent in ("claude", "codex"):
+        yield "native/" + agent
+    for scenario in ("fresh", "implicit", "single", "empty"):
+        yield "cold/" + scenario
 
 
 def stage(directory):
@@ -40,27 +41,68 @@ def stage(directory):
         source = Path(importlib.util.find_spec(module).origin).parent
         shutil.copytree(source, directory / "site" / module, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copyfile(importlib.util.find_spec("py").origin, directory / "site" / "py.py")
-    for relative in ("test_model_routes.py", "test_default_github_mcp.py",
-                     "fixtures/cc-switch/fake-cc-switch"):
+    for relative in ("test_default_github_mcp.py", "integration/docker/replay_native_route.py",
+                     "integration/docker/native_sse.py"):
         dest = directory / "tests" / relative
         dest.parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(ROOT / "tests" / relative, dest)
 
 
+def cold_case(node, image, cmd, name):
+    start = time.monotonic()
+    scenario = node.split("/")[1]
+    observed = []
+    result = {"case": node, "status": "FAIL", "observed": observed}
+    subprocess.run(["docker", "volume", "create", name], check=True, capture_output=True, timeout=30)
+    try:
+        cmd.extend(["-v", f"{name}:/root/app", "-e", "CLI_SCOPE=project"])
+        for phase in ("seed", "first", "restart"):
+            if phase == "seed" and scenario == "fresh":
+                continue
+            # Seed only the volume. Both subsequent containers boot the pinned image normally.
+            entry = ["--entrypoint", "python3", image] if phase == "seed" else [image, "python3"]
+            proc = subprocess.run([*cmd, *entry, "-B", "/qa/accept/cold_boot.py", scenario, phase],
+                                  capture_output=True, timeout=150, text=True, encoding="utf-8", errors="replace")
+            evidence = [line[9:] for line in proc.stdout.splitlines() if line.startswith("EVIDENCE=")]
+            if proc.returncode or (phase != "seed" and len(evidence) != 1):
+                result.update(error=phase, exit_code=proc.returncode)
+                break
+            if phase != "seed":
+                observed.append(json.loads(evidence[0]))
+        else:
+            result["status"] = "PASS"
+    except subprocess.TimeoutExpired:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
+        result["error"] = "timeout: " + phase
+    finally:
+        subprocess.run(["docker", "volume", "rm", name], check=True, capture_output=True, timeout=30)
+    result["seconds"] = round(time.monotonic() - start, 2)
+    return result
+
+
 def run_case(node, bundle, image, directory):
     name = "preview-qa-" + uuid.uuid4().hex
     cmd = ["docker", "run", "--rm", "--network", "none", "--pull=never", "--name", name,
-           "--entrypoint", "python3", "-e", "PYTHONPATH=/qa/site:/qa/tests",
-           "-e", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1", "-w", "/qa"]
+           "-e", "PYTHONPATH=/qa/site:/qa/tests",
+           "-e", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1"]
     for folder, target in [(bundle / "container", "container"), (bundle / "config", "config"),
                            (HERE, "accept"), (directory / "tests", "tests"), (directory / "site", "site")]:
         cmd.extend(["-v", f"{folder}:/qa/{target}:ro"])
-    cmd.extend([image, "-B", "-m", "pytest", "-p", "no:cacheprovider",
-                "--durations=2", "--durations-min=0", "-q", "-s", node])
+    if node.startswith("cold/"):
+        return cold_case(node, image, cmd, name)
+    cmd.extend(["--entrypoint", "python3", "-w", "/qa"])
+    if node.startswith("native/"):
+        agent = node.split("/")[1]
+        cmd.extend([image, "-B", "tests/integration/docker/replay_native_route.py", agent])
+        success = rf"^native route PASS {agent}$"
+    else:
+        cmd.extend([image, "-B", "-m", "pytest", "-p", "no:cacheprovider",
+                    "--durations=2", "--durations-min=0", "-q", "-s", node])
+        success = r"^1 passed(?:, [0-9]+ subtests passed)? in "
     start = time.monotonic()
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=690, text=True, errors="replace")
-        passed = proc.returncode == 0 and re.search(r"^1 passed in ", proc.stdout, re.M)
+        proc = subprocess.run(cmd, capture_output=True, timeout=690, text=True, encoding="utf-8", errors="replace")
+        passed = proc.returncode == 0 and re.search(success, proc.stdout, re.M)
         result = {"case": node, "status": "PASS" if passed else "FAIL"}
         duration = re.search(r"([0-9.]+)s call\s+", proc.stdout)
         if duration:
@@ -68,9 +110,12 @@ def run_case(node, bundle, image, directory):
         for line in proc.stdout.splitlines():
             if line.startswith("EVIDENCE="):
                 result["observed"] = json.loads(line.split("=", 1)[1])
+        if node.startswith("native/") and len(result.get("observed", {}).get("cli_turns", [])) != 2:
+            passed = False
+            result["status"] = "FAIL"
         if not passed:
             result["exit_code"] = proc.returncode
-            result["error"] = (proc.stdout + proc.stderr)[-1600:]
+            result["error"] = "missing evidence, missing success marker or nonzero exit"
     except subprocess.TimeoutExpired:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
         result = {"case": node, "status": "FAIL", "error": "timeout"}
@@ -146,14 +191,14 @@ def main():
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             stage(directory)
-            with ThreadPoolExecutor(8) as pool:
+            with ThreadPoolExecutor(3) as pool:
                 jobs = [pool.submit(run_case, node, bundle, report["image"]["id"], directory)
                         for node in cases(args.full)]
                 report["checks"] = [job.result() for job in jobs]
         if report["checks"] and all(item["status"] == "PASS" for item in report["checks"]):
             report["status"] = "PASS"
     except Exception as exc:
-        report["error"] = str(exc)
+        report["error"] = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
     report["not_run"] = sorted(set(cases(True)) - {item["case"] for item in report["checks"]})
     report["finished"] = datetime.now(timezone.utc).isoformat()
     print(json.dumps(report, indent=2))
