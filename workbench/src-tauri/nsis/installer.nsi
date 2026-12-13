@@ -1424,7 +1424,6 @@ Function UserPathContainsHitDir
 FunctionEnd
 
 Section Install
-  SetOutPath $INSTDIR
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
     !insertmacro NSIS_HOOK_PREINSTALL
@@ -1439,12 +1438,16 @@ Section Install
   ; maintenance commands (scan fails -> empty id -> rebuild skips handoff).
   Call CaptureOldImageId
 
+  ; NSIS owns this private stage and cleans it on both exit paths.
+  ClearErrors
+  SetOutPath "$PLUGINSDIR\s"
+  IfErrors stage_failed
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
 
   ; Copy resources
   {{#each resources_dirs}}
-    CreateDirectory "$INSTDIR\\{{this}}"
+    CreateDirectory "$PLUGINSDIR\s\\{{this}}"
   {{/each}}
   {{#each resources}}
     File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
@@ -1454,6 +1457,31 @@ Section Install
   {{#each binaries}}
     File /a "/oname={{this}}" "{{no-escape @key}}"
   {{/each}}
+
+  WriteUninstaller "$PLUGINSDIR\s\uninstall.exe"
+  IfErrors stage_failed
+  SetOutPath "$PLUGINSDIR"
+  nsExec::ExecToLog '"$PLUGINSDIR\aisc.exe" maintenance upgrade-install --install-dir "$INSTDIR" --stage "$PLUGINSDIR\s"'
+  Pop $0
+  Goto check_install
+  stage_failed:
+    StrCpy $0 43
+  check_install:
+  ${If} $0 != "0"
+    ${If} $0 == 46
+      MessageBox MB_ICONSTOP "恢复安装文件受阻，请保留安装目录下的 .aisc-rollback-* 备份并联系支持。" /SD IDOK
+    ${Else}
+      MessageBox MB_ICONSTOP "安装失败 ($0)。请关闭占用文件的程序，检查磁盘空间和安装包后重试。" /SD IDOK
+      ${If} $0 != 43
+      ${AndIf} $0 != 44
+      ${AndIf} $0 != 45
+        StrCpy $0 47
+      ${EndIf}
+    ${EndIf}
+    SetErrorLevel $0
+    Abort
+  ${EndIf}
+  SetOutPath "$INSTDIR"
 
   ; Create file associations
   {{#each file_associations as |association| ~}}
@@ -1469,9 +1497,6 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
-
-  ; Create uninstaller
-  WriteUninstaller "$INSTDIR\uninstall.exe"
 
   ; Save $INSTDIR in registry for future installations
   WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
@@ -1496,12 +1521,8 @@ Section Install
     WriteRegStr SHCTX "${UNINSTKEY}" $MultiUser.InstallMode 1
   !endif
 
-  ; Remove old main binary if it doesn't match new main binary name
+  ; Only use the old registry value for shortcut matching, never file deletion.
   ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
-  ${If} $OldMainBinaryName != ""
-  ${AndIf} $OldMainBinaryName != "${MAINBINARYNAME}.exe"
-    Delete "$INSTDIR\$OldMainBinaryName"
-  ${EndIf}
 
   ; Save current MAINBINARYNAME for future updates
   WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName" "${MAINBINARYNAME}.exe"
