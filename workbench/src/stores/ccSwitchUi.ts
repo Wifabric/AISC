@@ -290,14 +290,22 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
   });
 
   const waiting = reactive(new Map<string, [string, string, CcSwitchAgent]>());
+  // A patrol may have deferred a migration even before the first panel read.
+  // Resume once per zero-tab interval, even if reads keep returning the wait.
+  const resumed = new Set<string>();
   watch(() => Array.from(waiting, ([key, [ws, rt, a]]) => {
     const instance = owner(ws, rt);
     return { key, ws, rt, a, ready: instance?.status.value === "ready", count: instance?.tabs.value.length };
   }), entries => {
     for (const { key, ws, rt, a, ready, count } of entries) {
-      if (ready && count) continue;
-      waiting.delete(key);
-      if (ready) void routing(ws, rt, a, { action: "resume" }).catch(() => {
+      if (!ready || count) {
+        resumed.delete(key);
+        if (!ready) waiting.delete(key);
+        continue;
+      }
+      if (resumed.has(key)) continue;
+      resumed.add(key);
+      void routing(ws, rt, a, { action: "resume" }).catch(() => {
         // A transport failure leaves the persisted intent available for retry.
         void ipc.logUiEvent?.("cc_switch_resume", "error");
       });
@@ -305,6 +313,9 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
   });
 
   const recoveries = new Map<string, Promise<unknown>>();
+  // A late read must not restore a stale wait after a newer retry has settled.
+  type ReadBatch = { count: number; recovery?: Promise<unknown> };
+  const reads = new Map<string, ReadBatch>();
   function routing<T>(ws: string, rt: string, a: CcSwitchAgent, request: object): Promise<T> {
     const instance = owner(ws, rt);
     const guarded = !instance || instance.tabs.value.length > 0;
@@ -314,23 +325,40 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
     const running = recoveries.get(key);
     if (running && (recovering || action === "get")) return running as Promise<T>;
 
+    const batch: ReadBatch | undefined = action === "get" ? reads.get(key) ?? { count: 0 } : undefined;
+    if (batch) {
+      batch.count++;
+      reads.set(key, batch);
+    }
     const call = ipc.ccSwitchRouting<T>(ws, rt, a, { ...request, has_open_tabs: guarded });
     // Release before notifying observers: the last tab may already have
     // closed while a guarded retry was reporting that it must wait.
-    const settled = recovering ? call.finally(() => { recoveries.delete(key); }) : call;
+    const settled = call.finally(() => {
+      if (recovering) recoveries.delete(key);
+      if (batch && --batch.count === 0 && reads.get(key) === batch) reads.delete(key);
+    });
     const response = settled.then(result => {
+      if (batch?.recovery) return batch.recovery as Promise<T>;
       const settings = result as ipc.ModelRoutingSettings;
       if (settings && instance && instance === owner(ws, rt)) {
-        if (settings.sync_pending && settings.sync_state === "waiting_tabs" && guarded) {
-          waiting.set(key, [ws, rt, a]);
+        if (settings.sync_pending && settings.sync_state === "waiting_tabs") {
+          if (!waiting.has(key)) waiting.set(key, [ws, rt, a]);
         } else {
+          resumed.delete(key);
           waiting.delete(key);
         }
         for (const fn of listeners) fn(ws, rt, a, settings);
       }
       return result;
     });
-    if (recovering) recoveries.set(key, response);
+    if (recovering) {
+      recoveries.set(key, response);
+      const prior = reads.get(key);
+      if (prior) {
+        prior.recovery = response;
+        reads.delete(key);
+      }
+    }
     return response;
   }
 
@@ -340,11 +368,9 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
     for (const [ws, rt] of ready) {
       if (!rt || previous.some(([path, id]) => path === ws && id === rt)) continue;
       for (const a of ["claude", "codex"] as const) {
-        void routing<ipc.ModelRoutingSettings>(ws, rt, a, { action: "get" }).then(result => {
-          if (result?.sync_state === "waiting_tabs" && owner(ws, rt)?.tabs.value.length === 0) {
-            return routing(ws, rt, a, { action: "resume" });
-          }
-        }).catch(() => { void ipc.logUiEvent?.("cc_switch_startup", "error"); });
+        void routing(ws, rt, a, { action: "get" }).catch(() => {
+          void ipc.logUiEvent?.("cc_switch_startup", "error");
+        });
       }
     }
   }, { immediate: true });

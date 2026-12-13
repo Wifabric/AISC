@@ -1638,6 +1638,43 @@ describe("CcSwitchUiTab drag reorder (R10-2)", () => {
 });
 
 describe("native migration waiting for session tabs", () => {
+  const waiting = { ...ROUTING("routing"), sync_pending: true, sync_state: "waiting_tabs" };
+
+  it("resumes a patrol wait once on first read of an already empty matching workspace", async () => {
+    const s = setup();
+    const ui = useCcSwitchUiStore();
+    const calls = vi.mocked(ipc.ccSwitchRouting).mockResolvedValue(waiting);
+    for (const [ws, rt] of [["other", s.runtimeId], [s.workspace, "other"]] as const) {
+      await ui.routing(ws, rt, "claude", { action: "get" });
+    }
+    await nextTick();
+    expect(calls).toHaveBeenCalledTimes(2);
+    calls.mockClear();
+    for (let i = 0; i < 3; i++) {
+      await ui.routing(s.workspace, s.runtimeId, "claude", { action: "get" });
+      await nextTick();
+    }
+    expect(calls).toHaveBeenNthCalledWith(2, s.workspace, s.runtimeId, "claude",
+      { action: "resume", has_open_tabs: false });
+    expect(calls.mock.calls.filter(call => (call[3] as { action: string }).action === "resume")).toHaveLength(1);
+  });
+
+  it("ignores a late waiting snapshot when a concurrent manual retry already succeeded", async () => {
+    const s = setup();
+    const ui = useCcSwitchUiStore();
+    let finish!: () => void;
+    const held = new Promise<void>(resolve => { finish = resolve; });
+    const calls = vi.mocked(ipc.ccSwitchRouting)
+      .mockImplementationOnce(async () => { await held; return waiting; })
+      .mockResolvedValue(ROUTING("routing"));
+    const reading = ui.routing(s.workspace, s.runtimeId, "claude", { action: "get" });
+    const result = await ui.routing(s.workspace, s.runtimeId, "claude", { action: "retry" });
+    finish();
+    expect(await reading).toEqual(result);
+    await nextTick();
+    expect(calls).toHaveBeenCalledTimes(2);
+  });
+
   it("resumes once after the last retained tab closes, even after closing the panel", async () => {
     const s = setup();
     setTabState(s, "exited", "bash");
