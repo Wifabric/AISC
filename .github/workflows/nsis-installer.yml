@@ -142,6 +142,8 @@ jobs:
             Set-UserPath "$sentinel;$env:USERPROFILE\AppData\Roaming\aisc-smoke-test"
             $p1 = Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait -PassThru
             if ($p1.ExitCode -ne 0) { throw "silent install (conflict) failed with exit $($p1.ExitCode)" }
+            python packaging/artifact.py verify --bundle (Join-Path $appDir 'aisc-bundle')
+            if ($LASTEXITCODE) { throw "Installed bundle verification failed" }
             $after = Get-UserPath
             if ((Count-InstDirEntries $after) -ne 0) { throw "G-18 conflict: INSTDIR added to PATH despite sentinel aisc" }
             if (Test-Path "HKCU:\Software\aisc\AISC Workbench") {
@@ -258,6 +260,8 @@ jobs:
             # maintenance flow; see PageReinstall in installer.nsi).
             $proc2 = Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait -PassThru
             if ($proc2.ExitCode -ne 0) { throw "upgrade install failed with exit $($proc2.ExitCode)" }
+            python packaging/artifact.py verify --bundle (Join-Path $appDir 'aisc-bundle')
+            if ($LASTEXITCODE) { throw "Installed bundle verification failed" }
             if (-not (Test-Path $appDataMarker)) { throw "app-data marker lost after upgrade install" }
             if (-not (Test-Path $wsMarker)) { throw "workspace marker lost after upgrade install" }
             if (-not (Test-Path "$appDir\aisc-bundle\VERSION")) { throw "aisc-bundle lost after upgrade install" }
@@ -297,7 +301,15 @@ jobs:
           $setup = Get-ChildItem workbench/src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           $expected = (Get-Content workbench/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           if ($env:GITHUB_REF_NAME -like 'v*') { $expected = $env:GITHUB_REF_NAME.Substring(1) }
-          scripts/test-windows-upgrade.ps1 -CandidateInstaller $setup.FullName -ReportDirectory "$env:RUNNER_TEMP/aisc-upgrade-evidence" -ExpectedVersion $expected
+          scripts/test-windows-upgrade.ps1 -ExerciseRollback -CandidateInstaller $setup.FullName -ReportDirectory "$env:RUNNER_TEMP/aisc-upgrade-evidence" -ExpectedVersion $expected
+
+      - name: Upgrade from current stable and preceding published preview
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = Get-ChildItem workbench/src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          scripts/acceptance/upgrade/matrix.ps1 -Candidate $setup.FullName -Version $env:GITHUB_REF_NAME.Substring(1) -ReportDirectory "$env:RUNNER_TEMP/aisc-upgrade-evidence"
 
       - uses: actions/upload-artifact@v4
         if: always()

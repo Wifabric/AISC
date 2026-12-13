@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="UTF-8">
+<div id="app" style="width:160px;height:220px"></div>
+<script type="module">
+import { createApp } from "vue";
+import { createPinia } from "pinia";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { i18n } from "../../../i18n";
+import { useSettingsStore } from "../../../stores/settings";
+import { useRuntimeStore } from "../../../stores/runtime";
+import { useWorkspacesStore } from "../../../stores/workspaces";
+import "../../../styles.css";
+import TerminalView from "../Terminal.vue";
+import { Terminal } from "../terminalProtocol";
+
+const params = new URLSearchParams(location.search);
+window.replies = [];
+window.actions = [];
+mockWindows("main");
+mockIPC((cmd, args) => {
+  if (cmd === "load_history") return { schema_version: 1, revision: 0, workspaces: [] };
+  if (cmd === "write_session") window.replies.push(String.fromCharCode(...args.bytes));
+  if (cmd === "plugin:app|version") return "2.2.2-preview.99";
+  if (cmd === "plugin:clipboard-manager|write_text") window.actions.push("copy");
+  if (cmd === "close_session") {
+    window.actions.push("close");
+    return { reason: "user_close", exitCode: null };
+  }
+});
+const app = createApp(TerminalView, { tabId: "t1", paneId: "t1" });
+app.use(createPinia()).use(i18n);
+i18n.global.locale.value = params.get("locale");
+const ws = useWorkspacesStore();
+ws.launcher.workspace.value = "/fixture";
+ws.launcher.runtimeId.value = "rid-1";
+await ws.launcher.initTabs([]);
+ws.runtimes[0].tabs.value = [{
+  tabId: "t1", agent: "bash", title: "bash", sessionState: "running",
+  tree: { kind: "pane", paneId: "t1", sessionType: "bash" }, activePaneId: "t1",
+  panes: { t1: { sessionId: "sid-1", sessionState: "running", exit: null } },
+}];
+const runtime = useRuntimeStore();
+runtime.activeTabId = "t1";
+useSettingsStore().doc = { terminal: {
+  renderer: "default", scrollback: 1000, font_size: 14, font_family: "monospace",
+  line_height: 1, letter_spacing: 0, smooth_scroll_duration: 0,
+} };
+app.mount("#app");
+
+// Fail at the xterm write boundary. The partial case lets its real parser
+// respond to the first three queries and drops the callback to trigger the deadline.
+const write = Terminal.prototype.write;
+window.fault = params.get("fault");
+Terminal.prototype.write = function(data, done) {
+  if (window.fault === "persistent") throw new Error("display");
+  if (window.fault === "partial") {
+    window.fault = null;
+    return write.call(this, "A\x1b[5n\x1b[>c\x1b[8$p");
+  }
+  return write.call(this, data, done);
+};
+const prefix = window.fault === "partial" ? "\x1b[5n\x1b[>c" : "";
+runtime.paneStreams.t1 = [btoa("A" + prefix + "\x1b[8$p\x1b[?1007$pB")];
+runtime.streamCursor.t1 = 1;
+</script>

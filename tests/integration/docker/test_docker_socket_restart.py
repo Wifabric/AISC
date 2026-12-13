@@ -25,7 +25,7 @@ def test_restart_applies_socket_policy(monkeypatch):
         shutil.rmtree(("\\\\?\\" if os.name == "nt" else "") + base)
 
 
-def _exercise_restart(tmp_path, monkeypatch):
+def _exercise_restart(tmp_path, monkeypatch, installed=None):
     def docker(*args, check=True):
         return subprocess.run(["docker", *args], check=check, timeout=45,
                               capture_output=True, text=True)
@@ -42,9 +42,11 @@ def _exercise_restart(tmp_path, monkeypatch):
     state.mkdir(parents=True, exist_ok=True)
     rid = str(uuid.uuid4())
 
+    command = [str(installed)] if installed else [sys.executable, "-m", "aisc"]
+
     def cli(*args):
         result = subprocess.run(
-            [sys.executable, "-m", "aisc", *args, "--workspace", str(workspace),
+            [*command, *args, "--workspace", str(workspace),
              "--format", "json"], capture_output=True, text=True, timeout=120)
         assert result.returncode == 0, result.stdout + result.stderr
         if args[:2] == ("runtime", "restart"):
@@ -68,7 +70,7 @@ def _exercise_restart(tmp_path, monkeypatch):
                 assert report["matching_runtime_id"] == rid
                 stopped = cli("runtime", "inspect", "--runtime-id", rid)
                 assert stopped.get("socket_rebuild_required", False) == (enabled != last_enabled)
-                if not rollback_checked:
+                if installed is None and not rollback_checked:
                     # Force a readiness failure after real docker run, before registration.
                     with pytest.raises(CliError) as error:
                         restart_runtime(rid, default_executor(), workspace_state_dir(workspace),

@@ -15,10 +15,14 @@ param(
     [Parameter(Mandatory)][string]$InstallDir,
     [Parameter(Mandatory)][string]$Installer,
     [string]$Image = 'super-claude:latest',
+    [string]$Previous,
+    [ValidateSet('none','files','config','dependency')][string]$Intervention = 'none',
     [switch]$Full
 )
 $ErrorActionPreference = 'Stop'
 $options = @($InstallDir, $Installer, $Image)
+if ($Previous) { $options += @('--previous', $Previous) }
+$options += @('--intervention', $Intervention)
 if ($Full) { $options += '--full' }
 python -B "$PSScriptRoot/collect_evidence.py" @options
 exit $LASTEXITCODE

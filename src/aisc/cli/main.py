@@ -681,6 +681,20 @@ def _build_parser() -> _AiscArgumentParser:
     mtsub = mtp.add_subparsers(dest="maintenance_command", title="maintenance commands",
                                parser_class=_AiscArgumentParser)
 
+    install = mtsub.add_parser("upgrade-install", help="Install a verified NSIS payload",
+                               allow_abbrev=False)
+    _add_global_args(install, is_subparser=True)
+    for option in ("--install-dir", "--stage"):
+        install.add_argument(option, type=Path, required=True)
+
+    install.add_argument("--register", nargs=3, metavar=("VERSION", "PATH_ACTION", "SIZE_KB"))
+
+    preflight = mtsub.add_parser("upgrade-preflight", help="Check installed offline packages",
+                                 allow_abbrev=False)
+    _add_global_args(preflight, is_subparser=True)
+    for option in ("--install-dir", "--manifest", "--report"):
+        preflight.add_argument(option, type=Path, required=True)
+
     mts = mtsub.add_parser("docker-scan", help="Read-only ownership classification",
                            allow_abbrev=False)
     _add_global_args(mts, is_subparser=True)
@@ -2434,6 +2448,23 @@ def _cmd_maintenance(
     from aisc.domain.models import CliError
 
     sub = args.maintenance_command
+    if sub == "upgrade-install":
+        from aisc.application.upgrade_install import CLEANUP_PENDING, install_payload
+        from aisc.application.upgrade_registration import Registration, UserRegistry
+        registration = Registration(UserRegistry(), *args.register) if args.register else None
+        result, code, warnings = install_payload(args.stage, args.install_dir, registration)
+        if result.get("cleanup_pending"):
+            code = CLEANUP_PENDING
+        return result, code, warnings
+    if sub == "upgrade-preflight":
+        from aisc.application.upgrade_preflight import check_downloads
+        result = check_downloads(args.install_dir, args.manifest)
+        args.report.write_text(json.dumps(result), encoding="utf-8")
+        if result["conflicts"]:
+            # One relative path per NSIS FileReadUTF16LE, without ANSI conversion.
+            Path(str(args.report) + ".txt").write_text(
+                "\n".join(result["conflicts"]), encoding="utf-16-le")
+        return result, int(bool(result["conflicts"])), []
     executor = RealDockerExecutor()
     if sub == "docker-scan":
         data = docker_scan(executor, context=args.context,

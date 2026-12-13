@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { mount } from "@vue/test-utils";
 import { i18n } from "../../../i18n";
 import { useWorkspacesStore } from "../../../stores/workspaces";
 import { useRuntimeStore } from "../../../stores/runtime";
 import type { LaunchAgent, Tab } from "../../../types";
 import Terminal from "../Terminal.vue";
+import { openSession, closeSession } from "../../../lib/ipc";
 
 const h = vi.hoisted(() => ({
   writeSession: vi.fn().mockResolvedValue(undefined),
@@ -17,6 +19,11 @@ const h = vi.hoisted(() => ({
   csiIdentifier: null as unknown,
   modeQueryHandler: null as ((params: (number | number[])[]) => boolean) | null,
   protocolInput: vi.fn(),
+  parser: vi.fn(),
+  output: vi.fn<(text: string, done: () => void) => void>(),
+  disposed: vi.fn(),
+  refresh: vi.fn(),
+  webglInit: vi.fn(),
   scrollToBottom: vi.fn(),
   buffer: { active: { type: "normal", viewportY: 0, baseY: 0 } },
 }));
@@ -37,6 +44,7 @@ vi.mock("../../../lib/ipc", () => ({
   runtimeInspect: vi.fn().mockResolvedValue({ state: "stopped" }),
   runtimeStatus: vi.fn().mockResolvedValue({ snapshot: { state: "stopped" }, services: null }),
 }));
+vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "2.2.2-preview.99" }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ readText: vi.fn(), writeText: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn().mockResolvedValue(true), open: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ Channel: class {} }));
@@ -65,7 +73,12 @@ vi.mock("@xterm/xterm", () => ({
     }
     loadAddon(addon: { activate?: (t: unknown) => void }) { addon?.activate?.(this); }
     resize() {}
-    write(_data: unknown, callback?: () => void) { callback?.(); }
+    write(data: Uint8Array, callback = () => {}) {
+      const text = new TextDecoder().decode(data);
+      h.parser(text);
+      if (text.includes("\x1b[?1007$p")) h.modeQueryHandler!([1007]);
+      h.output(text, callback);
+    }
     writeln(_data: unknown, callback?: () => void) { callback?.(); }
     parser = {
       registerCsiHandler(id: { final: string; prefix?: string; intermediates?: string }, handler: (params: (number | number[])[]) => boolean) {
@@ -79,11 +92,18 @@ vi.mock("@xterm/xterm", () => ({
       },
     };
     onData(handler: (data: string) => void) { h.dataHandler = handler; }
-    input = h.protocolInput;
+    input(data: string, user: boolean) {
+      h.protocolInput(data, user);
+      h.dataHandler?.(data);
+    }
     onSelectionChange() {}
     attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean) { h.keyHandler = handler; }
-    dispose() {}
-    refresh() {}
+    dispose() {
+      h.disposed();
+      h.keyHandler = null;
+      h.dataHandler = null;
+    }
+    refresh = h.refresh;
     focus() {}
     clear() {}
     getSelection() { return ""; }
@@ -101,7 +121,7 @@ vi.mock("@xterm/addon-fit", () => ({
     proposeDimensions() { return { cols: 118, rows: 30 }; }
   },
 }));
-vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss() {} dispose() {} } }));
+vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { constructor() { h.webglInit(); } onContextLoss() {} dispose() {} } }));
 vi.mock("@xterm/addon-search", () => ({
   SearchAddon: class {
     onDidChangeResults() {}
@@ -183,6 +203,7 @@ const ALT_EXIT = new Uint8Array([0x1b, 0x5b, 0x3f, 0x31, 0x30, 0x34, 0x39, 0x6c]
 beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
+  h.output.mockReset().mockImplementation((_text, done) => done());
   h.dataHandler = null;
   h.scrollHandler = null;
   h.keyHandler = null;
@@ -293,5 +314,205 @@ describe("Terminal scroll ownership wiring", () => {
     vi.advanceTimersByTime(0);
     expect(h.scrollToBottom).not.toHaveBeenCalled();
     wrapper.unmount();
+  });
+});
+
+describe("Terminal display recovery", () => {
+  it.each([0, 1, 2])("resumes two replies after failure following %i replies", async sent => {
+    const { wrapper, runtime, paneId } = await mountRunningTerminal();
+    const first = "A\x1b[8$p\x1b[?1007$pB";
+    const replies = ["\x1b[8;0$y", "\x1b[?1007;0$y"];
+    h.parser.mockImplementationOnce(() => {
+      for (const data of replies.slice(0, sent)) h.dataHandler!(data);
+      throw new Error("parser");
+    }).mockImplementationOnce(() => h.dataHandler!(replies[0]));
+    emitStream(runtime, paneId, new TextEncoder().encode(first));
+    await wrapper.vm.$nextTick();
+    expect(h.writeSession.mock.calls).toEqual(
+      replies.map(text => ["sid-1", Array.from(new TextEncoder().encode(text))]),
+    );
+    wrapper.unmount();
+  });
+
+  it("replays a failed batch silently, restores shortcuts and follows new output on the original PTY", async () => {
+    vi.useFakeTimers();
+    const { wrapper, runtime, paneId } = await mountRunningTerminal();
+    const staleData = h.dataHandler!;
+    const staleKey = h.keyHandler!;
+    h.dataHandler!("x");
+    const first = "A\x1b[?1007$pB";
+    h.output.mockImplementationOnce(() => { throw new Error("parser"); });
+    let complete!: () => void;
+    h.output.mockImplementationOnce((_text, done) => { complete = done; });
+    emitStream(runtime, paneId, new TextEncoder().encode(first));
+    await wrapper.vm.$nextTick();
+    expect(h.disposed).toHaveBeenCalledTimes(1);
+    staleData("stale");
+    staleKey(keyEvent("/", { ctrl: true }));
+    runtime.paneStreams[paneId].push(btoa("C"));
+    runtime.streamCursor[paneId]++;
+    await wrapper.vm.$nextTick();
+    complete();
+    await wrapper.vm.$nextTick();
+    expect(h.output.mock.calls.map(([text]) => text)).toEqual([first, first, "C"]);
+    emitWheel(wrapper, -120);
+    h.keyHandler!(keyEvent("/", { ctrl: true }));
+    expect(h.scrollToBottom).toHaveBeenCalledTimes(1);
+    h.dataHandler!("y");
+    expect(h.writeSession.mock.calls).toEqual(
+      ["x", "\x1b[?1007;0$y", "\x1f", "y"].map(text => ["sid-1", Array.from(new TextEncoder().encode(text))]),
+    );
+    wrapper.unmount();
+  });
+
+  it("offers recovery in the failed pane and only closes the tab on request", async () => {
+    vi.useFakeTimers();
+    const { wrapper, runtime, paneId } = await mountRunningTerminal();
+    h.output.mockImplementation(() => { throw new Error("parser"); });
+    emitStream(runtime, paneId, new TextEncoder().encode("task-1"));
+    await wrapper.vm.$nextTick();
+    const alert = wrapper.get('[role="alert"]');
+    expect(alert.text()).toContain("终端显示恢复失败");
+    const actions = alert.findAll("button");
+    expect(actions.map(button => button.text())).toEqual(["重新加载终端", "复制诊断信息", "关闭标签"]);
+    expect(closeSession).not.toHaveBeenCalled();
+    await actions[2].trigger("click");
+    expect(closeSession).toHaveBeenCalledExactlyOnceWith("sid-1");
+    expect(runtime.tabs).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it("retries once per click, then resumes input and live output without repeating a query", async () => {
+    vi.useFakeTimers();
+    const { wrapper, runtime, paneId } = await mountRunningTerminal();
+    const first = "task-1\x1b[?1007$p";
+    h.output.mockImplementation(() => { throw new Error("parser"); });
+    emitStream(runtime, paneId, new TextEncoder().encode(first));
+    await wrapper.vm.$nextTick();
+    const retry = wrapper.get('[role="alert"] button');
+    await retry.trigger("click");
+    vi.advanceTimersByTime(60_000);
+    expect(h.output).toHaveBeenCalledTimes(3);
+    const stale = h.dataHandler!;
+    runtime.paneStreams[paneId].push(btoa("task-2"));
+    runtime.streamCursor[paneId]++;
+    await wrapper.vm.$nextTick();
+    h.output.mockImplementation((_text, done) => done());
+    await retry.trigger("click");
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    expect(h.output.mock.calls.map(([text]) => text)).toEqual([first, first, first, first, "task-2"]);
+    stale("ignored");
+    h.dataHandler!("x");
+    expect(h.writeSession.mock.calls).toEqual(
+      ["\x1b[?1007;0$y", "x"].map(text => ["sid-1", Array.from(new TextEncoder().encode(text))]),
+    );
+    expect(openSession).not.toHaveBeenCalled();
+    expect(closeSession).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it.each(["dom", "webgl"])("copies only failure category, app version and actual %s renderer", async renderer => {
+    if (renderer === "dom") {
+      // Force WebGL fallback on both the initial view and the automatic retry.
+      const fail = () => { throw new Error("WebGL unavailable"); };
+      h.webglInit.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    }
+    vi.useFakeTimers();
+    const { wrapper, runtime, paneId } = await mountRunningTerminal();
+    h.output.mockImplementation(() => { throw new Error("C:/Users/example/mock"); });
+    emitStream(runtime, paneId, new TextEncoder().encode("token=FAKE_SECRET"));
+    await wrapper.vm.$nextTick();
+    const copy = wrapper.get('[role="alert"]').findAll("button")[1];
+    await copy.trigger("click");
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(
+      JSON.stringify({ error: "write-error", version: "2.2.2-preview.99", renderer }),
+    );
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain("诊断信息已复制");
+    vi.mocked(writeText).mockRejectedValueOnce(new Error("C:/Users/example/mock"));
+    await copy.trigger("click");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain("复制失败");
+    expect(wrapper.text()).not.toContain("example");
+    wrapper.unmount();
+  });
+
+  it("only times out pending writes, attempts one recovery, and ignores late callbacks on failure", async () => {
+    vi.useFakeTimers();
+    const { wrapper, runtime, paneId } = await mountRunningTerminal();
+    vi.advanceTimersByTime(60_000);
+    expect(h.disposed).not.toHaveBeenCalled();
+    const late: Array<() => void> = [];
+    h.output.mockImplementation((_text, done) => { late.push(done); });
+    emitStream(runtime, paneId, new TextEncoder().encode("task-1"));
+    await wrapper.vm.$nextTick();
+    vi.advanceTimersByTime(60_000);
+    await wrapper.vm.$nextTick();
+    expect(wrapper.attributes("data-display-failure")).toBe("write-timeout");
+    late.forEach(done => done());
+    runtime.paneStreams[paneId].push(btoa("task-2"));
+    runtime.streamCursor[paneId]++;
+    await wrapper.vm.$nextTick();
+    vi.advanceTimersByTime(60_000);
+    expect(h.output).toHaveBeenCalledTimes(2);
+    expect(openSession).not.toHaveBeenCalled();
+    expect(closeSession).not.toHaveBeenCalled();
+    expect(runtime.tabs[0].panes[paneId].sessionId).toBe("sid-1");
+    wrapper.unmount();
+  });
+
+  it("stops after a repeated repaint failure and leaves the second terminal interactive", async () => {
+    vi.useFakeTimers();
+    const { wrapper, runtime } = await mountRunningTerminal();
+    const tab = bareTab("t2");
+    tab.panes.t2.sessionState = "running";
+    tab.panes.t2.sessionId = "sid-2";
+    runtime.tabs.push(tab);
+    const second = mount(Terminal, {
+      props: { tabId: "t2", paneId: "t2" },
+      global: { plugins: [i18n] },
+    });
+    const otherData = h.dataHandler!;
+    const fail = () => { throw new Error("renderer"); };
+    h.refresh.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    window.dispatchEvent(new Event("focus"));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.attributes("data-display-failure")).toBe("rebuild-error");
+    expect(second.attributes("data-display-failure")).toBeUndefined();
+    otherData("z");
+    expect(h.writeSession).toHaveBeenCalledWith("sid-2", [122]);
+    emitStream(runtime, "t2", new TextEncoder().encode("second"));
+    await second.vm.$nextTick();
+    expect(h.output).toHaveBeenCalledWith("second", expect.any(Function));
+    expect(h.disposed).toHaveBeenCalledTimes(1);
+    second.unmount();
+    wrapper.unmount();
+  });
+
+  it("replies once to a live query queued behind a timed-out write and cancels deadlines on unmount", async () => {
+    vi.useFakeTimers();
+    const { wrapper, runtime, paneId } = await mountRunningTerminal();
+    let late!: () => void;
+    h.output.mockImplementationOnce((_text, done) => { late = done; });
+    emitStream(runtime, paneId, new TextEncoder().encode("A"));
+    await wrapper.vm.$nextTick();
+    const query = "B\x1b[?1007$p";
+    runtime.paneStreams[paneId].push(btoa(query));
+    runtime.streamCursor[paneId]++;
+    await wrapper.vm.$nextTick();
+    vi.advanceTimersByTime(60_000);
+    late();
+    expect(h.output.mock.calls.map(([text]) => text)).toEqual(["A", "A", query]);
+    expect(h.writeSession).toHaveBeenCalledTimes(1);
+    expect(h.writeSession).toHaveBeenCalledWith("sid-1", Array.from(new TextEncoder().encode("\x1b[?1007;0$y")));
+    expect(wrapper.attributes("data-display-failure")).toBeUndefined();
+    h.output.mockImplementationOnce(() => {});
+    runtime.paneStreams[paneId].push(btoa("C"));
+    runtime.streamCursor[paneId]++;
+    await wrapper.vm.$nextTick();
+    wrapper.unmount();
+    vi.advanceTimersByTime(60_000);
+    expect(h.output).toHaveBeenCalledTimes(4);
+    expect(h.disposed).toHaveBeenCalledTimes(2);
   });
 });

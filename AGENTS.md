@@ -23,7 +23,9 @@
 ## 隐藏依赖（导航指针）
 
 - 会话 transcript 的权威位置是**数据根**（Python `src/aisc/application/data_root.py` / Rust 镜像 `workbench/src-tauri/src/data_root.rs`），**不是工作区**。
-- 凡碰**会话 transcript / proxy 节点 IPC / 预览渲染 / 扩展市场 skill 安装**任一链路，先读 `docs/agents/hidden-dependencies.md`（四类隐藏依赖一次写清，不重复粘贴）。
+- 凡碰**会话 transcript / proxy 节点 IPC / 预览渲染 / 扩展市场 skill 安装**任一链路，先读 `docs/agents/hidden-dependencies.md`。
+
+- 改终端交互或安装升级时，先读 [终端和安装链路](docs/agents/hidden-dependencies.md#安装版验收)，按对应链路核验。
 
 ## 门禁
 

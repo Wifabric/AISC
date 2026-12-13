@@ -8,6 +8,7 @@ import { i18n } from "../i18n";
 
 export const useImageRebuildStore = defineStore("imageRebuild", () => {
   const settings = useSettingsStore();
+  const upgradeRetry = ref(false);
   const visible = ref(false);
   const references = ref<string[]>([]);
   const selected = ref("");
@@ -57,6 +58,14 @@ export const useImageRebuildStore = defineStore("imageRebuild", () => {
     } finally {
       if (current === epoch) checking.value = false;
     }
+  }
+
+  async function offerUpgradeRetry() {
+    const handoff = await ipc.installerHandoff().catch(() => null);
+    if (handoff?.installerSource !== "nsis" || handoff.dockerHint !== "rebuild_pending"
+        || remote.value || busy.value || visible.value) return;
+    upgradeRetry.value = true;
+    await open(["super-claude:latest"]);
   }
 
   async function open(refs: string[], expectedId?: string, onRefresh?: () => Promise<void>) {
@@ -125,7 +134,7 @@ export const useImageRebuildStore = defineStore("imageRebuild", () => {
   }
   function close() {
     if (buildStatus.value === "building") return;
-    ++epoch; visible.value = false; checking.value = false;
+    ++epoch; upgradeRetry.value = false; visible.value = false; checking.value = false;
   }
   async function revealBuildLog() { if (buildLogPath.value) await ipc.workspaceRevealDataFile(buildLogPath.value); }
   async function startDockerAndRepreflight() {
@@ -133,7 +142,7 @@ export const useImageRebuildStore = defineStore("imageRebuild", () => {
     try { await ipc.startDocker(); buildStatus.value = "idle"; await refresh(); }
     finally { dockerStarting.value = false; }
   }
-  return { visible, references, selected, noCache, checking, check, error, busy, canStart, targetChanged,
+  return { offerUpgradeRetry, upgradeRetry, visible, references, selected, noCache, checking, check, error, busy, canStart, targetChanged,
     buildStatus, buildTag, buildLog, buildLogPath, buildProgress, buildStartedAt, buildDurationMs,
     buildWarnings, buildError, dockerStarting, result, open, refresh, startBuild, cancelBuild,
     close, backToSummaryFromBuild: close, revealBuildLog, startDockerAndRepreflight };

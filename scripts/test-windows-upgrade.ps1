@@ -1,4 +1,7 @@
 param(
+    [switch]$ExerciseRollback,
+    [ValidateSet('main','platform','both')][string]$Residue,
+    [string]$BaselineInstaller, [string]$BaselineVersion = "2.1.19", [string]$BaselineDigest,
     [Parameter(Mandatory)][string]$CandidateInstaller,
     [Parameter(Mandatory)][string]$ReportDirectory,
     [string]$ExpectedVersion = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../workbench/src-tauri/tauri.conf.json') | ConvertFrom-Json).version
@@ -12,10 +15,11 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {
 $candidate = (Resolve-Path -LiteralPath $CandidateInstaller).Path
 New-Item -ItemType Directory -Force -Path $ReportDirectory | Out-Null
 $reportPath = Join-Path $ReportDirectory 'upgrade-result.json'
-$result = [ordered]@{ baseline = '2.1.19'; candidateSha256 = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash; steps = @() }
+$result = [ordered]@{ baseline = $BaselineVersion; candidateSha256 = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash; steps = @() }
 $appDir = Join-Path $env:LOCALAPPDATA 'AISC Workbench'
 $dataRoot = Join-Path $env:LOCALAPPDATA 'AISC\data'
-$workspace = Join-Path $env:RUNNER_TEMP 'aisc-upgrade-project'
+$workspace = Join-Path $env:RUNNER_TEMP "aisc-upgrade-$BaselineVersion"
+if ($Residue) { $workspace += "-$Residue" }
 $app = $null
 $caught = $null
 
@@ -60,19 +64,31 @@ function Stop-TestApplication([System.Diagnostics.Process]$target) {
 }
 
 try {
-    $baseline = Join-Path $env:RUNNER_TEMP 'AISC-Workbench-2.1.19-setup.exe'
-    Invoke-WebRequest -Uri 'https://github.com/Wifabric/AISC/releases/download/v2.1.19/AISC-Workbench-2.1.19-setup.exe' -OutFile $baseline
-    # GitHub release asset digest, verified when the upgrade test was added.
-    $digest = 'c790ed32e2360964813500382f578952617cd76b7dd4a9344f39427fc82be60d'
+    if ($BaselineInstaller) {
+        $baseline = $BaselineInstaller
+        $digest = $BaselineDigest
+    } else {
+        $baseline = Join-Path $env:RUNNER_TEMP 'AISC-Workbench-2.1.19-setup.exe'
+        Invoke-WebRequest -Uri 'https://github.com/Wifabric/AISC/releases/download/v2.1.19/AISC-Workbench-2.1.19-setup.exe' -OutFile $baseline
+        # GitHub release asset digest, verified when the upgrade test was added.
+        $digest = 'c790ed32e2360964813500382f578952617cd76b7dd4a9344f39427fc82be60d'
+    }
     if ((Get-FileHash -LiteralPath $baseline -Algorithm SHA256).Hash -ine $digest) {
-        throw 'Official 2.1.19 installer SHA-256 does not match.'
+        throw "Installer SHA-256 mismatch for $BaselineVersion"
     }
     Install-Package $baseline
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AISC Workbench'
-    if ((Get-ItemProperty -LiteralPath $key).DisplayVersion -ne '2.1.19') {
-        throw 'The installed baseline is not official 2.1.19.'
+    if ((Get-ItemProperty -LiteralPath $key).DisplayVersion -ne $BaselineVersion) {
+        throw "Unexpected baseline, expected $BaselineVersion"
     }
-    Record-Step 'Install official 2.1.19'
+    Record-Step "Install official $BaselineVersion"
+    $downloads = Join-Path $appDir 'aisc-bundle/container/downloads'
+    $samples = @()
+    if ($Residue) {
+        if ($BaselineVersion -ne '2.2.2-preview.5') { throw 'Unexpected residue baseline' }
+        $samples = @(& "$PSScriptRoot/acceptance/upgrade/seed-residue.ps1" -Case $Residue -Downloads $downloads)
+        Record-Step "Seed verified 0.177.3 residue ($Residue)"
+    }
 
     $config = Join-Path $dataRoot 'config'
     New-Item -ItemType Directory -Force -Path $config, $workspace | Out-Null
@@ -114,7 +130,110 @@ with sqlite3.connect(sys.argv[1]) as db:
     foreach ($path in @($settingsFile, $historyFile, $projectFile, $sessionFile, $providerFile)) {
         $expected[$path] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     }
+    $note = Join-Path $downloads 'qa-unrelated.txt'
+    if (Test-Path -LiteralPath $note) { throw 'Unexpected test file' }
+    Set-Content -LiteralPath $note -Value 'personal note'
+    $expected[$note] = (Get-FileHash -LiteralPath $note).Hash
+    if ($ExerciseRollback) {
+        # No production fault switches. The candidate sidecar rejects a corrupt
+        # stage, then NSIS encounters two real errors on the installed tree.
+        function Get-InstallSnapshot {
+            $registration = Get-ItemProperty -LiteralPath $key
+            $product = Get-ItemProperty -LiteralPath "HKCU:\Software\$($registration.Publisher)\AISC Workbench"
+            [ordered]@{
+                version = $registration.DisplayVersion
+                uninstall = $registration.UninstallString
+                location = $registration.InstallLocation
+                installed = $product.InstalledVersion
+                pathEntry = $product.PathEntry
+                pathOwned = $product.PathEntryOwned
+                path = [Environment]::GetEnvironmentVariable('Path', 'User')
+                files = @(Get-ChildItem -LiteralPath $appDir -Recurse -File -Force |
+                    Sort-Object FullName | Get-FileHash | Select-Object Path,Hash)
+            } | ConvertTo-Json -Depth 5 -Compress
+        }
+        $before = Get-InstallSnapshot
+        $conflict = Join-Path $downloads 'codex-user.tgz'
+        if (Test-Path -LiteralPath $conflict) { throw 'Unexpected conflict sample' }
+        Set-Content -LiteralPath $conflict -Value 'not an official archive'
+        $withConflict = Get-InstallSnapshot
+        $status = (Start-Process -FilePath $candidate -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru).ExitCode
+        if ($status -ne 42 -or (Get-InstallSnapshot) -cne $withConflict) { throw "Conflict protection failed ($status)" }
+        Check-Files -expected $expected
+        Remove-Item -LiteralPath $conflict
+        Record-Step 'Unknown package stops installation before replacement'
+        foreach ($failure in 43,44,45) {
+            $lock = $null
+            $forbidden = Join-Path $appDir 'aisc-bundle/config/rollback-probe.pyc'
+            if (Test-Path -LiteralPath $forbidden) { throw 'Rollback sample already exists.' }
+            try {
+                if ($failure -eq 43) {
+                    $stage = Join-Path $env:RUNNER_TEMP "invalid-$([guid]::NewGuid())"
+                    New-Item -ItemType Directory -Path $stage | Out-Null
+                    Copy-Item -LiteralPath 'workbench/src-tauri/nsis/bundle/aisc-bundle' -Destination $stage -Recurse
+                    foreach ($name in 'workbench.exe','aisc.exe','uninstall.exe','wg-transcode.ps1') {
+                        Set-Content -LiteralPath (Join-Path $stage $name) -Value 'fixture'
+                    }
+                    Set-Content -LiteralPath "$stage/aisc-bundle/manifest.json" -Value '{}'
+                    & ./dist/aisc-x86_64-pc-windows-msvc.exe maintenance upgrade-install --stage $stage --install-dir $appDir
+                    $status = $LASTEXITCODE
+                } else {
+                    if ($failure -eq 44) {
+                        $lock = [IO.File]::OpenRead((Join-Path $appDir 'uninstall.exe'))
+                    } else {
+                        # Inject only after the first original has moved, during the real copy.
+                        $process = Start-Process -FilePath $candidate -ArgumentList '/S' -WindowStyle Hidden -PassThru
+                        do {
+                            $moved = Get-ChildItem -LiteralPath $appDir -Force -Directory -Filter '.aisc-rollback-*' |
+                                Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName '0') }
+                            if ($process.HasExited) { throw 'Installer exited before replacement injection.' }
+                            Start-Sleep -Milliseconds 10
+                        } until ($moved)
+                        Set-Content -LiteralPath $forbidden -Value 'keep'
+                        $process.WaitForExit()
+                        $status = $process.ExitCode
+                        if ((Get-Content -LiteralPath $forbidden) -ne 'keep') { throw 'Probe overwritten.' }
+                    }
+                    if ($failure -eq 44) {
+                        $status = (Start-Process -FilePath $candidate -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru).ExitCode
+                    }
+                }
+            } finally {
+                if ($lock) { $lock.Dispose() }
+                if ($failure -eq 45 -and (Test-Path -LiteralPath $forbidden)) { Remove-Item -LiteralPath $forbidden }
+            }
+            if ($status -ne $failure) { throw "Expected rollback $failure, got $status" }
+            if ((Get-InstallSnapshot) -cne $before) { throw "Registration or files changed after failure $failure" }
+            Check-Files -expected $expected
+            Record-Step "Failure $failure preserves files, user data and registration"
+        }
+        # Launch with separate runtime state so startup cannot rewrite retention samples.
+        $previousRoot = $env:AISC_DATA_ROOT
+        try {
+            $env:AISC_DATA_ROOT = Join-Path $env:RUNNER_TEMP 'rollback-launch'
+            $app = Start-Process -FilePath "$appDir/workbench.exe" -WindowStyle Hidden -PassThru
+            $deadline = [DateTime]::UtcNow.AddSeconds(45)
+            do {
+                Start-Sleep -Milliseconds 500
+                $app.Refresh()
+                if ($app.HasExited) { throw 'Rolled-back Workbench exited.' }
+            } until ($app.MainWindowHandle -ne 0 -or [DateTime]::UtcNow -gt $deadline)
+            if ($app.MainWindowHandle -eq 0) { throw 'Rolled-back Workbench window missing.' }
+            Stop-TestApplication $app
+            $app = $null
+            Record-Step 'Rolled-back Workbench creates a native window'
+        } finally {
+            $env:AISC_DATA_ROOT = $previousRoot
+        }
+    }
     Install-Package $candidate
+    python packaging/artifact.py verify --bundle (Join-Path $appDir 'aisc-bundle')
+    if ($LASTEXITCODE) { throw "Installed bundle failed verification after upgrade from $BaselineVersion" }
+    if (Get-ChildItem -LiteralPath $appDir -Force -Filter '.aisc-rollback-*') { throw 'Rollback backup retained.' }
+    foreach ($sample in $samples) {
+        if (Test-Path -LiteralPath $sample) { throw "Obsolete package remains: $sample" }
+    }
+    Record-Step 'Verify installed bundle after upgrade'
     Check-Files $expected
     $version = (Get-ItemProperty -LiteralPath $key).DisplayVersion
     if ($version -ne $ExpectedVersion) { throw "Unexpected installed version: $version (expected $ExpectedVersion)." }
@@ -168,6 +287,8 @@ with sqlite3.connect(sys.argv[1]) as db:
     Check-Files @{ $projectFile=$expected[$projectFile]; $sessionFile=$expected[$sessionFile] }
     Record-Step 'Settings and recent workspace remain usable after launch'
 
+    Check-Files @{ $note=$expected[$note] }
+    Remove-Item -LiteralPath $note
     $uninstaller = Join-Path $appDir 'uninstall.exe'
     $remove = Start-Process -FilePath $uninstaller -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
     if ($remove.ExitCode -ne 0) { throw "Uninstall failed: $($remove.ExitCode)" }

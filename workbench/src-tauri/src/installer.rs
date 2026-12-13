@@ -20,7 +20,7 @@ pub struct InstallerHandoff {
     pub installed_version: String,
     /// 1 = installer set a first-run marker for this install.
     pub first_run: bool,
-    /// Dependency hint the installer recorded ("installer_checked" | "").
+    /// Dependency hint the installer recorded ("installer_checked", "rebuild_pending", "rebuild_complete" or "").
     pub docker_hint: String,
     /// Whether the product registry key exists at all (Windows read outcome).
     pub present: bool,
@@ -72,6 +72,17 @@ pub fn read_handoff() -> InstallerHandoff {
             key.get_value::<String, _>(INSTALLED_VERSION_VALUE).unwrap_or_default();
         handoff.docker_hint =
             key.get_value::<String, _>(DOCKER_HINT_VALUE).unwrap_or_default();
+        // A portable/dev copy must not offer to replace the installed image
+        // with its own bundle, or consume that installation's pending retry.
+        if handoff.docker_hint == "rebuild_pending" {
+            let install_dir = key.get_value::<String, _>("").ok()
+                .and_then(|dir| std::fs::canonicalize(dir).ok());
+            let exe_dir = std::env::current_exe().ok()
+                .and_then(|exe| std::fs::canonicalize(exe.parent()?).ok());
+            if install_dir.is_none() || install_dir != exe_dir {
+                handoff.docker_hint.clear();
+            }
+        }
         handoff.first_run = key
             .get_value::<u32, _>(FIRST_RUN_VALUE)
             .map(|v| v != 0)
@@ -85,6 +96,24 @@ pub fn read_handoff() -> InstallerHandoff {
     InstallerHandoff {
         product_name: PRODUCT_NAME.to_string(),
         ..Default::default()
+    }
+}
+
+/// Called only after the guarded local build completed. Dismissal, failed
+/// checks and interrupted builds keep the next-start retry available.
+#[cfg(windows)]
+pub fn record_rebuild_success(tag: &str) {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+    use winreg::RegKey;
+
+    if tag != "super-claude:latest" || read_handoff().docker_hint != "rebuild_pending" {
+        return;
+    }
+    if let Err(error) = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(PRODUCT_REGISTRY_KEY, KEY_SET_VALUE)
+        .and_then(|key| key.set_value(DOCKER_HINT_VALUE, &"rebuild_complete"))
+    {
+        eprintln!("[installer] could not record image rebuild success: {error}");
     }
 }
 

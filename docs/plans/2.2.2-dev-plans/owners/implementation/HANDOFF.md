@@ -1,5 +1,53 @@
 # implementation 切片交接
 
+## 第 14 批 · preview.5 反馈
+
+2026-12-13，集成分支 `2.2.2-implementation-integration`，代码提交 `b39fdd9b`。U-23、U-24 已完成实现和复核。[安装版验收 #151](https://github.com/Wifabric/AISC/issues/151) **NOT RUN**，[preview.5](../../preview5.md) 仍为 **BLOCKED**。构建和发布下一候选版须由主开发另行决定。
+
+[PR #152](https://github.com/Wifabric/AISC/pull/152) · [双线评审](https://github.com/Wifabric/AISC/pull/152#issuecomment-7669436863) · [规格 #143](https://github.com/Wifabric/AISC/issues/143) · [工单图](../../batch-14-tickets.md) · [修复与复测证据](../b14-review.evidence.md)
+
+| 工单及证据 | 集成提交 | 交付内容 |
+|---|---|---|
+| [b48](../b48.evidence.md) | `c458eff9`，证据快进至 `04f308e8` | 写入前识别旧包及受保护文件，列出冲突路径 |
+| [b49](../b49.evidence.md) | `80a6643b` | 暂存、校验、替换及失败回滚 |
+| [b50](../b50.evidence.md) | `8a64e5b8` | 清理历史官方包，补跨版本升级用例 |
+| [b51](../b51.evidence.md) | `e6db8465` | 区分安装与镜像状态，保留旧镜像并支持重试 |
+| [b52](../b52.evidence.md) | `8761efaf` | 修复 Codex 双入口依赖的终端生产构建 |
+| [b53](../b53.evidence.md) | `55ae2edf` | 显示故障后重建视图并接续原会话 |
+| [b54](../b54.evidence.md) | `50e2e8cc` | 提供重新加载、复制诊断和关闭标签操作 |
+| [b55](../b55.evidence.md) | `a6b975c0` | 交付安装版验收脚本与[补充清单](../../HANDTEST-supplement.md)，真机待测 |
+
+依 [D-44](../../decisions.md#D-44) 从 `c07fe4b7` 评审至 `a6b975c0`，覆盖 R1–R7 及 b48–b55。评审修复分支 `06297855` 合入 `b39fdd9b`。
+
+## Standards
+
+**4 项硬性问题已修复。**
+
+1. 回滚前核对文件身份和摘要。遇到并发写入保留对方文件及备份原件，返回 46。
+2. 清理备份失败后重试两次。仍失败则返回 48，安装器提示已安装及清理告警。
+3. b51、b53、b54 补记模拟边界和另测安排。隔离 Docker 验证及真实 xterm 测试覆盖部分链路，安装版跨层验证仍由 #151 跟踪。
+4. Chromium 实测中英文 160×220 CSS 像素面板，三个操作均可点击，可纵向滚动且无横向溢出。
+
+**2 项判断均已采纳。** 预检和替换共用流式摘要计算。为安装阶段退出码命名，并核对 CLI 与 NSIS 对 43–46、48 的处理。
+
+## Spec
+
+**4 项规格问题已修复，未发现明确越界扩展。**
+
+1. 预检复用严格校验的禁用路径规则，在写入前列出包括 `downloads/user.pyc` 在内的冲突及处理建议。
+2. 先保存 HKCU 与 PATH，注册写入并回读成功后才清理备份。模拟拒写后原注册值和 637 个文件摘要全部恢复。
+3. 终端写入完成后才推进游标，重放时保留已应答数。双查询在已发 0、1、2 条时中断，恢复后各应答一次。
+4. 验收汇总保留首测 FAIL，即使无人干预且复测通过也不会改为全 PASS。
+
+**复核另修复两处。** 静默迁移仅从探测副本剔除旧安装拥有的精确 PATH 项，保留同前缀路径及其他 CLI。终端补齐 CSI 5n 和次设备属性（Secondary DA）应答识别，真实 xterm 在已发三条时中断并恢复，四条查询各按序应答一次。
+
+### 第 14 批验证与待验项
+
+- 评审工作树范围验证 `01c24089af5e` **FAIL**。Python 2,129 项通过、76 项跳过，因缺未入库的侧车 binaries，Rust 编译中断。复用集成树编译资源后 Rust 单独复测通过。
+- 集成提交 `b39fdd9b` 完整本地验证 `5e32eb952e76` **PASS**。Python 2,130 项通过、273 个子测试通过、76 项跳过、46 条警告。Rust 437 项通过、2 项忽略、23 条警告。Vitest 117 个文件、1,094 项通过。vue-tsc、613 项依赖校验、计划一致性通过。i18n 仍有非阻断的孤立键告警。[CI 49090396618](https://github.com/Wifabric/AISC/actions/runs/49090396618) 通过。未运行发布门禁。
+- 最终 NSIS 使用替身应用编译，覆盖 630 个资源路径。`.tools/nsis14/run-d7fa1a/probe/` 下 CLI 参数与分支探针 13 项、PATH 探针 8 项均通过。Chromium 生产构建测试及模拟 Tauri IPC 的真实组件测试通过。
+- 主开发另行授权后，用同一候选安装包验证升级矩阵、真实注册表与回滚、镜像重试、十组 DOM/WebGL、原会话与任务、可见及隐藏窗口、系统剪贴板。逐项记录首测、干预及复测，保留失败结果。
+
 ## 第 13 批 · preview.4 反馈
 
 集成分支 `2.2.2-implementation-integration`，代码提交 `36f452b5`。[PR #142](https://github.com/Wifabric/AISC/pull/142) · [父工单 #133](https://github.com/Wifabric/AISC/issues/133) · [工单图](../../batch-13-tickets.md) · [裁定记录](../../decisions.md)。

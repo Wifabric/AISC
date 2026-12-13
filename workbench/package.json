@@ -10,6 +10,7 @@
     "tauri": "tauri",
     "test": "vitest run",
     "test:layout": "node src/features/ccswitch/__tests__/providerLayout.mjs",
+    "test:protocol": "node src/features/terminal/__tests__/productionProtocol.mjs && node src/features/terminal/__tests__/recovery.mjs",
     "test:watch": "vitest"
   },
   "dependencies": {

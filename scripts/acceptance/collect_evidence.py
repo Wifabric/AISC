@@ -136,11 +136,33 @@ def installer_info(installer):
 
 
 def output(cmd, **kwargs):
-    return subprocess.check_output(cmd, text=True, timeout=120, **kwargs).strip()
+    return subprocess.check_output(cmd, text=True, timeout=120, stderr=subprocess.PIPE, **kwargs).strip()
 
 
-def verify_install(install, installer, bundle):
-    info = installer_info(installer)
+def failure(exc, stage_name):
+    # Commands, local paths and raw subprocess streams may contain credentials.
+    reason = type(exc).__name__
+    result = {"stage": stage_name, "error": reason}
+    if isinstance(exc, subprocess.CalledProcessError):
+        result["exit_code"] = exc.returncode
+        if any(Path(str(arg)).name == "artifact.py" for arg in exc.cmd):
+            result.update(stage="bundle", error="bundle verification failed")
+            stale = re.findall(r"npm preset stale or unexpected: ([A-Za-z0-9_.-]+\.tgz)\s*$",
+                               str(exc.stdout or ""), re.M)
+            if stale:
+                result.update(error="stale or unexpected npm preset",
+                              files=["container/downloads/" + name for name in stale])
+        elif any(Path(str(arg)).name == "verify-install.ps1" for arg in exc.cmd):
+            result.update(stage="registration", error="Windows registration check failed")
+        else:
+            result["error"] = stage_name + " command failed"
+    elif type(exc) is ValueError:
+        result["error"] = str(exc)
+    return result
+
+
+def verify_install(install, installer, bundle, identity=None):
+    info = dict(identity or installer_info(installer))
     windows = json.loads(output(["pwsh", "-NoProfile", "-File", HERE / "verify-install.ps1", install]))
     if windows != {"registry": info["version"], "product": info["version"]}:
         raise ValueError("installer, registry and product versions differ")
@@ -179,15 +201,37 @@ def main():
     parser.add_argument("install", type=Path)
     parser.add_argument("installer", type=Path)
     parser.add_argument("image")
+    parser.add_argument("--previous", type=Path)
+    parser.add_argument("--intervention", choices=["files", "config", "dependency", "none"], default="none")
     parser.add_argument("--full", action="store_true")
     args = parser.parse_args()
     report = {"started": datetime.now(timezone.utc).isoformat(), "status": "FAIL",
               "suite": "full" if args.full else "smoke", "checks": []}
+    report.update(run_id=uuid.uuid4().hex, intervention=args.intervention)
+    phase = "history"
     try:
+        if args.intervention != "none" and not args.previous:
+            raise ValueError("intervention requires previous report")
+        if args.previous:
+            raw = args.previous.read_bytes()
+            prior = json.loads(raw)
+            if prior["suite"] != report["suite"] or prior["status"] not in ("PASS", "FAIL"):
+                raise ValueError("invalid previous report")
+            report.update(previous_sha256=hashlib.sha256(raw).hexdigest(),
+                          first_status=prior.get("first_status", prior["status"]),
+                          intervened=prior.get("intervened", False) or args.intervention != "none")
+        phase = "install"
+        report["installer"] = installer_info(args.installer)
+        if args.previous:
+            previous_id = prior.get("installer", prior.get("install", {})).get("sha256")
+            if previous_id and previous_id != report["installer"]["sha256"]:
+                raise ValueError("different installer in previous report")
         install = args.install.resolve(strict=True)
         bundle = install / "aisc-bundle"
-        report["install"] = verify_install(install, args.installer, bundle)
+        report["install"] = verify_install(install, args.installer, bundle, report["installer"])
+        phase = "image"
         report["image"] = verify_image(bundle, args.image)
+        phase = "runtime"
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             stage(directory)
@@ -198,13 +242,19 @@ def main():
                     try:
                         item = job.result()
                     except Exception as exc:
-                        item = {"case": node, "status": "FAIL", "error": type(exc).__name__}
+                        item = {"case": node, "status": "FAIL", **failure(exc, phase)}
                     report["checks"].append(item)
         if report["checks"] and all(item["status"] == "PASS" for item in report["checks"]):
             report["status"] = "PASS"
     except Exception as exc:
-        report["error"] = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+        report.update(failure(exc, phase))
+    report.setdefault("first_status", report["status"])
+    report.setdefault("intervened", args.intervention != "none")
+    report["unmodified_pass"] = (report["first_status"] == report["status"] == "PASS"
+                                 and not report["intervened"])
     report["not_run"] = sorted(set(cases(True)) - {item["case"] for item in report["checks"]})
+    if report["not_run"]:
+        report["not_run_reason"] = report.get("error", "not selected by suite")
     report["finished"] = datetime.now(timezone.utc).isoformat()
     print(json.dumps(report, indent=2))
     return int(report["status"] != "PASS")

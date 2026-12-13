@@ -503,6 +503,17 @@ class TestStaging(unittest.TestCase):
             fp=r/f; cs.append(f"{hh.sha256(fp.read_bytes()).hexdigest()}  {f}")
         (v/"checksums.txt").write_text("\n".join(cs)+"\n")
     def test_basic(self): self._cr(self.td); b=_art.stage_bundle(self.td,self.td/"out"); self.assertTrue(b.is_dir()); self.assertTrue((b/"manifest.json").is_file()); self.assertTrue((b/"VERSION").is_file())
+    def test_installer_catalog_includes_staged_bytes_and_release_history(self):
+        import hashlib
+        self._cr(self.td)
+        bundle = _art.stage_bundle(self.td, self.td / "out")
+        catalog = json.loads((bundle / "config/upgrade-downloads.json").read_text())
+        self.assertEqual(catalog["candidate"]["test.dat"],
+                         hashlib.sha256((self.td / "container/downloads/test.dat").read_bytes()).hexdigest())
+        self.assertIn("3bcbeb5c8384cd6bce9f1c1e77bab745622eea9aa089940e05cb371f3092618c",
+                      catalog["history"]["codex-0.177.3.tgz"])
+        self.assertIn("codex-linux-x64-0.177.3-linux-x64.tgz", catalog["history"])
+
     def test_plugin_cache_never_staged(self):
         # b31: cache/ is a materialized copy of marketplaces/; only the source
         # ships so NSIS does not carry both copies.
@@ -537,6 +548,259 @@ class TestManifestValidation(unittest.TestCase):
         _write_yazi_fixture(b)
         _art._write_manifest(b/"manifest.json",{"schema_version":1,"compatible_cli_versions":["2.0.0-dev"]})
         return b
+    def _transaction(self):
+        bundle = self._mb()
+        _art._stage_download_catalog(bundle)
+        stage = self.td / "stage"
+        stage.mkdir()
+        bundle.rename(stage / bundle.name)
+        for name in ("workbench.exe", "aisc.exe", "uninstall.exe", "wg-transcode.ps1"):
+            (stage / name).write_bytes(b"new")
+        target = self.td / "installed"
+        def install():
+            return subprocess.run(
+                [sys.executable, "-m", "aisc", "maintenance", "upgrade-install",
+                 "--stage", str(stage), "--install-dir", str(target)],
+                env={**os.environ, "PYTHONPATH": str(_PROJECT_ROOT / "src")},
+                capture_output=True,
+            )
+        return stage, target, install
+
+    def test_transaction_rejects_bad_stage_then_installs_twice(self):
+        stage, target, install = self._transaction()
+        download = stage / "aisc-bundle/container/downloads/x.dat"
+        payload = download.read_bytes()
+        download.write_bytes(b"corrupt")
+        self.assertEqual(install().returncode, 43)
+        self.assertFalse(target.exists())
+        download.write_bytes(payload)
+        for _ in range(2):
+            result = install()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((target / "workbench.exe").read_bytes(), b"new")
+            self.assertEqual(_art.verify_staged_bundle(target / "aisc-bundle"), [])
+            self.assertEqual(set(p.name for p in target.iterdir()), set(p.name for p in stage.iterdir()))
+
+    def test_transaction_retires_only_proven_packages_and_restores_them_on_failure(self):
+        stage, target, install = self._transaction()
+        downloads = target / "aisc-bundle/container/downloads"
+        downloads.mkdir(parents=True)
+        obsolete = {
+            "codex-0.177.3.tgz": b"main",
+            "codex-linux-x64-0.177.3-linux-x64.tgz": b"platform",
+            "codex-0.174.0.tgz": b"earlier",
+            "claude-code-2.1.273.tgz": b"other",
+            "mihomo-old.gz": b"unrestricted",
+        }
+        catalog = stage / "aisc-bundle/config/upgrade-downloads.json"
+        data = json.loads(catalog.read_bytes())
+        for name, body in obsolete.items():
+            (downloads / name).write_bytes(body)
+            algorithm = hashlib.sha512 if "linux-x64" in name else hashlib.sha256
+            data["history"][name] = [algorithm(body).hexdigest()]
+        data["history"]["edited.gz"] = [hashlib.sha256(b"original").hexdigest()]
+        catalog.write_text(json.dumps(data))
+        protected = {"edited.gz": b"edited", "my-notes.txt": b"private"}
+        for name, body in protected.items():
+            (downloads / name).write_bytes(body)
+        blocked = target / "workbench.exe"
+        blocked.mkdir()
+        self.assertEqual(install().returncode, 44)
+        for name, body in obsolete.items():
+            self.assertEqual((downloads / name).read_bytes(), body)
+        blocked.rmdir()
+        for _ in range(2):
+            self.assertEqual(install().returncode, 0)
+            self.assertEqual({p.name for p in downloads.iterdir()}, data["candidate"].keys() | protected.keys())
+            for name, body in protected.items():
+                self.assertEqual((downloads / name).read_bytes(), body)
+            self.assertEqual(_art.verify_staged_bundle(target / "aisc-bundle"), [])
+
+    def test_transaction_restores_files_after_partial_copy_and_failed_verification(self):
+        stage, target, install = self._transaction()
+        target.mkdir()
+        for name in ("aisc.exe", "workbench.exe", "notes.txt"):
+            (target / name).write_bytes(b"old")
+        blocked = target / "wg-transcode.ps1"
+        blocked.mkdir()
+        def snapshot():
+            return {p.relative_to(target): None if p.is_dir() else p.read_bytes()
+                    for p in target.rglob("*")}
+        original = snapshot()
+        self.assertEqual(install().returncode, 44)
+        self.assertEqual(snapshot(), original)
+        blocked.rmdir()
+        forbidden = target / "aisc-bundle/config/user.pyc"
+        forbidden.parent.mkdir(parents=True)
+        forbidden.write_bytes(b"keep")
+        original = snapshot()
+        self.assertEqual(install().returncode, 43)
+        self.assertEqual(snapshot(), original)
+        forbidden.unlink()
+        self.assertEqual(install().returncode, 0)
+        self.assertEqual((target / "notes.txt").read_bytes(), b"old")
+
+    def test_installed_check_detects_new_conflict_after_replacement(self):
+        from unittest.mock import patch
+        from aisc.application.upgrade_install import install_payload
+
+        stage, target, _ = self._transaction()
+        target.mkdir()
+        old = target / "workbench.exe"
+        old.write_bytes(b"original")
+        marker = target / "aisc-bundle/container/downloads/concurrent.pyc"
+        marker.parent.mkdir(parents=True)
+        rename = Path.rename
+
+        def inject_after_move(source, destination):
+            result = rename(source, destination)
+            if source == old:
+                marker.write_bytes(b"user")
+            return result
+
+        with patch.object(Path, "rename", inject_after_move):
+            self.assertEqual(install_payload(stage, target)[1], 45)
+        self.assertEqual(old.read_bytes(), b"original")
+        self.assertEqual(marker.read_bytes(), b"user")
+        self.assertFalse(list(target.glob(".aisc-rollback-*")))
+
+    def test_transaction_restores_registration_path_and_files_on_late_failure(self):
+        from aisc.application.upgrade_install import install_payload
+        from aisc.application.upgrade_registration import Registration
+
+        stage, target, _ = self._transaction()
+        target.mkdir()
+        (target / "workbench.exe").write_bytes(b"old")
+        product = r"Software\aisc\AISC Workbench"
+        old = {(product, "InstalledVersion"): ("old", 1),
+               ("Environment", "Path"): (r"%HOME%\中文", 1)}
+        values = old.copy()
+
+        class Registry:
+            def read(self, key, name):
+                return values.get((key, name))
+
+            def write(self, key, name, value):
+                if name == "UninstallString" and denied:
+                    raise PermissionError
+                if value is None:
+                    values.pop((key, name), None)
+                else:
+                    values[key, name] = value
+
+        for denied in (True, False):
+            registration = Registration(Registry(), "2.2.2-preview.6", "append", 10)
+            result, code, _ = install_payload(stage, target, registration)
+            if denied:
+                self.assertEqual(code, 45)
+                self.assertEqual(values, old)
+                self.assertEqual((target / "workbench.exe").read_bytes(), b"old")
+            else:
+                self.assertEqual(code, 0)
+                self.assertEqual(values["Environment", "Path"], (rf"%HOME%\中文;{target}", 2))
+                self.assertEqual(values[product, "InstalledVersion"], ("2.2.2-preview.6", 1))
+                self.assertEqual(values[product, "PathEntryOwned"], (1, 4))
+            self.assertFalse(list(target.glob(".aisc-rollback-*")))
+
+        # Silent directory change with a previously owned CLI.
+        values[product, "PathEntry"] = ("old-dir", 1)
+        values["Environment", "Path"] = ("old-dir;old-dir-extra", 2)
+        registration = Registration(Registry(), "2.2.2-preview.6", "append", 10)
+        registration.snapshot(stage, target)
+        registration.publish()
+        self.assertEqual(values["Environment", "Path"], (f"old-dir-extra;{target}", 2))
+        self.assertEqual(values[product, "PathEntry"], (str(target), 1))
+
+        # Moving to a manually-added entry must not claim it on uninstall.
+        values[product, "PathEntry"] = ("old-dir", 1)
+        values["Environment", "Path"] = (f"old-dir;{target}", 2)
+        registration = Registration(Registry(), "2.2.2-preview.6", "existing", 10)
+        registration.snapshot(stage, target)
+        registration.publish()
+        self.assertNotIn((product, "PathEntryOwned"), values)
+        self.assertNotIn((product, "PathEntry"), values)
+        self.assertEqual(values["Environment", "Path"], (str(target), 2))
+
+        # A different CLI shadows the new location. Only retire the old owned entry.
+        values[product, "PathEntryOwned"] = (1, 4)
+        values[product, "PathEntry"] = ("old-dir", 1)
+        values["Environment", "Path"] = ("old-dir;third-party", 2)
+        registration = Registration(Registry(), "2.2.2-preview.6", "remove", 10)
+        registration.snapshot(stage, target)
+        registration.publish()
+        self.assertEqual(values["Environment", "Path"], ("third-party", 2))
+        self.assertNotIn((product, "PathEntryOwned"), values)
+
+        class RacingRegistry(Registry):
+            def read(self, key, name):
+                value = super().read(key, name)
+                if name == "Path":
+                    values[key, name] = ("user;concurrent", 2)
+                return value
+
+        values["Environment", "Path"] = ("user", 2)
+        registration = Registration(RacingRegistry(), "2.2.2-preview.6", "append", 10)
+        self.assertEqual(install_payload(stage, target, registration)[1], 45)
+        self.assertEqual(values["Environment", "Path"], ("user;concurrent", 2))
+
+    def test_transaction_never_overwrites_an_intervening_file(self):
+        from unittest.mock import patch
+        from aisc.application.upgrade_install import install_payload
+
+        stage, target, _ = self._transaction()
+        target.mkdir()
+        old = target / "workbench.exe"
+        old.write_bytes(b"original")
+        rename = Path.rename
+
+        def publish_conflict(source, destination):
+            result = rename(source, destination)
+            if source == old:
+                old.write_bytes(b"someone else")
+            return result
+
+        with patch.object(Path, "rename", publish_conflict):
+            self.assertEqual(install_payload(stage, target)[1], 46)
+        self.assertEqual(old.read_bytes(), b"someone else")
+        backup, = target.glob(".aisc-rollback-*")
+        self.assertIn(b"original", [p.read_bytes() for p in backup.iterdir()])
+
+    def test_transaction_warns_when_committed_backup_cannot_be_cleaned(self):
+        from unittest.mock import patch
+        from aisc.application.upgrade_install import install_payload
+
+        stage, target, _ = self._transaction()
+        with patch.object(shutil, "rmtree", side_effect=PermissionError) as cleanup:
+            result, code, _ = install_payload(stage, target)
+        self.assertEqual(code, 0)
+        self.assertTrue(result["installed"])
+        self.assertTrue(result["cleanup_pending"])
+        self.assertGreaterEqual(cleanup.call_count, 2)
+
+    def test_transaction_refuses_an_alias_to_an_external_file(self):
+        _, target, install = self._transaction()
+        target.mkdir()
+        external = self.td / "user-file"
+        external.write_bytes(b"keep")
+        alias = target / "workbench.exe"
+        alias.hardlink_to(external)
+        self.assertEqual(install().returncode, 44)
+        self.assertTrue(alias.samefile(external))
+        self.assertEqual(external.read_bytes(), b"keep")
+        self.assertEqual(list(target.iterdir()), [alias])
+
+    def test_transaction_reinstalls_with_a_long_resource_path(self):
+        stage, target, install = self._transaction()
+        prefix = Path("aisc-bundle/apps")
+        name = "x" * (249 - len(str(target / prefix)) - 1)
+        relative = prefix / name
+        (stage / relative).write_bytes(b"new")
+        (target / prefix).mkdir(parents=True)
+        (target / relative).write_bytes(b"old")
+        self.assertEqual(install().returncode, 0)
+        self.assertEqual((target / relative).read_bytes(), b"new")
+        self.assertFalse(list(target.glob(".aisc-rollback-*")))
+
     def test_valid(self): b=self._mb(); self.assertEqual(_art.verify_staged_bundle(b),[])
     def test_missing(self): b=self._mb(); (b/"manifest.json").unlink(); self.assertTrue(any("missing" in e for e in _art.verify_staged_bundle(b)))
     def test_malformed(self): b=self._mb(); (b/"manifest.json").write_text("not json{"); self.assertTrue(any("not valid JSON" in e for e in _art.verify_staged_bundle(b)))

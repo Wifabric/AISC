@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -76,6 +77,7 @@ def test_timeout_only_cleans_up_its_own_container(tmp_path, monkeypatch):
 def test_report_includes_each_requested_case_once(tmp_path, monkeypatch, capsys, full):
     args = ["collect", str(tmp_path), "installer", "tag"] + (["--full"] if full else [])
     monkeypatch.setattr(sys, "argv", args)
+    monkeypatch.setattr(acceptance, "installer_info", lambda *a: {"sha256": "hash"})
     monkeypatch.setattr(acceptance, "verify_install", lambda *args: {})
     monkeypatch.setattr(acceptance, "verify_image", lambda *args: {"id": "pinned"})
     monkeypatch.setattr(acceptance, "stage", lambda *_: None)
@@ -143,3 +145,125 @@ def test_native_requires_receipts_and_redacts_failure(tmp_path, monkeypatch):
     result = acceptance.run_case("native/claude", tmp_path, "img", tmp_path)
     assert result["status"] == "FAIL"
     assert "sensitive" not in json.dumps(result)
+
+
+def test_verify_error_retains_only_relative_package_and_stage():
+    exc = subprocess.CalledProcessError(
+        1, ["python", "packaging/artifact.py", "verify"], output=(
+            "sensitive absolute path\n  - npm preset stale or unexpected: codex-0.177.3.tgz\n"
+            "  - npm preset stale or unexpected: codex-linux-x64-0.177.3-linux-x64.tgz\n"),
+        stderr="sensitive")
+    detail = acceptance.failure(exc, "install")
+    assert detail["exit_code"] == 1 and detail["stage"] == "bundle"
+    assert detail["files"] == ["container/downloads/codex-0.177.3.tgz",
+                               "container/downloads/codex-linux-x64-0.177.3-linux-x64.tgz"]
+    assert "sensitive" not in json.dumps(detail)
+
+
+def test_retest_keeps_initial_failure(tmp_path, monkeypatch, capsys):
+    previous = tmp_path / "first.json"
+    previous.write_text('{"status":"FAIL","suite":"full"}')
+    monkeypatch.setattr(sys, "argv", ["run", str(tmp_path), "setup.exe", "image", "--full",
+                                      "--previous", str(previous), "--intervention", "files"])
+    monkeypatch.setattr(acceptance, "installer_info", lambda *a: {"sha256": "hash"})
+    monkeypatch.setattr(acceptance, "verify_install", lambda *a: {"sha256": "hash"})
+    monkeypatch.setattr(acceptance, "verify_image", lambda *a: {"id": "image"})
+    monkeypatch.setattr(acceptance, "stage", lambda *a: None)
+    monkeypatch.setattr(acceptance, "run_case", lambda node, *a: {"case": node, "status": "PASS"})
+    assert acceptance.main() == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "PASS" and report["first_status"] == "FAIL"
+    assert report["intervened"] and not report["unmodified_pass"]
+    assert report["previous_sha256"] == hashlib.sha256(previous.read_bytes()).hexdigest()
+
+
+def test_preview_summary_and_index(tmp_path):
+    import runpy
+    status = runpy.run_path(str(HERE / "status.py"))
+    record = dict.fromkeys(("source", "release", "fresh", "upgrade", "automation", "desktop", "manual"), "PASS")
+    record.update(preview=5, decision="PENDING", intervention="none")
+    assert status["summarize"](record) == "PENDING"
+    with pytest.raises(ValueError):
+        status["summarize"](dict(record, decision="ACCEPTED"))
+    assert status["summarize"](dict(record, decision="ACCEPTED", decision_id="D-1")) == "ACCEPTED"
+    assert status["summarize"](dict(record, intervention="files")) == "BLOCKED"
+    record["desktop"] = "FAIL"
+    (tmp_path / "preview5.md").write_text("<!-- acceptance\n" + json.dumps(record) + "\n-->", encoding="utf8")
+    index = tmp_path / "README.md"
+    index.write_text("**状态：阶段 4 · blocked**\n**最新验收** [preview.5 · BLOCKED](preview5.md)", encoding="utf8")
+    status["check"](tmp_path)
+    index.write_text(index.read_text(encoding="utf8").replace("BLOCKED", "ACCEPTED"), encoding="utf8")
+    with pytest.raises(ValueError, match="drift"):
+        status["check"](tmp_path)
+
+
+def test_installer_workflow_checks_installed_tree_and_cross_version():
+    repo = HERE.parents[1]
+    workflow = (repo / ".github/workflows/nsis-installer.yml").read_text(encoding="utf8")
+    assert workflow.count("verify --bundle (Join-Path $appDir") >= 2
+    assert "scripts/acceptance/upgrade/matrix.ps1" in workflow
+    script = (repo / "scripts/test-windows-upgrade.ps1").read_text(encoding="utf8")
+    assert script.index("Install-Package $candidate") < script.index("verify --bundle") < script.index("Check-Files $expected")
+
+@pytest.mark.skipif(not shutil.which("pwsh"), reason="PowerShell 7 unavailable")
+@pytest.mark.parametrize("candidate,expected", [
+    ("2.2.2-preview.6", ["5"]),
+    ("2.2.2-preview.7", ["6", "5"]),
+    ("2.2.2", ["6", "5"]),
+])
+def test_upgrade_keeps_preview_five_even_when_no_longer_previous(candidate, expected):
+    result = subprocess.run([
+        "pwsh", "-NoProfile", "-Command",
+        '$releases = 5,6 | ForEach-Object { @{tag_name="v2.2.2-preview.$_"} }; '
+        f"(& ./baselines.ps1 -Version {candidate} -Stable @{{tag_name='v2.2.1'}} "
+        "-Releases $releases -IncludeResidue).tag_name",
+    ], cwd=HERE / "upgrade", capture_output=True, text=True, check=True)
+    assert result.stdout.splitlines() == ["v2.2.1", *(f"v2.2.2-preview.{n}" for n in expected)]
+
+
+def test_desktop_is_a_separate_gate():
+    import runpy
+    status = runpy.run_path(str(HERE / "status.py"))
+    record = dict(preview=5, intervention="files", upgrade="FAIL")
+    full = dict(suite="full", status="PASS", install={"sha256": "A"},
+                checks=[{"status": "PASS"}], intervened=True, first_status="FAIL")
+    desktop = dict(suite="desktop", status="FAIL", install={"sha256": "A"})
+    outcome = status["from_reports"](record, full, desktop)
+    assert outcome["automation"] == "PASS" and outcome["desktop"] == outcome["upgrade"] == "FAIL"
+    with pytest.raises(ValueError, match="different installers"):
+        status["from_reports"](record, full, dict(desktop, install={"sha256": "B"}))
+    with pytest.raises(ValueError, match="intervention"):
+        status["from_reports"](dict(record, intervention="none"), full, desktop)
+
+
+def test_desktop_matrix_needs_two_visible_runs_and_actual_interaction():
+    import runpy
+    merge = runpy.run_path(str(HERE / "status.py"))["from_reports"]
+    record = dict(preview=6, intervention="none", upgrade="PASS")
+    install = {"sha256": "A", "version": "2.2.2-preview.6"}
+    full = dict(suite="full", status="PASS", install=install, image={"id":"img"}, checks=[{"status": "PASS"}])
+
+    def run(renderer):
+        cases = ["bash-codex", "tab-codex", "bash-claude", "tab-claude", "bash"]
+        checks = [dict(case=case, renderer=renderer, status="PASS", readyMs=50, launchMs=60,
+                       firstScreenMs=30059, responseMs=30060, inputResponse=True) for case in cases]
+        checks.append(dict(case="providers", status="PASS"))
+        return dict(suite="desktop", status="PASS", install=install, image={"id":"img"}, checks=checks,
+                    renderer=renderer, requested_window="visible", visible_at_end=True)
+
+    dom, gl = run("DOM"), run("WebGL")
+    assert merge(record, full, dom)["desktop"] == "NOT RUN"
+    assert merge(record, full, dom, gl)["desktop"] == "PASS"
+    retry = dict(full, first_status="FAIL", intervened=False, unmodified_pass=False)
+    assert merge(record, retry, dom, gl)["automation"] == "FAIL"
+    assert merge(record, full, dom, dict(gl, requested_window="hidden"))["desktop"] == "NOT RUN"
+    with pytest.raises(ValueError, match="different installers"):
+        merge(record, full, dom, dict(gl, install={"sha256": "B"}))
+    with pytest.raises(ValueError, match="image IDs"):
+        merge(record, full, dom, dict(gl, image={"id": "old"}))
+    for change in (dict(renderer="DOM"), dict(responseMs=30061), dict(inputResponse=False),
+                   dict(case="bash"), dict(firstScreenMs=None)):
+        gl = run("WebGL")
+        gl["checks"][0].update(change)
+        with pytest.raises(ValueError, match="terminal"):
+            merge(record, full, dom, gl)
