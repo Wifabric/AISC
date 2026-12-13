@@ -5,8 +5,8 @@
  * pass through as call arguments only (never stored here).
  */
 import { defineStore } from "pinia";
-import { computed, reactive, ref } from "vue";
-import { useRuntimeStore } from "./runtime";
+import { computed, reactive, ref, watch } from "vue";
+import { useWorkspacesStore } from "./workspaces";
 import * as ipc from "../lib/ipc";
 import type { CcSwitchProvider, CcSwitchRequest, CcSwitchTemplate, FetchModelsResult } from "../types";
 
@@ -251,12 +251,68 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
     templatesSource.value = "fallback";
   }
 
+  // The panel may unmount while the user closes sessions. Follow the owning
+  // runtime, including in the background, until the last actual tab is gone.
+  const workspaces = useWorkspacesStore();
+  function owner(ws: string, rt: string) {
+    return [workspaces.launcher, ...workspaces.runtimes].find(instance =>
+      instance.workspace.value === ws && instance.runtimeId.value === rt && rt);
+  }
+  type ResultListener = (ws: string, rt: string, a: CcSwitchAgent, settings: ipc.ModelRoutingSettings) => void;
+  const listeners = new Set<ResultListener>();
+  function onRoutingResult(fn: ResultListener) {
+    listeners.add(fn);
+    return () => { listeners.delete(fn); };
+  }
+  // Background retry scheduling also subscribes to onRoutingResult here.
+
+  const waiting = reactive(new Map<string, [string, string, CcSwitchAgent]>());
+  watch(() => Array.from(waiting, ([key, [ws, rt, a]]) => {
+    const instance = owner(ws, rt);
+    return { key, ws, rt, a, ready: instance?.status.value === "ready", count: instance?.tabs.value.length };
+  }), entries => {
+    for (const { key, ws, rt, a, ready, count } of entries) {
+      if (ready && count) continue;
+      waiting.delete(key);
+      if (ready) void routing(ws, rt, a, { action: "resume" }).catch(() => {
+        // A transport failure leaves the persisted intent available for retry.
+        void ipc.logUiEvent?.("cc_switch_resume", "error");
+      });
+    }
+  });
+
+  const recoveries = new Map<string, Promise<unknown>>();
+  function routing<T>(ws: string, rt: string, a: CcSwitchAgent, request: object): Promise<T> {
+    const instance = owner(ws, rt);
+    const guarded = !instance || instance.tabs.value.length > 0;
+    const key = JSON.stringify([ws, rt, a]);
+    const action = (request as { action?: string }).action;
+    const recovering = action === "resume" || action === "retry" || action === "auto_retry";
+    const running = recoveries.get(key);
+    if (running && (recovering || action === "get")) return running as Promise<T>;
+
+    const call = ipc.ccSwitchRouting<T>(ws, rt, a, { ...request, has_open_tabs: guarded });
+    // Release before notifying observers: the last tab may already have
+    // closed while a guarded retry was reporting that it must wait.
+    const settled = recovering ? call.finally(() => { recoveries.delete(key); }) : call;
+    const response = settled.then(result => {
+      const settings = result as ipc.ModelRoutingSettings & { sync_state?: string };
+      if (settings && instance && instance === owner(ws, rt)) {
+        if (settings.sync_pending && settings.sync_state === "waiting_tabs" && guarded) {
+          waiting.set(key, [ws, rt, a]);
+        } else {
+          waiting.delete(key);
+        }
+        for (const fn of listeners) fn(ws, rt, a, settings);
+      }
+      return result;
+    });
+    if (recovering) recoveries.set(key, response);
+    return response;
+  }
+
   return {
-    routing: <T>(ws: string, rt: string, a: CcSwitchAgent, request: object) => {
-      const runtime = useRuntimeStore();
-      const guarded = runtime.workspace !== ws || runtime.runtimeId !== rt || runtime.tabs.length > 0;
-      return ipc.ccSwitchRouting<T>(ws, rt, a, { ...request, has_open_tabs: guarded });
-    },
+    routing, onRoutingResult,
     agent, providers, loading, busy, busyOp, error, errorDetail, fetchedModels,
     templatesSource,
     templates, loadTemplates,

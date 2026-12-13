@@ -6,6 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { mount } from "@vue/test-utils";
+import { useCcSwitchUiStore } from "../../../stores/ccSwitchUi";
 import { useToastStore } from "../../../stores/toast";
 import { nextTick } from "vue";
 import { i18n } from "../../../i18n";
@@ -1567,5 +1568,52 @@ describe("CcSwitchUiTab drag reorder (R10-2)", () => {
     await vi.waitFor(() => expect(w.findAll(".card .name").map((n) => n.text()))
       .toEqual(["alpha", "gamma", "beta"]));
     w.unmount();
+  });
+});
+
+describe("native migration waiting for session tabs", () => {
+  it("resumes once after the last retained tab closes, even after closing the panel", async () => {
+    const s = setup();
+    setTabState(s, "exited", "bash");
+    vi.mocked(ipc.closeSession).mockResolvedValue({ reason: "user_close", exit_code: null, finished_at_ms: 1 });
+    const retained = s.tabs[0]!;
+    setTabState(s, "running", "codex");
+    s.tabs.push({ ...retained, tabId: "retained" });
+    const calls = vi.mocked(ipc.ccSwitchRouting);
+    calls.mockImplementation(async (_ws, _rt, _agent, request) =>
+      (request as { action: string }).action === "resume" ? ROUTING("routing")
+        : { ...ROUTING("routing"), sync_pending: true, sync_state: "waiting_tabs" });
+    const panel = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(panel.get('[data-mode="routing"]').attributes("aria-checked")).toBe("true"));
+    expect(calls).toHaveBeenCalledWith(s.workspace, s.runtimeId, "claude", { action: "get", has_open_tabs: true });
+    panel.unmount();
+    calls.mockClear();
+    await s.removeTab("tab-1");
+    expect(calls).not.toHaveBeenCalled();
+    await s.removeTab("retained");
+    await nextTick();
+    expect(calls).toHaveBeenCalledExactlyOnceWith(s.workspace, s.runtimeId, "claude",
+      { action: "resume", has_open_tabs: false });
+  });
+
+  it.each(["get", "retry"])("resumes once even when %s returns waiting after closure", async action => {
+    const s = setup();
+    setTabState(s, "exited", "claude");
+    const ui = useCcSwitchUiStore();
+    const calls = vi.mocked(ipc.ccSwitchRouting);
+    let finish!: () => void;
+    const hold = new Promise<void>(resolve => { finish = resolve; });
+    calls.mockResolvedValueOnce({ ...ROUTING("routing"), sync_pending: true, sync_state: "waiting_tabs" })
+      .mockImplementation(async () => { await hold; return ROUTING("routing"); });
+    const reading = ui.routing(s.workspace, s.runtimeId, "codex", { action });
+    await s.removeTab("tab-1");
+    await reading;
+    await nextTick();
+    const retry = ui.routing(s.workspace, s.runtimeId, "codex", { action: "retry" });
+    finish();
+    await retry;
+    expect(calls).toHaveBeenCalledTimes(2);
+    expect(calls).toHaveBeenLastCalledWith(s.workspace, s.runtimeId, "codex",
+      { action: "resume", has_open_tabs: false });
   });
 });
