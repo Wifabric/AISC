@@ -1,0 +1,31 @@
+intake|docs/plans/2.2.2-dev-plans/README.md|b13 preview.4 U-19 U-20 U-21 U-22
+fix|docs/plans/2.2.2-dev-plans/preview4.md|U-19 供应商卡片与登录交互
+diagnosing-bugs|docs/plans/2.2.2-dev-plans/preview4.md|U-19 本机诊断与对照
+reproduced|docs/plans/2.2.2-dev-plans/preview4.md|U-19 preview.4 实测
+cause|docs/plans/2.2.2-dev-plans/preview4.md|U-19 根因与技术边界
+grill-with-docs|docs/plans/2.2.2-dev-plans/decisions.md|U-19 需求、方案及验收
+approve|docs/plans/2.2.2-dev-plans/decisions.md|U-19 D-26
+fix|docs/plans/2.2.2-dev-plans/preview4.md|U-20 Docker挂载变更
+diagnosing-bugs|docs/plans/2.2.2-dev-plans/preview4.md|U-20 本机诊断与对照
+reproduced|docs/plans/2.2.2-dev-plans/preview4.md|U-20 preview.4 实测
+cause|docs/plans/2.2.2-dev-plans/preview4.md|U-20 根因与技术边界
+waiver|docs/plans/2.2.2-dev-plans/decisions.md|U-20 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.2-dev-plans/decisions.md|U-20 D-25
+fix|docs/plans/2.2.2-dev-plans/preview4.md|U-21 旧工作区MCP残留
+diagnosing-bugs|docs/plans/2.2.2-dev-plans/preview4.md|U-21 本机诊断与对照
+reproduced|docs/plans/2.2.2-dev-plans/preview4.md|U-21 preview.4 实测
+cause|docs/plans/2.2.2-dev-plans/preview4.md|U-21 根因与技术边界
+waiver|docs/plans/2.2.2-dev-plans/decisions.md|U-21 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.2-dev-plans/decisions.md|U-21 D-24
+fix|docs/plans/2.2.2-dev-plans/preview4.md|U-22 原会话路由刷新与原生代理接入
+diagnosing-bugs|docs/plans/2.2.2-dev-plans/preview4.md|U-22 本机诊断与对照
+reproduced|docs/plans/2.2.2-dev-plans/preview4.md|U-22 preview.4 实测
+cause|docs/plans/2.2.2-dev-plans/preview4.md|U-22 根因与技术边界
+grill-with-docs|docs/plans/2.2.2-dev-plans/decisions.md|U-22 需求、方案及验收
+approve|docs/plans/2.2.2-dev-plans/decisions.md|U-22 D-27
+start-batch|docs/plans/2.2.2-dev-plans/decisions.md|b13 preview.4 U-19 U-20 U-21 U-22
+decision|docs/plans/2.2.2-dev-plans/decisions.md|matt
+to-spec|docs/plans/2.2.2-dev-plans/SPEC.md|第 13 批草案，待主开发确认
+confirm-spec|docs/plans/2.2.2-dev-plans/decisions.md|D-30 第 13 批规格及四个测试入口
+to-tickets|docs/plans/2.2.2-dev-plans/batch-13-tickets.md|按已确认规格核对 8 张工单草案，待确认
+confirm-tickets|docs/plans/2.2.2-dev-plans/decisions.md|D-31 第 13 批 01～08 及依赖关系

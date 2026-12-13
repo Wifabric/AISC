@@ -1,6 +1,8 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 4（blocked-at-gate，develop 同提交 CI 通过，preview.4 已发布并覆盖升级，供应商卡片和 Docker 挂载关闭后原容器重启 FAIL，待主开发裁定 U-19、U-20 和剩余验收范围）**
+**状态：阶段 4（第 13 批待实施，develop 同提交 CI 通过，preview.4 已发布并覆盖升级，供应商卡片、Docker 挂载关闭后原容器重启、旧工作区 GitHub MCP 配置恢复 FAIL，U-19、U-20 为本期交付阻断项，U-21、U-22 已纳入本期，第 13 批已按 D-28 正式开批，已选 Matt，D-30 已确认规格，D-31 已确认 8 张工单，D-32 已补登记 U-20、U-21 单项豁免原因，0.9.0 开工检查通过，剩余验收范围待裁定）**
+
+**preview.5 待解决问题** · [U-22 · Claude 与 Codex 使用原生路由并迁移旧聚合配置](preview4.md#u-22)。路由遵循原生队列，原聚合引擎自动迁移至路由，沿用聚合已启用名单及排序，空名单保持为空并提示手动启用供应商。本期移除聚合入口及相关 UI，聚合能力待 CLI 上游支持后再补充。已纳入第 13 批。
 
 [preview.4 复盘落实与验收边界](owners/preview4-retro.md) · [preview.4 真机复测](preview4.md) · [第 12 批交接](owners/implementation/HANDOFF.md) · [评审修复复核](owners/b12-review.evidence.md) · [第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
 
@@ -68,3 +70,16 @@ Workbench 2.2.2（PATCH），共 20 项 D-1…D-22：8 悬账/WRITEBACK + 11 反
 - decisions：`decisions.md`
 - HANDTEST：[已定稿清单](HANDTEST.md)及[未定稿补充项](HANDTEST-supplement.md)
 - DELIVERY：（阶段 6 产出）
+
+## 第 13 批范围（preview.4 反馈，D-28 已开批）
+
+| 项目 | 本批范围 | 依据 |
+|---|---|---|
+| U-19 | 修复卡片布局、启停提示与官方重新登录交互，按两种模式验收 24 组 | D-26、D-27 |
+| U-20 | Docker 挂载变更后提示并重建，失败保留原容器且停机 | D-25 |
+| U-21 | 清理可确认的默认 GitHub MCP 残留，覆盖当前配置和代理恢复副本，保护自定义项 | D-24 |
+| U-22 | Claude、Codex 采用原生后台路由，移除自研派发及聚合 UI，迁移旧聚合配置和空名单 | D-27 |
+
+[裁定记录](decisions.md) · [诊断与验收](preview4.md)。U-20、U-21 各有主开发明确的单项澄清技能豁免，不补记为已调用。b37、b38 是已有分支改动，须对照本轮要求复核，不能替代安装版验收。原生聚合及桌面版核心替换不在本批范围。上次本地门禁 15836a5b37bf 记录 Codex 固定 0.177.3 与上游 0.177.4 不一致，尚未复验。流程见 D-29，未授权发布。
+
+[第 13 批工单图（D-31）](batch-13-tickets.md)
