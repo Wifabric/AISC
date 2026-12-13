@@ -1,6 +1,6 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 5 · 2.2.2 收尾，preview.7 已签收，[正式发布已获授权](decisions.md#D-60)，待核验发布结果。**
+**状态：阶段 5 · 2.2.2 收尾，preview.7 已签收，[正式发布](decisions.md#D-60)与[发布后验证](final.md)已完成，待结项。**
 
 第 15 批 [D-47 至 D-53](decisions.md#D-47) 覆盖 U-26、U-27。[PR #161](https://github.com/Wifabric/AISC/pull/161) 已合入 develop，CI 通过后发布 preview.7。[安装版 #160](https://github.com/Wifabric/AISC/issues/160) 已实测，路由主要场景通过，Claude 官方刷新和终端滚动验收仍有 [U-28](decisions.md#U-28)、[U-29](decisions.md#U-29)。按 [D-54 至 D-59](decisions.md#D-54) 进入收尾，U-28 转下一版，U-29 和缺测项[后续补验](BLOCKED.md)。[正式版说明](../../releases/v2.2.2.md)已定稿。见[交接](owners/implementation/HANDOFF.md)、[批次记录](evidence/batch-15.txt)、[工单图](batch-15-tickets.md)及[复测单](owners/b62.evidence.md)。
 
