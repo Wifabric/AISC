@@ -70,6 +70,14 @@ ${StrLoc}
 !define ESTIMATEDSIZE "{{estimated_size}}"
 !define STARTMENUFOLDER "{{start_menu_folder}}"
 
+; Shared with upgrade_install.py (test_installer_static.py).
+!define STAGE_FAILED 43
+!define REPLACEMENT_FAILED 44
+!define VERIFICATION_FAILED 45
+!define ROLLBACK_BLOCKED 46
+!define CLEANUP_PENDING 48
+
+Var PathAction
 Var PassiveMode
 Var UpdateMode
 Var NoShortcutMode
@@ -991,6 +999,12 @@ Function ${UN}RemovePathEntryExact
   ${If} $PathOk <> 1
     Return
   ${EndIf}
+  Call ${UN}ExcludePathEntry
+  Call ${UN}PathWrite
+FunctionEnd
+
+; Filter the probe copy only, using the same exact normalization as uninstall.
+Function ${UN}ExcludePathEntry
   StrCpy $2 $PathRaw
   StrCpy $3 ""
   ${Do}
@@ -1023,27 +1037,13 @@ Function ${UN}RemovePathEntryExact
     ${EndIf}
   ${Loop}
   StrCpy $PathRaw $3
-  Call ${UN}PathWrite
 FunctionEnd
 
 ; Install: ensure $INSTDIR is a PATH entry (05 §5.2 algorithm).
 Function ${UN}AddInstDirToPath
-  ; Install dir moved? Remove the old owned entry first (exact match only).
-  ReadRegDWORD $0 HKCU "${MANUPRODUCTKEY}" "PathEntryOwned"
-  ${If} $0 = 1
-    ReadRegStr $1 HKCU "${MANUPRODUCTKEY}" "PathEntry"
-    ${If} $1 != ""
-      StrCpy $0 $1
-      Call ${UN}PathNormalizeDir
-      StrCpy $1 $0
-      StrCpy $0 $INSTDIR
-      Call ${UN}PathNormalizeDir
-      ${If} $1 != $0
-        Call ${UN}RemovePathEntryExact
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-
+  ; Probe only. The sidecar removes a moved owned entry and publishes
+  ; registration with the verified files, preserving the unexpanded PATH.
+  StrCpy $PathAction "skip"
   Call ${UN}PathRead
   ; Failed read: leave the PATH strictly untouched (see PathRead) - writing
   ; would replace the whole value with just $INSTDIR.
@@ -1054,6 +1054,19 @@ Function ${UN}AddInstDirToPath
   StrCpy $0 $INSTDIR
   Call ${UN}PathNormalizeDir
   StrCpy $PathNorm $0
+  ; In a silent move the old owned CLI must not shadow the incoming one.
+  ReadRegDWORD $0 HKCU "${MANUPRODUCTKEY}" "PathEntryOwned"
+  ${If} $0 = 1
+    ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "PathEntry"
+    Call ${UN}PathNormalizeDir
+    ${If} $0 != ""
+    ${AndIf} $0 != $PathNorm
+      StrCpy $1 $0
+      Call ${UN}ExcludePathEntry
+      ; A separate conflicting CLI can still prevent the new entry.
+      StrCpy $PathAction "remove"
+    ${EndIf}
+  ${EndIf}
   StrCpy $6 0                ; $INSTDIR already present?
   StrCpy $PathHit ""
   StrCpy $1 $PathRaw
@@ -1087,19 +1100,7 @@ Function ${UN}AddInstDirToPath
   ${Loop}
 
   ${If} $6 = 1
-    ; Already present: no duplicate append. Keep the marker (or leave a
-    ; manually-added entry untouched - only owned entries are removed later).
-    ReadRegDWORD $0 HKCU "${MANUPRODUCTKEY}" "PathEntryOwned"
-    ${If} $0 = 1
-      WriteRegStr HKCU "${MANUPRODUCTKEY}" "PathEntry" $INSTDIR
-    ${EndIf}
-    ; b1 (D-16): self-heal a legacy REG_SZ PATH. The upgrade chain keeps the
-    ; owned entry (un. /UPDATE), so this early-exit used to skip PathWrite
-    ; forever; normalize the type now that PathWrite is unconditional.
-    ${If} $PathOk = 1
-    ${AndIf} $PathType <> 2
-      Call ${UN}PathWrite
-    ${EndIf}
+    StrCpy $PathAction "existing"
     Return
   ${EndIf}
 
@@ -1126,14 +1127,7 @@ ki5_user_ask:
   StrCmp $PassiveMode 1 ki5_ask_quiet
   IfSilent ki5_ask_quiet
   MessageBox MB_ICONQUESTION|MB_YESNO "$(PATH_TAKEOVER_ASK)" IDNO ki5_declined
-  StrCmp $PathRaw "" 0 +3
-  StrCpy $PathRaw $INSTDIR
-  Goto +2
-  StrCpy $PathRaw "$INSTDIR;$PathRaw"
-  Call ${UN}PathWrite
-  WriteRegDWORD HKCU "${MANUPRODUCTKEY}" "PathEntryOwned" 1
-  WriteRegStr HKCU "${MANUPRODUCTKEY}" "PathEntry" $INSTDIR
-  DetailPrint "$(PATH_TAKEOVER_DONE)"
+  StrCpy $PathAction "prepend"
   Return
 ki5_ask_quiet:
   DetailPrint "PATH conflict: older same-origin aisc at $PathHit; not added (passive/silent)"
@@ -1164,15 +1158,7 @@ ki5_legacy:
     ${EndIf}
 ki5_append:
 
-  ; Append once.
-  ${If} $PathRaw == ""
-    StrCpy $PathRaw $INSTDIR
-  ${Else}
-    StrCpy $PathRaw "$PathRaw;$INSTDIR"
-  ${EndIf}
-  Call ${UN}PathWrite
-  WriteRegDWORD HKCU "${MANUPRODUCTKEY}" "PathEntryOwned" 1
-  WriteRegStr HKCU "${MANUPRODUCTKEY}" "PathEntry" $INSTDIR
+  StrCpy $PathAction "append"
 FunctionEnd
 
 ; Uninstall: remove the owned entry only when the marker path matches $INSTDIR
@@ -1463,25 +1449,40 @@ Section Install
   WriteUninstaller "$PLUGINSDIR\s\uninstall.exe"
   IfErrors stage_failed
   SetOutPath "$PLUGINSDIR"
-  nsExec::ExecToLog '"$PLUGINSDIR\aisc.exe" maintenance upgrade-install --install-dir "$INSTDIR" --stage "$PLUGINSDIR\s"'
+  ; Current-user registration is part of the sidecar transaction.
+  ; Read the previous name before publishing, for shortcut matching only.
+  ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
+  Call AddInstDirToPath
+  nsExec::ExecToLog '"$PLUGINSDIR\aisc.exe" maintenance upgrade-install --install-dir "$INSTDIR" --stage "$PLUGINSDIR\s" --register "${VERSION}" $PathAction ${ESTIMATEDSIZE}'
   Pop $0
   Goto check_install
   stage_failed:
-    StrCpy $0 43
+    StrCpy $0 ${STAGE_FAILED}
   check_install:
+  ${If} $0 == ${CLEANUP_PENDING}
+    DetailPrint "Installation succeeded. Backup cleanup pending under $INSTDIR."
+    MessageBox MB_ICONEXCLAMATION "已安装新版，但无法清理临时备份。请关闭占用程序后清理安装目录下本次生成的 .aisc-rollback-*。" /SD IDOK
+    StrCpy $0 0
+  ${EndIf}
   ${If} $0 != "0"
-    ${If} $0 == 46
-      MessageBox MB_ICONSTOP "恢复安装文件受阻，请保留安装目录下的 .aisc-rollback-* 备份并联系支持。" /SD IDOK
+    ${If} $0 == ${ROLLBACK_BLOCKED}
+      MessageBox MB_ICONSTOP "恢复安装文件或注册信息受阻，请保留安装目录下的 .aisc-rollback-* 备份并联系支持。" /SD IDOK
     ${Else}
-      MessageBox MB_ICONSTOP "安装失败 ($0)。请关闭占用文件的程序，检查磁盘空间和安装包后重试。" /SD IDOK
-      ${If} $0 != 43
-      ${AndIf} $0 != 44
-      ${AndIf} $0 != 45
+      MessageBox MB_ICONSTOP "安装失败 ($0)。请关闭占用文件的程序，检查磁盘空间、注册表写入权限和安装包后重试。" /SD IDOK
+      ${If} $0 != ${STAGE_FAILED}
+      ${AndIf} $0 != ${REPLACEMENT_FAILED}
+      ${AndIf} $0 != ${VERIFICATION_FAILED}
         StrCpy $0 47
       ${EndIf}
     ${EndIf}
     SetErrorLevel $0
     Abort
+  ${EndIf}
+  ${If} $PathAction != "skip"
+    System::Call 'user32::SendMessageTimeout(i 0xFFFF, i 0x1A, i 0, w "Environment", i 0x2, i 5000, *i .r0)'
+  ${EndIf}
+  ${If} $PathAction == "prepend"
+    DetailPrint "$(PATH_TAKEOVER_DONE)"
   ${EndIf}
   SetOutPath "$INSTDIR"
 
@@ -1499,56 +1500,6 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
-
-  ; Save $INSTDIR in registry for future installations
-  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
-
-  ; Stage 5 (A-INS01/A-ONB08): installer → Workbench non-sensitive handoff.
-  ; Only facts the Workbench re-checks anyway (D5-07): source, installed
-  ; version, first-run marker, Docker hint. NEVER secrets or the installer
-  ; locale-dependent path beyond $INSTDIR. The Workbench reads these to decide
-  ; whether to show first-run onboarding and to surface dependency hints, but
-  ; re-queries CLI/Docker itself (handoff is not a fact).
-  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "InstallerSource" "nsis"
-  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "InstalledVersion" "${VERSION}"
-  WriteRegDWORD SHCTX "${MANUPRODUCTKEY}" "FirstRun" 1
-  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "DockerHint" "installer_checked"
-
-  ; G-18: expose the sidecar to user terminals via the user PATH (05 §5.2).
-  Call AddInstDirToPath
-
-  !if "${INSTALLMODE}" == "both"
-    ; Save install mode to be selected by default for the next installation such as updating
-    ; or when uninstalling
-    WriteRegStr SHCTX "${UNINSTKEY}" $MultiUser.InstallMode 1
-  !endif
-
-  ; Only use the old registry value for shortcut matching, never file deletion.
-  ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
-
-  ; Save current MAINBINARYNAME for future updates
-  WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName" "${MAINBINARYNAME}.exe"
-
-  ; Registry information for add/remove programs
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
-  WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
-  WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
-
-  ${GetSize} "$INSTDIR" "/M=uninstall.exe /S=0K /G=0" $0 $1 $2
-  IntOp $0 $0 + ${ESTIMATEDSIZE}
-  IntFmt $0 "0x%08X" $0
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "EstimatedSize" "$0"
-
-  !if "${HOMEPAGE}" != ""
-    WriteRegStr SHCTX "${UNINSTKEY}" "URLInfoAbout" "${HOMEPAGE}"
-    WriteRegStr SHCTX "${UNINSTKEY}" "URLUpdateInfo" "${HOMEPAGE}"
-    WriteRegStr SHCTX "${UNINSTKEY}" "HelpLink" "${HOMEPAGE}"
-  !endif
 
   ; Create start menu shortcut
   !insertmacro MUI_STARTMENU_WRITE_BEGIN Application

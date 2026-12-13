@@ -634,11 +634,148 @@ class TestManifestValidation(unittest.TestCase):
         forbidden.parent.mkdir(parents=True)
         forbidden.write_bytes(b"keep")
         original = snapshot()
-        self.assertEqual(install().returncode, 45)
+        self.assertEqual(install().returncode, 43)
         self.assertEqual(snapshot(), original)
         forbidden.unlink()
         self.assertEqual(install().returncode, 0)
         self.assertEqual((target / "notes.txt").read_bytes(), b"old")
+
+    def test_installed_check_detects_new_conflict_after_replacement(self):
+        from unittest.mock import patch
+        from aisc.application.upgrade_install import install_payload
+
+        stage, target, _ = self._transaction()
+        target.mkdir()
+        old = target / "workbench.exe"
+        old.write_bytes(b"original")
+        marker = target / "aisc-bundle/container/downloads/concurrent.pyc"
+        marker.parent.mkdir(parents=True)
+        rename = Path.rename
+
+        def inject_after_move(source, destination):
+            result = rename(source, destination)
+            if source == old:
+                marker.write_bytes(b"user")
+            return result
+
+        with patch.object(Path, "rename", inject_after_move):
+            self.assertEqual(install_payload(stage, target)[1], 45)
+        self.assertEqual(old.read_bytes(), b"original")
+        self.assertEqual(marker.read_bytes(), b"user")
+        self.assertFalse(list(target.glob(".aisc-rollback-*")))
+
+    def test_transaction_restores_registration_path_and_files_on_late_failure(self):
+        from aisc.application.upgrade_install import install_payload
+        from aisc.application.upgrade_registration import Registration
+
+        stage, target, _ = self._transaction()
+        target.mkdir()
+        (target / "workbench.exe").write_bytes(b"old")
+        product = r"Software\aisc\AISC Workbench"
+        old = {(product, "InstalledVersion"): ("old", 1),
+               ("Environment", "Path"): (r"%HOME%\中文", 1)}
+        values = old.copy()
+
+        class Registry:
+            def read(self, key, name):
+                return values.get((key, name))
+
+            def write(self, key, name, value):
+                if name == "UninstallString" and denied:
+                    raise PermissionError
+                if value is None:
+                    values.pop((key, name), None)
+                else:
+                    values[key, name] = value
+
+        for denied in (True, False):
+            registration = Registration(Registry(), "2.2.2-preview.6", "append", 10)
+            result, code, _ = install_payload(stage, target, registration)
+            if denied:
+                self.assertEqual(code, 45)
+                self.assertEqual(values, old)
+                self.assertEqual((target / "workbench.exe").read_bytes(), b"old")
+            else:
+                self.assertEqual(code, 0)
+                self.assertEqual(values["Environment", "Path"], (rf"%HOME%\中文;{target}", 2))
+                self.assertEqual(values[product, "InstalledVersion"], ("2.2.2-preview.6", 1))
+                self.assertEqual(values[product, "PathEntryOwned"], (1, 4))
+            self.assertFalse(list(target.glob(".aisc-rollback-*")))
+
+        # Silent directory change with a previously owned CLI.
+        values[product, "PathEntry"] = ("old-dir", 1)
+        values["Environment", "Path"] = ("old-dir;old-dir-extra", 2)
+        registration = Registration(Registry(), "2.2.2-preview.6", "append", 10)
+        registration.snapshot(stage, target)
+        registration.publish()
+        self.assertEqual(values["Environment", "Path"], (f"old-dir-extra;{target}", 2))
+        self.assertEqual(values[product, "PathEntry"], (str(target), 1))
+
+        # Moving to a manually-added entry must not claim it on uninstall.
+        values[product, "PathEntry"] = ("old-dir", 1)
+        values["Environment", "Path"] = (f"old-dir;{target}", 2)
+        registration = Registration(Registry(), "2.2.2-preview.6", "existing", 10)
+        registration.snapshot(stage, target)
+        registration.publish()
+        self.assertNotIn((product, "PathEntryOwned"), values)
+        self.assertNotIn((product, "PathEntry"), values)
+        self.assertEqual(values["Environment", "Path"], (str(target), 2))
+
+        # A different CLI shadows the new location. Only retire the old owned entry.
+        values[product, "PathEntryOwned"] = (1, 4)
+        values[product, "PathEntry"] = ("old-dir", 1)
+        values["Environment", "Path"] = ("old-dir;third-party", 2)
+        registration = Registration(Registry(), "2.2.2-preview.6", "remove", 10)
+        registration.snapshot(stage, target)
+        registration.publish()
+        self.assertEqual(values["Environment", "Path"], ("third-party", 2))
+        self.assertNotIn((product, "PathEntryOwned"), values)
+
+        class RacingRegistry(Registry):
+            def read(self, key, name):
+                value = super().read(key, name)
+                if name == "Path":
+                    values[key, name] = ("user;concurrent", 2)
+                return value
+
+        values["Environment", "Path"] = ("user", 2)
+        registration = Registration(RacingRegistry(), "2.2.2-preview.6", "append", 10)
+        self.assertEqual(install_payload(stage, target, registration)[1], 45)
+        self.assertEqual(values["Environment", "Path"], ("user;concurrent", 2))
+
+    def test_transaction_never_overwrites_an_intervening_file(self):
+        from unittest.mock import patch
+        from aisc.application.upgrade_install import install_payload
+
+        stage, target, _ = self._transaction()
+        target.mkdir()
+        old = target / "workbench.exe"
+        old.write_bytes(b"original")
+        rename = Path.rename
+
+        def publish_conflict(source, destination):
+            result = rename(source, destination)
+            if source == old:
+                old.write_bytes(b"someone else")
+            return result
+
+        with patch.object(Path, "rename", publish_conflict):
+            self.assertEqual(install_payload(stage, target)[1], 46)
+        self.assertEqual(old.read_bytes(), b"someone else")
+        backup, = target.glob(".aisc-rollback-*")
+        self.assertIn(b"original", [p.read_bytes() for p in backup.iterdir()])
+
+    def test_transaction_warns_when_committed_backup_cannot_be_cleaned(self):
+        from unittest.mock import patch
+        from aisc.application.upgrade_install import install_payload
+
+        stage, target, _ = self._transaction()
+        with patch.object(shutil, "rmtree", side_effect=PermissionError) as cleanup:
+            result, code, _ = install_payload(stage, target)
+        self.assertEqual(code, 0)
+        self.assertTrue(result["installed"])
+        self.assertTrue(result["cleanup_pending"])
+        self.assertGreaterEqual(cleanup.call_count, 2)
 
     def test_transaction_refuses_an_alias_to_an_external_file(self):
         _, target, install = self._transaction()

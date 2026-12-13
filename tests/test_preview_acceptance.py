@@ -254,6 +254,8 @@ def test_desktop_matrix_needs_two_visible_runs_and_actual_interaction():
     dom, gl = run("DOM"), run("WebGL")
     assert merge(record, full, dom)["desktop"] == "NOT RUN"
     assert merge(record, full, dom, gl)["desktop"] == "PASS"
+    retry = dict(full, first_status="FAIL", intervened=False, unmodified_pass=False)
+    assert merge(record, retry, dom, gl)["automation"] == "FAIL"
     assert merge(record, full, dom, dict(gl, requested_window="hidden"))["desktop"] == "NOT RUN"
     with pytest.raises(ValueError, match="different installers"):
         merge(record, full, dom, dict(gl, install={"sha256": "B"}))

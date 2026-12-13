@@ -6,21 +6,32 @@ import json
 from pathlib import Path
 import stat
 
+from aisc.application.bundle_fetch import forbidden_entries
+
 DOWNLOADS = Path("aisc-bundle/container/downloads")
 
 
-def _matches(path: Path, digests: list[str]) -> bool:
+def _hashes(path: Path, sizes):
     # Release checksums are SHA-256. npm companion integrity uses SHA-512.
     algorithms = {64: hashlib.sha256, 128: hashlib.sha512}
     hashes = [factory() for size, factory in algorithms.items()
-              if any(isinstance(d, str) and len(d) == size for d in digests)]
+              if size in sizes]
     if not hashes:
-        return False
+        return []
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             for digest in hashes:
                 digest.update(chunk)
-    return any(h.hexdigest() in digests for h in hashes)
+    return [h.hexdigest() for h in hashes]
+
+
+def sha256(path: Path) -> str:
+    return _hashes(path, {64})[0]
+
+
+def _matches(path: Path, digests: list[str]) -> bool:
+    sizes = {len(d) for d in digests if isinstance(d, str)}
+    return any(value in digests for value in _hashes(path, sizes))
 
 
 def _linked(info) -> bool:
@@ -54,11 +65,16 @@ def classify_downloads(install_dir: Path, catalog: dict) -> dict:
         try:
             info = directory.lstat()
         except FileNotFoundError:
-            return result
+            break
         if _linked(info) or not stat.S_ISDIR(info.st_mode):
             result["conflicts"].append(directory.relative_to(install_dir).as_posix())
             return result
 
+    bundle = install_dir / "aisc-bundle"
+    for _, name in forbidden_entries(bundle):
+        result["conflicts"].append(f"aisc-bundle/{name}")
+    if not directory.exists():
+        return result
     for path in sorted(directory.iterdir(), key=lambda p: p.name):
         name = path.name
         relative = (DOWNLOADS / name).as_posix()

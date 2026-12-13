@@ -68,6 +68,9 @@ def from_reports(record, automated, desktop, *additional):
         merged["desktop"] = "PASS"
     if automated.get("intervened") and merged["intervention"] == "none":
         raise ValueError("missing intervention record")
+    if merged["intervention"] == "none" and (
+            automated.get("first_status") == "FAIL" or automated.get("unmodified_pass") is False):
+        merged["automation"] = "FAIL"
     if automated.get("first_status") == "FAIL" and merged["upgrade"] == "PASS" and merged["intervention"] != "none":
         raise ValueError("retain original upgrade failure")
     return merged

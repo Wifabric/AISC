@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   csiIdentifier: null as unknown,
   modeQueryHandler: null as ((params: (number | number[])[]) => boolean) | null,
   protocolInput: vi.fn(),
+  parser: vi.fn(),
   output: vi.fn<(text: string, done: () => void) => void>(),
   disposed: vi.fn(),
   refresh: vi.fn(),
@@ -74,6 +75,7 @@ vi.mock("@xterm/xterm", () => ({
     resize() {}
     write(data: Uint8Array, callback = () => {}) {
       const text = new TextDecoder().decode(data);
+      h.parser(text);
       if (text.includes("\x1b[?1007$p")) h.modeQueryHandler!([1007]);
       h.output(text, callback);
     }
@@ -316,6 +318,22 @@ describe("Terminal scroll ownership wiring", () => {
 });
 
 describe("Terminal display recovery", () => {
+  it.each([0, 1, 2])("resumes two replies after failure following %i replies", async sent => {
+    const { wrapper, runtime, paneId } = await mountRunningTerminal();
+    const first = "A\x1b[8$p\x1b[?1007$pB";
+    const replies = ["\x1b[8;0$y", "\x1b[?1007;0$y"];
+    h.parser.mockImplementationOnce(() => {
+      for (const data of replies.slice(0, sent)) h.dataHandler!(data);
+      throw new Error("parser");
+    }).mockImplementationOnce(() => h.dataHandler!(replies[0]));
+    emitStream(runtime, paneId, new TextEncoder().encode(first));
+    await wrapper.vm.$nextTick();
+    expect(h.writeSession.mock.calls).toEqual(
+      replies.map(text => ["sid-1", Array.from(new TextEncoder().encode(text))]),
+    );
+    wrapper.unmount();
+  });
+
   it("replays a failed batch silently, restores shortcuts and follows new output on the original PTY", async () => {
     vi.useFakeTimers();
     const { wrapper, runtime, paneId } = await mountRunningTerminal();
