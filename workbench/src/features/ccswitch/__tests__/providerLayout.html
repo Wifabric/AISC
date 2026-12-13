@@ -27,13 +27,16 @@ providers.push({
   base_url: "", is_current: false, enabled: false, model: "", models: [],
   has_api_key: false, api_key_mask: "", official: true,
 });
-let pending = mode === "routing";
+const faults = mode === "routing" ? [
+  { sync_state: "waiting_tabs", retries_left: 0, sync_detail: agent === "claude"
+    ? "cc-switch: migrate port 15721 to 15701" : "cc-switch: migrate port 15722 to 15702" },
+  { sync_state: "rolled_back", retries_left: 3, sync_detail: "cc-switch: " + agent + " proxy enable failed (exit 91)" },
+  { sync_state: "rollback_failed", retries_left: 0, sync_detail: "cc-switch: Cannot verify " + agent + " failover queue order" },
+] : [];
 mockIPC((cmd, args) => {
   if (cmd === "cc_switch_routing") {
-    if (args.request.action === "retry") pending = false;
-    return { mode, providers, active: true, sync_pending: pending,
-      sync_state: "rolled_back", retries_left: 2,
-      sync_detail: "cc-switch: " + agent + " proxy enable failed (exit 91)" };
+    if (args.request.action === "retry") faults.shift();
+    return { mode, providers, active: true, sync_pending: faults.length > 0, ...faults[0] };
   }
   if (cmd === "cc_switch_providers") return { agent, providers, operation_id: "fixture" };
   if (cmd === "cc_switch_templates") return { templates: [] };
