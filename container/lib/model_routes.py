@@ -357,6 +357,13 @@ def check_entrypoint(agent, ordered):
         raise RouteError("Re-activate a third-party provider and reopen sessions using the old connection")
 
 
+def _check_remaining(providers, pid, setting):
+    candidate = providers[pid][0]
+    if (eligible(candidate) and not eligible(dict(candidate, routing_policy=setting))
+            and not any(eligible(view) for other, (view, _) in providers.items() if other != pid)):
+        raise RouteError("Cannot disable the last enabled routing provider with open tabs")
+
+
 def control(agent, request):
     action = request.get("action", "get")
     if action not in ("get", "mode", "eligibility", "reorder"):
@@ -378,11 +385,19 @@ def control(agent, request):
             if providers[pid][0].get("official"):
                 raise RouteError(
                     "Official subscription is direct-only and cannot join routing")
+            guard = request.get("has_open_tabs") and setting != "enabled"
+            if guard:
+                _check_remaining(providers, pid, setting)
             # cc-switch metadata lives in a separate database. Commit the
             # retry marker before the first non-transactional write.
             if _mode_row(db, agent) == "routing":
                 db.execute("INSERT OR REPLACE INTO pending_route VALUES(?)", (agent,))
                 db.commit()
+                # Two panels can both have seen two candidates. Serialize
+                # the final check and metadata write with native queue sync.
+                db.execute("BEGIN IMMEDIATE")
+                if guard:
+                    _check_remaining(catalog(agent)[0], pid, setting)
             adapter()["_db_merge_meta"](agent, pid, {"aiscRoutingPolicy": setting})
         elif action == "reorder":
             # Lenient by design: `order` may cover only part of the candidate
