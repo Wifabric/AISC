@@ -372,9 +372,9 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
   });
 
   it.each([
-    ["zh-CN", "当前", "切换", "重新选择当前供应商", "设为当前供应商"],
-    ["en-US", "Current", "Switch", "Reselect the current provider", "Make this provider current"],
-  ] as const)("direct labels and switch target agree in %s", async (locale, current, change, reselect, activate) => {
+    ["zh-CN", "当前", "刷新", "切换", "重新应用当前供应商配置", "设为当前供应商"],
+    ["en-US", "Current", "Refresh", "Switch", "Reapply the current provider configuration", "Make this provider current"],
+  ] as const)("direct labels and switch target agree in %s", async (locale, current, refresh, change, reselect, activate) => {
     const runtime = setup();
     i18n.global.locale.value = locale;
     vi.mocked(ipc.ccSwitchRouting).mockResolvedValue(ROUTING("direct"));
@@ -382,7 +382,8 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(2));
     const [active, other] = w.findAll(".card button.start");
-    expect(active!.text()).toBe(current);
+    expect(w.get(".badge.current").text()).toBe(current);
+    expect(active!.text()).toBe(refresh);
     expect(active!.attributes("title")).toBe(reselect);
     expect(other!.text()).toBe(change);
     expect(other!.attributes("title")).toBe(activate);
@@ -391,7 +392,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     await other!.trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledWith(
       runtime.workspace, runtime.runtimeId, "claude", "zhipu"));
-    await vi.waitFor(() => expect(cardNamed(w, "zhipu").get(".start").text()).toBe(current));
+    await vi.waitFor(() => expect(cardNamed(w, "zhipu").get(".start").text()).toBe(refresh));
     w.unmount();
   });
 
@@ -541,8 +542,12 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
-  it("keeps the Codex login when confirmation is dismissed", async () => {
+  it.each([
+    ["zh-CN", "当前", "刷新", "点击刷新官方登录信息，可重新登录"],
+    ["en-US", "Current", "Refresh", "Click to refresh your official account login and sign in again"],
+  ] as const)("keeps the Codex login when confirmation is dismissed in %s", async (locale, badge, refresh, hint) => {
     setup();
+    i18n.global.locale.value = locale;
     const { confirm } = await import("@tauri-apps/plugin-dialog");
     vi.mocked(confirm).mockResolvedValueOnce(false);
     const snap = RESULT(["codex-official"]);
@@ -551,7 +556,9 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snap);
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await w.get('button[aria-label="Codex"]').trigger("click");
-    await vi.waitFor(() => expect(w.get(".card.current button.start").text()).toBe("当前"));
+    await vi.waitFor(() => expect(w.get(".card.current button.start").text()).toBe(refresh));
+    expect(w.get(".badge.current").text()).toBe(badge);
+    expect(w.get(".card.current button.start").attributes("title")).toBe(hint);
     await w.get(".card.current button.start").trigger("click");
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Codex")));
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
