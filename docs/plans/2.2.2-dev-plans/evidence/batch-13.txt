@@ -29,3 +29,6 @@ to-spec|docs/plans/2.2.2-dev-plans/SPEC.md|第 13 批草案，待主开发确认
 confirm-spec|docs/plans/2.2.2-dev-plans/decisions.md|D-30 第 13 批规格及四个测试入口
 to-tickets|docs/plans/2.2.2-dev-plans/batch-13-tickets.md|按已确认规格核对 8 张工单草案，待确认
 confirm-tickets|docs/plans/2.2.2-dev-plans/decisions.md|D-31 第 13 批 01～08 及依赖关系
+implement-spec|docs/plans/2.2.2-dev-plans/owners/implementation/HANDOFF.md|b13 工单 01～07 及 08 复测工具已集成，安装版验收 NOT RUN
+code-review|docs/plans/2.2.2-dev-plans/owners/implementation/HANDOFF.md|D-34 从 ab8dad19 评审 PR #142，修复 08999387 已复审并合入 36f452b5
+HANDOFF|docs/plans/2.2.2-dev-plans/owners/implementation/HANDOFF.md|第 13 批本地验证、发布依赖及安装版待验项

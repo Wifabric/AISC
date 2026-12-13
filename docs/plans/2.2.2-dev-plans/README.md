@@ -1,10 +1,10 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 4（第 13 批实施中，develop 同提交 CI 通过，preview.4 已发布并覆盖升级，供应商卡片、Docker 挂载关闭后原容器重启、旧工作区 GitHub MCP 配置恢复 FAIL，U-19、U-20 为本期交付阻断项，U-21、U-22 已纳入本期，第 13 批已按 D-28 正式开批，已选 Matt，D-30 已确认规格，D-31 已确认 8 张工单，D-32 已补登记 U-20、U-21 单项豁免原因，0.9.0 开工检查通过，剩余验收范围待裁定）**
+**状态：阶段 4（第 13 批代码、复测工具及评审修复已合入集成分支，最终 CI 待核验，D-35 发布依赖检查 FAIL，未合入 develop，未发布，新安装版 U-19～U-22 验收 NOT RUN，交付仍阻断）**
 
 **preview.5 待解决问题** · [U-22 · Claude 与 Codex 使用原生路由并迁移旧聚合配置](preview4.md#u-22)。路由遵循原生队列，原聚合引擎自动迁移至路由，沿用聚合已启用名单及排序，空名单保持为空并提示手动启用供应商。本期移除聚合入口及相关 UI，聚合能力待 CLI 上游支持后再补充。已纳入第 13 批。
 
-[preview.4 复盘落实与验收边界](owners/preview4-retro.md) · [preview.4 真机复测](preview4.md) · [第 12 批交接](owners/implementation/HANDOFF.md) · [评审修复复核](owners/b12-review.evidence.md) · [第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
+[preview.4 复盘落实与验收边界](owners/preview4-retro.md) · [preview.4 真机复测](preview4.md) · [第 13 批交接及第 12 批历史](owners/implementation/HANDOFF.md) · [评审修复复核](owners/b12-review.evidence.md) · [第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
 
 ## 目标
 
@@ -80,8 +80,10 @@ Workbench 2.2.2（PATCH），共 20 项 D-1…D-22：8 悬账/WRITEBACK + 11 反
 | U-21 | 清理可确认的默认 GitHub MCP 残留，覆盖当前配置和代理恢复副本，保护自定义项 | D-24 |
 | U-22 | Claude、Codex 采用原生后台路由，移除自研派发及聚合 UI，迁移旧聚合配置和空名单 | D-27 |
 
-[裁定记录](decisions.md) · [诊断与验收](preview4.md)。U-20、U-21 各有主开发明确的单项澄清技能豁免，不补记为已调用。b37、b38 是已有分支改动，须对照本轮要求复核，不能替代安装版验收。原生聚合及桌面版核心替换不在本批范围。在 `bf88ea3d` 复验确认 Codex 版本仍有差异。按 D-35 保持 0.177.3 完成 8 张工单，发布前另行裁定，见[发布依赖检查](BLOCKED.md)。流程见 D-29，未授权发布。
+[裁定记录](decisions.md) · [诊断与验收](preview4.md)。U-20、U-21 各有主开发明确的单项澄清技能豁免，不补记为已调用。D-34 评审已覆盖 b37、b38，安装版仍须单独验收。原生聚合及桌面版核心替换不在本批范围。在 `bf88ea3d` 复验确认 Codex 版本仍有差异。按 D-35 保持 0.177.3 完成 8 张工单，发布前另行裁定，见[发布依赖检查](BLOCKED.md)。流程见 D-29，未授权发布。
 
 [第 13 批工单图（D-31）](batch-13-tickets.md)
 
 截至 `bf88ea3d`，集成分支已合入工单 01（`a9fd44d1`）、02（`6dd4f2b1`）、03（`f7beb25d`）、04（`bf88ea3d`）、06（`7df29472`）。该提交的 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/49064647964) 通过。安装版验收仍待工单 08 完成。
+
+随后已合入工单 05（`e7c7e7ee`）、07（`dcec4a9a`）和 08 的复测工具（`a46130b0`）。[该提交的 Workbench CI](https://github.com/Wifabric/AISC/actions/runs/49068543141) 通过。评审修复 `08999387` 已合入 `36f452b5`，见 [PR #142](https://github.com/Wifabric/AISC/pull/142) 和[第 13 批交接](owners/implementation/HANDOFF.md)。最终 CI 待核验，[工单 08 安装版四项验收](owners/b47.evidence.md)均为 NOT RUN。

@@ -53,3 +53,8 @@ PR #132 已合入 develop，三条 CI、标签构建、哈希核对、覆盖升�
 在 `bf88ea3d` 复跑 `bash scripts/check-release-deps.sh`，返回 1（`RELEASE DEPS: DRIFT`）。唯一版本差异为 Codex 固定 0.177.3、上游 0.177.4。离线包与校验和一致。部分镜像探活失败，另有三个镜像及直连返回 HTTP 200。
 
 按 [D-35](decisions.md) 保持 0.177.3，先完成 8 张工单。发布前须由主开发另行裁定版本并复跑发布依赖检查。该门禁仍未通过，无发布豁免。
+
+## 第 13 批交接 · 集成代码 `36f452b5`
+
+- **集成与发布**　[评审修复和本地验证](owners/implementation/HANDOFF.md)已完成。[Workbench CI 通过记录](https://github.com/Wifabric/AISC/actions/runs/49068543141)仅对应 `a46130b0`。仍须核验 [PR #142](https://github.com/Wifabric/AISC/pull/142) 最终提交的 CI，处理 D-35 并通过发布门禁。未合入 develop，未授权或执行发布。
+- **安装版交付**　未取得新安装器，未执行安装或覆盖升级。[工单 08](owners/b47.evidence.md) 的供应商面板、Docker 生命周期、旧工作区 Codex 启动及双引擎路由均为 NOT RUN。官方登录只在隔离环境用合成数据验证。保留 preview.4 的失败记录，待取得授权和对应 CI 产物后逐项复测。
