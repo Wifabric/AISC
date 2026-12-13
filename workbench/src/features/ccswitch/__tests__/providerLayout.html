@@ -28,7 +28,7 @@ providers.push({
   has_api_key: false, api_key_mask: "", official: true,
 });
 mockIPC(cmd => {
-  if (cmd === "cc_switch_routing") return { mode, providers, active: true, rules: {} };
+  if (cmd === "cc_switch_routing") return { mode, providers, active: true };
   if (cmd === "cc_switch_providers") return { agent, providers, operation_id: "fixture" };
   if (cmd === "cc_switch_templates") return { templates: [] };
   throw new Error(cmd);

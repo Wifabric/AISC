@@ -26,13 +26,14 @@ def main():
     mounts = []
     for name in ("container", "tests", "src", "scripts", "config"):
         mounts.extend(["-v", f"{ROOT / name}:/root/app/projects/AISC/{name}:ro"])
-    probe(["docker", "run", "--rm", "--pull=never", "--network=none", *mounts,
-           "-e", "EXPECTED_CODEX=" + pins["CODEX_VERSION"],
-           "-e", "EXPECTED_CLAUDE=" + pins["CLAUDE_CODE_VERSION"],
-           "-e", "EXPECTED_CC=" + pins["CC_SWITCH_VERSION"].removeprefix("v"),
-           "aisc-dev-test:local", "bash scripts/dev-test-run.sh picker"], r"\b1 passed\b")
-    probe(["node", "node_modules/vitest/vitest.mjs", "run", "failoverDocker.test.ts"],
-          r"Tests\s+2 passed\s+\(2\)", ROOT / "workbench", AISC_FAILOVER_DOCKER="1")
+    # A fresh network namespace per engine isolates native daemon ports.
+    for agent in ("claude", "codex"):
+        probe(["docker", "run", "--rm", "--pull=never", "--network=none", *mounts,
+               "-e", "EXPECTED_CODEX=" + pins["CODEX_VERSION"],
+               "-e", "EXPECTED_CLAUDE=" + pins["CLAUDE_CODE_VERSION"],
+               "-e", "EXPECTED_CC=" + pins["CC_SWITCH_VERSION"].removeprefix("v"),
+               "aisc-dev-test:local", "bash scripts/dev-test-run.sh picker " + agent],
+              rf"(?m)^native route PASS {agent}\s*$")
     probe([sys.executable, "-m", "pytest", "-q", "-s",
            "tests/integration/docker/test_docker_socket_restart.py"], r"\b[1-9]\d* passed\b(?!, \d+ skipped)")
 

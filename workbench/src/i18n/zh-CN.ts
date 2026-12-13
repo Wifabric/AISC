@@ -554,15 +554,10 @@ export const zhCN = {
   "ccswitch.fallbackRank": "回退优先级 {rank}",
   "ccswitch.mode.direct": "直连",
   "ccswitch.mode.routing": "路由",
-  "ccswitch.chooseOtherModel": "{agent} · {session} · {model} 暂不可用。请选择本次请求使用的模型。",
   "ccswitch.codexRoutingRefresh": "若 /model 列表未更新，请在任务完成后手动重启 Codex。",
   "ccswitch.routingOn": "当前使用路由。",
   "ccswitch.routingOff": "当前使用直连。",
   "ccswitch.routingActivate": "尚未启用供应商。请手动启用第三方供应商以开始路由。",
-  "ccswitch.failoverSuccess": "本次请求已自动切换到备用供应商并成功完成。",
-  "ccswitch.routingQuestion": "{agent} · {session} · {model}。{preferred} 在回复前失败，仅将本次请求发送给 {alternate}？",
-  "ccswitch.routingConfirm": "仅本次切换",
-  "ccswitch.routingCancel": "取消",
   "ccswitch.cancelProxyConfirm": "取消使用 {name}，恢复官方直连配置？",
   "ccswitch.closeTabsBeforeProviderSwitch": "请先关闭当前工作区的全部会话标签，再切换连接模式或切换、启停供应商。",
   "ccswitch.officialDirectOnly": "官方订阅仅支持直连",
@@ -1484,5 +1479,3 @@ export const zhCN = {
 } as const;
 
 export type ZhKey = keyof typeof zhCN;
-
-

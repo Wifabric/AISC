@@ -1164,17 +1164,7 @@ def _recover_route(agent: str, secrets: list[str]) -> None:
         )
 
 
-# --- P3 热切换（2026-09-12）：model-shim 路由挂钩 -------------------------
-# aisc-model-shim（entrypoint 常驻，15711/15712）重写请求体 model 字段——
-# 切换 provider 后，运行中会话的下一个请求即走当前 provider 的模型。
-# 挂钩 = 切换收尾时把 live 文件里的本地路由 stub 端口指向 shim；shim 不在
-# 则指回 cc-switch 代理直连（连通性永远优先于映射，fail-open）。
-
-# 手测 r1 拓扑反转：shim 必须占据历史路由端口 1572x——运行中会话的 env
-# 在其启动时已读入 127.0.0.1:1572x，改 live 文件只影响新进程；shim 若在
-# 别的端口，存量会话永远绕过它（旧模型名直击新 provider → 回复错乱）。
-# cc-switch worker 经 `proxy config --listen-port` 挪到 1570x。
-SHIM_WIRING = {"claude": (15721, 15701), "codex": (15722, 15702)}
+NATIVE_PORTS = {"claude": 15701, "codex": 15702}
 
 
 def _patch_claude_base_url_port(port: int) -> bool:
@@ -1210,8 +1200,7 @@ def _patch_codex_base_url_port(port: int) -> bool:
     if not path.is_file():
         return False
     text = path.read_text(encoding="utf-8")
-    # any historical local-route port (1572x original / 1571x first-shim
-    # build / 1570x current direct) → the target port
+    # Repair historical local route ports in persisted configurations.
     new_text = re.sub(
         r"(http://127\.0\.0\.1):(?:157[012][12])",
         lambda m: f"{m.group(1)}:{port}", text)
@@ -1223,13 +1212,9 @@ def _patch_codex_base_url_port(port: int) -> bool:
     return True
 
 
-def _ensure_shim_topology(agent: str, secrets: list[str]) -> None:
-    """手测 r1 拓扑反转：cc-switch worker 挪到 1570x，shim 占据 1572x
-    （运行中会话的内存 env 指向那里）。`proxy config` 幂等持久；失败静默
-    ——上游不支持时整条链仍按旧直连拓扑工作（shim 收不到流量，热切退化
-    为非热切，连通性无损）。"""
+def _configure_native_port(agent: str, secrets: list[str]) -> None:
     try:
-        _direct = SHIM_WIRING[agent][1]
+        _direct = NATIVE_PORTS[agent]
         _run_cli_quiet(
             ["proxy", "-a", agent, "config", "--listen-port", str(_direct)],
             secrets)
@@ -1284,7 +1269,7 @@ def sync_native_queue(agent: str, ordered: list[str]) -> None:
     with closing(sqlite3.connect(_db_path())) as db:
         queued = {r[0] for r in db.execute(
             "SELECT id FROM providers WHERE app_type=? AND in_failover_queue=1", (agent,))}
-    port = SHIM_WIRING[agent][1]
+    port = NATIVE_PORTS[agent]
     if _proxy_listen_port(agent) != port:
         _cli(["proxy", "-a", agent, "config", "--listen-port", str(port)], secrets=secrets)
     if not ordered:
@@ -1351,10 +1336,8 @@ def sync_native_queue(agent: str, ordered: list[str]) -> None:
         _apply_codex_model_catalog(head, live=False, override_foreign=True)
 
 
-def _point_stub_at_shim(agent: str) -> None:
-    """Post-switch wiring (best-effort, never raises)."""
-    shim_port, proxy_port = SHIM_WIRING[agent]
-    target = shim_port if _tcp_listening(shim_port, attempts=1) else proxy_port
+def _restore_native_port(agent: str) -> None:
+    target = NATIVE_PORTS[agent]
     try:
         if agent == "claude":
             _patch_claude_base_url_port(target)
@@ -1362,20 +1345,6 @@ def _point_stub_at_shim(agent: str) -> None:
             _patch_codex_base_url_port(target)
     except Exception:
         pass
-
-
-def _wait_shim_up(deadline_s: float = 3.0) -> bool:
-    """Boot-time helper: the entrypoint starts the shims detached just before
-    its shim-heal call — give them a moment to bind so the heal doesn't race
-    into choosing the direct port."""
-    end = time.monotonic() + deadline_s
-    while True:
-        if (_tcp_listening(SHIM_WIRING["claude"][0], attempts=1)
-                or _tcp_listening(SHIM_WIRING["codex"][0], attempts=1)):
-            return True
-        if time.monotonic() >= end:
-            return False
-        time.sleep(0.25)
 
 
 def _ensure_route_serving(
@@ -1875,7 +1844,7 @@ def op_edit(agent: str, provider_id: str, request: dict[str, Any]) -> list[dict[
             _run_cli_quiet(["proxy", "-a", agent, "enable"], secrets)
         # The re-add can put the global worker port back into the live stub.
         # New sessions must enter the same request router as existing ones.
-        _point_stub_at_shim(agent)
+        _restore_native_port(agent)
     return op_list(agent)
 
 
@@ -2894,7 +2863,7 @@ def _edit_official_claude(
             _cli_switch("claude", row["id"], secrets)
         else:
             _cli_switch_empty_config("claude", row["id"])
-        _point_stub_at_shim("claude")
+        _restore_native_port("claude")
 
 
 def _edit_official_models(row: dict[str, Any], patch: dict[str, Any]) -> None:
@@ -3055,7 +3024,7 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
                         snapshot_secrets(agent, snapshot))
             _ensure_route_serving(agent, snapshot_secrets(agent, snapshot),
                                   probe_attempts=1)
-            _point_stub_at_shim(agent)
+            _restore_native_port(agent)
             if agent == "codex":
                 _apply_codex_model_catalog(row, live=False)
                 _spawn_catalog_refresh(agent)
@@ -3082,10 +3051,7 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
     # window where a stale worker kept serving; the end-state guard
     # (show + TCP verify + unconditional recovery) owns correctness either
     # way. A failed disable still forces the recovery below.
-    # 手测 r1 拓扑反转：把 cc-switch worker 挪到 1570x（幂等持久），
-    # shim 占据 1572x 接管存量会话流量。失败静默——不支持时按旧直连
-    # 拓扑工作（热切退化，连通无损）。
-    _ensure_shim_topology(agent, secrets)
+    _configure_native_port(agent, secrets)
     if _settings_are_real(agent, row):
         # r6#1: pin the row's own key into its auth section BEFORE the switch
         # applies it (non-current rows carry the current provider's key there).
@@ -3117,8 +3083,7 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
             _ensure_route_serving(agent, secrets)
         else:
             _recover_route(agent, secrets)
-        # P3 热切换: route (re)armed — point the live stub at the model shim.
-        _point_stub_at_shim(agent)
+        _restore_native_port(agent)
     elif not disable_ok:
         # Official/direct target: one plain retry — the live files were
         # already rewritten to direct by the switch, so a lingering worker
@@ -3661,7 +3626,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="aisc-cc-provider")
     parser.add_argument("op", choices=["list", "add", "edit", "switch", "delete",
                                        "usage", "fetch-models", "catalog-sync",
-                                       "shim-heal", "templates", "routing", "new-thread"])
+                                       "restore-ports", "templates", "routing", "new-thread"])
     parser.add_argument("--agent", default=None, choices=list(AGENTS),
                         help="agent (required for every op except usage)")
     parser.add_argument("--id", default=None, help="provider id (add/edit/delete)")
@@ -3677,26 +3642,17 @@ def main(argv: list[str] | None = None) -> int:
                              "the switch path spawns this detached)")
     args = parser.parse_args(argv)
 
-    if args.op == "shim-heal":
-        # 手测 r4#3 (2026-09-12): the live claude/codex stub files ride the
-        # PERSISTED config dirs — a container generation that predates the
-        # model shim (or a generation where this agent was never switched)
-        # leaves them pointing at the direct worker port, so every session
-        # started in THIS generation bypasses the shim and provider switches
-        # send stale model names into the new provider. The entrypoint runs
-        # this once right after starting the shims; idempotent, best-effort
-        # (when no shim ever binds the stubs settle on the direct ports —
-        # the pre-shim topology, connectivity intact).
-        _wait_shim_up()
+    if args.op == "restore-ports":
+        # Migrate local stubs left by an older image.
         sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
         import model_routes
         if not model_routes.restore_native_route("claude"):
-            _point_stub_at_shim("claude")
+            _restore_native_port("claude")
             _refresh_claude_picker()
         if not model_routes.restore_native_route("codex") and (_codex_config_dir() / "config.toml").is_file():
             with _catalog_transaction(advance=True):
-                _point_stub_at_shim("codex")
-        print(json.dumps(_envelope("shim-heal", True)))
+                _restore_native_port("codex")
+        print(json.dumps(_envelope("restore-ports", True)))
         return 0
 
     if args.op == "catalog-sync":
@@ -3832,8 +3788,6 @@ def main(argv: list[str] | None = None) -> int:
             sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
             import model_routes
             before = model_routes.picker_before_switch(args.agent)
-            if args.op != "add":
-                model_routes.invalidate(args.agent)
         if args.op == "list":
             providers = op_list(args.agent, reveal_id=args.reveal_id)
         elif args.op == "add":

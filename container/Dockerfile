@@ -452,10 +452,7 @@ COPY container/aisc-cc-provider /usr/local/bin/aisc-cc-provider
 # b5 (2.1.16): skills/MCP/plugins 统一管理适配器（同 provider 模式）。
 COPY container/aisc-extensions-adapter /usr/local/bin/aisc-extensions-adapter
 COPY --chmod=755 container/aisc-proxy-nodes /usr/local/bin/aisc-proxy-nodes
-# P3 热切换：模型映射 shim（15711/15712 → 15721/15722，见 entrypoint）
-COPY container/aisc-model-shim /usr/local/bin/aisc-model-shim
-RUN chmod +x /usr/local/bin/aisc-cc-provider /usr/local/bin/aisc-extensions-adapter \
-        /usr/local/bin/aisc-model-shim
+RUN chmod +x /usr/local/bin/aisc-cc-provider /usr/local/bin/aisc-extensions-adapter
 
 # AISC web 服务访问（svc-1，docs/plans/container-service-access.md）：
 #   aisc-web-gateway  容器内 0.0.0.0:45871，按 Host: p<port>.localhost 把字节流
@@ -483,7 +480,6 @@ RUN sed -i 's/\r$//' \
         /usr/local/bin/aisc-provider-inspect \
         /usr/local/bin/aisc-cc-provider \
         /usr/local/bin/aisc-extensions-adapter \
-        /usr/local/bin/aisc-model-shim \
         /usr/local/bin/aisc-web-gateway \
         /usr/local/bin/aisc-web-expose \
         /usr/local/bin/aisc-web-unexpose \

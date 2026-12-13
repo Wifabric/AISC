@@ -12,8 +12,6 @@ import { i18n } from "../../../i18n";
 import { useRuntimeStore } from "../../../stores/runtime";
 import { useWorkspacesStore } from "../../../stores/workspaces";
 import * as ipc from "../../../lib/ipc";
-import ModelRoutingQuestions from "../ModelRoutingQuestions.vue";
-import ToastHost from "../../../components/ToastHost.vue";
 import CcSwitchUiTab from "../CcSwitchUiTab.vue";
 import type { CcSwitchProvidersResult } from "../../../types";
 
@@ -1038,7 +1036,6 @@ function ROUTING(mode: "direct" | "routing") {
       id: "deepseek", name: "deepseek", models: ["m1"], current: true,
       enabled: true, official: false, queue_enabled: true, policy: "inherit" as const,
     }],
-    rules: { m1: ["deepseek"] },
   };
 }
 
@@ -1135,7 +1132,6 @@ function routingHarness(
       enabled: enabled(p), official: Boolean(p.official), queue_enabled: false,
       policy: (enabled(p) ? "enabled" : "disabled") as "enabled" | "disabled",
     })),
-    rules: { m1: [pools[0]!.id] },
   });
   const fn = vi.fn(async (_ws: string, _rt: string, _agent: string, request: unknown) => {
     const r = request as { action?: string; mode?: typeof mode;
@@ -1520,30 +1516,4 @@ describe("CcSwitchUiTab drag reorder (R10-2)", () => {
       .toEqual(["alpha", "gamma", "beta"]));
     w.unmount();
   });
-});
-
-it("shows automatic failover once without a decision and dismisses it after three seconds", async () => {
-  vi.useFakeTimers();
-  const s = setup();
-  s.runtimeState = "running";
-  setTabState(s, "running", "codex");
-  vi.mocked(ipc.ccSwitchRouting).mockResolvedValueOnce({ pending: [], failover: true })
-    .mockResolvedValueOnce({ pending: [] });
-  const host = mount(ToastHost, { global: { plugins: [i18n] } });
-  const questions = mount(ModelRoutingQuestions, { global: { plugins: [i18n] } });
-  try {
-    await vi.advanceTimersByTimeAsync(1);
-    expect(document.querySelector(".toast-host [role=status]")?.textContent).toContain("已自动切换到备用供应商");
-    expect(questions.find("button").exists()).toBe(false);
-    await vi.advanceTimersByTimeAsync(3000);
-    expect(document.querySelector(".toast-host [role=status]")).toBeNull();
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(document.querySelector(".toast-host [role=status]")).toBeNull();
-    expect(ipc.ccSwitchRouting).toHaveBeenCalledTimes(2);
-    expect(ipc.closeSession).not.toHaveBeenCalled();
-  } finally {
-    questions.unmount();
-    host.unmount();
-    vi.useRealTimers();
-  }
 });
