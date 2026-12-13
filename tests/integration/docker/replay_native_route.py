@@ -1,27 +1,38 @@
 """Offline docker run --rm --network none -v "$PWD:/source:ro" --entrypoint python3
-super-claude:latest /source/tests/integration/docker/replay_native_route.py
+super-claude:latest /source/tests/integration/docker/replay_native_route.py [claude|codex]
 """
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+agent = sys.argv[1] if len(sys.argv) > 1 else "claude"
+assert agent in ("codex", "claude")
+codex = agent == "codex"
 home = Path(tempfile.mkdtemp())
 os.chdir(home)
-config = home / ".claude"
+config = home / ("." + agent)
 config.mkdir()
+(home / ".claude").mkdir(exist_ok=True)
 (home / ".cc-switch").mkdir()
 os.environ.update(HOME=str(home), CC_SWITCH_CONFIG_DIR=str(home / ".cc-switch"),
-                  CLAUDE_CONFIG_DIR=str(config), CODEX_CONFIG_DIR=str(home / ".codex"), NO_PROXY="*", IS_SANDBOX="1",
+                  CODEX_HOME=str(home / ".codex"), CLAUDE_CONFIG_DIR=str(home / ".claude"),
+                  CODEX_CONFIG_DIR=str(home / ".codex"), NO_PROXY="*", IS_SANDBOX="1",
                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1")
 seen = []
 down = set()
+holding = threading.Event()
+release = threading.Event()
+release.set()
 
 
 class Receipt(BaseHTTPRequestHandler):
@@ -31,28 +42,52 @@ class Receipt(BaseHTTPRequestHandler):
     def do_POST(self):
         model = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
         seen.append((self.server.node, model))
+        if codex:
+            assert self.headers.get("Authorization") == "Bearer fixture-" + self.server.node, self.server.node
+        if not release.is_set():
+            holding.set()
+            assert release.wait(15)
         self.send_response(503 if self.server.node in down else 200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
+        if codex:
+            self.wfile.write(b'{"id":"fixture","model":"test","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}')
+            return
         self.wfile.write(b'{"type":"message","role":"assistant","content":[]}')
 
 
 def route(action, **kw):
-    reply = subprocess.run(["python3", "/source/container/aisc-cc-provider", "routing", "--agent", "claude"],
+    if codex:
+        if "provider" in kw:
+            kw["provider"] = kw["provider"].lower()
+        if "order" in kw:
+            kw["order"] = [pid.lower() for pid in kw["order"]]
+    reply = subprocess.run(["python3", "/source/container/aisc-cc-provider", "routing", "--agent", agent],
                            input=json.dumps(dict(action=action, **kw)), text=True, capture_output=True, timeout=30)
     assert not reply.returncode, (reply.stdout, reply.stderr)
     return json.loads(reply.stdout)["routing"]
 
 
-def request(model="claude-opus-5"):
+default = "gpt-6.2-astra" if codex else "claude-opus-5"
+
+
+def request(model=default):
     seen.clear()
-    env = json.loads((config / "settings.json").read_text())["env"]
-    assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:15701", env
-    body = dict(model=model, messages=[dict(role="user", content="hello")], max_tokens=32)
-    req = Request(env["ANTHROPIC_BASE_URL"] + "/v1/messages", json.dumps(body).encode(),
-                  {"Content-Type": "application/json", "anthropic-version": "2023-06-01",
-                   "Authorization": "Bearer " + env["ANTHROPIC_AUTH_TOKEN"]})
-    with urlopen(req, timeout=10) as response:
+    if codex:
+        cfg = tomllib.loads((config / "config.toml").read_text())
+        profile = cfg["model_providers"][cfg["model_provider"]]
+        assert profile["base_url"] == "http://127.0.0.1:15702/v1", profile["base_url"]
+        req = Request(profile["base_url"] + "/responses", json.dumps(dict(model=model, input="hello")).encode(),
+                      {"Content-Type": "application/json",
+                       "Authorization": "Bearer " + profile["experimental_bearer_token"]})
+    else:
+        env = json.loads((config / "settings.json").read_text())["env"]
+        assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:15701", env
+        body = dict(model=model, messages=[dict(role="user", content="hello")], max_tokens=32)
+        req = Request(env["ANTHROPIC_BASE_URL"] + "/v1/messages", json.dumps(body).encode(),
+                      {"Content-Type": "application/json", "anthropic-version": "2023-06-01",
+                       "Authorization": "Bearer " + env["ANTHROPIC_AUTH_TOKEN"]})
+    with urlopen(req, timeout=20) as response:
         assert response.status == 200
     print("requested", model, "received", seen, flush=True)
 
@@ -61,10 +96,18 @@ for pid in "CBA":
     server = ThreadingHTTPServer(("127.0.0.1", 0), Receipt)
     server.node = pid
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    subprocess.run(["cc-switch", "-a", "claude", "provider", "add", "--id", pid, "--name", pid,
-                    "--base-url", f"http://127.0.0.1:{server.server_port}", "--api-key", "fixture-" + pid,
-                    *(["--model", "model-" + pid] if pid != "C" else [])],
-                   stdout=subprocess.DEVNULL, check=True)
+    if codex:
+        reply = subprocess.run(["python3", "/source/container/aisc-cc-provider", "add", "--agent", agent],
+                               input=json.dumps(dict(id=pid.lower(), name=pid, mode="custom",
+                                                     base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                                                     api_key="fixture-" + pid, model="model-" + pid if pid != "C" else "")),
+                               capture_output=True, text=True, timeout=30)
+        assert not reply.returncode, reply.stdout
+    else:
+        subprocess.run(["cc-switch", "-a", agent, "provider", "add", "--id", pid, "--name", pid,
+                        "--base-url", f"http://127.0.0.1:{server.server_port}", "--api-key", "fixture-" + pid,
+                        *(["--model", "model-" + pid] if pid != "C" else [])],
+                       stdout=subprocess.DEVNULL, check=True)
     route("eligibility", mode="routing", provider=pid, policy="enabled")
 route("mode", mode="routing")
 request()
@@ -81,13 +124,13 @@ try:
     request()
 except HTTPError as err:
     print(err.code, seen)
-    assert [pid for pid, _ in seen] == list("ABC")
+    assert err.code == 503 and [pid for pid, _ in seen] == list("ABC")
 else:
     raise AssertionError("all upstreams failed")
 down.clear()
 route("reorder", order=list("CBA"))
 request()
-assert seen == [("C", "claude-opus-5")]
+assert seen == [("C", default)]
 route("eligibility", mode="routing", provider="C", policy="disabled")
 request("model-A")
 assert seen[0][0] == "B"
@@ -95,7 +138,7 @@ route("eligibility", mode="routing", provider="C", policy="enabled")
 request()
 assert seen[0][0] == "C"
 
-(config / ".claude.json").write_text(json.dumps({
+(home / ".claude" / ".claude.json").write_text(json.dumps({
     "theme": "dark", "hasCompletedOnboarding": True,
     "projects": {str(home): {"hasTrustDialogAccepted": True}},
 }))
@@ -115,26 +158,56 @@ def wait_for(marker):
     raise AssertionError(screen)
 
 
-route("reorder", order=list("ABC"))
-tmux("new-session", "-d", "-x", "130", "-y", "44", "claude-real --permission-mode=default")
-try:
+def show_menu():
+    tmux("send-keys", "-l", "/model")
+    time.sleep(.4)
+    tmux("send-keys", "Enter")
+    return wait_for("Select Model and Effort" if codex else "Select model")
+
+
+def launch():
+    command = "codex-real" if codex else "claude-real --permission-mode=default"
+    tmux("new-session", "-d", "-x", "130", "-y", "44", command)
     wait_for("for shortcuts")
+
+
+route("reorder", order=list("ABC"))
+launch()
+try:
     for order in ("ABC", "BAC"):
-        route("reorder", order=list(order))
+        if codex and order == "BAC":
+            # Keep an actual proxy request in flight through the reorder.
+            release.clear()
+            with ThreadPoolExecutor(1) as pool:
+                previous = pool.submit(request)
+                try:
+                    assert holding.wait(5)
+                    route("reorder", order=list(order))
+                finally:
+                    release.set()
+                previous.result()
+                assert seen == [("A", "model-A")]
+        else:
+            route("reorder", order=list(order))
         time.sleep(2)
-        tmux("send-keys", "-l", "/model")
-        time.sleep(.4)
-        tmux("send-keys", "Enter")
-        screen = wait_for("Select model")
+        screen = show_menu()
+        if codex and order == "BAC":
+            # Codex caches the menu. Reordering must leave this session alive.
+            print("before manual restart", [row for row in screen.splitlines() if "model-" in row])
+            request("model-A")
+            assert seen == [("B", "model-B")]
+            tmux("kill-server")
+            time.sleep(.4)
+            launch()
+            screen = show_menu()
         assert "model-" + order[0] in screen and "model-" + order[1] not in screen, screen
-        print([row for row in screen.splitlines() if "Custom" in row])
+        print([row for row in screen.splitlines() if "model-" in row])
         tmux("send-keys", "Escape")
         time.sleep(.3)
         request()
         assert seen[0][0] == order[0]
 finally:
     tmux("kill-server")
-
 
 
 def restart():

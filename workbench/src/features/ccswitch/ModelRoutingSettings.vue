@@ -97,6 +97,9 @@ onMounted(() => { void update({ action: "get" }); });
     {{ t(settings.mode === "aggregate" ? "ccswitch.aggregateOn" :
       settings.mode === "routing" ? "ccswitch.routingOn" : "ccswitch.routingOff") }}
   </p>
+  <p v-if="agent === 'codex' && settings?.mode === 'routing'" class="hint">
+    {{ t("ccswitch.codexRoutingRefresh") }}
+  </p>
   <p v-if="settings && !settings.active" class="hint warn">
     {{ t("ccswitch.routingActivate") }}
   </p>

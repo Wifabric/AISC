@@ -556,6 +556,7 @@ export const zhCN = {
   "ccswitch.mode.aggregate": "聚合",
   "ccswitch.aggregateOn": "当前为聚合模式。",
   "ccswitch.chooseOtherModel": "{agent} · {session} · {model} 暂不可用。请选择本次请求使用的模型。",
+  "ccswitch.codexRoutingRefresh": "若 /model 列表未更新，请在任务完成后手动重启 Codex。",
   "ccswitch.routingOn": "当前使用按模型路由。",
   "ccswitch.routingOff": "当前使用直连。",
   "ccswitch.routingActivate": "请先启用第三方 API 供应商。官方账号通过原生客户端登录。",

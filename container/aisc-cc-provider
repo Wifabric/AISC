@@ -1237,6 +1237,38 @@ def _ensure_shim_topology(agent: str, secrets: list[str]) -> None:
         pass
 
 
+def _block_empty_codex_route(port: int) -> None:
+    """Leave a stopped local endpoint selected even after restoring an official profile."""
+    path = _codex_config_dir() / "config.toml"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    providers = tomllib.loads(text).get("model_providers", {})
+    profile = dict(name="AISC", base_url=f"http://127.0.0.1:{port}/v1",
+                   wire_api="responses", experimental_bearer_token="PROXY_MANAGED")
+    key = "aisc_empty_route"
+    while key in providers and providers[key] != profile:
+        key += "_"
+    text = _set_catalog_option(text, "model_provider", key)
+    if key not in providers:
+        text += f"\n[model_providers.{key}]\n"
+        text += "".join(f"{k} = {json.dumps(v)}\n" for k, v in profile.items())
+    tomllib.loads(text)
+    with ExitStack() as stack:
+        staged = _stage_catalog_file(stack, path, text.encode())
+        staged.chmod(0o600)
+        staged.replace(path)
+
+
+def _serialize_codex_mutation(operation):
+    @wraps(operation)
+    def run(agent, *args, **kwargs):
+        if agent != "codex":
+            return operation(agent, *args, **kwargs)
+        with _catalog_transaction(advance=True):
+            return operation(agent, *args, **kwargs)
+    return run
+
+
+@_serialize_codex_mutation
 def sync_native_queue(agent: str, ordered: list[str]) -> None:
     """Keep the daemon running across reorders. Only cc-switch handles requests."""
     snapshot = read_snapshot(agent)
@@ -1245,6 +1277,10 @@ def sync_native_queue(agent: str, ordered: list[str]) -> None:
     def failover(*args):
         _cli(["failover", "-a", agent, *args], secrets=secrets, what=f"{agent} failover {args[0]}")
 
+    if agent == "codex":
+        for row in snapshot:
+            if row["id"] in ordered:
+                _normalize_codex_row_auth(agent, row)
     with closing(sqlite3.connect(_db_path())) as db:
         queued = {r[0] for r in db.execute(
             "SELECT id FROM providers WHERE app_type=? AND in_failover_queue=1", (agent,))}
@@ -1257,6 +1293,9 @@ def sync_native_queue(agent: str, ordered: list[str]) -> None:
         _pin_current_route(agent, secrets)
         failover("clear", "--yes")
         _cli(["proxy", "-a", agent, "disable"], secrets=secrets)
+        if agent == "codex":
+            _block_empty_codex_route(port)
+            return
         path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
         settings = json.loads(path.read_text()) if path.exists() else {}
         env = settings.setdefault("env", {})
@@ -1291,6 +1330,12 @@ def sync_native_queue(agent: str, ordered: list[str]) -> None:
     # Reapply the head under takeover. The daemon writes native role names
     # to the live picker here, whereas moving the queue alone leaves old names.
     _cli_switch(agent, ordered[0], secrets)
+    if agent == "codex":
+        # Headless takeover does not generate the native /model picker or
+        # the login marker required for the interactive CLI's first run.
+        head = next(row for row in snapshot if row["id"] == ordered[0])
+        _manage_codex_auth_placeholder(remove=False)
+        _apply_codex_model_catalog(head, live=False, override_foreign=True)
 
 
 def _point_stub_at_shim(agent: str) -> None:
@@ -1545,16 +1590,6 @@ def _catalog_transaction(*, advance=False):
                 conn.commit()
     except sqlite3.Error as exc:
         raise AdapterError(ERR_SNAPSHOT, f"Codex catalog coordination failed: {exc}") from exc
-
-
-def _serialize_codex_mutation(operation):
-    @wraps(operation)
-    def run(agent, *args, **kwargs):
-        if agent != "codex":
-            return operation(agent, *args, **kwargs)
-        with _catalog_transaction(advance=True):
-            return operation(agent, *args, **kwargs)
-    return run
 
 
 @_serialize_codex_mutation
@@ -3645,7 +3680,7 @@ def main(argv: list[str] | None = None) -> int:
         if not model_routes.restore_native_route("claude"):
             _point_stub_at_shim("claude")
             _refresh_claude_picker()
-        if (_codex_config_dir() / "config.toml").is_file():
+        if not model_routes.restore_native_route("codex") and (_codex_config_dir() / "config.toml").is_file():
             with _catalog_transaction(advance=True):
                 _point_stub_at_shim("codex")
         print(json.dumps(_envelope("shim-heal", True)))
@@ -3807,9 +3842,9 @@ def main(argv: list[str] | None = None) -> int:
             if not args.id:
                 raise AdapterError(ERR_BAD_REQUEST, "delete requires --id")
             providers = op_delete(args.agent, args.id)
-        if args.agent == "claude" and args.op in ("add", "edit", "delete"):
+        if args.op in ("add", "edit", "delete"):
             try:
-                if not model_routes.restore_native_route(args.agent, before):
+                if not model_routes.restore_native_route(args.agent, before) and args.agent == "claude":
                     _refresh_claude_picker(before)
             except (ValueError, OSError, sqlite3.Error, model_routes.adapter()["AdapterError"]) as exc:
                 raise AdapterError(ERR_CLI, f"Provider saved, route refresh failed: {exc}") from exc

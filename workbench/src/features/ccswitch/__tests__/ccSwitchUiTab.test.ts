@@ -1063,6 +1063,17 @@ describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
     w.unmount();
   });
 
+  it("only suggests a manual model list refresh in Codex routing", async () => {
+    setup();
+    vi.mocked(ipc.ccSwitchRouting).mockResolvedValue(ROUTING("routing"));
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.get('[data-mode="routing"]').attributes("aria-checked")).toBe("true"));
+    expect(w.text()).not.toContain("手动重启 Codex");
+    await w.get('button[aria-label="Codex"]').trigger("click");
+    await vi.waitFor(() => expect(w.text()).toContain("手动重启 Codex"));
+    w.unmount();
+  });
+
   it("keeps an independent global selection per engine (Claude / Codex)", async () => {
     setup();
     vi.mocked(ipc.ccSwitchRouting).mockImplementation(

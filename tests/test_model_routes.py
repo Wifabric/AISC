@@ -451,14 +451,7 @@ def test_routing_mode_needs_only_active_ordered_candidates(tmp_path, monkeypatch
     assert settings["rules"] == {}
 
 
-def test_switching_to_routing_or_aggregate_repoints_entrypoint_before_check(tmp_path, monkeypatch):
-    """preview.5 手测：直连态切 routing/aggregate 必须先改指入口到 shim
-    （_point_stub_at_shim）再 check_entrypoint，否则入口还停在 1570x 代理时
-    直接报「Re-activate a third-party provider」。
-
-    本 seam 用 mock：_point_stub_at_shim / check_entrypoint 是 adapter 副作用，
-    这里只验证控制流顺序；真实 heal（改指入口）与真机派发由 HANDTEST 真机
-    覆盖（CODING_STANDARDS「跨层测试不得 mock 被测 seam」的声明豁免）。"""
+def test_codex_switching_verifies_each_entrypoint_after_activation(tmp_path, monkeypatch):
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
     rows = {pid: (dict(id=pid, name=pid, is_current=pid == "A",
                        routing_policy="enabled", aggregate_policy="enabled"), ["m"])
@@ -467,18 +460,19 @@ def test_switching_to_routing_or_aggregate_repoints_entrypoint_before_check(tmp_
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
     order = []
     monkeypatch.setattr(routes, "adapter", lambda: {
-        "op_switch": lambda agent, pid: None,  # D-20: mode 动作总是重指
+        "op_switch": lambda agent, pid: None,
+        "sync_native_queue": lambda agent, ordered: order.append(ordered),
         "_point_stub_at_shim": lambda agent: order.append(f"stub:{agent}"),
     })
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: order.append(f"check:{agent}"))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native=False: order.append(("check", native)))
 
     routes.control("codex", {"action": "mode", "mode": "aggregate"})
     assert routes.control("codex", {})["mode"] == "aggregate"
-    assert order == ["stub:codex", "check:codex"]  # heal BEFORE check
+    assert order == ["stub:codex", ("check", False)]  # heal BEFORE check
 
     routes.control("codex", {"action": "mode", "mode": "routing"})
     assert routes.control("codex", {})["mode"] == "routing"
-    assert order == ["stub:codex", "check:codex", "stub:codex", "check:codex"]
+    assert order == ["stub:codex", ("check", False), ["A", "B"], ("check", True)]
 
 
 def test_aggregate_mode_with_no_third_party_fails_fast(tmp_path, monkeypatch):
@@ -798,7 +792,7 @@ def failover_proxy(tmp_path, monkeypatch, request):
         yield proxy
 
 
-@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+@pytest.mark.parametrize("mode", ["aggregate"])
 def test_inflight_reorder_preserves_fallback_and_refreshes_new_request(failover_proxy, mode, monkeypatch):
     proxy = failover_proxy
     proxy.rows["A"][0].update(routing_policy="inherit", aggregate_policy="inherit")
@@ -833,7 +827,7 @@ def test_inflight_reorder_preserves_fallback_and_refreshes_new_request(failover_
     assert proxy.seen == [("A", "m"), ("C", "m"), ("B", "m")]
 
 
-@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+@pytest.mark.parametrize("mode", ["aggregate"])
 def test_inflight_reorder_during_output_keeps_stream(failover_proxy, mode):
     proxy = failover_proxy
     routes.control("codex", {"action": "mode", "mode": mode})
@@ -864,7 +858,8 @@ def test_inflight_reorder_during_output_keeps_stream(failover_proxy, mode):
     assert proxy.seen == [("A", "m"), ("C", "m")]
 
 
-def test_claude_syncs_full_native_queue_without_filtering_models(tmp_path, monkeypatch):
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_syncs_full_native_queue_without_filtering_models(tmp_path, monkeypatch, agent):
     rows = _ordered_rows(tmp_path, monkeypatch)
     rows["A"][1].clear()
     rows["B"][1][:] = ["custom"]
@@ -874,15 +869,15 @@ def test_claude_syncs_full_native_queue_without_filtering_models(tmp_path, monke
     api["sync_native_queue"] = lambda agent, ordered: queues.append(ordered)
     api["op_switch"] = api["_point_stub_at_shim"] = lambda *args: pytest.fail("legacy dispatch")
     monkeypatch.setattr(routes, "adapter", lambda: api)
-    routes.control("claude", {"action": "mode", "mode": "routing"})
-    routes.control("claude", {"action": "reorder", "order": ["C", "B", "A"]})
+    routes.control(agent, {"action": "mode", "mode": "routing"})
+    routes.control(agent, {"action": "reorder", "order": ["C", "B", "A"]})
     for pid in ("B", "A"):
-        routes.control("claude", {"action": "eligibility", "mode": "routing",
+        routes.control(agent, {"action": "eligibility", "mode": "routing",
                                   "provider": pid, "policy": "disabled"})
     assert queues == [["A", "B"], ["B", "A"], ["A"], []]
 
 
-@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+@pytest.mark.parametrize("mode", ["aggregate"])
 def test_failover_in_order_then_restart_at_preferred(failover_proxy, mode):
     proxy = failover_proxy
     routes.control("codex", {"action": "mode", "mode": mode})
@@ -901,7 +896,7 @@ def test_failover_in_order_then_restart_at_preferred(failover_proxy, mode):
     assert proxy.seen == [("A", "m")]
 
 
-@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+@pytest.mark.parametrize("mode", ["aggregate"])
 def test_failover_rejects_bad_request_without_replay(failover_proxy, mode):
     proxy = failover_proxy
     routes.control("codex", {"action": "mode", "mode": mode})
@@ -911,7 +906,7 @@ def test_failover_rejects_bad_request_without_replay(failover_proxy, mode):
     assert proxy.seen == [("A", "m")]
 
 
-@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+@pytest.mark.parametrize("mode", ["aggregate"])
 def test_failover_before_output_only(failover_proxy, mode):
     proxy = failover_proxy
     routes.control("codex", {"action": "mode", "mode": mode})
@@ -938,7 +933,7 @@ def test_failover_before_output_only(failover_proxy, mode):
     assert proxy.seen == [("A", "m")]
 
 
-@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+@pytest.mark.parametrize("mode", ["aggregate"])
 def test_truncated_retry_does_not_complete_or_notify(failover_proxy, mode):
     proxy = failover_proxy
     routes.control("codex", {"action": "mode", "mode": mode})
@@ -1050,7 +1045,7 @@ def test_aggregate_failover_requires_a_choice_after_exhaustion(failover_proxy, d
         assert proxy.seen == [("A", "m"), ("B", "m"), ("C", "other")]
 
 
-@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+@pytest.mark.parametrize("mode", ["aggregate"])
 @pytest.mark.parametrize("has_alternate", [False, True])
 @pytest.mark.parametrize("reorder", [False, True])
 def test_failover_client_disconnect_stops_native_retry(failover_proxy, mode, tmp_path, has_alternate, reorder):
@@ -1200,7 +1195,7 @@ def test_native_picker_dispatch(tmp_path, failover_proxy):
         assert [name for _, name in reopen()] == ["personal"]
 
 
-@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+@pytest.mark.parametrize("mode", ["aggregate"])
 def test_first_response_deadline_ignores_setup_and_heartbeats(failover_proxy, mode, monkeypatch):
     proxy = failover_proxy
     routes.control("codex", {"action": "mode", "mode": mode})
@@ -1225,7 +1220,7 @@ def test_first_response_deadline_ignores_setup_and_heartbeats(failover_proxy, mo
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Linux worker process")
-@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+@pytest.mark.parametrize("mode", ["aggregate"])
 def test_upstream_connection_deadline_excludes_local_listener(failover_proxy, mode, monkeypatch, tmp_path):
     proxy = failover_proxy
     routes.control("codex", {"action": "mode", "mode": mode})
@@ -1267,7 +1262,7 @@ def test_upstream_connection_deadline_excludes_local_listener(failover_proxy, mo
         proxy.seen.clear()
 
 
-@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+@pytest.mark.parametrize("mode", ["aggregate"])
 def test_idle_timeout_reports_without_replay(failover_proxy, mode, monkeypatch):
     proxy = failover_proxy
     routes.control("codex", {"action": "mode", "mode": mode})
@@ -1302,7 +1297,7 @@ def test_idle_timeout_reports_without_replay(failover_proxy, mode, monkeypatch):
     assert proxy.seen == [("A", "m"), ("A", "m")]
 
 
-@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+@pytest.mark.parametrize("mode", ["aggregate"])
 def test_empty_setup_is_not_output_but_normal_completion_is(failover_proxy, mode):
     proxy = failover_proxy
     routes.control("codex", {"action": "mode", "mode": mode})
@@ -1331,7 +1326,7 @@ def test_workbench_notice_source(failover_proxy, tmp_path):
     assert proxy.seen == [("A", "m"), ("B", "m"), ("C", "m")]
 
 
-@pytest.mark.parametrize("mode", ["routing", "aggregate"])
+@pytest.mark.parametrize("mode", ["aggregate"])
 def test_failover_feedback_only_for_completed_retry(failover_proxy, mode, capsys):
     proxy = failover_proxy
     routes.control("codex", {"action": "mode", "mode": mode})
