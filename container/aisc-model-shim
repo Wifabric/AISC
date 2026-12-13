@@ -427,6 +427,8 @@ class ShimHandler(BaseHTTPRequestHandler):
         if self.command == "POST":
             try:
                 policy = model_routes.policy(self.agent)
+                if model_routes.native_route(self.agent, policy[0]):
+                    raise model_routes.RouteError("Reopen the session to use native routing")
                 if model_routes.state_path() and policy[0] != "direct":
                     self._route(body, policy)
                     return

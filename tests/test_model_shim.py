@@ -225,18 +225,22 @@ class HttpRoundTripTests(unittest.TestCase):
                 mock.patch.object(S.model_routes, "catalog", return_value=(providers, True)), \
                 mock.patch.object(S.model_route_worker, "endpoint", endpoint):
             settings = Path(tmp) / "settings.json"
-            for mode in ("routing", "aggregate"):
-                with S.model_routes.state() as db:
-                    db.execute("INSERT OR REPLACE INTO mode VALUES('claude',?)", (mode,))
-                settings.write_text("{}")
-                providers["blank"][0].update(is_current=True)
-                providers["custom"][0].update(is_current=False)
+            with S.model_routes.state() as db:
+                db.execute("INSERT OR REPLACE INTO mode VALUES('claude','routing')")
+            with self.assertRaises(urllib.error.HTTPError):
                 send(native, "blank", native)
-                send("opus-a", "custom", "opus-a")
-                providers["blank"][0].update(is_current=False)
-                providers["custom"][0].update(is_current=True)
-                settings.write_text(json.dumps({"env": {role: native, role + "_NAME": "opus-a"}}))
-                send(native, "custom", "opus-a")
+            self.assertEqual(selected, [])
+            with S.model_routes.state() as db:
+                db.execute("INSERT OR REPLACE INTO mode VALUES('claude',?)", ("aggregate",))
+            settings.write_text("{}")
+            providers["blank"][0].update(is_current=True)
+            providers["custom"][0].update(is_current=False)
+            send(native, "blank", native)
+            send("opus-a", "custom", "opus-a")
+            providers["blank"][0].update(is_current=False)
+            providers["custom"][0].update(is_current=True)
+            settings.write_text(json.dumps({"env": {role: native, role + "_NAME": "opus-a"}}))
+            send(native, "custom", "opus-a")
 
     def test_rewrite_and_stream(self) -> None:
         # Prime the tables cache with a mapping decision.
