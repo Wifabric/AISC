@@ -112,7 +112,8 @@ def test_preview_limit_and_reuse(monkeypatch):
     for number in (3, 4):
         with pytest.raises(SystemExit, match="already used"):
             preview.preflight(args, "2.2.2", number)
-    preview.preflight(args, "2.2.2", 5)
+    with pytest.raises(SystemExit, match="decisions.md"):
+        preview.preflight(args, "2.2.2", 5)
     refs["refs/heads/develop"] = "b" * 40
     with pytest.raises(SystemExit, match="changed"):
         preview.preflight(args, "2.2.2", 5)
@@ -125,3 +126,59 @@ def test_latest_push_failure_wins(monkeypatch):
         run, dict(run, id=3, conclusion="failure")]})
     with pytest.raises(SystemExit):
         preview.check_ci("head")
+
+
+def test_read_retries_do_not_retry_auth_or_tls(monkeypatch):
+    delays = []
+    monkeypatch.setattr(preview.time, "sleep", delays.append)
+    steps = iter([TimeoutError(), preview.URLError(preview.ssl.SSLEOFError()), "ok"])
+    def read():
+        value = next(steps)
+        if isinstance(value, Exception):
+            raise value
+        return value
+    assert preview.retry_read(read) == "ok"
+    assert delays == [1, 2]
+    for error in (preview.HTTPError("url", 403, "denied", None, None),
+                  preview.URLError(preview.ssl.SSLCertVerificationError())):
+        with pytest.raises(preview.URLError):
+            preview.retry_read(lambda: (_ for _ in ()).throw(error))
+    assert delays == [1, 2]
+
+
+def test_resume_verifies_without_push(monkeypatch):
+    sha = "a" * 40
+    monkeypatch.setattr(sys, "argv", ["cmd", "2.2.2-preview.6", sha, "--publish", "--evidence", "unused"])
+    def git(*cmd):
+        assert cmd[0] == "remote"
+        return "https://github.com/Wifabric/AISC.git"
+    monkeypatch.setattr(preview, "git", git)
+    monkeypatch.setattr(preview, "check_ci", lambda s: None)
+    monkeypatch.setattr(preview, "verify", lambda *a: a)
+    refs = {"refs/tags/v2.2.2-preview.6": sha}
+    monkeypatch.setattr(preview, "refs", lambda base: refs)
+    assert preview.main() == ("2.2.2-preview.6", "2.2.2", sha, True)
+    refs["refs/tags/v2.2.2-preview.6"] = "b" * 40
+    with pytest.raises(SystemExit, match="mismatch"):
+        preview.main()
+
+
+def test_only_matching_published_decision_authorizes(monkeypatch,tmp_path):
+    from types import SimpleNamespace
+    monkeypatch.setattr(preview,"ROOT",tmp_path)
+    from shutil import copyfile
+    (tmp_path/"scripts/acceptance").mkdir(parents=True)
+    copyfile(Path(__file__).parents[1]/"scripts/acceptance/decision.py",tmp_path/"scripts/acceptance/decision.py")
+    path="docs/plans/2.2.2-dev-plans/decisions.md"
+    (tmp_path/path).parent.mkdir(parents=True)
+    args=SimpleNamespace(commit="c"*40,publish=True,decision=path+"#D-8")
+    monkeypatch.setattr(preview,"product_version",lambda:"2.2.2")
+    monkeypatch.setattr(preview,"refs",lambda _:{"refs/heads/develop":args.commit})
+    monkeypatch.setattr(preview,"git",lambda *a:args.commit if a[0]=="rev-parse" else "")
+    good="### D-8 · release\n主开发「确认发布」\ndecision|D-8|publish|2.2.2-preview.7|主开发|develop|确认发布"
+    for text in [good.replace("publish","upgrade"), good.replace("preview.7","preview.6"),""]:
+        (tmp_path/path).write_text(text,encoding="utf8")
+        with pytest.raises(SystemExit):
+            preview.preflight(args,"2.2.2",7)
+    (tmp_path/path).write_text(good,encoding="utf8")
+    preview.preflight(args,"2.2.2",7)

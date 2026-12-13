@@ -425,6 +425,8 @@ D-35 对实施期的版本安排已执行。发布准备采用此前讨论的 Co
 <a id="D-40"></a>
 ### D-40 · 2026-12-13 · preview.5 反馈正式开启第 14 批（b14）
 
+decision|D-40|batch|2.2.2|主开发|b14 preview.5 U-23 U-24|正式开始**开启第 14 批，纳入 U-23、U-24**
+
 主开发原话「正式开始**开启第 14 批，纳入 U-23、U-24**」。按[批次前澄清汇总](#preview5-scope)正式开批，纳入 [U-23 覆盖升级可靠性](#D-38) 和 [U-24 终端显示与恢复](#D-39)，均为 P0。沿用表内排除项和风险。阶段 4 继续，下一步由主开发选择本批流程。本次开批不授权发布下一预览版或签收 preview.5。
 
 <a id="D-41"></a>
@@ -450,12 +452,16 @@ D-35 对实施期的版本安排已执行。发布准备采用此前讨论的 Co
 <a id="D-45"></a>
 ### D-45 · 2026-12-13 · 第 14 批合入与 preview.6 授权
 
+decision|D-45|publish|2.2.2-preview.6|主开发|develop|继续按 version-cycle 走，合入 develop，CI 通过后构建 preview.6，进行真机验收
+
 主开发原话「继续按 version-cycle 走，合入 develop，CI 通过后构建 preview.6，进行真机验收」。来源 preview.5，范围为第 14 批 U-23、U-24 及 R1–R7。批准 [PR #152](https://github.com/Wifabric/AISC/pull/152) 合入 develop，授权第五次 CI 预览。此前 CI 版本为 .1、.2、.4、.5，本地 .3 不计。
 
 核对同一干净 develop 提交的 Workbench、CLI、Linux/macOS 三条 push CI 成功及发布门禁 PASS 后，使用项目发布入口创建 v2.2.2-preview.6，由 CI 生成安装包和校验文件。核验 SHA-256 后按 [#151](https://github.com/Wifabric/AISC/issues/151) 执行安装版验收，保留首次结果和干预复测。本次不含验收签收、下一批开工、收尾或正式发布。
 
 <a id="D-46"></a>
 ### D-46 · 2026-12-13 · preview.6 本机验收边界
+
+decision|D-46|upgrade|2.2.2-preview.6|主开发|E:/AISC Workbench|允许直接覆盖升级并重建镜像，保留工作区数据，故障注入只在隔离环境执行
 
 主开发答「允许直接覆盖升级并重建镜像，保留工作区数据，故障注入只在隔离环境执行」。经 [D-45](#D-45) 发布后执行，[逐版记录](preview6.md)保留真实安装与隔离验证各自的结果。
 

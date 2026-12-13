@@ -37,7 +37,8 @@ on:
       - 'scripts/acceptance/**'
       - 'tests/test_agent_release.py'
       - 'tests/test_preview_acceptance.py'
-      - 'scripts/gate-scope.sh'
+      - 'scripts/worktree-tools.py'
+      - 'tests/test_worktree_tools.py'
       - 'scripts/setup-subagent-worktree.sh'
       - 'scripts/baseline/**'
       - 'scripts/verify-cli-install.py'
@@ -71,7 +72,8 @@ on:
       - 'scripts/acceptance/**'
       - 'tests/test_agent_release.py'
       - 'tests/test_preview_acceptance.py'
-      - 'scripts/gate-scope.sh'
+      - 'scripts/worktree-tools.py'
+      - 'tests/test_worktree_tools.py'
       - 'scripts/setup-subagent-worktree.sh'
       - 'scripts/baseline/**'
       - 'scripts/verify-cli-install.py'
@@ -113,6 +115,9 @@ jobs:
       - name: Production terminal protocol in Chromium
         working-directory: workbench
         run: npm run test:protocol
+
+      - name: Installed desktop probe contracts
+        run: node --test scripts/acceptance/desktop/screen.test.mjs
 
   rust:
     # 2026-10-26/27: ubuntu-latest apt twice hung without output for hours.

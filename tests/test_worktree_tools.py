@@ -1,0 +1,89 @@
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("tools", ROOT / "scripts/worktree-tools.py")
+tools = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tools)
+
+
+@pytest.mark.parametrize("name", ["..", ".", "", "../other", "x/y", r"x\y", "C:bad"])
+def test_rejects_unsafe_name_before_git(tmp_path, name):
+    with pytest.raises(SystemExit):
+        tools.finish(tmp_path, name, True)
+
+
+def test_dependency_error_precedes_compilation(tmp_path):
+    with pytest.raises(SystemExit, match="aisc-x86_64-pc-windows-msvc.exe"):
+        tools.dependencies(tmp_path)
+
+
+def test_archive_and_refuse_unaccounted_files(tmp_path, monkeypatch):
+    source = tmp_path / "integration"
+    root = tmp_path / ".codex/worktrees/b50/AISC"
+    root.mkdir(parents=True)
+    source.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(tools, "source_for", lambda s, branch: root if branch=="ticket" else source)
+    removed = []
+    def git(cwd, *args):
+        if args[0] == "branch":
+            return "ticket"
+        if args[0] == "rev-parse":
+            return str(tmp_path) if "--git-common-dir" in args else "a"*40
+        if args[0] == "ls-files":
+            return ".tools/gates/run/gate.log\0" + ("keep" if (root/"keep").exists() else "")
+        if args[:2] == ("worktree", "remove"):
+            assert args[2:] == (str(root),)
+            removed.append(args[2])
+            return ""
+        return ""
+    monkeypatch.setattr(tools, "git", git)
+    tools.register(root, source, "integration", {})
+    evidence = root/".tools/gates/run/gate.log"
+    evidence.parent.mkdir(parents=True)
+    evidence.write_bytes(b"gate")
+    (root/"keep").touch()
+    with pytest.raises(SystemExit, match="unclassified"):
+        tools.finish(source, "b50", True)
+    assert not removed
+    (root/"keep").unlink()
+    tools.finish(source, "b50", False)
+    assert not removed and not (source/".tools/worktree-archive").exists()
+    # Mock Git leaves the checkout in place. The postcondition must catch that.
+    with pytest.raises(SystemExit, match="incomplete"):
+        tools.finish(source, "b50", True)
+    manifest = next(source.rglob("manifest.json"))
+    assert removed == [str(root)]
+    assert json.loads(manifest.read_text())["files"][evidence.relative_to(root).as_posix()] == hashlib.sha256(b"gate").hexdigest()
+
+
+def test_link_escape(tmp_path):
+    other = tmp_path/"outside"
+    other.mkdir()
+    try:
+        (tmp_path/"link").symlink_to(other,target_is_directory=True)
+    except OSError:
+        if not shutil.which("pwsh") or tools.os.name != "nt":
+            pytest.skip("symlinks unavailable")
+        subprocess.run(["pwsh", "-NoProfile", "-Command",
+                        "New-Item -ItemType Junction -Path link -Target (Resolve-Path outside).Path -ErrorAction Stop"],
+                       cwd=tmp_path, check=True)
+    with pytest.raises(SystemExit,match="unexpected link"):
+        tools.plain_path(tmp_path, "link/child")
+
+
+@pytest.mark.skipif(not shutil.which("pwsh"), reason="PowerShell 7 unavailable")
+def test_vm_scripts_parse_and_refuse_wrong_guest(tmp_path):
+    vm = ROOT / "scripts/acceptance/vm"
+    subprocess.run(["pwsh","-NoProfile","-Command",
+        "Get-ChildItem *.ps1 | ForEach-Object { $e=$null; [void][Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$null,[ref]$e); if ($e) {throw $e[0]} }"],check=True,cwd=vm)
+    result = subprocess.run(["pwsh","-NoProfile","-File",str(vm/"guest.ps1"),"-Installer","none",
+        "-OutputDir",str(tmp_path/"out"),"-Scenario","Fresh","-GuestUUID","wrong","-Execute"],capture_output=True)
+    assert result.returncode and not (tmp_path/"out").exists()

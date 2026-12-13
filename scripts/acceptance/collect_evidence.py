@@ -123,6 +123,19 @@ def run_case(node, bundle, image, directory):
     return result
 
 
+def candidate_commit(installer, identity):
+    path = installer.parent / "candidate.json"
+    if not path.exists():
+        return None
+    manifest = json.loads(path.read_text(encoding="utf8"))
+    if (not re.fullmatch("[a-f0-9]{40}", manifest["commit"])
+            or any(manifest.get(k) != identity[k] for k in ("version", "sha256"))):
+        raise ValueError("wrong candidate manifest")
+    if manifest.get("tag") != "v" + identity["version"] or manifest.get("conclusion") != "success":
+        raise ValueError("candidate release not verified")
+    return manifest["commit"]
+
+
 def installer_info(installer):
     match = re.fullmatch(r"AISC-Workbench-(\d+\.\d+\.\d+(?:-[\w.-]+)?)-setup\.exe", installer.name)
     if not match:
@@ -222,6 +235,9 @@ def main():
                           intervened=prior.get("intervened", False) or args.intervention != "none")
         phase = "install"
         report["installer"] = installer_info(args.installer)
+        commit = candidate_commit(args.installer, report["installer"])
+        if commit:
+            report["commit"] = commit
         if args.previous:
             previous_id = prior.get("installer", prior.get("install", {})).get("sha256")
             if previous_id and previous_id != report["installer"]["sha256"]:

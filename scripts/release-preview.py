@@ -7,7 +7,10 @@ from pathlib import Path
 import re
 import subprocess
 import time
-from urllib.error import HTTPError
+import runpy
+import ssl
+from http.client import IncompleteRead, RemoteDisconnected
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,13 +27,52 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
 
+def retry_read(action):
+    """Retry only reads. Never retry a push, certificate failure or invalid evidence."""
+    for attempt in range(4):
+        try:
+            return action()
+        except HTTPError as exc:
+            if exc.code not in (408, 429, 500, 502, 503, 504):
+                raise
+            reason = f"HTTP {exc.code}"
+        except (URLError, TimeoutError, ConnectionError, IncompleteRead, ssl.SSLEOFError,
+                RemoteDisconnected, subprocess.CalledProcessError) as exc:
+            cause = getattr(exc, "reason", exc)
+            if isinstance(cause, ssl.SSLCertVerificationError):
+                raise
+            reason = type(cause).__name__
+        if attempt == 3:
+            raise SystemExit(f"{reason}: read retries exhausted. Check tag and resume with -VerifyOnly")
+        print(f"{reason}: retrying read in {2**attempt}s", flush=True)
+        time.sleep(2**attempt)
+
+
+def read_url(request, timeout, size=None):
+    def fetch():
+        with urlopen(request, timeout=timeout) as response:
+            data = response.read()
+        if size is not None and len(data) != size:
+            raise IncompleteRead(data, size)
+        return data
+    return retry_read(fetch)
+
+
+def persist(version, name, data):
+    folder = ROOT / ".tools/previews" / version
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf8")
+    tmp.replace(path)
+
+
 def api(path):
     headers = {"Accept": "application/vnd.github+json"}
     token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN") or os.getenv("AISC_GH_API_TOKEN")
     if token:
         headers["Authorization"] = "Bearer " + token
-    with urlopen(Request(f"https://api.github.com/repos/{REPO}/{path}", headers=headers), timeout=30) as response:
-        return json.load(response)
+    return json.loads(read_url(Request(f"https://api.github.com/repos/{REPO}/{path}", headers=headers), 30))
 
 
 def latest(workflow, ref, sha):
@@ -59,7 +101,7 @@ def check_evidence(file, sha):
 
 
 def refs(base):
-    lines = git("ls-remote", "origin", "refs/heads/develop", f"refs/tags/v{base}-preview.*")
+    lines = retry_read(lambda: git("ls-remote", "origin", "refs/heads/develop", f"refs/tags/v{base}-preview.*"))
     return {name: sha for sha, name in (line.split() for line in lines.splitlines())}
 
 
@@ -76,6 +118,15 @@ def preflight(args, base, number):
     require(number > max(prior, default=0), "Preview already used or older")
     if len(prior) >= 3:
         require(args.decision and args.decision.strip(), "Preview limit reached. Supply lead decision reference")
+    if args.decision or getattr(args, "publish", False):
+        path, _, ref = (args.decision or "").partition("#")
+        expected = f"docs/plans/{base}-dev-plans/decisions.md"
+        require(path == expected, "Expected project decisions.md#D-N")
+        validator = runpy.run_path(str(ROOT / "scripts/acceptance/decision.py"))["require_decision"]
+        try:
+            validator((ROOT / path).parent, ref, "publish", f"{base}-preview.{number}", "develop")
+        except (ValueError, OSError) as exc:
+            raise SystemExit(f"Invalid publish decision: {exc}") from exc
         print("Lead decision", args.decision)
 
 
@@ -91,31 +142,50 @@ def verify_assets(version):
         item = assets[filename]
         url = f"https://github.com/{REPO}/releases/download/v{version}/{filename}"
         require(item["browser_download_url"] == url, "Unexpected asset URL")
-        with urlopen(url, timeout=120) as response:
-            blob = response.read()
+        cached = folder / filename
+        if (filename == name and item.get("digest") and cached.is_file() and cached.stat().st_size == item["size"]
+                and hashlib.sha256(cached.read_bytes()).hexdigest() == checksum[:64]):
+            blob = cached.read_bytes()
+        else:
+            blob = read_url(url, 120, item["size"])
+        if item.get("digest"):
+            require(item["digest"] == "sha256:" + hashlib.sha256(blob).hexdigest(), "Release digest mismatch")
         require(len(blob) == item["size"] > 0, "Incomplete asset")
         if filename != name:
             checksum = blob.decode("ascii").strip()
             require(re.fullmatch(r"[0-9a-f]{64}  " + re.escape(name), checksum), "Invalid checksum file")
         else:
             require(hashlib.sha256(blob).hexdigest() == checksum[:64], "Installer SHA256 mismatch")
-            (folder / name).write_bytes(blob)
+            if not cached.is_file() or hashlib.sha256(cached.read_bytes()).hexdigest() != checksum[:64]:
+                partial = cached.with_suffix(".download")
+                partial.write_bytes(blob)
+                partial.replace(cached)
             (folder / (name + ".sha256")).write_text(checksum + "\n", encoding="ascii")
             print(folder / name, checksum[:64])
+            return checksum[:64]
 
 
 def verify(version, base, sha, wait):
     tag = "v" + version
     key = "refs/tags/" + tag
     deadline = time.monotonic() + (3600 if wait else 0)
+    previous = None
     while True:
         remote = refs(base)
         require(remote.get(key + "^{}", remote.get(key)) == sha, "Tag target mismatch")
         run = latest("nsis-installer.yml", tag, sha)
+        state = dict(version=version, commit=sha, tag=tag, run_id=run and run["id"],
+                     status=run["status"] if run else "waiting", conclusion=run and run.get("conclusion"))
+        if state != previous:
+            persist(version, "release-state.json", state)
+            print("NSIS", state["run_id"], state["status"], state["conclusion"], flush=True)
+            previous = state
         if run and run["status"] == "completed":
             require(run["conclusion"] == "success", run["html_url"])
             print(run["html_url"])
-            return verify_assets(version)
+            digest = verify_assets(version)
+            persist(version, "candidate.json", dict(state, sha256=digest))
+            return
         require(time.monotonic() < deadline, "NSIS not complete. Resume with -VerifyOnly")
         time.sleep(60)
 
@@ -136,6 +206,14 @@ def main():
     remote = f"https://github.com/{REPO}.git"
     for opt in ([], ["--push"]):
         require(git("remote", "get-url", *opt, "--all", "origin") == remote, "Unexpected origin")
+    if args.publish:
+        existing = refs(base)
+        tag = "refs/tags/v" + args.version
+        if tag in existing:
+            require(existing.get(tag + "^{}", existing[tag]) == args.commit, "Tag target mismatch")
+            print("Tag exists. Resuming verification only.")
+            check_ci(args.commit)
+            return verify(args.version, base, args.commit, True)
     if args.verify_only:
         check_ci(args.commit)
         return verify(args.version, base, args.commit, False)
@@ -146,7 +224,13 @@ def main():
     require(args.evidence, "Missing gate result")
     check_evidence(args.evidence, args.commit)
     preflight(args, base, int(number))
-    git("push", "origin", f"{args.commit}:refs/tags/v{args.version}")
+    tag = "refs/tags/v" + args.version
+    persist(args.version, "release-state.json", dict(version=args.version, commit=args.commit,
+                                                   tag="v" + args.version, status="pushing"))
+    try:
+        git("push", "origin", f"{args.commit}:{tag}")
+    except subprocess.CalledProcessError:
+        require(refs(base).get(tag) == args.commit, "Push unresolved. Inspect remote; never force-push.")
     verify(args.version, base, args.commit, True)
 
 

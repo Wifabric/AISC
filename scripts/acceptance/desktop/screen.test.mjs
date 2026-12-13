@@ -77,3 +77,22 @@ test("injection stays on the selected view, spans rebuilds and is removable", as
   await page.waitForTimeout(100);
   assert.match(await page.evaluate(() => other.buffer.active.getLine(0).translateToString(true)), /outside/);
 });
+
+import {sample, safeDiagnostic} from "./auto-recovery.mjs";
+
+test("stream records only the most recent complete counter line", () => {
+  const line = "sid=1 pid=2 step=7 session=deadbeef k=3 ansi=1 private=1";
+  const point = sample({text:"private token\n" + line + "\n" + line.replace("step=7","step=8"),renderer:"DOM"});
+  assert.equal(point.step,8);
+  assert.equal(point.keys,3);
+  assert.equal(sample({text:line.replace("deadbeef","unknown")}),null);
+  assert.ok(!JSON.stringify(point).includes("token"));
+});
+
+test("diagnostics have an exact schema and candidate identity", () => {
+  const base = {version:"2.2.2-preview.6", renderer:"webgl", error:"write-error"};
+  const accepts = d => safeDiagnostic(JSON.stringify(d),base.version,"WebGL");
+  assert.ok(accepts(base));
+  for (const extra of [{text:"private"}, {error:"/home/test"}, {version:"older"}, {renderer:"dom"}])
+    assert.ok(!accepts({...base,...extra}));
+});

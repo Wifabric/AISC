@@ -1,7 +1,15 @@
 # preview.6 真机验收 · 2026-12-13
 
 <!-- acceptance
-{"preview":6,"source":"PASS","release":"PASS","fresh":"NOT RUN","upgrade":"PASS",
+{"preview":6,"release_decision":"D-45","upgrade_decision":"D-46","upgrade_target":"E:/AISC Workbench","version":"2.2.2-preview.6","commit":"b9372dc9ae48da46064486a5696154992ec140e1",
+ "sha256":"1e831e714f2fa3fc477d1cea4396d130938f7eb2f053cd13334f763ed5d1ad77","image_id":"sha256:8dbfd9c37599a446ba6e6f93923afab470414daed147e5ac54a6fb92e494464a",
+ "recovery":"PENDING","legacy_reports":{
+ "480cc7b48718f68fe2cee4c9bcd8a6dc5723c952405c424e27e2a4f904cb9891": "b9372dc9ae48da46064486a5696154992ec140e1",
+ "10c9081f19463b49bf37a4016a6b0d58b379ee527cbf129ec9fd3f50ecf5dc83": "b9372dc9ae48da46064486a5696154992ec140e1",
+ "5182d88898d7a3f8fc80311bf642877dcc6b510290130c150f81dcd1ba071b2f": "b9372dc9ae48da46064486a5696154992ec140e1",
+ "b9c8108bb07957b9dcac10c0ed2159122fcff175d63e06e699036bb95102379b": "b9372dc9ae48da46064486a5696154992ec140e1",
+ "a562d2cae0c4f25716a54ea56d22eb83c9f39afab3253be6de20d859bc005d0a": "b9372dc9ae48da46064486a5696154992ec140e1"
+},"source":"PASS","release":"PASS","fresh":"NOT RUN","upgrade":"PASS",
  "automation":"PASS","intervention":"none","desktop":"PASS","manual":"NOT RUN","decision":"PENDING"}
 -->
 
