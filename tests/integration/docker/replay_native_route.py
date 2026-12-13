@@ -190,7 +190,32 @@ def pending_reorder(order, reason, *, has_open_tabs):
 
 # The visible order can change twice while a legacy worker still serves A.
 start_legacy()
+# Exercise the real pre-daemon shell block with a stopped legacy worker.
+subprocess.run(["cc-switch", "proxy", "-a", agent, "disable"], check=True)
+entrypoint = (product / "entrypoint.sh").read_text()
+bootstrap = entrypoint.split("# Capture inherited membership", 1)[1].split("CC_SWITCH_DAEMON_READY=0", 1)[0]
+subprocess.run(["bash", "-ec", "# " + bootstrap.replace("/usr/local/bin/lib/model_routes.py",
+                                                     str(product / "lib/model_routes.py"))], check=True)
+assert f"configured {legacy}" in proxy_status(), "pre-daemon bootstrap overwrote legacy port"
+with socket.socket() as blocker:
+    blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    blocker.bind(("127.0.0.1", target))
+    blocker.listen()
+    assert subprocess.run(["python3", product / "aisc-cc-provider", "restore-ports"]).returncode == 1
+    state = route("get")
+    assert state["sync_state"] == "rolled_back" and state["retries_left"] == 3, state["sync_detail"]
+    assert f"configured {legacy}" in proxy_status()
+assert not route("auto_retry")["sync_pending"]
+request()
+assert seen == [("A", "model-A")]
+start_legacy()
 previous_worker = worker_status()
+# Patrolling a recovered daemon has no authoritative session count.
+subprocess.run(["python3", product / "lib/cc_switch_preset_providers.py",
+                "--config-dir", str(home / ".cc-switch"), "--log", str(home / "patrol.log"),
+                "--reconcile"], check=True)
+assert route("get")["sync_state"] == "waiting_tabs"
+assert worker_status() == previous_worker
 for desired in ("CAB", "BAC"):
     pending_reorder(desired, "close all workspace tabs", has_open_tabs=True)
     for action in ("get", "auto_retry", "retry"):
@@ -453,7 +478,8 @@ def restart():
     subprocess.run(["cc-switch", "daemon", "start", "--detach"], check=True)
     time.sleep(.6)
     subprocess.run(["python3", product / "lib/cc_switch_preset_providers.py",
-                    "--config-dir", str(home / ".cc-switch"), "--log", str(home / "reconcile.log"), "--reconcile"], check=True)
+                    "--config-dir", str(home / ".cc-switch"), "--log", str(home / "reconcile.log"),
+                    "--reconcile", "--defer-routes"], check=True)
     subprocess.run(["python3", product / "aisc-cc-provider", "restore-ports"], check=True)
 
 

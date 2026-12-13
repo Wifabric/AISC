@@ -258,6 +258,9 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
     return [workspaces.launcher, ...workspaces.runtimes].find(instance =>
       instance.workspace.value === ws && instance.runtimeId.value === rt && rt);
   }
+  function routingKey(ws: string, rt: string, a: CcSwitchAgent) {
+    return JSON.stringify([ws, rt, a]);
+  }
   type ResultListener = (ws: string, rt: string, a: CcSwitchAgent, settings: ipc.ModelRoutingSettings) => void;
   const listeners = new Set<ResultListener>();
   function onRoutingResult(fn: ResultListener) {
@@ -269,7 +272,7 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
   const retries = new Map<string, ReturnType<typeof setTimeout>>();
   onScopeDispose(() => { retries.forEach(timer => clearTimeout(timer)); });
   onRoutingResult((ws, rt, a, settings) => {
-    const key = JSON.stringify([ws, rt, a]);
+    const key = routingKey(ws, rt, a);
     const left = settings.retries_left ?? 0;
     if (!settings.sync_pending || settings.sync_state === "waiting_tabs" || left <= 0) {
       clearTimeout(retries.get(key));
@@ -305,7 +308,7 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
   function routing<T>(ws: string, rt: string, a: CcSwitchAgent, request: object): Promise<T> {
     const instance = owner(ws, rt);
     const guarded = !instance || instance.tabs.value.length > 0;
-    const key = JSON.stringify([ws, rt, a]);
+    const key = routingKey(ws, rt, a);
     const action = (request as { action?: string }).action;
     const recovering = action === "resume" || action === "retry" || action === "auto_retry";
     const running = recoveries.get(key);

@@ -441,8 +441,9 @@ def test_syncs_full_native_queue_without_filtering_models(tmp_path, monkeypatch,
     routes.control(agent, {"action": "reorder", "order": ["C", "B", "A"]})
     disable = {"action": "eligibility", "mode": "routing", "policy": "disabled"}
     routes.control(agent, dict(disable, provider="B", has_open_tabs=True))
-    with pytest.raises(routes.RouteError, match="last enabled"):
+    with pytest.raises(routes.RouteError, match="last enabled") as blocked:
         routes.control(agent, dict(disable, provider="A", has_open_tabs=True))
+    assert blocked.value.code == "AISC_ERR_CC_SWITCH_LAST_PROVIDER"
     current = routes.control(agent, {"action": "get"})
     assert not current["sync_pending"]
     assert [p["id"] for p in current["providers"] if p["enabled"]] == ["A"]

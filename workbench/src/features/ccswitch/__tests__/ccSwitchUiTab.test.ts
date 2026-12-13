@@ -1485,6 +1485,23 @@ describe("CcSwitchUiTab D-20 switch guards", () => {
 });
 
 describe("CcSwitchUiTab list-view highlight (R10-1)", () => {
+  it("recognizes a last-provider rejection by code after the panel snapshot changes", async () => {
+    const s = setup();
+    s.openCcSwitchUiTab();
+    const h = routingHarness("routing", [
+      { id: "a", name: "Alpha", models: ["m1"], routing: true },
+      { id: "b", name: "Beta", models: ["m1"], routing: true },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(RESULT(["a", "b"]));
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".rank")).toHaveLength(2));
+    vi.mocked(ipc.ccSwitchRouting).mockRejectedValueOnce({ code: "AISC_ERR_CC_SWITCH_LAST_PROVIDER" });
+    await cardNamed(w, "a").get("button.start").trigger("click");
+    await vi.waitFor(() => expect(w.get('[role="alert"]').text()).toContain("最后一家"));
+    w.unmount();
+  });
+
   it("excludes official cards from routing priority and moves past them", async () => {
     const runtime = setup();
     const h = routingHarness("routing", [

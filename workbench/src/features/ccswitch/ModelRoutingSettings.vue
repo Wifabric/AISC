@@ -72,8 +72,7 @@ async function update(request: { action: string; [key: string]: unknown }): Prom
   try {
     await load(request);
   } catch (e) {
-    const detail = (e as {technical_detail?: string})?.technical_detail || (e as Error)?.message || "";
-    error.value = t(detail.includes("Cannot disable the last enabled routing provider")
+    error.value = t((e as { code?: string })?.code === "AISC_ERR_CC_SWITCH_LAST_PROVIDER"
       ? "ccswitch.lastProvider" : "ccswitch.routingError");
     // A failed native write may have persisted a new mode or candidate set.
     // Fetch that intent so the user can undo it without reopening the panel.

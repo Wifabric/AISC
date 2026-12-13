@@ -65,6 +65,24 @@ try {
           for (const button of buttons) {
             if (await button.isEnabled()) await button.click({ trial: true });
           }
+          if (mode === "routing") {
+            const alert = tab.getByRole("alert");
+            const summary = alert.locator("summary");
+            assert.equal(await summary.innerText(), locale === "zh-CN" ? "错误详情" : "Error details");
+            assert.equal(await alert.locator("strong").innerText(), agent);
+            await summary.click();
+            assert.match(await alert.innerText(), /proxy enable failed \(exit 91\)/);
+            assert(await alert.evaluate(el => el.scrollWidth <= el.clientWidth &&
+              [...el.querySelectorAll("button,summary,details")].every(child => {
+                const box = child.getBoundingClientRect(), bounds = el.getBoundingClientRect();
+                return box.left >= bounds.left && box.right <= bounds.right &&
+                  box.top >= bounds.top && box.bottom <= bounds.bottom;
+              })));
+            await alert.getByRole("button", { name: locale === "zh-CN" ? "重试" : "Retry" }).click();
+            await alert.waitFor({ state: "detached" });
+            await page.reload();
+            await page.locator(".card").nth(5).waitFor();
+          }
         }
       }
     }
