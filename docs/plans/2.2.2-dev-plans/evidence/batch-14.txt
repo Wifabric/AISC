@@ -20,3 +20,5 @@ confirm-tickets|docs/plans/2.2.2-dev-plans/decisions.md|第 14 批 D-43 主开�
 implement-spec|docs/plans/2.2.2-dev-plans/owners/implementation/HANDOFF.md|b14 工单 b48–b54 及 b55 验收工具已集成，安装版 #151 NOT RUN
 code-review|docs/plans/2.2.2-dev-plans/owners/implementation/HANDOFF.md|D-44 从 c07fe4b7 评审 PR #152，修复 06297855 已复核并合入 b39fdd9b
 HANDOFF|docs/plans/2.2.2-dev-plans/owners/implementation/HANDOFF.md|第 14 批本地与 CI 验证通过，preview.5 BLOCKED，候选版待另行裁定
+HANDTEST|docs/plans/2.2.2-dev-plans/preview6.md|preview.6 安装版首测、隔离实测和待验项，BLOCKED，未签收
+retro|docs/plans/2.2.2-dev-plans/owners/preview6-retro.md|主开发调用 retro 并确认 R1–R8，保留隔离环境缺测

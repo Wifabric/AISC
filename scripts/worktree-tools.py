@@ -147,7 +147,9 @@ def finish(source, name, apply):
                                      (rel.endswith(".log") and item.parent in (root, root/".tools"))):
                 evidence.append(rel)
     require(len(links) == len(meta["links"]), "registered links changed")
-    ignored = git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+    # Git for Windows descends into ignored junctions unless explicitly excluded.
+    excludes = [":(exclude,top)" + rel for rel in meta["links"]]
+    ignored = git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ".", *excludes)
     for rel in ignored.split("\0"):
         require(not rel or rel in evidence or rel.rstrip("/") in meta["links"]
                 or ("/__pycache__/" in rel and rel.endswith(".pyc")) or rel.startswith((".pytest_cache/", ".ruff_cache/")),

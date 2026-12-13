@@ -38,6 +38,7 @@ def test_archive_and_refuse_unaccounted_files(tmp_path, monkeypatch):
         if args[0] == "rev-parse":
             return str(tmp_path) if "--git-common-dir" in args else "a"*40
         if args[0] == "ls-files":
+            assert args[-2:] == ("--", ".")
             return ".tools/gates/run/gate.log\0" + ("keep" if (root/"keep").exists() else "")
         if args[:2] == ("worktree", "remove"):
             assert args[2:] == (str(root),)
@@ -87,3 +88,32 @@ def test_vm_scripts_parse_and_refuse_wrong_guest(tmp_path):
     result = subprocess.run(["pwsh","-NoProfile","-File",str(vm/"guest.ps1"),"-Installer","none",
         "-OutputDir",str(tmp_path/"out"),"-Scenario","Fresh","-GuestUUID","wrong","-Execute"],capture_output=True)
     assert result.returncode and not (tmp_path/"out").exists()
+
+
+def test_scan_never_follows_unregistered_junctions(tmp_path,monkeypatch):
+    root = tmp_path/".codex/worktrees/t1/AISC"
+    source = tmp_path/"source"
+    root.mkdir(parents=True)
+    source.mkdir()
+    outside = tmp_path/"outside"
+    outside.mkdir()
+    if tools.os.name == "nt":
+        subprocess.run(["pwsh","-NoProfile","-Command",
+                        "New-Item -ItemType Junction -Path other -Target $env:AISC_OUTSIDE -ErrorAction Stop"],
+                       env=dict(tools.os.environ,AISC_OUTSIDE=str(outside)),cwd=root,check=True)
+    else:
+        (root/"other").symlink_to(outside,target_is_directory=True)
+    monkeypatch.setattr(Path,"home",lambda:tmp_path)
+    monkeypatch.setattr(tools,"source_for",lambda s,b: root if b=="ticket" else source)
+    def git(cwd,*args):
+        if args[0] == "branch":
+            return "ticket"
+        if args[0] == "rev-parse":
+            return str(tmp_path) if "--git-common-dir" in args else "a"*40
+        assert args[0] in ("status","merge-base")
+        return ""
+    monkeypatch.setattr(tools,"git",git)
+    tools.register(root,source,"integration",{})
+    with pytest.raises(SystemExit,match="unsafe link"):
+        tools.finish(source,"t1",True)
+    assert outside.exists()
