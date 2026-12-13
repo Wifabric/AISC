@@ -436,3 +436,13 @@ D-35 对实施期的版本安排已执行。发布准备采用此前讨论的 Co
 ### D-42 · 2026-12-13 · 第 14 批（b14）规格确认
 
 主开发调用 /to-tickets 后，对「是否确认 GitHub #143 及 Windows 安装器、安装版 Workbench 终端两个验收入口？」答「规格确认」。确认 [第 14 批 SPEC](SPEC.md) 与 [#143](https://github.com/Wifabric/AISC/issues/143)，来源 preview.5，范围 U-23、U-24。工单拆分和依赖关系另行确认。此项不授权实施或发布预览。
+
+<a id="D-43"></a>
+### D-43 · 2026-12-13 · 第 14 批（b14）工单确认与实施授权
+
+主开发对 preview.5 的 U-23、U-24 拆分答「确认并进入 implement-spec」。确认 [#143](https://github.com/Wifabric/AISC/issues/143) 下的[八张工单及依赖](batch-14-tickets.md)（b48–b55，对应 #144–#151）。b48、b52、b53 无前置。b49 依赖 b48，b50 和 b51 各依赖 b49。b54 依赖 b53。b55 等待 b50、b51、b52、b54。开工检查通过后按 /implement-spec 实施。预览发布和签收另行裁定。
+
+<a id="D-44"></a>
+### D-44 · 2026-12-13 · 第 14 批（b14）评审起点
+
+主开发对 code-review 起点答「从 preview.5 的 develop 提交 c07fe4b7 开始，覆盖整个 PR 和 R1–R7（建议）」。以 `c07fe4b7037d0531b0a8c7ee793a2f05627c069d` 为基点，评审整个 PR，覆盖 U-23、U-24 和 R1–R7。

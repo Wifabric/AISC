@@ -16,3 +16,4 @@ decision|docs/plans/2.2.2-dev-plans/decisions.md|matt
 to-spec|docs/plans/2.2.2-dev-plans/SPEC.md|第 14 批规格草案 #143，U-23、U-24，待主开发确认
 confirm-spec|docs/plans/2.2.2-dev-plans/decisions.md|第 14 批 D-42 主开发确认 #143 及两个验收入口
 to-tickets|docs/plans/2.2.2-dev-plans/batch-14-tickets.md|第 14 批 b48–b55 工单图及独立工单草案，待主开发确认
+confirm-tickets|docs/plans/2.2.2-dev-plans/decisions.md|第 14 批 D-43 主开发确认 b48–b55 及依赖，授权 implement-spec
