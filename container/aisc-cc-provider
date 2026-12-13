@@ -1237,6 +1237,62 @@ def _ensure_shim_topology(agent: str, secrets: list[str]) -> None:
         pass
 
 
+def sync_native_queue(agent: str, ordered: list[str]) -> None:
+    """Keep the daemon running across reorders. Only cc-switch handles requests."""
+    snapshot = read_snapshot(agent)
+    secrets = snapshot_secrets(agent, snapshot)
+
+    def failover(*args):
+        _cli(["failover", "-a", agent, *args], secrets=secrets, what=f"{agent} failover {args[0]}")
+
+    with closing(sqlite3.connect(_db_path())) as db:
+        queued = {r[0] for r in db.execute(
+            "SELECT id FROM providers WHERE app_type=? AND in_failover_queue=1", (agent,))}
+    port = SHIM_WIRING[agent][1]
+    if _proxy_listen_port(agent) != port:
+        _cli(["proxy", "-a", agent, "config", "--listen-port", str(port)], secrets=secrets)
+    if not ordered:
+        # Disabling takeover restores direct credentials. Block that path
+        # too, keeping unrelated live settings and the stored provider intact.
+        _pin_current_route(agent, secrets)
+        failover("clear", "--yes")
+        _cli(["proxy", "-a", agent, "disable"], secrets=secrets)
+        path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
+        settings = json.loads(path.read_text()) if path.exists() else {}
+        env = settings.setdefault("env", {})
+        env.pop("ANTHROPIC_API_KEY", None)
+        env.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{port}", ANTHROPIC_AUTH_TOKEN="PROXY_MANAGED")
+        tmp = path.with_suffix(".json.aisc-tmp")
+        tmp.write_text(json.dumps(settings, indent=2))
+        tmp.chmod(0o600)
+        tmp.replace(path)
+        return
+    for pid in ordered:
+        if pid not in queued:
+            failover("add", pid)
+    for pid in queued.difference(ordered):
+        failover("remove", pid)
+
+    # The daemon's sort order can differ from insertion order, including
+    # when several providers share a null sort index.
+    result = run_cli(["failover", "-a", agent, "list"], "", [])
+    queue = re.findall(r"^│\s*\d+\s*┆\s*([^┆]+?)\s*┆", result.stdout, re.M)
+    if result.returncode or sorted(queue) != sorted(ordered):
+        raise AdapterError(ERR_CLI, f"Cannot verify {agent} failover queue")
+    for target, pid in enumerate(ordered):
+        position = queue.index(pid)
+        for _ in range(position - target):
+            failover("move", pid, "up")
+        queue.insert(target, queue.pop(position))
+    if not _tcp_listening(port, attempts=1):
+        _cli_switch(agent, ordered[0], secrets)
+        _cli(["proxy", "-a", agent, "enable"], secrets=secrets)
+    failover("enable")
+    # Reapply the head under takeover. The daemon writes native role names
+    # to the live picker here, whereas moving the queue alone leaves old names.
+    _cli_switch(agent, ordered[0], secrets)
+
+
 def _point_stub_at_shim(agent: str) -> None:
     """Post-switch wiring (best-effort, never raises)."""
     shim_port, proxy_port = SHIM_WIRING[agent]
@@ -3584,8 +3640,11 @@ def main(argv: list[str] | None = None) -> int:
         # (when no shim ever binds the stubs settle on the direct ports —
         # the pre-shim topology, connectivity intact).
         _wait_shim_up()
-        _point_stub_at_shim("claude")
-        _refresh_claude_picker()
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+        import model_routes
+        if not model_routes.restore_native_route("claude"):
+            _point_stub_at_shim("claude")
+            _refresh_claude_picker()
         if (_codex_config_dir() / "config.toml").is_file():
             with _catalog_transaction(advance=True):
                 _point_stub_at_shim("codex")
@@ -3717,7 +3776,7 @@ def main(argv: list[str] | None = None) -> int:
             import model_routes
             try:
                 result = model_routes.control(args.agent, request)
-            except (ValueError, KeyError, OSError, sqlite3.Error) as exc:
+            except (ValueError, KeyError, OSError, sqlite3.Error, model_routes.adapter()["AdapterError"]) as exc:
                 raise AdapterError(ERR_BAD_REQUEST, str(exc)) from exc
             print(json.dumps({**_envelope(args.op, True), "routing": result}))
             return 0
@@ -3749,7 +3808,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise AdapterError(ERR_BAD_REQUEST, "delete requires --id")
             providers = op_delete(args.agent, args.id)
         if args.agent == "claude" and args.op in ("add", "edit", "delete"):
-            _refresh_claude_picker(before)
+            try:
+                if not model_routes.restore_native_route(args.agent, before):
+                    _refresh_claude_picker(before)
+            except (ValueError, OSError, sqlite3.Error, model_routes.adapter()["AdapterError"]) as exc:
+                raise AdapterError(ERR_CLI, f"Provider saved, route refresh failed: {exc}") from exc
         print(json.dumps(_envelope(args.op, True, providers=providers)))
         return 0
     except AdapterError as exc:

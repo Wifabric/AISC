@@ -967,6 +967,11 @@ def reconcile_runtime_state(
 
     real_check = {"claude": _claude_row_real, "codex": _codex_row_real}
     for agent in SUPPORTED_AGENTS:
+        if (config_dir / "aisc-model-routes.db").is_file():
+            import model_routes
+            if model_routes.restore_native_route(agent):
+                actions.append(f"restored native {agent} queue")
+                continue
         row = current.get(agent)
         real = row is not None and real_check[agent](row[1])
         verb = "enable" if real else "disable"

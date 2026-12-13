@@ -390,13 +390,42 @@ def _dispatchable_ordered(db, agent, mode, third):
     return [pid for pid, _ in _ordered_items(db, agent, dispatchable)]
 
 
-def _switch_pool_head(agent, third, head):
+def native_route(agent, mode):
+    return agent == "claude" and mode == "routing"
+
+
+def restore_native_route(agent, before=...):
+    if not native_route(agent, "routing") or not routing(agent):
+        return False
+    with state() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not native_route(agent, _mode_row(db, agent)):
+            return False
+        if before is ...:
+            before = picker_before_switch(agent)
+        _repoint_active_pool(db, agent, "routing")
+        _sync_picker(db, agent, "routing", before)
+    return True
+
+
+def _switch_pool_head(agent, third, ordered, mode):
+    head = ordered[0] if ordered else None
     # A change of dispatch head must not remove the former current provider
     # or enroll the new one in the other mode. Pin only inherited memberships
     # that would flip as a side effect of cc-switch updating is_current.
     api = adapter()
     for pid, (view, _) in third.items():
         current = bool(view.get("is_current"))
+        if native_route(agent, mode):
+            # Queue membership and is_current both feed legacy inheritance.
+            # Freeze inherited policies before changing either native flag.
+            pins = {key: "enabled" if eligible(view, pool) else "disabled"
+                    for pool, key in (("routing", "aiscRoutingPolicy"),
+                                      ("aggregate", "aiscAggregatePolicy"))
+                    if view.get(f"{pool}_policy", "inherit") == "inherit"}
+            if pins:
+                api["_db_merge_meta"](agent, pid, pins)
+            continue
         if current == (pid == head) or view.get("queue_enabled"):
             continue
         pins = {key: "enabled" if current else "disabled"
@@ -405,6 +434,14 @@ def _switch_pool_head(agent, third, head):
                 if view.get(f"{mode}_policy", "inherit") == "inherit"}
         if pins:
             api["_db_merge_meta"](agent, pid, pins)
+    if native_route(agent, mode):
+        try:
+            api["sync_native_queue"](agent, ordered)
+        except api["AdapterError"] as exc:
+            raise RouteError(str(exc)) from exc
+        if ordered:
+            check_entrypoint(agent, True)
+        return
     api["op_switch"](agent, head)
     api["_point_stub_at_shim"](agent)
 
@@ -418,8 +455,8 @@ def _repoint_active_pool(db, agent, mode):
         return
     third, _ = catalog(agent)
     ordered = _dispatchable_ordered(db, agent, mode, third)
-    if ordered:
-        _switch_pool_head(agent, third, ordered[0])
+    if ordered or native_route(agent, mode):
+        _switch_pool_head(agent, third, ordered, mode)
 
 
 def aggregate_providers(agent):
@@ -474,9 +511,9 @@ def candidates(agent, model):
     return chain, {pid: providers[pid][0] for pid in chain}
 
 
-def check_entrypoint(agent):
+def check_entrypoint(agent, native=False):
     api = adapter()
-    port = api["SHIM_WIRING"][agent][0]
+    port = api["SHIM_WIRING"][agent][1 if native else 0]
     if agent == "claude":
         path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
         url = json.loads(path.read_text()).get("env", {}).get("ANTHROPIC_BASE_URL", "")
@@ -604,8 +641,9 @@ def control(agent, request):
                 # 不是 catalog 的 sort_index 序；且无论是否已有 current 都要
                 # 重指，否则直连遗留的旧 is_current 会继续被 cc-switch 代理
                 # 当作活动供应商，与侧边栏排序1分叉。
-                _switch_pool_head(agent, third, ordered[0])
-                check_entrypoint(agent)
+                _switch_pool_head(agent, third, ordered, mode)
+                if not native_route(agent, mode):
+                    check_entrypoint(agent)
             if mode == "direct":
                 # Restore the direct-mode choice saved when the user left it;
                 # fall back to cc-switch's current row (old behavior) when the
