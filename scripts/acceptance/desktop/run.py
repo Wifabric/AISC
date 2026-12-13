@@ -1,5 +1,6 @@
 """Windows installed-app probe. Never attach to an existing Workbench."""
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parents[2] / "src"))
-from collect_evidence import failure, verify_install
+from collect_evidence import failure, verify_install, verify_image
 from aisc.application.runtime import workspace_key_for
 
 
@@ -25,8 +26,11 @@ def run(args, report, root):
     report["install"] = verify_install(install, args.installer, install / "aisc-bundle")
     if "workbench.exe" in sp.check_output(["tasklist", "/fi", "IMAGENAME eq workbench.exe", "/fo", "csv"]).lower().decode(errors="ignore"):
         raise RuntimeError("Close Workbench before running isolated tests")
+    report["image"] = verify_image(install / "aisc-bundle", "super-claude:latest")
     workspace = root / "workspace"
     workspace.mkdir()
+    if args.recovery:
+        shutil.copyfile(HERE / "stream.py", workspace / "stream.py")
     label = "label=io.aisc.workspace-key=" + workspace_key_for(str(workspace))
     if docker("ps", "-aq", "--filter", label):
         raise RuntimeError("workspace already in use")
@@ -37,14 +41,18 @@ def run(args, report, root):
         (root / name).mkdir()
         env[var] = str(root / name)
     env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
-        "--remote-debugging-port=0 --remote-debugging-address=127.0.0.1 --disable-webgl")
+        "--remote-debugging-port=0 --remote-debugging-address=127.0.0.1"
+        + (" --disable-webgl" if args.renderer == "DOM" else ""))
     startup = sp.STARTUPINFO()
     startup.dwFlags |= sp.STARTF_USESHOWWINDOW
     startup.wShowWindow = 1 if args.visible else 0
     app = sp.Popen([install / "workbench.exe", "--aisc-cli", install / "aisc.exe"],
                    env=env, cwd=root, startupinfo=startup, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     try:
-        sp.run(["node", HERE / "probe.mjs", root, args.out], check=True, timeout=450)
+        command = ["node", HERE / "probe.mjs", root, args.out, args.renderer]
+        if args.recovery:
+            command.append("--recovery")
+        sp.run(command, check=True, timeout=1800 if args.recovery else 450)
         report.update(json.loads((args.out / "webview.json").read_text(encoding="utf8")))
         handle = sp.check_output(["pwsh", "-NoProfile", "-Command",
                                   f"(Get-Process -Id {app.pid}).MainWindowHandle"], timeout=15)
@@ -72,10 +80,15 @@ def main():
     parser.add_argument("installer", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--visible", action="store_true")
+    parser.add_argument("--renderer", choices=["DOM", "WebGL"], default="DOM")
+    parser.add_argument("--recovery", action="store_true", help="interactive fault exercise in the temporary workspace")
     args = parser.parse_args()
+    if args.recovery and not args.visible:
+        parser.error("--recovery requires --visible")
     args.out.mkdir(parents=True, exist_ok=False)
-    report = {"suite": "desktop", "requested_window": "visible" if args.visible else "hidden",
-              "renderer": "DOM", "viewport": [1580, 960], "status": "FAIL", "checks": []}
+    report = {"suite": "recovery" if args.recovery else "desktop",
+              "started": datetime.now(timezone.utc).isoformat(), "requested_window": "visible" if args.visible else "hidden",
+              "renderer": args.renderer, "viewport": [1580, 960], "status": "FAIL", "checks": []}
     try:
         root = Path(tempfile.mkdtemp(prefix="aisc-ui-")).resolve()
         try:
@@ -89,9 +102,13 @@ def main():
                     if attempt == 9:
                         raise
                     time.sleep(1)
-        if len(report["checks"]) == 5 and not report["errors"] and all(
+        if len(report["checks"]) == 6 and not report["errors"] and all(
                 c["status"] == "PASS" for c in report["checks"]):
-            report["status"] = "PASS"
+            if args.recovery:
+                if report.get("faultHits") == {"once": 1, "repeat": 2, "close": 2}:
+                    report["status"] = "PENDING"
+            elif not args.visible or report["visible_at_end"]:
+                report["status"] = "PASS"
     except Exception as exc:
         report["errno"] = getattr(exc, "errno", None)
         report.update(failure(exc, "desktop" if "install" in report else "install"))
@@ -99,7 +116,7 @@ def main():
             report["error"] = str(exc)
     (args.out / "desktop.json").write_text(json.dumps(report, indent=2), encoding="utf8")
     print(json.dumps(report, indent=2))
-    return int(report["status"] != "PASS")
+    return int(report["status"] == "FAIL")
 
 
 if __name__ == "__main__":

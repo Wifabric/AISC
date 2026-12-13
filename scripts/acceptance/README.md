@@ -4,7 +4,7 @@
 
 ```powershell
 $install = 'E:\AISC Workbench'
-$version = '2.2.2-preview.5'
+$version = Read-Host '已核准的候选版本，如 2.2.2-preview.N'
 $exe = ".tools/previews/$version/AISC-Workbench-$version-setup.exe"
 $out = ".tools/checks/$version-$(Get-Date -Format yyyyMMdd-HHmmss)"
 New-Item -ItemType Directory $out -ErrorAction Stop
@@ -19,12 +19,16 @@ pwsh -File scripts/acceptance/preview.ps1 -InstallDir $install -Installer $exe -
 
 ## 桌面和生命周期
 
-先退出 Workbench。桌面探针启动专用配置和临时工作区，使用中文 UI、1580×960 的 WebView2 DOM 渲染。记录启动选项和退出前原生窗口可见性。检查官方直连面板、Claude 和 Codex 标签、Bash 启动两种 CLI 的首屏及方向键反馈。屏幕截图仅供本机复核，报告仅取匹配到的欢迎文字、字符数及异常类型和位置。不会提交登录选项或真实提示词。隐藏运行仅供对照。生产默认 GPU 渲染和实际登录仍需单独手测。
+退出 Workbench，在专用机器使用中文 UI、隔离测试账号和干净工作区，不带真实密钥。脚本核验安装目录与本地镜像，临时创建数据根、WebView2 配置和工作区，结束后删除。两次均保持原生窗口可见、无遮挡，确认 1580×960 WebView2 中实际显示完整画面。隐藏窗口仅供诊断。
 
 ```powershell
-python -B scripts/acceptance/desktop/run.py $install $exe "$out/visible" --visible
-python -B scripts/acceptance/desktop/run.py $install $exe "$out/hidden"
+python -B scripts/acceptance/desktop/run.py $install $exe "$out/dom" --visible --renderer DOM
+python -B scripts/acceptance/desktop/run.py $install $exe "$out/gl" --visible --renderer WebGL
 ```
+
+逐次保存 desktop.json 与截图。顶层 renderer 为目标，格内 renderer 来自当前 xterm 的活动 WebGL2 画布或 DOM 行。WebGL 未启用或回退则该格失败。readyMs、launchMs、firstScreenMs、responseMs 均为当次 Node 探针起点后的单调毫秒数。就绪后分别从点击新建普通 Bash、点击官方登录、在 Bash 提交 CLI 命令计时。启动至明确的按键反馈需 ≤30000 ms。探针仅导航登录页，不提交登录或真实请求。CLI 按方向键前后比较当前缓冲区文本与样式，Bash 使用两次 printf。缓冲区更新不能证明像素显示，须逐格核对窗口和截图，排除空白、异步重绘与无关键盘变化。
+
+在另一轮独立的手测中加入 `--recovery`。仅在临时窗口给当前 Bash 视图的 xterm.write 注入异常，无产品开关。按 [b55 手测步骤](../../docs/plans/2.2.2-dev-plans/HANDTEST-supplement.md#b55) 逐条操作，需专用剪贴板。手测流程完整也只记 PENDING。测试脚本本身可用 `node --test scripts/acceptance/desktop/screen.test.mjs` 复核，需已安装的 Playwright Chromium。
 
 仅在可信本机镜像上明确启用 socket 测试。用安装版 CLI 创建临时工作区，核对五轮挂载、ID、限制和持久标记。输出 checks 各列依次为策略、容器 ID 前缀、挂载、socket 检测退出码和 docker ps 退出码。故障注入仍由源码集成测试负责。
 
@@ -39,8 +43,8 @@ NSIS 工作流在一次性 Windows runner 上验证首次安装、重复安装�
 在 previewN.md 的 acceptance 块登记首测、干预、自动化、桌面和手测结果。原始升级失败保留在 upgrade。全新安装指本机全流程。decision 取 PENDING、REJECTED 或 ACCEPTED，签收须有 decision_id 指向 decisions.md。计划首页只链接最新结果。下面的命令用本机报告复核汇总，未干预时用 first.json。
 
 ```powershell
-python scripts/acceptance/status.py docs/plans/2.2.2-dev-plans --reports "$out/retest.json" "$out/visible/desktop.json"
+python scripts/acceptance/status.py docs/plans/2.2.2-dev-plans --reports "$out/retest.json" "$out/dom/desktop.json" "$out/gl/desktop.json"
 bash scripts/check-plan-consistency.sh
 ```
 
-命令成功代表记录一致。BLOCKED 仍表示验收受阻，PENDING 等待裁定，ACCEPTED 需要主开发明确签收。
+只有同一安装器与镜像的完整、可见双报告才可能汇总为桌面通过。单份可复核历史失败。命令成功代表记录一致。BLOCKED 仍表示验收受阻，PENDING 等待裁定，ACCEPTED 需要主开发明确签收。

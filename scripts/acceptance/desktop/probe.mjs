@@ -4,7 +4,10 @@ import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 const { chromium } = createRequire(new URL("../../../workbench/package.json", import.meta.url))("playwright");
-const [root, out] = process.argv.slice(2);
+import { observe } from "./screen.mjs";
+const [root, out, renderer, mode] = process.argv.slice(2);
+let session, readyMs, faultHits;
+const now = () => Math.floor(performance.now());
 const errors = [], checks = [];
 let page, browser;
 async function until(fn, seconds = 30) {
@@ -27,7 +30,8 @@ async function check(name, fn) {
     if (errors.length !== start) throw Error("WebView error");
     item.status = "PASS";
   } catch (e) {
-    item.reason = e.message.split("\n")[0].slice(0, 120);
+    item.reason = ["timeout", "renderer mismatch", "interaction over 30s", "WebView error",
+      "focused xterm unavailable", "cannot read active screen"].includes(e.message) ? e.message : e.name;
   } finally {
     item.errors = errors.slice(start);
     await page.screenshot({path: join(out, name + ".png"), timeout: 5000});
@@ -46,44 +50,68 @@ async function panel() {
   }
 }
 async function terminal(item, agent, shell) {
+  const plain = agent === "bash";
+  item.readyMs = readyMs;
   if (!shell || agent !== "codex") {
     await button("选择要新建的标签类型");
+    if (plain) item.launchMs = now();
     await role("menuitem", shell ? "Bash" : agent === "codex" ? "Codex" : "Claude").click();
   }
   if (!shell) {
     const login = role("button", "官方账号登录（进入 TUI）");
-    await login.click({timeout:15000});
+    await login.waitFor({timeout:15000});
+    item.launchMs = now();
+    await login.click();
   }
-  if (await page.getByText("窗口太窄", {exact:true}).isVisible())
-    throw Error("terminal viewport too narrow");
-  const rows = page.locator(".xterm-rows:visible").last();
   const input = page.locator(".xterm-helper-textarea:visible").last();
-  const screen = async () => (await rows.innerText()).replace(/\u00a0/g, " ");
-  await rows.waitFor({timeout:15000});
-  await input.focus();
+  await input.focus({timeout:15000});
+  const read = await observe(session);
+  const screen = async () => {
+    const view = await read();
+    item.renderer = view.renderer;
+    if (view.renderer !== renderer) throw Error("renderer mismatch");
+    return view;
+  };
   if (shell) {
-    await until(async () => (await screen()).trim().length > 2);
-    await page.keyboard.type(agent);
-    await page.keyboard.press("Enter");
+    await until(async () => (await screen()).text.trim().length > 2);
+    if (!(await input.evaluate(el => el === document.activeElement))) throw Error("lost focus");
+    if (plain) {
+      // Echoed command text cannot satisfy the marker check.
+      await page.keyboard.type("printf 'QA-%s\\n' READY");
+      await page.keyboard.press("Enter");
+      await until(async () => (await screen()).text.includes("QA-READY"));
+      item.firstScreenMs = now();
+      await page.keyboard.type("printf 'QA-%s\\n' INPUT");
+      await page.keyboard.press("Enter");
+      await until(async () => (await screen()).text.includes("QA-INPUT"), 5);
+    } else {
+      await page.keyboard.type(agent);
+      item.launchMs = now();
+      await page.keyboard.press("Enter");
+    }
   }
-  const welcome = agent === "codex" ? /welcome to codex|sign in with chatgpt|openai codex|trust this directory/i
-    : /welcome to claude|choose the text style|select login method|trust this folder|choose your theme/i;
-  const before = await until(async () => {
-    const text = await screen();
-    item.characters = text.trim().length;
-    item.output = text.match(welcome)?.[0] ?? (item.characters ? "unrecognized" : "blank");
-    return welcome.test(text) && item.characters > 40 && text;
-  });
-  item.firstScreen = true;
-  // Navigation only. Never submit a login choice or a prompt.
-  await pause(600);
-  const snapshot = () => rows.evaluate(el => Array.from(el.children, line =>
-    Array.from(line.children, s => [s.textContent,s.className.replace(/xterm-cursor[^ ]*/g,""),s.style.cssText])).flat().join("|"));
-  const initial = await snapshot();
-  await page.keyboard.press("ArrowDown");
-  await until(async () => (await snapshot()) !== initial && welcome.test(await screen()), 5);
+  if (!plain) {
+    const welcome = agent === "codex" ? /welcome to codex|sign in with chatgpt|openai codex|trust this directory/i
+      : /welcome to claude|choose the text style|select login method|trust this folder|choose your theme/i;
+    await until(async () => {
+      const {text} = await screen();
+      item.characters = text.trim().length;
+      item.output = text.match(welcome)?.[0] ?? (item.characters ? "unrecognized" : "blank");
+      return welcome.test(text) && item.characters > 40;
+    });
+    item.firstScreenMs = now();
+    await pause(600);
+    await page.screenshot({path:join(out, item.case + "-before.png")});
+    const initial = await screen();
+    await page.keyboard.press("ArrowDown");
+    await until(async () => {
+      const {text, styles} = await screen();
+      return welcome.test(text) && (text !== initial.text || styles !== initial.styles);
+    }, 5);
+  }
+  item.responseMs = now();
   item.inputResponse = true;
-  item.characters = before.trim().length;
+  if (item.responseMs - item.launchMs > 30000) throw Error("interaction over 30s");
 }
 try {
   const port = await until(() => {
@@ -93,7 +121,7 @@ try {
   });
   browser = await chromium.connectOverCDP("http://127.0.0.1:" + port, {timeout:10000});
   page = await until(() => browser.contexts().flatMap(c => c.pages()).find(p => /^https?:\/\/tauri\.localhost\//.test(p.url())));
-  const session = await page.context().newCDPSession(page);
+  session = await page.context().newCDPSession(page);
   await session.send("Emulation.setDeviceMetricsOverride", {
     width: 1580, height: 960, deviceScaleFactor: 1, mobile: false
   });
@@ -104,15 +132,21 @@ try {
   await button("下一步");
   await role("button","启动").click({timeout:60000});
   await role("button","供应商").waitFor({timeout:90000});
+  readyMs = now();
   await check("providers",panel);
   for (const agent of ["codex","claude"]) {
     for (const shell of [true,false]) {
       await check((shell ? "bash-" : "tab-") + agent, item => terminal(item,agent,shell));
     }
   }
+  await check("bash", item => terminal(item, "bash", true));
+  if (mode === "--recovery" && checks.at(-1).status === "PASS") {
+    const { exercise } = await import("./exercise.mjs");
+    faultHits = await exercise(page, session, out);
+  }
 } catch(e) {
-  checks.push({case:"desktop/setup",status:"FAIL",reason:e.message.split("\n")[0].slice(0,120)});
+  checks.push({case:"desktop/setup",status:"FAIL",reason:e.name});
 } finally {
-  writeFileSync(join(out,"webview.json"),JSON.stringify({checks,errors},null,2));
+  writeFileSync(join(out,"webview.json"),JSON.stringify({checks,errors,faultHits},null,2));
   await browser?.close();
 }
