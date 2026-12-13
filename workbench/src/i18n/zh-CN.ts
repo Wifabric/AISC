@@ -75,6 +75,7 @@ export const zhCN = {
   "modules.searchMarket": "搜索市场",
   "modules.offlineSearch": "离线可选择已有推荐；市场搜索需要已运行的工作区。",
   "modules.save": "保存定义",
+  "imageRebuild.upgradePending": "Workbench 安装成功。Docker 镜像重建未完成。请在 Docker 就绪后确认重试。",
   "imageRebuild.title": "重建镜像",
   "imageRebuild.localOnly": "目标：本机。暂不支持远程重建。",
   "imageRebuild.targetChanged": "运行目标已切换；此处仍显示原本机任务。关闭后在当前目标重新检查。",

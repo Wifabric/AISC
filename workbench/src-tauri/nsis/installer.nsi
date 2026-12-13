@@ -638,8 +638,10 @@ LangString UPGRADE_CLEAN_START ${LANG_ENGLISH} "Stopping AISC containers before 
 LangString UPGRADE_CLEAN_START ${LANG_SIMPCHINESE} "更新前停止 AISC 容器…"
 LangString UPGRADE_REBUILD_START ${LANG_ENGLISH} "Rebuilding the workstation image without cache (this can take several minutes)..."
 LangString UPGRADE_REBUILD_START ${LANG_SIMPCHINESE} "正在无缓存重建工作站镜像（可能需要几分钟）…"
-LangString REBUILD_PENDING ${LANG_ENGLISH} "The workstation image was not rebuilt (Docker unavailable or build failed). The Workbench will offer to build it on next start, or run the installer's bundled CLI: aisc maintenance docker-rebuild --root <install-dir>\aisc-bundle --tag super-claude:latest"
-LangString REBUILD_PENDING ${LANG_SIMPCHINESE} "工作站镜像未重建（Docker 不可用或构建失败）。Workbench 下次启动时会提示构建，或手动执行安装目录内 CLI：aisc maintenance docker-rebuild --root <安装目录>\aisc-bundle --tag super-claude:latest"
+LangString REBUILD_PENDING ${LANG_ENGLISH} "Workbench installed successfully. The Docker image rebuild did not finish. Start Docker and reopen Workbench to retry."
+LangString REBUILD_PENDING ${LANG_SIMPCHINESE} "Workbench 安装成功。Docker 镜像重建未完成。请启动 Docker，再打开 Workbench 重试。"
+LangString REBUILD_COMPLETE ${LANG_ENGLISH} "Workbench installed successfully. Docker image rebuilt."
+LangString REBUILD_COMPLETE ${LANG_SIMPCHINESE} "Workbench 安装成功。Docker 镜像已重建。"
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -1698,40 +1700,34 @@ Function UpgradeDockerLifecycle
   ${AndIf} $HadPreviousInstall <> 1
     Return
   ${EndIf}
+  ; Persist before invoking the sidecar, including silent upgrades and timeouts.
+  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "DockerHint" "rebuild_pending"
+  StrCpy $RebuildPending 1
   Call FindAiscCli
   ${If} $AiscCliExe == ""
-    StrCpy $RebuildPending 1
     Return
   ${EndIf}
-  ; 1) Upgrade-context cleanup = containers ONLY (02 §3 upgrade ordering:
-  ; the tagged image must survive a failed rebuild).
   DetailPrint "$(UPGRADE_CLEAN_START)"
   nsExec::ExecToLog /TIMEOUT=180000 '"$AiscCliExe" maintenance docker-cleanup --context upgrade --format json'
   Pop $0
-  Pop $1
-  ${If} $0 == 3
-    StrCpy $RebuildPending 1
+  ${If} $0 != 0
     Return
   ${EndIf}
-  ; 2) No-cache rebuild with the old-ID handoff (minutes; 30min budget).
-  ; 2026-08-26 R2 smoke: an EMPTY $OldImageId must be omitted entirely — a
-  ; bare --old-image-id is an argparse usage error that aborts the rebuild.
+  ; Build under a temporary tag. Even an empty ID is a guard: only publish
+  ; if the tag is still missing. A failed scan cannot replace an existing tag.
   DetailPrint "$(UPGRADE_REBUILD_START)"
-  ${If} $OldImageId == ""
-    nsExec::ExecToLog /TIMEOUT=1800000 '"$AiscCliExe" maintenance docker-rebuild --root "$INSTDIR\aisc-bundle" --tag super-claude:latest'
-  ${Else}
-    nsExec::ExecToLog /TIMEOUT=1800000 '"$AiscCliExe" maintenance docker-rebuild --root "$INSTDIR\aisc-bundle" --tag super-claude:latest --old-image-id $OldImageId'
-  ${EndIf}
+  nsExec::ExecToLog /TIMEOUT=1800000 '"$AiscCliExe" maintenance docker-rebuild --root "$INSTDIR\aisc-bundle" --tag super-claude:latest --guarded --expected-image-id "$OldImageId"'
   Pop $0
-  Pop $1
-  ${If} $0 != 0
-    StrCpy $RebuildPending 1
+  ${If} $0 == 0
+    StrCpy $RebuildPending 0
+    WriteRegStr SHCTX "${MANUPRODUCTKEY}" "DockerHint" "rebuild_complete"
+    DetailPrint "$(REBUILD_COMPLETE)"
   ${EndIf}
 FunctionEnd
 
 Function .onInstSuccess
   ; docker-resource C1: upgrade rebuild did not complete (Docker down or
-  ; build failed) — interactive finish note with the manual command.
+  ; build failed) — interactive finish note.
   ${If} $RebuildPending = 1
   ${AndIfNot} ${Silent}
   ${AndIf} $PassiveMode <> 1

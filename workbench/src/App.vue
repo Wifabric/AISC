@@ -460,6 +460,7 @@ onMounted(() => {
     await store.negotiate();
     try {
       await consumeBootParams();
+      if (getCurrentWindow().label === "main") void imageRebuild.offerUpgradeRetry();
     } finally {
       bootParamsSettled.value = true;
     }

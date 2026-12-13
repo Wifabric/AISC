@@ -892,12 +892,12 @@ export interface OnboardingPatch {
 
 /** Installer handoff facts (NSIS → Workbench, non-sensitive, never a fact — D5-07). */
 export interface InstallerHandoff {
-  installer_source: string;
-  installed_version: string;
-  first_run: boolean;
-  docker_hint: string;
+  installerSource: string;
+  installedVersion: string;
+  firstRun: boolean;
+  dockerHint: string;
   present: boolean;
-  product_name: string;
+  productName: string;
 }
 
 // --- Stage 5 (A-ONB02): environment readiness (installed ≠ engine ready) ---
