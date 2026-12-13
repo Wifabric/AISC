@@ -1071,7 +1071,7 @@ describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
     await segs[1]!.trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "mode", mode: "routing" },
+      { has_open_tabs: false, action: "mode", mode: "routing" },
     ));
     await vi.waitFor(() =>
       expect(w.findAll(".mode-switch button")[1]!.attributes("aria-checked")).toBe("true"));
@@ -1140,7 +1140,7 @@ describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
     // Codex was persisted in routing mode independently of Claude.
     await w.findAll(".agent-toggle button")[1]!.trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenCalledWith(
-      "C:\\ws", "11111111-2222-4333-8444-555555555555", "codex", { action: "get" },
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "codex", { has_open_tabs: false, action: "get" },
     ));
     await vi.waitFor(() =>
       expect(w.findAll(".mode-switch button")[1]!.attributes("aria-checked")).toBe("true"));
@@ -1149,7 +1149,7 @@ describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
     await w.findAll(".mode-switch button")[0]!.trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "codex",
-      { action: "mode", mode: "direct" },
+      { has_open_tabs: false, action: "mode", mode: "direct" },
     ));
     w.unmount();
   });
@@ -1224,7 +1224,7 @@ describe("CcSwitchUiTab routing candidate pool (R5)", () => {
       expect(button().attributes("title")).toContain(name);
       await button().trigger("click");
       await vi.waitFor(() => expect(h.fn).toHaveBeenCalledWith(runtime.workspace, runtime.runtimeId, "claude",
-        { action: "eligibility", mode, provider: "a", policy }));
+        { has_open_tabs: false, action: "eligibility", mode, provider: "a", policy }));
       await vi.waitFor(() => expect(button().text()).toBe(next));
     }
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
@@ -1247,7 +1247,7 @@ describe("CcSwitchUiTab routing candidate pool (R5)", () => {
     await cardNamed(w, "a").find("button.start").trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "eligibility", mode: "routing", provider: "a", policy: "enabled" },
+      { has_open_tabs: false, action: "eligibility", mode: "routing", provider: "a", policy: "enabled" },
     ));
     await vi.waitFor(() => expect(cardNamed(w, "a").find(".badge.enabled").exists()).toBe(true));
 
@@ -1258,7 +1258,7 @@ describe("CcSwitchUiTab routing candidate pool (R5)", () => {
     await cardNamed(w, "a").find("button.start").trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "eligibility", mode: "routing", provider: "a", policy: "disabled" },
+      { has_open_tabs: false, action: "eligibility", mode: "routing", provider: "a", policy: "disabled" },
     ));
     await vi.waitFor(() => expect(cardNamed(w, "a").find(".badge.enabled").exists()).toBe(false));
     expect(cardNamed(w, "b").find(".badge.enabled").exists()).toBe(true);
@@ -1287,7 +1287,7 @@ describe("CcSwitchUiTab routing candidate pool (R5)", () => {
     await cardNamed(w, "third").find("button.start").trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "eligibility", mode: "routing", provider: "third", policy: "enabled" },
+      { has_open_tabs: false, action: "eligibility", mode: "routing", provider: "third", policy: "enabled" },
     ));
     await vi.waitFor(() => expect(
       cardNamed(w, "third").find(".badge.enabled").exists()).toBe(true));
@@ -1315,7 +1315,7 @@ describe("CcSwitchUiTab card enable follows the active mode (review 误1)", () =
     await alpha().find("button.start").trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "eligibility", mode: "routing", provider: "alpha", policy: "enabled" },
+      { has_open_tabs: false, action: "eligibility", mode: "routing", provider: "alpha", policy: "enabled" },
     ));
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(alpha().find(".badge.enabled").exists()).toBe(true));
@@ -1364,7 +1364,7 @@ describe("CcSwitchUiTab D-20 switch guards", () => {
     s.tabs = [];
     await mode(to).trigger("click");
     await vi.waitFor(() => expect(mode(to).attributes("aria-checked")).toBe("true"));
-    expect(h.fn).toHaveBeenCalledWith(s.workspace, s.runtimeId, "claude", { action: "mode", mode: to });
+    expect(h.fn).toHaveBeenCalledWith(s.workspace, s.runtimeId, "claude", { has_open_tabs: false, action: "mode", mode: to });
     w.unmount();
   });
 
@@ -1409,7 +1409,7 @@ describe("CcSwitchUiTab D-20 switch guards", () => {
     s.tabs = [];
     await lastButton().trigger("click");
     await vi.waitFor(() => expect(h.fn).toHaveBeenCalledWith(s.workspace, s.runtimeId, "claude",
-      { action: "eligibility", mode, provider: last, policy: "disabled" }));
+      { has_open_tabs: false, action: "eligibility", mode, provider: last, policy: "disabled" }));
     w.unmount();
   });
 
@@ -1452,7 +1452,7 @@ describe("CcSwitchUiTab list-view highlight (R10-1)", () => {
     expect(official.get(".start").attributes("disabled")).toBeDefined();
     await cardNamed(w, "alpha").get(".move.down").trigger("click");
     await vi.waitFor(() => expect(h.fn).toHaveBeenCalledWith(runtime.workspace, runtime.runtimeId, "claude",
-      { action: "reorder", order: ["beta", "alpha"] }));
+      { has_open_tabs: false, action: "reorder", order: ["beta", "alpha"] }));
     w.unmount();
   });
 
@@ -1531,7 +1531,7 @@ describe("CcSwitchUiTab drag reorder (R10-2)", () => {
     await cardNamed(w, "gamma").trigger("drop");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      expect.objectContaining({ action: "reorder", order: ["beta", "gamma", "alpha"] }),
+      { has_open_tabs: true, action: "reorder", order: ["beta", "gamma", "alpha"] },
     ));
     await vi.waitFor(() => expect(w.findAll(".card .name").map((n) => n.text()))
       .toEqual(["beta", "gamma", "alpha"]));
@@ -1562,7 +1562,7 @@ describe("CcSwitchUiTab drag reorder (R10-2)", () => {
     await cardNamed(w, "gamma").find(".move.up").trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "reorder", order: ["alpha", "gamma", "beta"] },
+      { has_open_tabs: false, action: "reorder", order: ["alpha", "gamma", "beta"] },
     ));
     await vi.waitFor(() => expect(w.findAll(".card .name").map((n) => n.text()))
       .toEqual(["alpha", "gamma", "beta"]));

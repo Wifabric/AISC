@@ -62,7 +62,7 @@ def _fake_adapter(rows):
         rows[pid][0].update({keys.get(k, k): v for k, v in extra.items()})
     return {"_db_merge_meta": merge, "read_snapshot": lambda agent: [],
             "op_switch": lambda agent, pid: None,
-            "sync_native_queue": lambda agent, ordered: None}
+            "sync_native_queue": lambda agent, ordered, **kw: None}
 
 
 def test_legacy_writes_are_rejected_without_changing_routing(tmp_path, monkeypatch):
@@ -226,7 +226,7 @@ def test_codex_switching_verifies_each_entrypoint_after_activation(tmp_path, mon
     monkeypatch.setattr(routes, "adapter", lambda: {
         "read_snapshot": lambda agent: [],
         "op_switch": lambda agent, pid: None,
-        "sync_native_queue": lambda agent, ordered: order.append(ordered),
+        "sync_native_queue": lambda agent, ordered, **kw: order.append(ordered),
     })
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: order.append(("check", agent)))
 
@@ -257,7 +257,7 @@ def test_switching_with_official_current_activates_a_third_party(tmp_path, monke
     order = []
     monkeypatch.setattr(routes, "adapter", lambda: {
         "read_snapshot": lambda agent: [],
-        "sync_native_queue": lambda agent, ordered: switched.append((agent, ordered[0])),
+        "sync_native_queue": lambda agent, ordered, **kw: switched.append((agent, ordered[0])),
     })
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: order.append(f"check:{agent}"))
 
@@ -281,7 +281,7 @@ def test_switching_repoints_current_to_ordered_head(tmp_path, monkeypatch):
     switched = []
     monkeypatch.setattr(routes, "adapter", lambda: {
         "read_snapshot": lambda agent: [],
-        "sync_native_queue": lambda agent, ordered: switched.append((agent, ordered[0])),
+        "sync_native_queue": lambda agent, ordered, **kw: switched.append((agent, ordered[0])),
     })
     # 侧边栏顺序 C 第一；catalog（sort_index）序和 current 都指向 A。
     routes.control("codex", {"action": "reorder", "order": ["C", "B", "A"]})
@@ -305,7 +305,7 @@ def _stateful_dispatch(monkeypatch, rows, current_id):
 
     api = {
         "op_switch": op_switch,
-        "sync_native_queue": lambda agent, ordered: op_switch(agent, ordered[0]),
+        "sync_native_queue": lambda agent, ordered, **kw: op_switch(agent, ordered[0]),
         "read_snapshot": read_snapshot,
     }
     monkeypatch.setattr(routes, "adapter", lambda: api)

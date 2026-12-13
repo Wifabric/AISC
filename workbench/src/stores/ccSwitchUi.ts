@@ -6,6 +6,7 @@
  */
 import { defineStore } from "pinia";
 import { computed, reactive, ref } from "vue";
+import { useRuntimeStore } from "./runtime";
 import * as ipc from "../lib/ipc";
 import type { CcSwitchProvider, CcSwitchRequest, CcSwitchTemplate, FetchModelsResult } from "../types";
 
@@ -251,8 +252,11 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
   }
 
   return {
-    routing: <T>(ws: string, rt: string, a: CcSwitchAgent, request: object) =>
-      ipc.ccSwitchRouting<T>(ws, rt, a, request),
+    routing: <T>(ws: string, rt: string, a: CcSwitchAgent, request: object) => {
+      const runtime = useRuntimeStore();
+      const guarded = runtime.workspace !== ws || runtime.runtimeId !== rt || runtime.tabs.length > 0;
+      return ipc.ccSwitchRouting<T>(ws, rt, a, { ...request, has_open_tabs: guarded });
+    },
     agent, providers, loading, busy, busyOp, error, errorDetail, fetchedModels,
     templatesSource,
     templates, loadTemplates,
