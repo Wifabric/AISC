@@ -453,3 +453,13 @@ D-35 对实施期的版本安排已执行。发布准备采用此前讨论的 Co
 主开发原话「继续按 version-cycle 走，合入 develop，CI 通过后构建 preview.6，进行真机验收」。来源 preview.5，范围为第 14 批 U-23、U-24 及 R1–R7。批准 [PR #152](https://github.com/Wifabric/AISC/pull/152) 合入 develop，授权第五次 CI 预览。此前 CI 版本为 .1、.2、.4、.5，本地 .3 不计。
 
 核对同一干净 develop 提交的 Workbench、CLI、Linux/macOS 三条 push CI 成功及发布门禁 PASS 后，使用项目发布入口创建 v2.2.2-preview.6，由 CI 生成安装包和校验文件。核验 SHA-256 后按 [#151](https://github.com/Wifabric/AISC/issues/151) 执行安装版验收，保留首次结果和干预复测。本次不含验收签收、下一批开工、收尾或正式发布。
+
+<a id="D-46"></a>
+### D-46 · 2026-12-13 · preview.6 本机验收边界
+
+主开发答「允许直接覆盖升级并重建镜像，保留工作区数据，故障注入只在隔离环境执行」。经 [D-45](#D-45) 发布后执行，[逐版记录](preview6.md)保留真实安装与隔离验证各自的结果。
+
+<a id="U-25"></a>
+### U-25 · preview.6 待补验与签收
+
+[第 14 批安装版验收](preview6.md)已取得真实覆盖、自动化和十组终端首测证据。仍缺独立 Windows 全新安装手测、专用 Docker 引擎下安装失败恢复交互、系统剪贴板和原工作区实操等证据，详见 [#151](https://github.com/Wifabric/AISC/issues/151)。保留待验，未签收，未开新批。
