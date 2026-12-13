@@ -304,7 +304,7 @@ def _append_order(db, agent, items):
                    [(agent, offset + i, pid) for i, (pid, _) in enumerate(items)])
 
 
-def restore_native_route(agent, before=..., *, pending_only=False):
+def restore_native_route(agent, before=..., *, pending_only=False, has_open_tabs=False):
     pending = prepare_upgrade(agent)
     if pending_only and not pending:
         return False
@@ -316,13 +316,13 @@ def restore_native_route(agent, before=..., *, pending_only=False):
             return False
         if before is ...:
             before = picker_before_switch(agent)
-        _sync_queue(db, agent)
+        _sync_queue(db, agent, has_open_tabs)
         _sync_picker(db, agent, before)
         db.execute("DELETE FROM pending_route WHERE agent=?", (agent,))
     return True
 
 
-def _sync_queue(db, agent):
+def _sync_queue(db, agent, has_open_tabs):
     api = adapter()
     third, _ = catalog(agent)
     ordered = []
@@ -335,23 +335,26 @@ def _sync_queue(db, agent):
             setting = "enabled" if enabled else "disabled"
             api["_db_merge_meta"](agent, pid, {"aiscRoutingPolicy": setting})
     try:
-        api["sync_native_queue"](agent, ordered)
-        check_entrypoint(agent, ordered)
+        if not api["sync_native_queue"](agent, ordered, has_open_tabs=has_open_tabs):
+            check_entrypoint(agent, ordered)
     except api["AdapterError"] as exc:
         raise RouteError(str(exc)) from exc
 
 
 def check_entrypoint(agent, ordered):
     api = adapter()
-    port = api["NATIVE_PORTS"][agent]
+    api["verify_native_queue"](agent, ordered)
+    check_native_url(agent, api["NATIVE_PORTS"][agent])
+
+
+def check_native_url(agent, port):
     if agent == "claude":
         path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
         url = json.loads(path.read_text()).get("env", {}).get("ANTHROPIC_BASE_URL", "")
     else:
-        path = api["_codex_config_dir"]() / "config.toml"
+        path = adapter()["_codex_config_dir"]() / "config.toml"
         data = tomllib.loads(path.read_text())
         url = data.get("model_providers", {}).get(data.get("model_provider"), {}).get("base_url", "")
-    api["verify_native_queue"](agent, ordered)
     expected = f"http://127.0.0.1:{port}" + ("/v1" if agent == "codex" else "")
     if url != expected:
         raise RouteError("Re-activate a third-party provider and reopen sessions using the old connection")
@@ -444,7 +447,8 @@ def control(agent, request):
                 # startup recovery to apply the committed intent.
                 db.execute("INSERT OR REPLACE INTO pending_route VALUES(?)", (agent,))
                 db.commit()
-                restore_native_route(agent, before, pending_only=True)
+                restore_native_route(agent, before, pending_only=True,
+                                     has_open_tabs=request.get("has_open_tabs") is not False)
             else:
                 _sync_picker(db, agent, before)
                 db.execute("DELETE FROM pending_route WHERE agent=?", (agent,))

@@ -59,7 +59,7 @@ def native(tmp_path, monkeypatch):
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     log = []
-    monkeypatch.setitem(routes.adapter(), "sync_native_queue", lambda agent, ids: log.append((agent, ids)))
+    monkeypatch.setitem(routes.adapter(), "sync_native_queue", lambda agent, ids, **kw: log.append((agent, ids)))
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     return log
 
@@ -126,7 +126,7 @@ def test_pending_upgrade_retries_the_frozen_membership(tmp_path, native, monkeyp
     seed(tmp_path, "claude", "A", current=True)
     seed(tmp_path, "claude", "B")
 
-    def fail(agent, ids):
+    def fail(agent, ids, **kw):
         assert ids == ["A"]
         with closing(sqlite3.connect(tmp_path / "cc-switch.db")) as db, db:
             db.execute("UPDATE providers SET is_current=(id='B')")
@@ -158,7 +158,7 @@ def test_get_preserves_interrupted_queue_change_until_explicit_sync(tmp_path, na
     assert routes.restore_native_route("claude")
     assert native == [("claude", ["A", "B"])]
 
-    def fail(agent, ordered):
+    def fail(agent, ordered, **kw):
         assert ordered == expected
         raise OSError("daemon unavailable")
 
@@ -188,7 +188,7 @@ def test_bad_candidate_can_be_disabled_or_bypassed(tmp_path, native, monkeypatch
     api = routes.adapter()
     monkeypatch.setitem(api, "op_switch", lambda agent, target: native.append((agent, target)))
 
-    def sync(agent, ordered):
+    def sync(agent, ordered, **kw):
         if "B" in ordered:
             raise routes.RouteError("B rejected")
         native.append((agent, ordered))

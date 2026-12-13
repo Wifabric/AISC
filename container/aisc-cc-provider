@@ -1333,13 +1333,87 @@ def verify_native_queue(agent, ordered):
 
 
 @_serialize_codex_mutation
-def sync_native_queue(agent: str, ordered: list[str]) -> None:
-    """Keep the daemon running across reorders. Only cc-switch handles requests."""
-    port, running, _ = native_proxy_state(agent)
-    if port != NATIVE_PORTS[agent]:
-        raise AdapterError(ERR_CLI, f"{agent} proxy port {port} requires migration to {NATIVE_PORTS[agent]}")
+def sync_native_queue(agent: str, ordered: list[str], *, has_open_tabs=False) -> bool:
+    """Return whether a migration already verified the queue and CLI endpoint."""
+    import model_routes
+    port, running, failover = native_proxy_state(agent)
+    target = NATIVE_PORTS[agent]
+    if port != target and has_open_tabs:
+        raise AdapterError(ERR_CLI, f"{agent}: close all workspace tabs to migrate port {port} to {target}")
     snapshot = read_snapshot(agent)
     secrets = snapshot_secrets(agent, snapshot)
+    if port == target:
+        _apply_native_queue(agent, ordered, running, snapshot, secrets)
+        return False
+
+    original = port, running, failover
+    rows = _migration_rows(agent)
+    if agent == "codex":
+        root = _codex_config_dir()
+        files = [root / "config.toml", root / "auth.json", root / _CODEX_CATALOG_FILENAME]
+    else:
+        files = [Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"]
+    saved = {path: _read_optional(path) for path in files}
+
+    def verify_previous():
+        if (native_proxy_state(agent) != original or _migration_rows(agent) != rows
+                or any(_read_optional(path) != data for path, data in saved.items())):
+            raise AdapterError(ERR_CLI, f"Cannot verify previous {agent} route")
+        if running:
+            model_routes.check_native_url(agent, port)
+
+    def proxy(*args):
+        _cli(["proxy", "-a", agent, *args], secrets=secrets, what=f"{agent} proxy {args[0]}")
+
+    if _tcp_listening(target, attempts=1, delay=0):
+        verify_previous()
+        raise AdapterError(ERR_CLI, f"{agent} port {target} occupied; previous route verified; sync pending")
+    try:
+        if running:
+            proxy("disable")
+        proxy("config", "--listen-port", str(target))
+        _apply_native_queue(agent, ordered, False, snapshot, secrets)
+        model_routes.check_entrypoint(agent, ordered)
+        return True
+    except Exception as error:
+        try:
+            proxy("disable")
+            proxy("config", "--listen-port", str(port))
+            # Native moves reindex even disabled providers. Restore just this
+            # engine, retaining the desired policy recorded before migration.
+            with closing(sqlite3.connect(_db_path())) as db, db:
+                db.executemany("UPDATE providers SET sort_index=?, in_failover_queue=?, "
+                               "is_current=?, settings_config=?, meta=? WHERE app_type=? AND id=?", rows)
+            current = next((row["id"] for row in snapshot if row["is_current"]), None)
+            if current:
+                _cli_switch(agent, current, secrets)
+            if running:
+                proxy("enable")
+            _cli(["failover", "-a", agent, "enable" if failover else "disable"], secrets=secrets)
+            with ExitStack() as stack:
+                for path, data in saved.items():
+                    if data is None:
+                        path.unlink(missing_ok=True)
+                    elif _read_optional(path) != data:
+                        staged = _stage_catalog_file(stack, path, data)
+                        staged.chmod(0o600)
+                        staged.replace(path)
+            verify_previous()
+        except Exception as recovery:
+            raise AdapterError(ERR_CLI, f"{agent} migration failed: {error}; "
+                               f"rollback failed or unverified: {recovery}; sync pending") from recovery
+        raise AdapterError(ERR_CLI, f"{agent} migration failed: {error}; "
+                           "previous route restored; sync pending") from error
+
+
+def _migration_rows(agent):
+    with closing(sqlite3.connect(_db_path())) as db:
+        return db.execute("SELECT sort_index, in_failover_queue, is_current, settings_config, "
+                          "meta, app_type, id FROM providers WHERE app_type=? ORDER BY id", (agent,)).fetchall()
+
+
+def _apply_native_queue(agent, ordered, running, snapshot, secrets):
+    port = NATIVE_PORTS[agent]
 
     def failover(*args):
         _cli(["failover", "-a", agent, *args], secrets=secrets, what=f"{agent} failover {args[0]}")
@@ -3907,7 +3981,7 @@ def main(argv: list[str] | None = None) -> int:
             providers = op_delete(args.agent, args.id)
         if args.op in ("add", "edit", "delete"):
             try:
-                if not model_routes.restore_native_route(args.agent, before) and args.agent == "claude":
+                if not model_routes.restore_native_route(args.agent, before, has_open_tabs=True) and args.agent == "claude":
                     _refresh_claude_picker(before)
             except (ValueError, OSError, sqlite3.Error, model_routes.adapter()["AdapterError"]) as exc:
                 raise AdapterError(ERR_CLI, f"Provider saved, route refresh failed: {exc}") from exc

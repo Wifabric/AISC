@@ -5,6 +5,8 @@ from native_sse import stream
 import json
 import os
 from pathlib import Path
+import socket
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -79,14 +81,14 @@ class Receipt(BaseHTTPRequestHandler):
         self.wfile.write(b'{"type":"message","role":"assistant","content":[]}')
 
 
-def route(action, **kw):
+def route(action, *, has_open_tabs=False, **kw):
     if codex:
         if "provider" in kw:
             kw["provider"] = kw["provider"].lower()
         if "order" in kw:
             kw["order"] = [pid.lower() for pid in kw["order"]]
     reply = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--agent", agent],
-                           input=json.dumps(dict(action=action, **kw)), text=True, capture_output=True, timeout=30)
+                           input=json.dumps(dict(action=action, has_open_tabs=has_open_tabs, **kw)), text=True, capture_output=True, timeout=30)
     assert not reply.returncode, (reply.stdout, reply.stderr)
     return json.loads(reply.stdout)["routing"]
 
@@ -94,18 +96,18 @@ def route(action, **kw):
 default = "gpt-6.2-astra" if codex else "claude-opus-5"
 
 
-def request(model=default):
+def request(model=default, port=15702 if codex else 15701):
     seen.clear()
     if codex:
         cfg = tomllib.loads((config / "config.toml").read_text())
         profile = cfg["model_providers"][cfg["model_provider"]]
-        assert profile["base_url"] == "http://127.0.0.1:15702/v1", profile["base_url"]
+        assert profile["base_url"] == f"http://127.0.0.1:{port}/v1", profile["base_url"]
         req = Request(profile["base_url"] + "/responses", json.dumps(dict(model=model, input="hello")).encode(),
                       {"Content-Type": "application/json",
                        "Authorization": "Bearer " + profile["experimental_bearer_token"]})
     else:
         env = json.loads((config / "settings.json").read_text())["env"]
-        assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:15701", env
+        assert env["ANTHROPIC_BASE_URL"] == f"http://127.0.0.1:{port}", env
         body = dict(model=model, messages=[dict(role="user", content="hello")], max_tokens=32)
         req = Request(env["ANTHROPIC_BASE_URL"] + "/v1/messages", json.dumps(body).encode(),
                       {"Content-Type": "application/json", "anthropic-version": "2023-06-01",
@@ -137,23 +139,79 @@ for pid in "CBA":
                        stdout=subprocess.DEVNULL, check=True)
     route("eligibility", mode="routing", provider=pid, policy="enabled")
 route("reorder", order=list("ABC"))
-# A fresh cc-switch profile defaults to 15721 / 15722. A queue edit must
-# leave an unexpected port alone until migration is explicitly authorized.
+# Fresh profiles use legacy ports. Defer migration until all tabs close.
 def proxy_status():
     return subprocess.check_output(["cc-switch", "proxy", "-a", agent, "show"], text=True)
 
 
 old = proxy_status()
 assert ("configured 15722" if codex else "configured 15721") in old
-reply = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--agent", agent],
-                       input=json.dumps(dict(action="mode", mode="routing")), text=True,
-                       capture_output=True, timeout=30)
-assert reply.returncode and route("get")["sync_pending"] and proxy_status() == old
-subprocess.run(["cc-switch", "proxy", "-a", agent, "config", "--listen-port",
-                "15702" if codex else "15701"], check=True)
+for flags in ({"has_open_tabs": True}, {}, {"has_open_tabs": None}):
+    reply = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--agent", agent],
+                           input=json.dumps(dict(action="mode", mode="routing", **flags)), text=True,
+                           capture_output=True, timeout=30)
+    assert reply.returncode and route("get")["sync_pending"] and proxy_status() == old
 assert not route("mode", mode="routing")["sync_pending"]
 request()
 assert seen == [("A", "model-A")]
+
+# An existing workspace already serving requests through a legacy worker.
+legacy = 15722 if codex else 15721
+target = 15702 if codex else 15701
+for args in (["disable"], ["config", "--listen-port", str(legacy)], ["enable"]):
+    subprocess.run(["cc-switch", "proxy", "-a", agent, *args], check=True)
+subprocess.run(["cc-switch", "failover", "-a", agent, "enable"], check=True)
+request(port=legacy)
+assert seen == [("A", "model-A")]
+
+
+def failed_migration(reason):
+    order = list("bac" if codex else "BAC")
+    result = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--agent", agent],
+                            input=json.dumps(dict(action="reorder", order=order, has_open_tabs=False)), text=True,
+                            capture_output=True, timeout=30)
+    assert result.returncode and reason in result.stdout, result.stdout
+    state = route("get")
+    assert state["mode"] == "routing" and state["sync_pending"]
+    assert [p["id"] for p in state["providers"]][:3] == order
+    request(port=legacy)
+    assert seen == [("A", "model-A")]
+
+
+with socket.socket() as blocker:
+    blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    blocker.bind(("127.0.0.1", target))
+    blocker.listen()
+    failed_migration("previous route verified")
+# Interrupt after the queue has moved and the new worker has started.
+shim = home / "cc-switch"
+shim.write_text(f"""#!/bin/sh
+if [ "$*" = "daemon status" ] && [ -e "{home}/failed" ] && [ -e "{home}/unverified" ]; then
+    echo unknown
+    exit 0
+fi
+if [ "$*" = "failover -a {agent} enable" ] && [ ! -e "{home}/failed" ]; then
+    touch "{home}/failed"
+    exit 91
+fi
+exec "{shutil.which('cc-switch')}" "$@"
+""")
+shim.chmod(0o700)
+original_path = os.environ["PATH"]
+try:
+    os.environ["PATH"] = f"{home}:{original_path}"
+    failed_migration("previous route restored")
+    (home / "failed").unlink()
+    (home / "unverified").touch()
+    failed_migration("rollback failed or unverified")
+finally:
+    os.environ["PATH"] = original_path
+# Startup applies the saved order, without another edit.
+subprocess.run(["python3", product / "aisc-cc-provider", "restore-ports"], check=True)
+assert not route("get")["sync_pending"]
+request()
+assert seen == [("B", "model-B")]
+assert not route("reorder", order=list("ABC"))["sync_pending"]
 
 # A read must report a broken CLI route without repairing it.
 entry = config / ("config.toml" if codex else "settings.json")
