@@ -246,3 +246,49 @@ def test_native_moves_preserve_metadata_and_reordered_pool_after_restart(tmp_pat
     meta = {r["id"]: r["meta"] for r in api["read_snapshot"]("claude")}
     assert meta["A"]["custom"] == {"keep": 1}
     assert meta["B"]["aiscRoutingPolicy"] == "disabled"
+
+def test_bounded_retries_apply_saved_order_without_read_resets(tmp_path, native, monkeypatch):
+    create_db(tmp_path)
+    for pid in "AB":
+        seed(tmp_path, "claude", pid, aiscAggregatePolicy="enabled")
+
+    def offline(agent, ordered, **kw):
+        native.append(ordered)
+        raise OSError("daemon unavailable Bearer private-fixture")
+
+    with monkeypatch.context() as patch:
+        patch.setitem(routes.adapter(), "sync_native_queue", offline)
+        with pytest.raises(OSError):
+            routes.control("claude", {"action": "reorder", "order": ["B", "A"]})
+        for remaining in (3, 2, 1, 0, 0):
+            status = routes.control("claude", {})
+            assert "private-fixture" not in json.dumps(status)
+            assert status["retries_left"] == remaining
+            assert routes.control("claude", {"action": "auto_retry"})["sync_pending"]
+        assert native == [["B", "A"]] * 4
+    assert not routes.control("claude", {"action": "retry"})["sync_pending"]
+    assert not routes.control("claude", {"action": "auto_retry"})["sync_pending"]
+    assert native[4:] == [("claude", ["B", "A"])]
+
+
+def test_waiting_retry_pauses_until_tabs_close(tmp_path, monkeypatch):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    create_db(tmp_path)
+    seed(tmp_path, "claude", "A", current=True)
+    api = routes.adapter()
+    checks = []
+
+    def legacy(name):
+        checks.append(name)
+        return (15721, True, True)
+
+    monkeypatch.setitem(api["sync_native_queue"].__globals__, "native_proxy_state", legacy)
+    assert routes.control("claude", {"action": "retry"})["sync_state"] == "waiting_tabs"
+    assert routes.control("claude", {"action": "auto_retry"})["sync_state"] == "waiting_tabs"
+    assert checks == ["claude"]
+    assert routes.control("claude", {"action": "retry", "has_open_tabs": True})["sync_pending"]
+    assert checks == ["claude", "claude"]
+    monkeypatch.setitem(api, "sync_native_queue", lambda *args, **kw: True)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda *args: None)
+    assert not routes.control("claude", {"action": "resume", "has_open_tabs": False})["sync_pending"]

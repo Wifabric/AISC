@@ -5,7 +5,7 @@
  * pass through as call arguments only (never stored here).
  */
 import { defineStore } from "pinia";
-import { computed, reactive, ref, watch } from "vue";
+import { computed, reactive, ref, watch, onScopeDispose } from "vue";
 import { useWorkspacesStore } from "./workspaces";
 import * as ipc from "../lib/ipc";
 import type { CcSwitchProvider, CcSwitchRequest, CcSwitchTemplate, FetchModelsResult } from "../types";
@@ -264,7 +264,27 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
     listeners.add(fn);
     return () => { listeners.delete(fn); };
   }
-  // Background retry scheduling also subscribes to onRoutingResult here.
+  // The adapter owns the persistent attempt budget. Polling or remounting
+  // the panel must neither replenish the budget nor postpone a scheduled try.
+  const retries = new Map<string, ReturnType<typeof setTimeout>>();
+  onScopeDispose(() => { retries.forEach(timer => clearTimeout(timer)); });
+  onRoutingResult((ws, rt, a, settings) => {
+    const key = JSON.stringify([ws, rt, a]);
+    const left = settings.retries_left ?? 0;
+    if (!settings.sync_pending || settings.sync_state === "waiting_tabs" || left <= 0) {
+      clearTimeout(retries.get(key));
+      retries.delete(key);
+      return;
+    }
+    if (retries.has(key)) return;
+    retries.set(key, setTimeout(() => {
+      retries.delete(key);
+      if (owner(ws, rt)?.status.value !== "ready") return;
+      void routing(ws, rt, a, { action: "auto_retry" }).catch(() => {
+        void ipc.logUiEvent?.("cc_switch_auto_retry", "error");
+      });
+    }, 2000 * 2 ** (3 - left)));
+  });
 
   const waiting = reactive(new Map<string, [string, string, CcSwitchAgent]>());
   watch(() => Array.from(waiting, ([key, [ws, rt, a]]) => {
@@ -296,7 +316,7 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
     // closed while a guarded retry was reporting that it must wait.
     const settled = recovering ? call.finally(() => { recoveries.delete(key); }) : call;
     const response = settled.then(result => {
-      const settings = result as ipc.ModelRoutingSettings & { sync_state?: string };
+      const settings = result as ipc.ModelRoutingSettings;
       if (settings && instance && instance === owner(ws, rt)) {
         if (settings.sync_pending && settings.sync_state === "waiting_tabs" && guarded) {
           waiting.set(key, [ws, rt, a]);
@@ -310,6 +330,21 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
     if (recovering) recoveries.set(key, response);
     return response;
   }
+
+  // Check each materialized workspace on startup, including background ones.
+  watch(() => workspaces.runtimes.filter(r => r.status.value === "ready")
+    .map(r => [r.workspace.value, r.runtimeId.value] as const), (ready, previous = []) => {
+    for (const [ws, rt] of ready) {
+      if (!rt || previous.some(([path, id]) => path === ws && id === rt)) continue;
+      for (const a of ["claude", "codex"] as const) {
+        void routing<ipc.ModelRoutingSettings>(ws, rt, a, { action: "get" }).then(result => {
+          if (result?.sync_state === "waiting_tabs" && owner(ws, rt)?.tabs.value.length === 0) {
+            return routing(ws, rt, a, { action: "resume" });
+          }
+        }).catch(() => { void ipc.logUiEvent?.("cc_switch_startup", "error"); });
+      }
+    }
+  }, { immediate: true });
 
   return {
     routing, onRoutingResult,
