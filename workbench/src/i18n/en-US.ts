@@ -709,6 +709,11 @@ export const enUS: Record<string, string> = {
   "terminal.pasteImageSaved": "Clipboard image uploaded and path inserted",
   "terminal.narrowTui.title": "Window too narrow",
   "terminal.narrowTui.detail": "The {agent} UI needs about {min} columns; currently ~{cols}. Please widen the window — the session keeps running and reappears once it is wide enough.",
+  "terminal.recoveryFailed": "Terminal display recovery failed. Reloading only resets the display. Closing the tab ends the session.",
+  "terminal.reload": "Reload terminal",
+  "terminal.copyDiagnostics": "Copy diagnostics",
+  "terminal.diagnosticsCopied": "Diagnostics copied",
+  "terminal.diagnosticsFailed": "Copy failed. Please try again.",
   "terminal.clipboardError": "Clipboard unavailable: {message}",
   // --- one-click diagnosis (G-13, Step 12) ---
   "doctor.title": "Diagnostics",

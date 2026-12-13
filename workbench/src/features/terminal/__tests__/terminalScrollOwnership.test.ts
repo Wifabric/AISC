@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { mount } from "@vue/test-utils";
 import { i18n } from "../../../i18n";
 import { useWorkspacesStore } from "../../../stores/workspaces";
@@ -21,6 +22,7 @@ const h = vi.hoisted(() => ({
   output: vi.fn<(text: string, done: () => void) => void>(),
   disposed: vi.fn(),
   refresh: vi.fn(),
+  webglInit: vi.fn(),
   scrollToBottom: vi.fn(),
   buffer: { active: { type: "normal", viewportY: 0, baseY: 0 } },
 }));
@@ -41,6 +43,7 @@ vi.mock("../../../lib/ipc", () => ({
   runtimeInspect: vi.fn().mockResolvedValue({ state: "stopped" }),
   runtimeStatus: vi.fn().mockResolvedValue({ snapshot: { state: "stopped" }, services: null }),
 }));
+vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "2.2.2-preview.99" }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ readText: vi.fn(), writeText: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn().mockResolvedValue(true), open: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ Channel: class {} }));
@@ -116,7 +119,7 @@ vi.mock("@xterm/addon-fit", () => ({
     proposeDimensions() { return { cols: 118, rows: 30 }; }
   },
 }));
-vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss() {} dispose() {} } }));
+vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { constructor() { h.webglInit(); } onContextLoss() {} dispose() {} } }));
 vi.mock("@xterm/addon-search", () => ({
   SearchAddon: class {
     onDidChangeResults() {}
@@ -341,6 +344,78 @@ describe("Terminal display recovery", () => {
     expect(h.writeSession.mock.calls).toEqual(
       ["x", "\x1b[?1007;0$y", "\x1f", "y"].map(text => ["sid-1", Array.from(new TextEncoder().encode(text))]),
     );
+    wrapper.unmount();
+  });
+
+  it("offers recovery in the failed pane and only closes the tab on request", async () => {
+    vi.useFakeTimers();
+    const { wrapper, runtime, paneId } = await mountRunningTerminal();
+    h.output.mockImplementation(() => { throw new Error("parser"); });
+    emitStream(runtime, paneId, new TextEncoder().encode("task-1"));
+    await wrapper.vm.$nextTick();
+    const alert = wrapper.get('[role="alert"]');
+    expect(alert.text()).toContain("终端显示恢复失败");
+    const actions = alert.findAll("button");
+    expect(actions.map(button => button.text())).toEqual(["重新加载终端", "复制诊断信息", "关闭标签"]);
+    expect(closeSession).not.toHaveBeenCalled();
+    await actions[2].trigger("click");
+    expect(closeSession).toHaveBeenCalledExactlyOnceWith("sid-1");
+    expect(runtime.tabs).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it("retries once per click, then resumes input and live output without repeating a query", async () => {
+    vi.useFakeTimers();
+    const { wrapper, runtime, paneId } = await mountRunningTerminal();
+    const first = "task-1\x1b[?1007$p";
+    h.output.mockImplementation(() => { throw new Error("parser"); });
+    emitStream(runtime, paneId, new TextEncoder().encode(first));
+    await wrapper.vm.$nextTick();
+    const retry = wrapper.get('[role="alert"] button');
+    await retry.trigger("click");
+    vi.advanceTimersByTime(60_000);
+    expect(h.output).toHaveBeenCalledTimes(3);
+    const stale = h.dataHandler!;
+    runtime.paneStreams[paneId].push(btoa("task-2"));
+    runtime.streamCursor[paneId]++;
+    await wrapper.vm.$nextTick();
+    h.output.mockImplementation((_text, done) => done());
+    await retry.trigger("click");
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    expect(h.output.mock.calls.map(([text]) => text)).toEqual([first, first, first, first, "task-2"]);
+    stale("ignored");
+    h.dataHandler!("x");
+    expect(h.writeSession.mock.calls).toEqual(
+      ["\x1b[?1007;0$y", "x"].map(text => ["sid-1", Array.from(new TextEncoder().encode(text))]),
+    );
+    expect(openSession).not.toHaveBeenCalled();
+    expect(closeSession).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it.each(["dom", "webgl"])("copies only failure category, app version and actual %s renderer", async renderer => {
+    if (renderer === "dom") {
+      // Force WebGL fallback on both the initial view and the automatic retry.
+      const fail = () => { throw new Error("WebGL unavailable"); };
+      h.webglInit.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    }
+    vi.useFakeTimers();
+    const { wrapper, runtime, paneId } = await mountRunningTerminal();
+    h.output.mockImplementation(() => { throw new Error("C:/Users/example/mock"); });
+    emitStream(runtime, paneId, new TextEncoder().encode("token=FAKE_SECRET"));
+    await wrapper.vm.$nextTick();
+    const copy = wrapper.get('[role="alert"]').findAll("button")[1];
+    await copy.trigger("click");
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(
+      JSON.stringify({ error: "write-error", version: "2.2.2-preview.99", renderer }),
+    );
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain("诊断信息已复制");
+    vi.mocked(writeText).mockRejectedValueOnce(new Error("C:/Users/example/mock"));
+    await copy.trigger("click");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain("复制失败");
+    expect(wrapper.text()).not.toContain("example");
     wrapper.unmount();
   });
 

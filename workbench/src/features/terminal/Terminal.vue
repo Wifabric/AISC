@@ -41,6 +41,7 @@ import SessionDirectory from "../workspace/SessionDirectory.vue";
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
+import { getVersion } from "@tauri-apps/api/app";
 import { useI18n } from "vue-i18n";
 
 import type { ITerminalOptions } from "@xterm/xterm";
@@ -577,6 +578,32 @@ let writeTimer: number | null = null;
 function cancelWriteDeadline() {
   if (writeTimer !== null) window.clearTimeout(writeTimer);
   writeTimer = null;
+}
+
+const copyStatus = ref<"pending" | "copied" | "failed" | null>(null);
+
+async function copyDiagnostics() {
+  const error = displayFailure.value;
+  if (!error || copyStatus.value === "pending") return;
+  const view = term;
+  const renderer = webgl ? "webgl" : "dom";
+  copyStatus.value = "pending";
+  try {
+    const version = await getVersion();
+    await writeText(JSON.stringify({ error, version, renderer }));
+    if (term === view) copyStatus.value = "copied";
+  } catch {
+    if (term === view) copyStatus.value = "failed";
+  }
+}
+
+function reloadDisplay() {
+  if (!displayFailure.value) return;
+  copyStatus.value = null;
+  displayFailure.value = null;
+  recovering = true;
+  rebuildTerminal();
+  if (!displayFailure.value && visible.value) term?.focus();
 }
 
 function handleDisplayFault(reason: DisplayFailure) {
@@ -2856,8 +2883,20 @@ defineExpose({
     </div>
     </Transition>
 
-
-
+    <div
+      v-if="displayFailure"
+      class="display-failure"
+      role="alert"
+      @contextmenu.stop.prevent
+      @keydown.stop
+    >
+      <p>{{ t("terminal.recoveryFailed") }}</p>
+      <button @click="reloadDisplay">{{ t("terminal.reload") }}</button>
+      <button :disabled="copyStatus === 'pending'" @click="copyDiagnostics">{{ t("terminal.copyDiagnostics") }}</button>
+      <button :title="t('tabbar.closeTitle')" @click="store.removeTab(tabId)">{{ t("tabbar.closeVirtual") }}</button>
+      <p v-if="copyStatus === 'copied'">{{ t("terminal.diagnosticsCopied") }}</p>
+      <p v-if="copyStatus === 'failed'">{{ t("terminal.diagnosticsFailed") }}</p>
+    </div>
 
   </div>
 
@@ -2890,6 +2929,30 @@ defineExpose({
 .terminal :deep(.xterm-scrollable-element > .scrollbar.vertical:has(.slider:not([style*="height: 0px"]))) {
   opacity: 1;
   pointer-events: auto;
+}
+
+.display-failure {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-overlay);
+  overflow: auto;
+  padding: 1em;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.display-failure button {
+  margin: 0 0.5em 0.5em 0;
+  padding: 0.5em 1em;
+  color: inherit;
+  background: var(--surface-2);
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.display-failure button:hover {
+  background: var(--surface-hover);
 }
 
 .terminal.drop-target {
