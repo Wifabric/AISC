@@ -371,6 +371,7 @@ export interface PreflightReport {
  * Mirrors the CLI RuntimeSnapshot.to_dict(); no `ready` field (that is on the
  * start payload only). */
 export interface RuntimeSnapshot {
+  socket_rebuild_required?: boolean;
   runtime_id: string;
   state: RuntimeState;
   config: RuntimeConfig;
@@ -514,7 +515,7 @@ export interface ProviderStatus {
 
 /** R10 connection mode: one global single-select per agent. Shared by the
  * tab, the provider card and the routing settings panel. */
-export type RoutingMode = "direct" | "routing" | "aggregate";
+export type RoutingMode = "direct" | "routing";
 
 /** One provider row from the in-container adapter snapshot. The API key is
  * only ever represented as `api_key_mask` (**** + last 4). */

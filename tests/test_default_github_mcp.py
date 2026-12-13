@@ -312,6 +312,97 @@ class DefaultGithubMcpTests(unittest.TestCase):
             self.assertFalse((project_dir / ".mcp.json").exists())
             self.assertIn("[mcp_servers.github]", (codex_dir / "config.toml").read_text(encoding="utf-8"))
 
+    def test_deleted_default_conflict_removed_from_live_on_sync_or_startup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cc, project, home = self._layout(Path(temp))
+            self._sync(cc, project, home)
+            with contextlib.closing(sqlite3.connect(cc / "cc-switch.db")) as db:
+                db.execute("DELETE FROM mcp_servers")
+                db.commit()
+            path = home / "config.toml"
+            other = '# keep\n[mcp_servers.local]\ncommand="local"\n'
+            for startup in (True, False):
+                with self.subTest(startup=startup):
+                    path.write_text('[mcp_servers.github]\ncommand=""\n'
+                                    'url="https://api.githubcopilot.com/mcp/"\n'
+                                    'bearer_token_env_var="GITHUB_PAT_TOKEN"\n' + other)
+                    if startup:
+                        DEFAULT_MCP.repair_codex(cc, home)
+                    else:
+                        self.assertEqual(self._sync(cc, project, home), "deleted")
+                    self.assertEqual(tomllib.loads(path.read_text()), tomllib.loads(other))
+                    self.assertIsNone(self._row(cc))
+
+    def test_deleted_default_backup_repair_is_independent_and_repeatable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cc, project, home = self._layout(Path(temp))
+            self._sync(cc, project, home)
+            path = home / "config.toml"
+            payload = {"auth": {"OPENAI_API_KEY": "synthetic"},
+                       "config": 'model="keep"\n[mcp_servers.github]\ncommand=""\n'
+                                 'url="https://api.githubcopilot.com/mcp/"\n'}
+            with contextlib.closing(sqlite3.connect(cc / "cc-switch.db")) as db:
+                db.execute("DELETE FROM mcp_servers")
+                db.execute("CREATE TABLE proxy_live_backup (app_type TEXT PRIMARY KEY, "
+                           "original_config TEXT NOT NULL, backed_up_at TEXT NOT NULL)")
+                db.execute("INSERT INTO proxy_live_backup VALUES ('claude', ?, 'then')",
+                           (json.dumps(payload),))
+                for startup in (True, False):
+                    with self.subTest(startup=startup):
+                        path.unlink(missing_ok=True)
+                        db.execute("INSERT OR REPLACE INTO proxy_live_backup VALUES ('codex', ?, 'then')",
+                                   (json.dumps(payload),))
+                        db.commit()
+                        if startup:
+                            DEFAULT_MCP.repair_codex(cc, home)
+                        else:
+                            self.assertEqual(self._sync(cc, project, home), "deleted")
+                        self.assertFalse(path.exists())
+                        rows = dict(db.execute("SELECT app_type,original_config FROM proxy_live_backup"))
+                        self.assertEqual(rows["claude"], json.dumps(payload))
+                        restored = json.loads(rows["codex"])
+                        self.assertEqual(restored, dict(payload, config='model="keep"\n'))
+                        path.write_text(restored["config"])
+                        self.assertEqual(self._sync(cc, project, home), "deleted")
+                        self.assertEqual(path.read_text(), restored["config"])
+                        self.assertIsNone(self._row(cc))
+
+    def test_deleted_default_does_not_claim_custom_or_disabled_live_or_backup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cc, project, home = self._layout(Path(temp))
+            self._sync(cc, project, home)
+            path = home / "config.toml"
+            conflict = '[mcp_servers.github]\nurl="https://api.githubcopilot.com/mcp/"\ncommand=""\n'
+            with contextlib.closing(sqlite3.connect(cc / "cc-switch.db")) as db:
+                db.execute("DELETE FROM mcp_servers")
+                db.execute("CREATE TABLE proxy_live_backup (app_type TEXT PRIMARY KEY, "
+                           "original_config TEXT NOT NULL, backed_up_at TEXT NOT NULL)")
+                for text in (conflict.replace('command=""', 'command="real"'),
+                             conflict.replace('command=""', ''), conflict.replace('githubcopilot', 'custom'),
+                             conflict + 'enabled=false\n', conflict + 'http_headers={X="personal"}\n',
+                             conflict + 'bearer_token_env_var="PERSONAL"\n', conflict + 'args=["foo"]\n',
+                             conflict + 'env={A="B"}\n', conflict + 'cwd="/personal"\n',
+                             conflict + 'startup_timeout_sec=40\n', 'malformed = ['):
+                    with self.subTest(text=text):
+                        path.write_text(text)
+                        payload = json.dumps({"config": text})
+                        db.execute("INSERT OR REPLACE INTO proxy_live_backup VALUES ('codex', ?, 'then')",
+                                   (payload,))
+                        db.commit()
+                        DEFAULT_MCP.repair_codex(cc, home)
+                        self.assertEqual(self._sync(cc, project, home), "deleted")
+                        self.assertEqual(path.read_text(), text)
+                        self.assertEqual(db.execute("SELECT original_config FROM proxy_live_backup").fetchone(),
+                                         (payload,))
+                path.unlink()
+                (cc / DEFAULT_MCP.MARKER_FILE).unlink()
+                db.execute("UPDATE proxy_live_backup SET original_config=?", (json.dumps({"config": conflict}),))
+                db.commit()
+                (project / ".mcp.json").unlink()
+                self.assertEqual(self._sync(cc, project, home), "custom-live")
+                self.assertIsNone(self._row(cc))
+                self.assertFalse(path.exists())
+
     def test_marker_without_row_means_user_deleted_and_is_not_reinstalled(self):
         with tempfile.TemporaryDirectory() as temp:
             config_dir, project_dir, codex_dir = self._layout(Path(temp))

@@ -37,3 +37,30 @@ b26 已在本地集成。开发镜像没有 Cargo，发布前在有完整工具�
 - 从 `851ec9b9` 开始的 8 张工单已合入集成分支。[PR #132](https://github.com/Wifabric/AISC/pull/132) 的早期提交 `6ab71cb1` 通过 Windows 发布门禁和 [PR CI](https://github.com/Wifabric/AISC/actions/runs/49021613413)。这两项结果仅对应该提交。
 - 代码更新至 `854b5d52`，已修复两轮评审发现的 3 项规范问题和 5 项规格问题。见[修复证据](owners/b12-review.evidence.md)与[交接](owners/implementation/HANDOFF.md)。Docker 联测使用 mockIPC，未覆盖原生 WebView 和 Rust 命令桥。
 - 本地 preview.3 的 T5-A 仍为 FAIL。`854b5d52` 已通过 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/49023394732) 和 Windows 发布门禁。待核验交接文档提交的 PR CI、合入 develop 并核实同提交 CI。主开发发布递增预览标签后，核对 CI 安装包及哈希，分别新装和覆盖升级，按[手测补充](HANDTEST-supplement.md)复测 T5-A 与 T3。交付确认仍未通过。
+
+## 2026-12-13 · preview.4 交付确认
+
+PR #132 已合入 develop，三条 CI、标签构建、哈希核对、覆盖升级通过。[真机复测](preview4.md)已覆盖桌面回退提示及六向守卫。供应商卡片显示 FAIL，完整双机、新装、个人账号等场景未签收。按 D-23 计 .1、.2、.4 三次 CI 预览，U-19 已按 D-26 纳入本期并阻断交付，待复验。D-23 未规定次数上限。
+
+- U-20 · D-22 同一容器 stop/restart 仍保留已关的 Docker socket。新建后不挂载，见 [T4 对照](preview4.md)。D-25 已纳入本期，阻断交付，待安装版复验。
+- U-21 · [旧工作区 GitHub MCP 残留](preview4.md#u-21)导致 Codex 标签和 Bash 启动失败。仅清理当前配置后冷启动复发。D-24 已纳入本期，安装版仍为 FAIL，待修复与复验。
+- U-22 · [原生路由与旧聚合配置迁移](preview4.md#u-22)已按 D-27 纳入本期。允许同项目 CLI 升级。Q9 已裁定本期移除聚合入口及相关 UI，聚合功能转期。路由按 Q8 采用原生队列，原聚合引擎自动迁移至路由，沿用聚合已启用名单及排序，空名单保持为空并提示手动启用供应商。第 13 批已按 D-28 开批，已选 Matt，规格与工单图已确认（D-30、D-31）。后续 preview.5 独立授权见 D-36。
+
+第 13 批已选 Matt（D-29）。0.8.0 开工检查预检 check-batch.sh --ready docs/plans/2.2.2-dev-plans/evidence/batch-13.txt b13 preview.4 返回 STOP 需要 grill-with-docs，当前为 waiver。U-20、U-21 按 D-25、D-24 记录豁免，旧脚本不识别。0.9.0 复检已识别 waiver，停在 U-20 裁定证据检查。主开发确认两项原因后，已在[裁定记录](decisions.md) D-32 分项补登记并核对原话。2026-12-13 用 0.9.0 再次执行上述命令，返回「OK 开工前记录结构齐全，仍须核实主开发原始答复」。本批开工阻断解除，安装版复验待完成。
+
+## 2026-12-13 · 第 13 批发布依赖检查
+
+在 `bf88ea3d` 复跑 `bash scripts/check-release-deps.sh`，返回 1（`RELEASE DEPS: DRIFT`）。唯一版本差异为 Codex 固定 0.177.3、上游 0.177.4。离线包与校验和一致。部分镜像探活失败，另有三个镜像及直连返回 HTTP 200。
+
+按 [D-35](decisions.md) 保持 0.177.3，先完成 8 张工单。发布准备阶段的版本已由 D-36 裁定，更新后须复跑发布依赖检查。保留上述 FAIL 记录。
+
+## 第 13 批交接 · 集成代码 `36f452b5`
+
+- **集成与发布**　[评审修复和本地验证](owners/implementation/HANDOFF.md)已完成。[Workbench CI 通过记录](https://github.com/Wifabric/AISC/actions/runs/49068543141)仅对应 `a46130b0`。后续 [PR #142](https://github.com/Wifabric/AISC/pull/142) 的验证与发布条件见下方 D-36。
+- **安装版交付**　未取得新安装器，未执行安装或覆盖升级。[工单 08](owners/b47.evidence.md) 的供应商面板、Docker 生命周期、旧工作区 Codex 启动及双引擎路由均为 NOT RUN。官方登录只在隔离环境用合成数据验证。保留 preview.4 的失败记录，待取得对应 CI 产物后逐项复测。
+
+## 2026-12-13 · D-36 已授权 preview.5，待验证
+
+1. 依赖更新前的 `39d0d3f5` 已通过 [PR CI](https://github.com/Wifabric/AISC/actions/runs/49070611337)。按 [D-36](decisions.md) 将 Codex 更新至 0.177.4，复核依赖与更新后的 PR，验证通过后合入 develop。
+2. 同一干净 develop 提交须通过 Workbench、CLI、Linux/macOS 三条 push CI 和发布门禁。预览入口引用 `docs/plans/2.2.2-dev-plans/decisions.md#D-36` 作为第四次 CI 预览的授权依据，核对远端编号后再触发 `v2.2.2-preview.5`。
+3. 尚未构建或安装 preview.5。核对 CI 安装包和 SHA-256 后执行[工单 08](owners/b47.evidence.md) 的安装版真机验收。四项结果仍为 NOT RUN。

@@ -57,7 +57,7 @@ async function resolveRoutingMode(): Promise<RoutingMode> {
   return routingSettings.value?.mode ?? "direct";
 }
 
-// R10-2: card order is the routing/aggregate fallback chain. The snapshot's
+// R10-2: card order is the routing fallback chain. The snapshot's
 // provider list is already in the backend's global order; dragging a card
 // persists that order through the panel (the snapshot owner).
 const dragId = ref<string | null>(null);
@@ -171,23 +171,8 @@ async function reload(): Promise<void> {
   await ui.list(store.workspace, store.runtimeId);
 }
 
-/** D-20 (2.2.0 #45): 刷新 on the official-direct route re-applies that row —
- * the adapter drops the local CLI login in place. The existing activate path
- * then reloads the provider status, whose login_required value drives the
- * EXISTING re-login guide (GuidePane reads providerStatuses[agent]). On a
- * third-party route 刷新 stays a plain, non-destructive list reload. */
-async function refresh(): Promise<void> {
-  if (!store.runtimeId || !store.workspace) return;
-  const current = providers.value.find((p) => p.is_current && isOfficialProvider(p));
-  if (current) {
-    await activate(current, true);
-    return;
-  }
-  await reload();
-}
-// D-20 subitem 4: the sidebar's single toolbar refresh (clockwise icon)
-// drives this pane; the header's own refresh button is gone.
-defineExpose({ refresh });
+// D-26: toolbar refresh only reads the provider list, even with open tabs.
+defineExpose({ refresh: reload });
 
 // KI-7②: the pane is kept alive (v-show) so mounts never re-run; refetch
 // whenever it becomes visible again (e.g. returning from a bash tab where
@@ -213,7 +198,7 @@ function openAdd(): void {
   openAddPage();  // PP (D-12): dedicated page
 }
 
-// --- activate (IDEA-4 / PP r3 / R7): the dedicated 启用 button makes that
+// --- activate (IDEA-4 / PP r3 / R7): the direct switch button makes that
 // Provider current; the official subscription uses the same path (moving to
 // it cancels the active proxy). The current provider has no deactivate
 // button — to stop it, enable another entry (user ruling).
@@ -223,42 +208,44 @@ function openAdd(): void {
 const flashId = ref("");
 let rowFlashTimer: number | null = null;
 
-async function activate(p: CcSwitchProvider, refreshOfficial = false): Promise<void> {
+async function activate(p: CcSwitchProvider): Promise<void> {
   if (mutating.value || blockSwitch(p.name || p.id)) return;
   const view = viewGeneration;
   activating.value = true;
   try {
-    const mode = refreshOfficial ? "direct" : await resolveRoutingMode();
+    const mode = await resolveRoutingMode();
     if (view !== viewGeneration || blockSwitch(p.name || p.id)) return;
-    if (mode === "direct") await activateSelected(p, refreshOfficial);
+    if (mode === "direct") await activateSelected(p);
     else await routingRef.value?.toggleCandidate(p.id);
   } finally {
     activating.value = false;
   }
 }
 
-async function activateSelected(p: CcSwitchProvider, refreshOfficial: boolean): Promise<void> {
+async function activateSelected(p: CcSwitchProvider): Promise<void> {
   const ws = store.workspace;
   const rt = store.runtimeId;
   const selectedAgent = agent.value;
   const view = viewGeneration;
   const sameView = () => view === viewGeneration && ws === store.workspace && rt === store.runtimeId && selectedAgent === agent.value;
-  const direct = isOfficialProvider(p);
+  const direct = isOfficialRow(p);
   const crossing = direct
     ? !p.is_current
-    : providers.value.some((x) => x.is_current && isOfficialProvider(x));
+    : providers.value.some((x) => x.is_current && isOfficialRow(x));
   let target = p.id;
   if (direct) {
-    // Enabling the official subscription cancels the active proxy (IDEA-4
-    // round 3 semantics). The current official row is idempotent like any
-    // current card; only the header 刷新 re-applies it (D-20).
-    const current = providers.value.find((x) => x.is_current);
-    if (current && !p.is_current) {
-      const ok = await confirm(
-        t("ccswitch.cancelProxyConfirm", { name: current.name || current.id }));
-      if (!ok) return;
+    // Only the special "official" target can reset a current login. Use
+    // the ordinary row id for a switch, even if another client raced us.
+    if (p.is_current) {
+      const agentName = t(`tabbar.menu.${selectedAgent}`);
+      if (!await confirm(t("ccswitch.reloginConfirm", { agent: agentName }))) return;
+      target = "official";
+    } else {
+      const current = providers.value.find((x) => x.is_current);
+      if (current && !await confirm(
+        t("ccswitch.cancelProxyConfirm", { name: current.name || current.id }))) return;
+      target = `${selectedAgent}-official`;
     }
-    target = p.is_current && !refreshOfficial ? p.id : "official";
   } else if (!p.has_api_key) {
     const go = await confirm(t("ccswitch.noKeyConfirm", { name: p.name || p.id }));
     if (!go) return;
@@ -340,7 +327,8 @@ const snapshotMeta = computed(() => {
   const ranks = new Map<string, number>();
   let rank = 0;
   for (const p of routingSettings.value?.providers ?? []) {
-    index.set(p.id, order.length);
+    index.set(p.id, index.size);
+    if (p.official || p.id === `${agent.value}-official` || p.id === legacyOfficial.value?.id) continue;
     order.push(p.id);
     if (p.enabled) ranks.set(p.id, ++rank);
   }
@@ -368,10 +356,16 @@ const displayProviders = computed(() => {
     - (snapshotMeta.value.index.get(b.id) ?? Number.MAX_SAFE_INTEGER));
 });
 // R10-1: the list highlight follows the active connection mode. Direct marks
-// the unique current row; routing/aggregate mark candidate-pool membership
+// the unique current row; routing mark candidate-pool membership
 // and the fallback rank (= card order). Purely presentational.
 const routingMode = computed<RoutingMode>(
   () => routingSettings.value?.mode ?? "direct");
+const usageHint = computed(() => {
+  switch (routingMode.value) {
+    case "routing": return t("ccswitch.usageHint.routing");
+    case "direct": return t("ccswitch.usageHint.direct");
+  }
+});
 // The official credentials are still native CLI files (cc-switch hosting is a
 // tracked prerequisite): the row can be activated like any Provider, but its
 // delete would drop the login row and Claude's edit would run the generic
@@ -485,7 +479,7 @@ onBeforeUnmount(() => {
         <!-- PP (D-12): the fully card-ified list — icon + name + endpoint +
              active badge; the action group is always visible (R10-1). R7: the
              native official subscription is a normal card too, with the same
-             启用 action (its credentials stay native until cc-switch hosts
+             switch action (its credentials stay native until cc-switch hosts
              them). -->
         <ProviderCard
           v-for="p in displayProviders"
@@ -497,7 +491,7 @@ onBeforeUnmount(() => {
           :mode="routingMode"
           :enabled="snapshotMeta.ranks.has(p.id)"
           :rank="snapshotMeta.ranks.get(p.id) ?? null"
-          :reorderable="routingMode !== 'direct'"
+          :reorderable="routingMode !== 'direct' && !isOfficialRow(p)"
           :official="isOfficialRow(p)"
           :class="{ flash: p.id === flashId }"
           @activate="activate(p)"
@@ -516,9 +510,7 @@ onBeforeUnmount(() => {
         {{ t("ccswitch.empty") }}
       </p>
     </Transition>
-    <!-- S8g-2 (user ruling 2026-08-29): the hidden-placeholder count note is
-         GONE; the footer is now a constant usage hint. -->
-    <p class="hidden-note">{{ t("ccswitch.usageHint") }}</p>
+    <p class="hidden-note">{{ usageHint }}</p>
 
     <!-- add form -->
     </template>
@@ -537,7 +529,7 @@ onBeforeUnmount(() => {
   overflow: auto; padding: var(--space-4);
   outline: none;
 }
-.head { display: flex; align-items: center; gap: var(--space-2); }
+.head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .spacer { flex: 1; }
 /* PP r2: cc-switch-style icon chip toggle (was text pills). b11: unified
  * shadcn segmented track — muted surface, raised accent-ringed active chip. */

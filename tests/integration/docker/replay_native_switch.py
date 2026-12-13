@@ -1,4 +1,5 @@
 """Run only via scripts/replay-native-switch.sh in a fresh, offline container."""
+from native_sse import stream
 import base64
 import ctypes
 import fcntl
@@ -10,7 +11,6 @@ import pty
 import re
 import select
 import shutil
-import socket
 import sqlite3
 import ssl
 import struct
@@ -63,10 +63,12 @@ def install():
                       CC_SWITCH_CONFIG_DIR=str(home / ".cc-switch"), CLAUDE_CONFIG_DIR=str(home / ".claude"),
                       NO_PROXY="*", IS_SANDBOX="1", TERM="xterm-256color", API_MAX_RETRIES="0",
                       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1")
+    pins = dict(line.split("=", 1) for line in Path("/versions.env").read_text().splitlines()
+                if line.startswith(("CC_SWITCH_VERSION=", "CLAUDE_CODE_VERSION=", "CODEX_VERSION=")))
     for archive, suffix, name in [
-        ("cc-switch-cli-v5.11.4-linux-x64-musl.tar.gz", "cc-switch", "cc-switch"),
-        ("claude-code-linux-x64-2.1.337.tgz", "/claude", "claude"),
-        ("codex-linux-x64-0.174.0-linux-x64.tgz", "/bin/codex", "codex"),
+        (f"cc-switch-cli-{pins['CC_SWITCH_VERSION']}-linux-x64-musl.tar.gz", "cc-switch", "cc-switch"),
+        (f"claude-code-linux-x64-{pins['CLAUDE_CODE_VERSION']}.tgz", "/claude", "claude"),
+        (f"codex-linux-x64-{pins['CODEX_VERSION']}-linux-x64.tgz", "/bin/codex", "codex"),
     ]:
         dest = cli / (name if name == "cc-switch" else name + "-real")
         with tarfile.open(Path("/bundle") / archive) as tar, dest.open("wb") as output:
@@ -99,27 +101,6 @@ def tls_context():
     return ctx
 
 
-def reply_events(agent, model, answer):
-    if agent == "claude":
-        message = dict(id="msg", type="message", role="assistant", model=model, content=[], stop_reason=None,
-                       stop_sequence=None, usage=dict(input_tokens=11, output_tokens=2))
-        return [
-            dict(type="message_start", message=message),
-            dict(type="content_block_start", index=0, content_block=dict(type="text", text="")),
-            dict(type="content_block_delta", index=0, delta=dict(type="text_delta", text=answer)),
-            dict(type="content_block_stop", index=0),
-            dict(type="message_delta", delta=dict(stop_reason="end_turn"), usage=dict(output_tokens=2)),
-            dict(type="message_stop"),
-        ]
-    item = dict(id="msg", type="message", role="assistant", status="completed",
-                content=[dict(type="output_text", text=answer, annotations=[])])
-    response = dict(id="resp", object="response", status="completed", model=model, output=[item],
-                    created_at=int(time.time()), usage=dict(input_tokens=11, output_tokens=2, total_tokens=13))
-    return [dict(type="response.created", response={**response, "status": "in_progress", "output": []}),
-            dict(type="response.output_item.done", output_index=0, item=item),
-            dict(type="response.completed", response=response)]
-
-
 def listen(node, port, models, tls=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -146,7 +127,7 @@ def listen(node, port, models, tls=None):
         def do_POST(self):
             if "/messages" in self.path:
                 agent = "claude"
-            elif self.path.endswith("/responses"):
+            elif self.path.endswith(("/responses", "/chat/completions")):
                 agent = "codex"
             else:
                 return self.send_body(b"{}", status=404)
@@ -168,9 +149,7 @@ def listen(node, port, models, tls=None):
                 auth_errors.append((agent, node))
             prior = [n for n in ("official", "B") if f"Answer {n}" in str(body)]
             hits.append((agent, node, prior))
-            events = reply_events(agent, body["model"], f"Answer {node}")
-            self.send_body("".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode(),
-                           "text/event-stream")
+            self.send_body(stream(agent, self.path, body["model"], f"Answer {node}"), "text/event-stream")
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     if tls:
@@ -187,7 +166,7 @@ def switch(agent, target):
               sorted(config.get("model_providers", {})))
 
 
-def providers(agent, shim_port):
+def providers(agent):
     def cc(*args):
         run("cc-switch", "-a", agent, *args)
     url = "http://127.0.0.1:17702" + ("/v1" if agent == "codex" else "")
@@ -204,15 +183,6 @@ def providers(agent, shim_port):
     cc("provider", "add", "--id", "pA", "--name", "A", "--model", "demo-model",
        "--base-url", url.replace("17702", "17701"), "--api-key", "fixture-other")
     cc("provider", "switch", "pA")
-    subprocess.Popen(["python3", "/product/aisc-model-shim"], env={
-        **os.environ, "AISC_SHIM_AGENT": agent, "AISC_SHIM_LISTEN": str(shim_port),
-        "AISC_SHIM_UPSTREAM": str(shim_port - 20)}, stderr=subprocess.DEVNULL)
-    for _ in range(80):
-        try:
-            socket.create_connection(("127.0.0.1", shim_port), timeout=0.1).close()
-            break
-        except OSError:
-            time.sleep(0.1)
     switch(agent, "pB")
 
 
@@ -313,7 +283,7 @@ if __name__ == "__main__":
     (home / ".claude/.claude.json").write_text(json.dumps({"hasCompletedOnboarding": True,
         "bypassPermissionsModeAccepted": True, "theme": "dark",
         "projects": {str(workspace): {"hasTrustDialogAccepted": True}}}))
-    providers("claude", 15721)
+    providers("claude")
     sid = turn("claude", "B")
     switch("claude", "claude-official")
     fixture_login("claude")
@@ -321,7 +291,7 @@ if __name__ == "__main__":
     switch("claude", "pB")
     turn("claude", "B", sid, "official")
 
-    providers("codex", 15722)
+    providers("codex")
     previous_custom = turn("codex", "B", managed=None)
     switch("codex", "official")
     fixture_login("codex")

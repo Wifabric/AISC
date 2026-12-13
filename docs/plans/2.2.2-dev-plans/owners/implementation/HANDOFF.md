@@ -1,5 +1,43 @@
 # implementation 切片交接
 
+## 第 13 批 · preview.4 反馈
+
+集成分支 `2.2.2-implementation-integration`，代码提交 `36f452b5`。[PR #142](https://github.com/Wifabric/AISC/pull/142) · [父工单 #133](https://github.com/Wifabric/AISC/issues/133) · [工单图](../../batch-13-tickets.md) · [裁定记录](../../decisions.md)。
+
+### 实施与集成
+
+| 工单 | 集成提交 | 交付内容 |
+|---|---|---|
+| 01 | `a9fd44d1` | 旧工作区 GitHub MCP 残留清理 |
+| 02 | `6dd4f2b1` | Docker socket 挂载变更重建与失败恢复 |
+| 03、04 | `f7beb25d`、`bf88ea3d` | Claude、Codex 原生路由 |
+| 05 | `e7c7e7ee` | 旧聚合迁移及新工作区默认直连 |
+| 06 | `7df29472` | 供应商卡片与登录交互 |
+| 07 | `dcec4a9a` | 移除旧派发并联测双引擎 |
+| 08 | `a46130b0` | 安装版复测工具和[验收表](../b47.evidence.md)，实测 NOT RUN |
+
+### 评审与复核
+
+按 D-34 从 `ab8dad19` 对照 PR 全部改动，覆盖已有 b37、b38。规范评审 3 项及补充 1 项、规格评审 4 项和后续恢复问题均已修复并复审。修复提交 `08999387` 合入 `36f452b5`，两者文件树一致。
+
+- Docker 预检识别停机容器仅挂载策略变化的情形，普通启动仍禁止复用不符的挂载。重建前按实际挂载与目标配置提示可写层风险。
+- 双引擎从空路由切回官方直连时恢复官方入口并保留登录。核对原生故障回退队列的持久化成员及顺序。同步失败后重新读取已保存的设置，显示待同步告警并允许直接修改。
+- 门禁执行期间检出状态变化时结果标为 UNKNOWN。并行验收单项抛异常时该项记 FAIL，保留其他项的独立结果。
+
+### 验证范围
+
+- 全量提交前门禁 `4eca236021e2` PASS。运行基点 `a46130b0`，含随后提交为 `08999387` 的 18 个暂存文件。Python 2103 通过、273 子测试通过、76 跳过，Rust 437 通过、2 忽略，Vitest 1080 通过。vue-tsc、vendor 校验（613 项）和计划一致性通过。i18n 未引用键告警不阻断。
+- 断网 Docker 环境中 Claude、Codex 真实 CLI 对接本地模拟上游通过。真实 Docker socket 变更及失败回滚通过。双引擎 × 两语言 × 两模式 × 三种侧栏宽度共 24 组布局通过。官方登录仅用隔离合成数据验证，未实测个人账号。
+- [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/49068543141) 已通过的提交为 `a46130b0`。评审修复后的最终 CI 待核验。D-35 发布依赖检查仍为 FAIL。
+
+### 待办与交付边界
+
+尚未合入 develop，未发布，未取得新版 CI 安装器。核验最终 CI，提交主开发裁定 Codex 版本并复跑发布门禁。取得独立发布授权和相应产物后，按 [b47](../b47.evidence.md) 核对安装器、覆盖升级，执行完整自动化及四个入口的安装版验收。工单 08 尚未签收，HANDTEST 与 retro 待实际执行后登记。
+
+---
+
+## 第 12 批 · 历史交接
+
 - **集成分支** `2.2.2-implementation-integration`
 - **head** 第 12 批基点 `851ec9b9`，代码提交 `854b5d527b38f2a717dc9b0af3ff6bc7b614d000`
 - **PR** [#132](https://github.com/Wifabric/AISC/pull/132) · [父规格 #123](https://github.com/Wifabric/AISC/issues/123) · [依赖图](SPEC.md#第-12-批工单图)

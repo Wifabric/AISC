@@ -1,9 +1,7 @@
 <script setup lang="ts">
 /**
  * R10-2 (D-18/D-19): connection-mode picker + candidate-pool controller.
- * The per-model preferred/backup editor and the aggregate checkbox pool are
- * GONE — routing/aggregate fallback order is the card list order, persisted
- * through the backend's global `reorder` op by the tab.
+ * Card order is persisted through the backend's global `reorder` op by the tab.
  */
 import { onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -22,29 +20,27 @@ const ui = useCcSwitchUiStore();
 const settings = ref<ModelRoutingSettings>();
 const busy = ref(false);
 const error = ref("");
-// R4 (#3): direct / routing / aggregate is one global single-select PER
+// R4 (#3): direct / routing is one global single-select PER
 // engine — the segmented control is always visible, not folded away.
-const MODES: readonly RoutingMode[] = ["direct", "routing", "aggregate"];
+const MODES: readonly RoutingMode[] = ["direct", "routing"];
 type Mode = RoutingMode;
 const MODE_LABELS: Record<Mode, string> = {
   direct: "ccswitch.mode.direct",
   routing: "ccswitch.mode.routing",
-  aggregate: "ccswitch.mode.aggregate",
 };
 async function setMode(mode: Mode) {
   if (settings.value?.mode === mode) return;
   if (props.canSwitchMode && !(await props.canSwitchMode())) return;
   await update({ action: "mode", mode });
 }
-// R5 (#3): routing/aggregate enable is a multi-select candidate pool; the
-// pool lives per mode, so toggling here never touches the other mode.
+// R5 (#3): routing enable is a multi-select candidate pool.
 function setEligibility(providerId: string, enabled: boolean): Promise<void> {
   const mode = settings.value?.mode;
-  if (mode !== "routing" && mode !== "aggregate") return Promise.resolve();
+  if (mode !== "routing") return Promise.resolve();
   return update({ action: "eligibility", mode, provider: providerId,
     policy: enabled ? "enabled" : "disabled" });
 }
-// 误1 (#3): the card's 启用 button follows the mode. In routing/aggregate it
+// 误1 (#3): the card's 启用 button follows the mode. In routing it
 // flips this Provider's candidate-pool membership instead of cc-switch current.
 async function toggleCandidate(providerId: string): Promise<void> {
   const row = settings.value?.providers.find((p) => p.id === providerId);
@@ -57,16 +53,25 @@ async function reorder(order: string[]): Promise<void> {
 }
 defineExpose({ toggleCandidate, reorder });
 
-async function update(request: object): Promise<void> {
+async function load(request: object): Promise<void> {
+  settings.value = await ui.routing<ModelRoutingSettings>(
+    props.workspace, props.runtimeId, props.agent, request);
+  emit("settings", settings.value);
+}
+
+async function update(request: { action: string; [key: string]: unknown }): Promise<void> {
   busy.value = true;
   error.value = "";
   try {
-    settings.value = await ui.routing<ModelRoutingSettings>(
-      props.workspace, props.runtimeId, props.agent, request);
-    emit("settings", settings.value);
+    await load(request);
   } catch (e) {
     error.value = (e as {technical_detail?: string; message?: string})?.technical_detail
       || (e as Error)?.message || String(e);
+    // A failed native write may have persisted a new mode or candidate set.
+    // Fetch that intent so the user can undo it without reopening the panel.
+    if (request.action !== "get") {
+      try { await load({ action: "get" }); } catch { /* keep the original error */ }
+    }
   } finally {
     busy.value = false;
   }
@@ -93,11 +98,14 @@ onMounted(() => { void update({ action: "get" }); });
     >{{ t(MODE_LABELS[m]) }}</button>
   </div>
   <p v-if="error" class="hint err" role="alert">{{ error }}</p>
-  <p v-else-if="settings" class="hint">
-    {{ t(settings.mode === "aggregate" ? "ccswitch.aggregateOn" :
-      settings.mode === "routing" ? "ccswitch.routingOn" : "ccswitch.routingOff") }}
+  <p v-if="settings?.sync_pending" class="hint err" role="alert">{{ t("ccswitch.routingPending") }}</p>
+  <p v-else-if="settings && !error" class="hint">
+    {{ t(settings.mode === "routing" ? "ccswitch.routingOn" : "ccswitch.routingOff") }}
   </p>
-  <p v-if="settings && !settings.active" class="hint warn">
+  <p v-if="agent === 'codex' && settings?.mode === 'routing'" class="hint">
+    {{ t("ccswitch.codexRoutingRefresh") }}
+  </p>
+  <p v-if="settings?.mode === 'routing' && !settings.sync_pending && !settings.providers.some(p => p.enabled && !p.official)" class="hint warn">
     {{ t("ccswitch.routingActivate") }}
   </p>
 </template>
@@ -106,7 +114,7 @@ onMounted(() => { void update({ action: "get" }); });
 /* b11 (D-5): shadcn-style segmented control — a muted track with a raised,
  * accent-ringed selected segment. Visual only; mode wiring is unchanged. */
 .mode-switch {
-  display: flex; align-self: stretch; gap: 2px;
+  display: flex; flex-wrap: wrap; align-self: stretch; gap: 2px;
   margin: 0; padding: 3px;
   background: var(--surface-2);
   border: var(--border-w) solid var(--border);
@@ -116,7 +124,7 @@ onMounted(() => { void update({ action: "get" }); });
 .mode-switch button {
   flex: 1;
   display: inline-flex; align-items: center; justify-content: center;
-  min-height: var(--control-h-sm); padding: 0 var(--space-3);
+  min-height: var(--control-h-sm); padding: 0 var(--space-1);
   background: none; border: none; border-radius: var(--radius-sm);
   color: var(--text-muted); font-size: var(--font-sm); font-weight: 500; cursor: pointer;
   transition: color var(--duration-fast) var(--ease),

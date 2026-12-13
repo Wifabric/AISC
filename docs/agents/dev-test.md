@@ -19,12 +19,23 @@ Linux 可用 `python3 scripts/dev-test.py smoke`、`scoped`、`full`，原生门
 
 范围检查合并已提交、暂存、未暂存和未跟踪路径。N/A 表示范围外。日常 PASS 和 PARTIAL 都返回 0，务必保留结果行。失败返回非零，发布时 PARTIAL 返回 3。若缺 Rust 检查，可在干净候选提交上指定环境变量 `AISC_RUST_CI_RUN` 为 Workbench CI 运行编号，再运行发布检查。需要已认证的 gh。脚本核对仓库、工作流、提交、最新尝试、rust 作业与 Cargo test 步骤，接受 push 或手工触发的成功运行。记录结果链接，其他检查照常执行。
 
-## Claude 或 cc-switch 升级
+## Claude、Codex 或 cc-switch 升级
 
-改动版本清单或 Dockerfile 会触发路径检查。版本与已验证组合不一致时，先在升级镜像上执行原生选模手测，再更新 `tests/test_model_routes.py` 中的已验组合并重跑 Smoke。使用空配置 A、显式同名 B、禁用 D，检查默认选项、同名去重、B 独有模型、切换后的下一条 HTTP 请求及退出聚合后个人设置还原。自动测试的 HTTP 上游在本机模拟。真实终端与外部供应商结果单独记入当期 HANDTEST。
+改动版本清单或 Dockerfile 会触发路径检查。版本与已验证组合不一致时，先在升级镜像上执行原生选模手测，再更新 `tests/test_model_routes.py` 中的已验组合并重跑 Smoke。运行 `python scripts/release-runtime.py`，通过三个本机模拟上游检查故障回退、停用与重新启用、调序、空队列和重启。两个真实终端均从 B 首位的 /model 菜单手选，再将 A、模型留空的 C 先后调至首位。分别核对菜单、实际接收方、请求模型及错误。真实终端与外部供应商结果单独记入当期 HANDTEST。
 
 ## Codex 启动诊断
 
 在项目作用域的 Bash 中运行 `AISC_CODEX_DIAGNOSTICS=1 codex --version`，或在启动标签页前为容器设置同名变量。默认关闭。查看 `$CODEX_CONFIG_DIR/aisc-startup.log`，按 id 关联同一次启动。项目模式使用宿主挂载的 Codex 数据目录，临时模式随容器退出丢弃。
 
 记录入口、阶段起止、毫秒耗时、退出码、回退类型和解析出的版本号。无法识别的版本记 unknown。仅记录交给 CLI 前的准备过程。文件接近 64 KiB 时清空旧记录，锁忙或不可写时允许丢记录。复测后取消变量。
+
+## Windows 工作树与分层验证
+
+在工作树根目录运行 `. ./scripts/agent-env.ps1`。Git common dir 用来定位主检出，当前工作树的 src 优先。便携工具默认兼容主检出的 .tools/preview3，可用 -ToolRoot 或 AISC_TOOL_ROOT 改路径。设置仅对当前进程及其子进程有效。每个工作树单独运行 `npm --prefix workbench ci`，首次在 workbench 安装 `npx playwright install chromium --only-shell`。
+
+- 工单验证用 `pwsh -File scripts/agent-gates.ps1 -Scoped -Base <集成起点SHA>`，包含提交差异、暂存、未暂存和未追踪路径。省略 Base 用 origin/develop。运行前先确认引用已更新。
+- 集成验证省略参数跑全量。涉及前端布局时额外执行 `npm --prefix workbench run test:layout`。Workbench CI 的 frontend 任务也运行 Chromium 布局矩阵。
+- 发布前在干净的目标提交运行 `pwsh -File scripts/agent-gates.ps1 -Release`。需要 Docker Linux、super-claude:latest 和 aisc-dev-test:local。测试镜像缺失或版本过期时在仓库根执行 `python scripts/dev-test.py prepare`，使用最小构建上下文更新本地测试镜像标签。版本取自 config/versions.env。
+- 发布门禁强制执行真实版本检查、tmux 原生选择并派发、双引擎原生代理故障回退、重启双向撤挂与复用、浏览器布局和依赖检查。可单跑 `python scripts/release-runtime.py` 诊断容器部分。安装后按[发布验收](release-close.md)运行独立检查。
+
+每次执行都输出 .tools/gates 下独立目录的 gate.log、gate-result.json 和 evidence.md。缺结束标记或运行期间 HEAD、分支、工作区状态改变为 UNKNOWN。工具缺项的 PARTIAL 返回 3。仅 PASS 返回 0。记录包含本机路径，外发前先脱敏。

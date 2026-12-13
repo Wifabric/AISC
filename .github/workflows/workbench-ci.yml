@@ -27,10 +27,16 @@ on:
       - 'container/Dockerfile'
       - 'container/codex-wrapper'
       - 'container/lib/model_routes.py'
-      - 'container/aisc-model-shim'
       - 'tests/test_model*.py'
       - 'tests/test_local_gates.py'
       - 'scripts/local-gates.*'
+      - 'scripts/agent-*'
+      - 'scripts/gate-scope.sh'
+      - 'scripts/dev-test*'
+      - 'scripts/release-*'
+      - 'scripts/acceptance/**'
+      - 'tests/test_agent_release.py'
+      - 'tests/test_preview_acceptance.py'
       - 'scripts/gate-scope.sh'
       - 'scripts/setup-subagent-worktree.sh'
       - 'scripts/baseline/**'
@@ -55,10 +61,16 @@ on:
       - 'container/Dockerfile'
       - 'container/codex-wrapper'
       - 'container/lib/model_routes.py'
-      - 'container/aisc-model-shim'
       - 'tests/test_model*.py'
       - 'tests/test_local_gates.py'
       - 'scripts/local-gates.*'
+      - 'scripts/agent-*'
+      - 'scripts/gate-scope.sh'
+      - 'scripts/dev-test*'
+      - 'scripts/release-*'
+      - 'scripts/acceptance/**'
+      - 'tests/test_agent_release.py'
+      - 'tests/test_preview_acceptance.py'
       - 'scripts/gate-scope.sh'
       - 'scripts/setup-subagent-worktree.sh'
       - 'scripts/baseline/**'
@@ -91,6 +103,12 @@ jobs:
       - name: Frontend tests
         working-directory: workbench
         run: npm test -- --run
+
+      - name: Provider layout in Chromium
+        working-directory: workbench
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          npm run test:layout
 
   rust:
     # 2026-10-26/27: ubuntu-latest apt twice hung without output for hours.

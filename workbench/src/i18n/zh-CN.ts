@@ -540,25 +540,28 @@ export const zhCN = {
   "ccswitch.enableBtn": "启用",
   "ccswitch.currentHint": "当前使用的 provider",
   "ccswitch.notConfiguredHint": "未配置（需先填写 Base URL / 密钥）",
-  "ccswitch.usageHint": "点击「启用」将供应商设为当前，请求只由它处理。",
+  "ccswitch.switchBtn": "切换",
+  "ccswitch.disableBtn": "停用",
+  "ccswitch.reloginHint": "点击刷新官方登录信息，可重新登录",
+  "ccswitch.reloginConfirm": "清除此工作区的 {agent} 官方账号本地登录凭据并重新登录？",
+  "ccswitch.reselectHint": "重新选择当前供应商",
+  "ccswitch.enableHint": "在「{mode}」中启用此供应商",
+  "ccswitch.disableHint": "在「{mode}」中停用此供应商",
+  "ccswitch.usageHint.direct": "请求由当前选中的供应商处理。",
+  "ccswitch.usageHint.routing": "按优先级选择已启用的供应商，故障时自动回退。",
   "ccswitch.modelRouting": "连接模式与供应商",
   "ccswitch.reorderHandle": "拖拽调整回退顺序",
   "ccswitch.fallbackRank": "回退优先级 {rank}",
   "ccswitch.mode.direct": "直连",
   "ccswitch.mode.routing": "路由",
-  "ccswitch.mode.aggregate": "聚合",
-  "ccswitch.aggregateOn": "当前为聚合模式。",
-  "ccswitch.chooseOtherModel": "{agent} · {session} · {model} 暂不可用。请选择本次请求使用的模型。",
-  "ccswitch.routingOn": "当前使用按模型路由。",
+  "ccswitch.codexRoutingRefresh": "若 /model 列表未更新，请在任务完成后手动重启 Codex。",
+  "ccswitch.routingPending": "路由队列尚未同步。以下设置可能与实际派发不同。请调整供应商或切回直连。",
+  "ccswitch.routingOn": "当前使用路由。",
   "ccswitch.routingOff": "当前使用直连。",
-  "ccswitch.routingActivate": "请先启用第三方 API 供应商。官方账号通过原生客户端登录。",
-  "ccswitch.failoverSuccess": "本次请求已自动切换到备用供应商并成功完成。",
-  "ccswitch.routingQuestion": "{agent} · {session} · {model}。{preferred} 在回复前失败，仅将本次请求发送给 {alternate}？",
-  "ccswitch.routingConfirm": "仅本次切换",
-  "ccswitch.routingCancel": "取消",
+  "ccswitch.routingActivate": "尚未启用供应商。请手动启用第三方供应商以开始路由。",
   "ccswitch.cancelProxyConfirm": "取消使用 {name}，恢复官方直连配置？",
   "ccswitch.closeTabsBeforeProviderSwitch": "请先关闭当前工作区的全部会话标签，再切换连接模式或切换、启停供应商。",
-  "ccswitch.officialDirectOnly": "官方供应商仅支持直连，不能启用路由/聚合。",
+  "ccswitch.officialDirectOnly": "官方订阅仅支持直连",
   "ccswitch.sessionNotReady": "请等所有 {agent} 对话完成当前轮次，确认可以恢复后再切换。",
   "ccswitch.newTitle": "从旧官方 Codex 对话另开",
   "ccswitch.newDestination": "新对话使用「{destination}」。你在新对话中提问时，所选文字会随问题一起发给该供应商。",
@@ -944,6 +947,7 @@ export const zhCN = {
   "runtime.dockerTimeout": "Docker 引擎启动超时，请手动打开 Docker Desktop",
   "runtime.pickCli": "选择 AISC CLI 可执行文件",
   "runtime.pickWorkspace": "选择工作区目录",
+  "runtime.socketRebuild": "Docker 套接字挂载已变更，即将重建容器。仅保存在容器可写层的文件可能丢失。",
   "runtime.proxyNotConnected": "代理已启动，但暂未联通；请打开「网络与用量」检查订阅或节点。",
 
   // --- workspace explorer (Stage 3, 3c) ---
@@ -1476,5 +1480,3 @@ export const zhCN = {
 } as const;
 
 export type ZhKey = keyof typeof zhCN;
-
-

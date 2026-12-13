@@ -6,6 +6,7 @@ Implements aisc runtime subcommands: preflight, start, stop, list, inspect, etc.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -20,6 +21,8 @@ from aisc.application.runtime import (
     start_runtime,
     list_runtimes,
     inspect_runtime,
+    inspect_socket_mount,
+    resolve_mount_docker_sock as _resolve_mount_docker_sock,
     stop_runtime,
     restart_runtime,
     remove_runtime,
@@ -135,18 +138,6 @@ def _resolve_workspace_and_registry(workspace: Optional[str]) -> tuple:
     return str(ws_path), workspace_state_dir(ws_path)
 
 
-def _resolve_mount_docker_sock(workspace: Path) -> bool:
-    """D-22: read ``defaults.mount_docker_sock`` for this workspace.
-
-    Default-on: a missing or unreadable config never silently disables the
-    socket mount; only an explicit ``false`` in the user/workspace layer does.
-    """
-    from aisc.application.config_service import effective_defaults
-
-    value = effective_defaults(workspace=str(workspace)).get("mount_docker_sock")
-    return value if isinstance(value, bool) else True
-
-
 def cmd_runtime_start(
     runtime_id: str,
     workspace: Optional[str] = None,
@@ -205,7 +196,14 @@ def cmd_runtime_inspect(
     exec_ = executor or default_executor()
     _ws, reg_root = _resolve_workspace_and_registry(workspace)
     snapshot = inspect_runtime(runtime_id=runtime_id, executor=exec_, registry_root=reg_root)
-    return snapshot.to_dict()
+    data = snapshot.to_dict()
+    if snapshot.state == "stopped" and snapshot.registry_state == "registered":
+        _, mounted = inspect_socket_mount(
+            exec_, snapshot.container_name, runtime_id, snapshot.container_id,
+        )
+        if mounted != _resolve_mount_docker_sock(Path(_ws)):
+            data["socket_rebuild_required"] = True
+    return data
 
 
 def cmd_runtime_status(
@@ -259,7 +257,13 @@ def cmd_runtime_restart(
     """Execute ``aisc runtime restart`` per contract §5.5."""
     exec_ = executor or default_executor()
     _ws, reg_root = _resolve_workspace_and_registry(workspace)
-    snapshot = restart_runtime(runtime_id=runtime_id, executor=exec_, registry_root=reg_root)
+
+    def warn_rebuild() -> None:
+        print("Warning: Docker socket mount changed. Rebuilding the container may lose "
+              "data in its writable layer.", file=sys.stderr, flush=True)
+
+    snapshot = restart_runtime(runtime_id=runtime_id, executor=exec_, registry_root=reg_root,
+                               workspace=_ws, on_rebuild=warn_rebuild)
     return snapshot.to_dict()
 
 
