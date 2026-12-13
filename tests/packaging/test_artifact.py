@@ -581,6 +581,41 @@ class TestManifestValidation(unittest.TestCase):
             self.assertEqual(_art.verify_staged_bundle(target / "aisc-bundle"), [])
             self.assertEqual(set(p.name for p in target.iterdir()), set(p.name for p in stage.iterdir()))
 
+    def test_transaction_retires_only_proven_packages_and_restores_them_on_failure(self):
+        stage, target, install = self._transaction()
+        downloads = target / "aisc-bundle/container/downloads"
+        downloads.mkdir(parents=True)
+        obsolete = {
+            "codex-0.177.3.tgz": b"main",
+            "codex-linux-x64-0.177.3-linux-x64.tgz": b"platform",
+            "codex-0.174.0.tgz": b"earlier",
+            "claude-code-2.1.273.tgz": b"other",
+            "mihomo-old.gz": b"unrestricted",
+        }
+        catalog = stage / "aisc-bundle/config/upgrade-downloads.json"
+        data = json.loads(catalog.read_bytes())
+        for name, body in obsolete.items():
+            (downloads / name).write_bytes(body)
+            algorithm = hashlib.sha512 if "linux-x64" in name else hashlib.sha256
+            data["history"][name] = [algorithm(body).hexdigest()]
+        data["history"]["edited.gz"] = [hashlib.sha256(b"original").hexdigest()]
+        catalog.write_text(json.dumps(data))
+        protected = {"edited.gz": b"edited", "my-notes.txt": b"private"}
+        for name, body in protected.items():
+            (downloads / name).write_bytes(body)
+        blocked = target / "workbench.exe"
+        blocked.mkdir()
+        self.assertEqual(install().returncode, 44)
+        for name, body in obsolete.items():
+            self.assertEqual((downloads / name).read_bytes(), body)
+        blocked.rmdir()
+        for _ in range(2):
+            self.assertEqual(install().returncode, 0)
+            self.assertEqual({p.name for p in downloads.iterdir()}, data["candidate"].keys() | protected.keys())
+            for name, body in protected.items():
+                self.assertEqual((downloads / name).read_bytes(), body)
+            self.assertEqual(_art.verify_staged_bundle(target / "aisc-bundle"), [])
+
     def test_transaction_restores_files_after_partial_copy_and_failed_verification(self):
         stage, target, install = self._transaction()
         target.mkdir()
