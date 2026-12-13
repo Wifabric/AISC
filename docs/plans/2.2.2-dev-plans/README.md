@@ -1,6 +1,6 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 4 · blocked · preview.5 的 U-23、U-24 已定位，逐项澄清中，未开启下一批。**
+**状态：阶段 4 · blocked · preview.5 的 U-23、U-24 已澄清，等待主开发裁定是否按[拟第 14 批范围](decisions.md#preview5-scope)开批。**
 
 **最新验收** [preview.5 · BLOCKED](preview5.md)
 
