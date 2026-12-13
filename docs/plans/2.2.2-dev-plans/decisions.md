@@ -553,3 +553,10 @@ decision|D-47|batch|2.2.2|主开发|b15 preview.6 U-26 U-27|正式开启第 15 �
 ### D-50 · 2026-12-13 · 第 15 批（b15）工单确认
 
 主开发对第 15 批 preview.6 反馈 U-26、U-27 的七张工单、粒度与依赖答「没问题，继续运行」。已将 [b56–b62](batch-15-tickets.md) 发布为 [#153](https://github.com/Wifabric/AISC/issues/153) 的子工单 #154–#160，回读核对全部直接依赖和标签。首轮无前置工单为 b56、b61。
+
+<a id="D-51"></a>
+### D-51 · 2026-12-13 · 第 15 批（b15）实施启动与评审起点
+
+主开发已触发「进入 /implement-spec，开始第 15 批实施」。按 [D-50](#D-50) 确认的[工单依赖](batch-15-tickets.md)从 b56、b61 开始实施。
+
+主开发对 code-review 起点答「从 preview.6 的 develop 提交 b9372dc9 开始，覆盖整个 PR 和复盘改动（推荐）」。以 `b9372dc9ae48da46064486a5696154992ec140e1` 为基点，评审整个 PR，包含 [preview.6 复盘改动](owners/preview6-retro.md)与 U-26、U-27。
