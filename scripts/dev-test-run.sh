@@ -16,13 +16,14 @@ check_runtime() (
 check_runtime
 case "$1" in
     picker)
-        export PATH="/opt/test-cli/node_modules/.bin:$PATH" AISC_NATIVE_PICKER=1
-        python -m pytest -p no:cacheprovider -q tests/test_model_routes.py::test_native_picker_dispatch
+        [[ "$(claude-real --version | cut -d' ' -f1)" == "$EXPECTED_CLAUDE" ]]
+        [[ "$(codex-real --version | awk '{print $NF}')" == "$EXPECTED_CODEX" ]]
+        python -u tests/integration/docker/replay_native_route.py "${2:?engine required}"
         ;;
     smoke)
         bash tools/vendor-verify.sh
-        python -m pytest -q tests/test_model_routes.py tests/test_model_shim.py \
-            tests/test_cc_switch_runtime.py tests/test_local_gates.py tests/test_model_route_worker.py
+        python -m pytest -q tests/test_model_routes.py tests/test_route_upgrade.py \
+            tests/test_cc_switch_runtime.py tests/test_local_gates.py
         ;;
     scoped) bash scripts/local-gates.sh --scoped ;;
     full) bash scripts/local-gates.sh ;;

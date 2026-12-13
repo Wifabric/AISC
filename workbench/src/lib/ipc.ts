@@ -441,11 +441,6 @@ export interface ModelRoutingSettings {
   active: boolean;
   providers: { id: string; name: string; models: string[]; current: boolean; enabled: boolean;
     official: boolean; queue_enabled: boolean; policy: "inherit" | "enabled" | "disabled" }[];
-  rules: Record<string, string[]>;
-}
-export interface ModelRoutingQuestion {
-  id: string; agent: "claude" | "codex"; model: string;
-  preferred: string; alternate: string; session: string; options?: string[];
 }
 export const ccSwitchRouting = <T>(workspace: string, runtimeId: string, agent: string, request: object) =>
   invoke<T>("cc_switch_routing", { workspace, runtimeId, agent, request });

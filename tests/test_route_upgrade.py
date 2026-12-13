@@ -17,7 +17,7 @@ def test_new_workspace_starts_direct_for_both_engines(tmp_path, monkeypatch):
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
     for agent in ("claude", "codex"):
         assert routes.control(agent, {})["mode"] == "direct"
-        assert routes.policy(agent)[0] == "direct"
+        assert routes.policy(agent) == "direct"
         with pytest.raises(routes.RouteError):
             routes.control(agent, {"action": "mode", "mode": "aggregate"})
 
@@ -28,7 +28,7 @@ def native(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     log = []
     monkeypatch.setitem(routes.adapter(), "sync_native_queue", lambda agent, ids: log.append((agent, ids)))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
     return log
 
 
@@ -137,7 +137,7 @@ def test_native_moves_preserve_metadata_and_reordered_pool_after_restart(tmp_pat
     monkeypatch.setitem(api, "run_cli", listed)
     monkeypatch.setitem(api, "_tcp_listening", lambda *args, **kwargs: True)
     monkeypatch.setitem(api, "_proxy_listen_port", lambda agent: 15701)
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
     assert routes.restore_native_route("claude")
     routes.control("claude", {"action": "reorder", "order": ["C", "B", "A"]})
     assert queue == ["C", "A"]

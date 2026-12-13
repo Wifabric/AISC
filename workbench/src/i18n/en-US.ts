@@ -554,15 +554,10 @@ export const enUS: Record<string, string> = {
   "ccswitch.fallbackRank": "Fallback priority {rank}",
   "ccswitch.mode.direct": "Direct",
   "ccswitch.mode.routing": "Routing",
-  "ccswitch.chooseOtherModel": "{agent} · {session} · {model} is unavailable. Choose a model for this request.",
   "ccswitch.codexRoutingRefresh": "If /model still shows the old list, restart Codex manually after your task finishes.",
   "ccswitch.routingOn": "Routing is active.",
   "ccswitch.routingOff": "Direct connection is active.",
   "ccswitch.routingActivate": "No providers enabled. Enable a third-party provider to start routing.",
-  "ccswitch.failoverSuccess": "A backup provider completed this request after automatic failover.",
-  "ccswitch.routingQuestion": "{agent} · {session} · {model}. {preferred} failed before replying. Send this request to {alternate}?",
-  "ccswitch.routingConfirm": "Switch for this request",
-  "ccswitch.routingCancel": "Cancel",
   "ccswitch.cancelProxyConfirm": "Stop using {name} and go back to the official direct configuration?",
   "ccswitch.closeTabsBeforeProviderSwitch": "Close all session tabs in this workspace before changing connection modes or switching, enabling or disabling providers.",
   "ccswitch.officialDirectOnly": "Official subscriptions only support direct mode.",
@@ -1481,5 +1476,3 @@ export const enUS: Record<string, string> = {
   "history.viewer.retry": "Retry",
   "history.viewer.partial": "Partial record: {omitted} earlier entries omitted; {malformed} malformed lines skipped.",
 };
-
-

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Usage: bash scripts/replay-native-switch.sh /path/to/2.2.0/aisc-bundle/container/downloads [image]
+# Usage: bash scripts/replay-native-switch.sh /path/to/aisc-bundle/container/downloads [image]
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 bundle="$(cd "${1:?provide the Linux x64 bundle downloads directory}" && pwd)"
-image="${2:-aisc-handtest:2.1.20-preview.3}"
+image="${2:-super-claude:latest}"
 if command -v cygpath >/dev/null; then
     repo="$(cygpath -m "$repo")"
     bundle="$(cygpath -m "$bundle")"
@@ -15,5 +15,5 @@ docker run --rm --network none --platform linux/amd64 \
     -v "$bundle:/bundle:ro" -v "$repo/container:/product:ro" \
     -v "$repo/container/aisc-cc-provider:/usr/local/bin/aisc-cc-provider:ro" \
     -v "$repo/container/lib:/usr/local/bin/lib:ro" \
-    -v "$repo/tests/integration/docker/replay_native_switch.py:/replay.py:ro" \
-    --entrypoint python3 "$image" -u /replay.py
+    -v "$repo/tests/integration/docker:/tests:ro" -v "$repo/config/versions.env:/versions.env:ro" \
+    --entrypoint python3 "$image" -u /tests/replay_native_switch.py

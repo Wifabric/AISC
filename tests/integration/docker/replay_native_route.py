@@ -1,6 +1,7 @@
 """Offline docker run --rm --network none -v "$PWD:/source:ro" --entrypoint python3
 super-claude:latest /source/tests/integration/docker/replay_native_route.py [claude|codex]
 """
+from native_sse import stream
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+product = Path(__file__).resolve().parents[3] / "container"
 agent = sys.argv[1] if len(sys.argv) > 1 else "claude"
 assert agent in ("codex", "claude")
 codex = agent == "codex"
@@ -24,11 +26,12 @@ config = home / ("." + agent)
 config.mkdir()
 (home / ".claude").mkdir(exist_ok=True)
 (home / ".cc-switch").mkdir()
-os.environ.update(HOME=str(home), CC_SWITCH_CONFIG_DIR=str(home / ".cc-switch"),
+os.environ.update(API_MAX_RETRIES="0", TERM="xterm-256color", HOME=str(home), CC_SWITCH_CONFIG_DIR=str(home / ".cc-switch"),
                   CODEX_HOME=str(home / ".codex"), CLAUDE_CONFIG_DIR=str(home / ".claude"),
                   CODEX_CONFIG_DIR=str(home / ".codex"), NO_PROXY="*", IS_SANDBOX="1",
                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1")
 seen = []
+turns = []
 down = set()
 holding = threading.Event()
 release = threading.Event()
@@ -40,10 +43,21 @@ class Receipt(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        model = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        model = json.loads(raw)["model"]
         seen.append((self.server.node, model))
         if codex:
             assert self.headers.get("Authorization") == "Bearer fixture-" + self.server.node, self.server.node
+        if b"orange42" in raw or b"orange43" in raw:
+            marker = "43" if b"orange43" in raw else "42"
+            turns.append((marker, self.server.node, model))
+            body = stream(agent, self.path, model, "PASS" + marker)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if not release.is_set():
             holding.set()
             assert release.wait(15)
@@ -62,7 +76,7 @@ def route(action, **kw):
             kw["provider"] = kw["provider"].lower()
         if "order" in kw:
             kw["order"] = [pid.lower() for pid in kw["order"]]
-    reply = subprocess.run(["python3", "/source/container/aisc-cc-provider", "routing", "--agent", agent],
+    reply = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--agent", agent],
                            input=json.dumps(dict(action=action, **kw)), text=True, capture_output=True, timeout=30)
     assert not reply.returncode, (reply.stdout, reply.stderr)
     return json.loads(reply.stdout)["routing"]
@@ -92,15 +106,18 @@ def request(model=default):
     print("requested", model, "received", seen, flush=True)
 
 
+assert route("get")["mode"] == "direct"
 for pid in "CBA":
     server = ThreadingHTTPServer(("127.0.0.1", 0), Receipt)
     server.node = pid
     threading.Thread(target=server.serve_forever, daemon=True).start()
     if codex:
-        reply = subprocess.run(["python3", "/source/container/aisc-cc-provider", "add", "--agent", agent],
+        catalog = {"models": [{"model": m, "contextWindow": 128000}
+                              for m in ("model-B", "model-X")]} if pid == "B" else {}
+        reply = subprocess.run(["python3", product / "aisc-cc-provider", "add", "--agent", agent],
                                input=json.dumps(dict(id=pid.lower(), name=pid, mode="custom",
                                                      base_url=f"http://127.0.0.1:{server.server_port}/v1",
-                                                     api_key="fixture-" + pid, model="model-" + pid if pid != "C" else "")),
+                                                     api_key="fixture-" + pid, model_catalog=catalog, model="model-" + pid if pid != "C" else "")),
                                capture_output=True, text=True, timeout=30)
         assert not reply.returncode, reply.stdout
     else:
@@ -109,22 +126,23 @@ for pid in "CBA":
                         *(["--model", "model-" + pid] if pid != "C" else [])],
                        stdout=subprocess.DEVNULL, check=True)
     route("eligibility", mode="routing", provider=pid, policy="enabled")
+route("reorder", order=list("ABC"))
 route("mode", mode="routing")
 request()
 assert seen == [("A", "model-A")]
 
 down.add("A")
 request()
-assert [pid for pid, _ in seen] == list("AB")
+assert seen == [("A", "model-A"), ("B", "model-B")]
 down.add("B")
 request()
-assert [pid for pid, _ in seen] == list("ABC")
+assert seen == [("A", "model-A"), ("B", "model-B"), ("C", default)]
 down.add("C")
 try:
     request()
 except HTTPError as err:
     print(err.code, seen)
-    assert err.code == 503 and [pid for pid, _ in seen] == list("ABC")
+    assert err.code == 503 and seen == [("A", "model-A"), ("B", "model-B"), ("C", default)]
 else:
     raise AssertionError("all upstreams failed")
 down.clear()
@@ -133,10 +151,10 @@ request()
 assert seen == [("C", default)]
 route("eligibility", mode="routing", provider="C", policy="disabled")
 request("model-A")
-assert seen[0][0] == "B"
+assert seen == [("B", "model-B")]
 route("eligibility", mode="routing", provider="C", policy="enabled")
 request()
-assert seen[0][0] == "C"
+assert seen == [("C", default)]
 
 (home / ".claude" / ".claude.json").write_text(json.dumps({
     "theme": "dark", "hasCompletedOnboarding": True,
@@ -155,7 +173,7 @@ def wait_for(marker):
         if marker in screen:
             return screen
         time.sleep(.1)
-    raise AssertionError(screen)
+    raise AssertionError((marker, screen))
 
 
 def show_menu():
@@ -205,7 +223,40 @@ try:
         tmux("send-keys", "Escape")
         time.sleep(.3)
         request()
-        assert seen[0][0] == order[0]
+        assert seen == [(order[0], "model-" + order[0])]
+
+    # Select a non-default entry in the real menu, then leave this session
+    # running across both queue changes. Codex caches X, Claude refreshes Haiku.
+    show_menu()
+    for _ in range(1 if codex else 4):
+        tmux("send-keys", "Down")
+        time.sleep(.2)
+    tmux("send-keys", "Enter")
+    time.sleep(.7)
+    show_menu()
+    selected = "model-X (current)" if codex else "model-B ✔"
+    wait_for(selected)
+    tmux("send-keys", "Escape")
+    time.sleep(.4)
+    route("reorder", order=list("ABC"))
+    time.sleep(2)
+    show_menu()
+    refreshed = "model-X (current)" if codex else "model-A ✔"
+    wait_for(refreshed)
+    print(agent, "selected", selected, "after reorder", refreshed)
+    tmux("send-keys", "Escape")
+    time.sleep(.5)
+    for marker, head, expected in (("42", "A", "model-A"),
+                                   ("43", "C", "model-X" if codex else "claude-haiku-4-5")):
+        if head == "C":
+            route("reorder", order=list("CAB"))
+            time.sleep(2)
+        tmux("send-keys", "-l", "orange" + marker)
+        time.sleep(.5)
+        tmux("send-keys", "Enter")
+        wait_for("PASS" + marker)
+        print(agent, "CLI turn, upstream, actual model", turns, "error: none")
+        assert [t for t in turns if t[0] == marker] == [(marker, head, expected)]
 finally:
     tmux("kill-server")
 
@@ -217,14 +268,15 @@ def restart():
         time.sleep(.6)
     subprocess.run(["cc-switch", "daemon", "start", "--detach"], check=True)
     time.sleep(.6)
-    subprocess.run(["python3", "/source/container/lib/cc_switch_preset_providers.py",
+    subprocess.run(["python3", product / "lib/cc_switch_preset_providers.py",
                     "--config-dir", str(home / ".cc-switch"), "--log", str(home / "reconcile.log"), "--reconcile"], check=True)
-    subprocess.run(["python3", "/source/container/aisc-cc-provider", "shim-heal"], check=True)
+    subprocess.run(["python3", product / "aisc-cc-provider", "restore-ports"], check=True)
 
 
+route("reorder", order=list("BAC"))
 restart()
 request()
-assert seen[0][0] == "B"
+assert seen == [("B", "model-B")]
 for pid in "ABC":
     route("eligibility", mode="routing", provider=pid, policy="disabled")
 restart()
@@ -236,4 +288,6 @@ else:
     raise AssertionError("empty queue must not reach an upstream")
 route("eligibility", mode="routing", provider="C", policy="enabled")
 request()
-assert seen[0][0] == "C"
+assert seen == [("C", default)]
+
+print("native route PASS", agent)

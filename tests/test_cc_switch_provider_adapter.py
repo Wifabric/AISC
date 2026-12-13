@@ -991,7 +991,7 @@ class SwitchTests(AdapterTestCase):
         # daemon teardown — live-probed 2026-09-02). The enable is followed
         # by a route liveness verify (`proxy show` for the port —
         # unparseable output skips the check).
-        # P3 shim (手测 r1): a topology config rides FIRST (worker → 1570x).
+        # Native proxy port config rides FIRST (worker → 1570x).
         self.assertEqual(len(argvs), 5)
         self.assertIn("proxy -a claude config", argvs[0])
         self.assertIn("15701", argvs[0])
@@ -1012,7 +1012,7 @@ class SwitchTests(AdapterTestCase):
         seed_provider(self.dir, "zhipu", {"ANTHROPIC_BASE_URL": "https://z"})
         A.op_switch("claude", "zhipu")
         argvs = [" ".join(c.args) for c in self.cli.calls]
-        self.assertIn("proxy -a claude config", argvs[0])  # P3 shim topology
+        self.assertIn("proxy -a claude config", argvs[0])  # native proxy port
         self.assertIn("switch", argvs[1])  # O4 r2: switch first
         self.assertEqual(argvs[2], "proxy -a claude disable")
         self.assertEqual(argvs[3], "proxy -a claude enable")
@@ -1047,7 +1047,7 @@ class SwitchTests(AdapterTestCase):
         A.op_switch("codex", "deepseek")
         argvs = [" ".join(c.args) for c in self.cli.calls]
         # O4 r2: switch first, disable second (see the claude twin above).
-        self.assertIn("proxy -a codex config", argvs[0])  # P3 shim topology
+        self.assertIn("proxy -a codex config", argvs[0])  # native proxy port
         self.assertIn("switch", argvs[1])
         self.assertIn("proxy -a codex disable", argvs[2])
         self.assertIn("proxy -a codex enable", argvs[3])
@@ -1414,14 +1414,11 @@ class SwitchTests(AdapterTestCase):
     def test_idempotent_switch_probes_the_route_once(self):
         # Fast path: a single TCP attempt (not the 4× retry ring) — a
         # healthy route answers in ~ms; a miss still heals via full recovery.
-        # P3 shim hook: only ROUTE-port probes count (the model-shim wiring
-        # probe rides the same mock but targets the shim port).
         attempts_seen = []
         orig = A._tcp_listening
         A._tcp_listening = (
             lambda port, attempts=4, delay=0.4:
-            (attempts_seen.append(attempts) if port != A.SHIM_WIRING["codex"][0]
-             else None) or True)
+            attempts_seen.append(attempts) or True)
         self.addCleanup(setattr, A, "_tcp_listening", orig)
         self._install_show_cli(
             lambda args: f"- Codex: enabled, configured 12345\n"
@@ -2180,8 +2177,7 @@ class OfficialCatalogTests(AdapterTestCase):
         self.assertEqual(self.config.read_text(), live)
         self.assertFalse(self.managed.exists())
 
-    def test_startup_codex_shim_repair_holds_catalog_write_lock(self):
-        # Only explicit direct modes still take the legacy shim repair path.
+    def test_startup_codex_native_port_repair_holds_catalog_write_lock(self):
         with catalog_test_db(self.dir / "aisc-model-routes.db") as db:
             db.execute("CREATE TABLE mode(agent TEXT PRIMARY KEY, value TEXT NOT NULL)")
             db.execute("INSERT INTO mode VALUES('claude','direct'),('codex','direct')")
@@ -2193,9 +2189,8 @@ class OfficialCatalogTests(AdapterTestCase):
                 with catalog_test_db(self.dir / ".aisc-catalog-lock.sqlite", timeout=0) as db:
                     with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
                         db.execute("BEGIN IMMEDIATE")
-        with mock.patch.object(A, "_wait_shim_up"), mock.patch.object(
-                A, "_point_stub_at_shim", side_effect=check_lock), redirect_stdout(io.StringIO()):
-            self.assertEqual(A.main(["shim-heal"]), 0)
+        with mock.patch.object(A, "_restore_native_port", side_effect=check_lock), redirect_stdout(io.StringIO()):
+            self.assertEqual(A.main(["restore-ports"]), 0)
         self.assertEqual(seen, ["claude", "codex"])
 
     def test_official_sync_respects_user_catalog_and_window(self):
