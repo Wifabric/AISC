@@ -1,7 +1,7 @@
-# 2.2.2 preview.7 真机验收（2026-12-14，待裁定）
+# 2.2.2 preview.7 真机验收（2026-12-14，[已签收并裁定收尾](plans/2.2.2-dev-plans/decisions.md#D-54)）
 
-- [ ] [U-28](plans/2.2.2-dev-plans/decisions.md#U-28) 在新工作区首次确认 Claude 官方刷新后仍保留测试登录标记。
-- [ ] [U-29](plans/2.2.2-dev-plans/decisions.md#U-29) 恢复探针在持续输出时单次滚动未回底，需复核判据。
+- [ ] [U-28](plans/2.2.2-dev-plans/decisions.md#U-28) 下一版修复 Claude 官方首次刷新，验证首次确认清除登录标记、取消保留。
+- [ ] [U-29](plans/2.2.2-dev-plans/decisions.md#U-29) 恢复探针在持续输出时单次滚动未回底，后续复核判据并[补验首装、剪贴板等场景](plans/2.2.2-dev-plans/BLOCKED.md)。
 
 # 2.2.2 preview.6 手测（2026-12-13，已纳入第 15 批，见 [preview.7 结果](plans/2.2.2-dev-plans/preview7.md)）
 

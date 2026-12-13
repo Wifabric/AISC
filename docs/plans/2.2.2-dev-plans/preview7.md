@@ -3,10 +3,10 @@
 <!-- acceptance
 {"preview":7,"release_decision":"D-52","upgrade_decision":"D-53","upgrade_target":"E:/AISC Workbench","version":"2.2.2-preview.7","commit":"e844fef080e930ab508099075c5c38dd5fe27597",
 "sha256":"49225c4bc93e67f7592c85af651ac63fff8963d531f8a82e3e6c2832253b82bf","image_id":"sha256:a0fc3329d351bf035af4b269356a7fc523a0b512a2ba616de1391d4bbf03608d",
-"source":"PASS","release":"PASS","fresh":"NOT RUN","upgrade":"PASS","automation":"PASS","intervention":"none","desktop":"PASS","recovery":"FAIL","manual":"NOT RUN","decision":"PENDING"}
+"source":"PASS","release":"PASS","fresh":"NOT RUN","upgrade":"PASS","automation":"PASS","intervention":"none","desktop":"PASS","recovery":"FAIL","manual":"PASS","decision":"ACCEPTED","decision_id":"D-54"}
 -->
 
-**BLOCKED** · [发布授权](decisions.md#D-52) · [升级边界](decisions.md#D-53) · [验收工单 #160](https://github.com/Wifabric/AISC/issues/160) · [上一轮](preview6.md)
+**BLOCKED**（自动校验） · [主开发已签收](decisions.md#D-54) · [收尾裁定](decisions.md#D-55) · [发布授权](decisions.md#D-52) · [升级边界](decisions.md#D-53) · [验收工单 #160](https://github.com/Wifabric/AISC/issues/160) · [上一轮](preview6.md)
 
 第 15 批已合入 [PR #161](https://github.com/Wifabric/AISC/pull/161)。[预发布安装器](https://github.com/Wifabric/AISC/releases/tag/v2.2.2-preview.7) 共 387810536 字节。清单中的 SHA-256 与发布元数据、配套摘要、本机安装器及六份升级报告一致。原始文件位于本机集成树 `.tools/checks/2.2.2-preview.7-49126771392/`。脚本和故障注入只使用临时工作区及测试数据，未改候选包和日常工作区配置。
 
@@ -20,7 +20,7 @@
 | 本机全新安装 | NOT RUN | 无独立干净 Windows，CI 首装另计。 |
 | 本机升级 | PASS | Windows 10 Pro 19045，Docker 29.10.1。12 月 13 日 23:53:17 至 14 日 00:01:16，preview.6 原位静默覆盖退出 0，程序、注册表均为 preview.7，PATH 归属保留，镜像重建完成。见 before.json、install.json。未逐文件校验个人数据。 |
 | 安装版全量 | PASS | first.json 首次 14/14，含默认及手动 Codex、MCP、锁与复制失败回退、双端真实 CLI、四种冷启动。lifecycle.json 五轮重启与持久性检查通过。 |
-| 主开发手测 | NOT RUN | 本轮为自动驱动的真机验收，未获人工签收，保留 [U-25](decisions.md#U-25) 未覆盖项。 |
+| 主开发手测 | PASS | 12 月 14 日签收。按 [D-56](decisions.md#D-56) 转出 U-28，按 [D-57](decisions.md#D-57) 保留恢复失败和未覆盖项，后续补验。 |
 
 ## 面板与实收
 
