@@ -1,5 +1,6 @@
 param(
     [switch]$ExerciseRollback,
+    [ValidateSet('main','platform','both')][string]$Residue,
     [string]$BaselineInstaller, [string]$BaselineVersion = "2.1.19", [string]$BaselineDigest,
     [Parameter(Mandatory)][string]$CandidateInstaller,
     [Parameter(Mandatory)][string]$ReportDirectory,
@@ -18,6 +19,7 @@ $result = [ordered]@{ baseline = $BaselineVersion; candidateSha256 = (Get-FileHa
 $appDir = Join-Path $env:LOCALAPPDATA 'AISC Workbench'
 $dataRoot = Join-Path $env:LOCALAPPDATA 'AISC\data'
 $workspace = Join-Path $env:RUNNER_TEMP "aisc-upgrade-$BaselineVersion"
+if ($Residue) { $workspace += "-$Residue" }
 $app = $null
 $caught = $null
 
@@ -80,6 +82,13 @@ try {
         throw "Unexpected baseline, expected $BaselineVersion"
     }
     Record-Step "Install official $BaselineVersion"
+    $downloads = Join-Path $appDir 'aisc-bundle/container/downloads'
+    $samples = @()
+    if ($Residue) {
+        if ($BaselineVersion -ne '2.2.2-preview.5') { throw 'Unexpected residue baseline' }
+        $samples = @(& "$PSScriptRoot/acceptance/upgrade/seed-residue.ps1" -Case $Residue -Downloads $downloads)
+        Record-Step "Seed verified 0.177.3 residue ($Residue)"
+    }
 
     $config = Join-Path $dataRoot 'config'
     New-Item -ItemType Directory -Force -Path $config, $workspace | Out-Null
@@ -121,6 +130,10 @@ with sqlite3.connect(sys.argv[1]) as db:
     foreach ($path in @($settingsFile, $historyFile, $projectFile, $sessionFile, $providerFile)) {
         $expected[$path] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     }
+    $note = Join-Path $downloads 'qa-unrelated.txt'
+    if (Test-Path -LiteralPath $note) { throw 'Unexpected test file' }
+    Set-Content -LiteralPath $note -Value 'personal note'
+    $expected[$note] = (Get-FileHash -LiteralPath $note).Hash
     if ($ExerciseRollback) {
         # No production fault switches. The candidate sidecar rejects a corrupt
         # stage, then NSIS encounters two real errors on the installed tree.
@@ -140,6 +153,15 @@ with sqlite3.connect(sys.argv[1]) as db:
             } | ConvertTo-Json -Depth 5 -Compress
         }
         $before = Get-InstallSnapshot
+        $conflict = Join-Path $downloads 'codex-user.tgz'
+        if (Test-Path -LiteralPath $conflict) { throw 'Unexpected conflict sample' }
+        Set-Content -LiteralPath $conflict -Value 'not an official archive'
+        $withConflict = Get-InstallSnapshot
+        $status = (Start-Process -FilePath $candidate -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru).ExitCode
+        if ($status -ne 42 -or (Get-InstallSnapshot) -cne $withConflict) { throw "Conflict protection failed ($status)" }
+        Check-Files -expected $expected
+        Remove-Item -LiteralPath $conflict
+        Record-Step 'Unknown package stops installation before replacement'
         foreach ($failure in 43,44,45) {
             $lock = $null
             $forbidden = Join-Path $appDir 'aisc-bundle/config/rollback-probe.pyc'
@@ -196,6 +218,9 @@ with sqlite3.connect(sys.argv[1]) as db:
     python packaging/artifact.py verify --bundle (Join-Path $appDir 'aisc-bundle')
     if ($LASTEXITCODE) { throw "Installed bundle failed verification after upgrade from $BaselineVersion" }
     if (Get-ChildItem -LiteralPath $appDir -Force -Filter '.aisc-rollback-*') { throw 'Rollback backup retained.' }
+    foreach ($sample in $samples) {
+        if (Test-Path -LiteralPath $sample) { throw "Obsolete package remains: $sample" }
+    }
     Record-Step 'Verify installed bundle after upgrade'
     Check-Files $expected
     $version = (Get-ItemProperty -LiteralPath $key).DisplayVersion
@@ -250,6 +275,8 @@ with sqlite3.connect(sys.argv[1]) as db:
     Check-Files @{ $projectFile=$expected[$projectFile]; $sessionFile=$expected[$sessionFile] }
     Record-Step 'Settings and recent workspace remain usable after launch'
 
+    Check-Files @{ $note=$expected[$note] }
+    Remove-Item -LiteralPath $note
     $uninstaller = Join-Path $appDir 'uninstall.exe'
     $remove = Start-Process -FilePath $uninstaller -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
     if ($remove.ExitCode -ne 0) { throw "Uninstall failed: $($remove.ExitCode)" }

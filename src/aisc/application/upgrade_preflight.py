@@ -32,7 +32,18 @@ def _linked(info) -> bool:
 def check_downloads(install_dir: Path, manifest: Path) -> dict:
     """Trust only the incoming installer's catalog, never the installed copy."""
     catalog = json.loads(manifest.read_text(encoding="utf-8"))
-    candidate, history = catalog["candidate"], catalog["history"]
+    return classify_downloads(install_dir, catalog)
+
+
+def release_digests(catalog: dict, name: str) -> list[str]:
+    digests = list(catalog["history"].get(name, []))
+    if name in catalog["candidate"]:
+        digests.append(catalog["candidate"][name])
+    return digests
+
+
+def classify_downloads(install_dir: Path, catalog: dict) -> dict:
+    candidate = catalog["candidate"]
     if not candidate:
         raise ValueError("empty download catalog")
     replacements = {name.casefold() for name in candidate}
@@ -53,7 +64,7 @@ def check_downloads(install_dir: Path, manifest: Path) -> dict:
         relative = (DOWNLOADS / name).as_posix()
         info = path.lstat()
         if (not _linked(info) and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-                and _matches(path, [candidate.get(name), *history.get(name, [])])):
+                and _matches(path, release_digests(catalog, name))):
             if name not in candidate:
                 result["obsolete"].append(relative)
             continue
