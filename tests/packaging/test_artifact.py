@@ -548,6 +548,63 @@ class TestManifestValidation(unittest.TestCase):
         _write_yazi_fixture(b)
         _art._write_manifest(b/"manifest.json",{"schema_version":1,"compatible_cli_versions":["2.0.0-dev"]})
         return b
+    def _transaction(self):
+        bundle = self._mb()
+        _art._stage_download_catalog(bundle)
+        stage = self.td / "stage"
+        stage.mkdir()
+        bundle.rename(stage / bundle.name)
+        for name in ("workbench.exe", "aisc.exe", "uninstall.exe", "wg-transcode.ps1"):
+            (stage / name).write_bytes(b"new")
+        target = self.td / "installed"
+        def install():
+            return subprocess.run(
+                [sys.executable, "-m", "aisc", "maintenance", "upgrade-install",
+                 "--stage", str(stage), "--install-dir", str(target)],
+                env={**os.environ, "PYTHONPATH": str(_PROJECT_ROOT / "src")},
+                capture_output=True,
+            )
+        return stage, target, install
+
+    def test_transaction_rejects_bad_stage_then_installs_twice(self):
+        stage, target, install = self._transaction()
+        download = stage / "aisc-bundle/container/downloads/x.dat"
+        payload = download.read_bytes()
+        download.write_bytes(b"corrupt")
+        self.assertEqual(install().returncode, 43)
+        self.assertFalse(target.exists())
+        download.write_bytes(payload)
+        for _ in range(2):
+            result = install()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((target / "workbench.exe").read_bytes(), b"new")
+            self.assertEqual(_art.verify_staged_bundle(target / "aisc-bundle"), [])
+            self.assertEqual(set(p.name for p in target.iterdir()), set(p.name for p in stage.iterdir()))
+
+    def test_transaction_restores_files_after_partial_copy_and_failed_verification(self):
+        stage, target, install = self._transaction()
+        target.mkdir()
+        for name in ("aisc.exe", "workbench.exe", "notes.txt"):
+            (target / name).write_bytes(b"old")
+        blocked = target / "wg-transcode.ps1"
+        blocked.mkdir()
+        def snapshot():
+            return {p.relative_to(target): None if p.is_dir() else p.read_bytes()
+                    for p in target.rglob("*")}
+        original = snapshot()
+        self.assertEqual(install().returncode, 44)
+        self.assertEqual(snapshot(), original)
+        blocked.rmdir()
+        forbidden = target / "aisc-bundle/config/user.pyc"
+        forbidden.parent.mkdir(parents=True)
+        forbidden.write_bytes(b"keep")
+        original = snapshot()
+        self.assertEqual(install().returncode, 45)
+        self.assertEqual(snapshot(), original)
+        forbidden.unlink()
+        self.assertEqual(install().returncode, 0)
+        self.assertEqual((target / "notes.txt").read_bytes(), b"old")
+
     def test_valid(self): b=self._mb(); self.assertEqual(_art.verify_staged_bundle(b),[])
     def test_missing(self): b=self._mb(); (b/"manifest.json").unlink(); self.assertTrue(any("missing" in e for e in _art.verify_staged_bundle(b)))
     def test_malformed(self): b=self._mb(); (b/"manifest.json").write_text("not json{"); self.assertTrue(any("not valid JSON" in e for e in _art.verify_staged_bundle(b)))

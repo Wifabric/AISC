@@ -1,4 +1,5 @@
 param(
+    [switch]$ExerciseRollback,
     [string]$BaselineInstaller, [string]$BaselineVersion = "2.1.19", [string]$BaselineDigest,
     [Parameter(Mandatory)][string]$CandidateInstaller,
     [Parameter(Mandatory)][string]$ReportDirectory,
@@ -120,9 +121,81 @@ with sqlite3.connect(sys.argv[1]) as db:
     foreach ($path in @($settingsFile, $historyFile, $projectFile, $sessionFile, $providerFile)) {
         $expected[$path] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     }
+    if ($ExerciseRollback) {
+        # No production fault switches. The candidate sidecar rejects a corrupt
+        # stage, then NSIS encounters two real errors on the installed tree.
+        function Get-InstallSnapshot {
+            $registration = Get-ItemProperty -LiteralPath $key
+            $product = Get-ItemProperty -LiteralPath "HKCU:\Software\$($registration.Publisher)\AISC Workbench"
+            [ordered]@{
+                version = $registration.DisplayVersion
+                uninstall = $registration.UninstallString
+                location = $registration.InstallLocation
+                installed = $product.InstalledVersion
+                pathEntry = $product.PathEntry
+                pathOwned = $product.PathEntryOwned
+                path = [Environment]::GetEnvironmentVariable('Path', 'User')
+                files = @(Get-ChildItem -LiteralPath $appDir -Recurse -File -Force |
+                    Sort-Object FullName | Get-FileHash | Select-Object Path,Hash)
+            } | ConvertTo-Json -Depth 5 -Compress
+        }
+        $before = Get-InstallSnapshot
+        foreach ($failure in 43,44,45) {
+            $lock = $null
+            $forbidden = Join-Path $appDir 'aisc-bundle/config/rollback-probe.pyc'
+            if (Test-Path -LiteralPath $forbidden) { throw 'Rollback sample already exists.' }
+            try {
+                if ($failure -eq 43) {
+                    $stage = Join-Path $env:RUNNER_TEMP "invalid-$([guid]::NewGuid())"
+                    New-Item -ItemType Directory -Path $stage | Out-Null
+                    Copy-Item -LiteralPath 'workbench/src-tauri/nsis/bundle/aisc-bundle' -Destination $stage -Recurse
+                    foreach ($name in 'workbench.exe','aisc.exe','uninstall.exe','wg-transcode.ps1') {
+                        Set-Content -LiteralPath (Join-Path $stage $name) -Value 'fixture'
+                    }
+                    Set-Content -LiteralPath "$stage/aisc-bundle/manifest.json" -Value '{}'
+                    & ./dist/aisc-x86_64-pc-windows-msvc.exe maintenance upgrade-install --stage $stage --install-dir $appDir
+                    $status = $LASTEXITCODE
+                } else {
+                    if ($failure -eq 44) {
+                        $lock = [IO.File]::OpenRead((Join-Path $appDir 'uninstall.exe'))
+                    } else {
+                        Set-Content -LiteralPath $forbidden -Value 'keep'
+                    }
+                    $status = (Start-Process -FilePath $candidate -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru).ExitCode
+                    if ($failure -eq 45 -and (Get-Content -LiteralPath $forbidden) -ne 'keep') { throw 'Probe overwritten.' }
+                }
+            } finally {
+                if ($lock) { $lock.Dispose() }
+                if ($failure -eq 45) { Remove-Item -LiteralPath $forbidden }
+            }
+            if ($status -ne $failure) { throw "Expected rollback $failure, got $status" }
+            if ((Get-InstallSnapshot) -cne $before) { throw "Registration or files changed after failure $failure" }
+            Check-Files -expected $expected
+            Record-Step "Failure $failure preserves files, user data and registration"
+        }
+        # Launch with separate runtime state so startup cannot rewrite retention samples.
+        $previousRoot = $env:AISC_DATA_ROOT
+        try {
+            $env:AISC_DATA_ROOT = Join-Path $env:RUNNER_TEMP 'rollback-launch'
+            $app = Start-Process -FilePath "$appDir/workbench.exe" -WindowStyle Hidden -PassThru
+            $deadline = [DateTime]::UtcNow.AddSeconds(45)
+            do {
+                Start-Sleep -Milliseconds 500
+                $app.Refresh()
+                if ($app.HasExited) { throw 'Rolled-back Workbench exited.' }
+            } until ($app.MainWindowHandle -ne 0 -or [DateTime]::UtcNow -gt $deadline)
+            if ($app.MainWindowHandle -eq 0) { throw 'Rolled-back Workbench window missing.' }
+            Stop-TestApplication $app
+            $app = $null
+            Record-Step 'Rolled-back Workbench creates a native window'
+        } finally {
+            $env:AISC_DATA_ROOT = $previousRoot
+        }
+    }
     Install-Package $candidate
     python packaging/artifact.py verify --bundle (Join-Path $appDir 'aisc-bundle')
     if ($LASTEXITCODE) { throw "Installed bundle failed verification after upgrade from $BaselineVersion" }
+    if (Get-ChildItem -LiteralPath $appDir -Force -Filter '.aisc-rollback-*') { throw 'Rollback backup retained.' }
     Record-Step 'Verify installed bundle after upgrade'
     Check-Files $expected
     $version = (Get-ItemProperty -LiteralPath $key).DisplayVersion

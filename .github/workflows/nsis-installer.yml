@@ -301,7 +301,7 @@ jobs:
           $setup = Get-ChildItem workbench/src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           $expected = (Get-Content workbench/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           if ($env:GITHUB_REF_NAME -like 'v*') { $expected = $env:GITHUB_REF_NAME.Substring(1) }
-          scripts/test-windows-upgrade.ps1 -CandidateInstaller $setup.FullName -ReportDirectory "$env:RUNNER_TEMP/aisc-upgrade-evidence" -ExpectedVersion $expected
+          scripts/test-windows-upgrade.ps1 -ExerciseRollback -CandidateInstaller $setup.FullName -ReportDirectory "$env:RUNNER_TEMP/aisc-upgrade-evidence" -ExpectedVersion $expected
 
       - name: Upgrade from current stable and preceding published preview
         shell: pwsh

@@ -40,6 +40,14 @@ class NsisStaticTests(unittest.TestCase):
         install = self.text.split("Section Install\n", 1)[1].split("SectionEnd", 1)[0]
         self.assertNotIn(r'Delete "$INSTDIR\aisc-bundle\container\downloads', install)
 
+    def test_transaction_finishes_before_registration(self):
+        install = self.text.split("Section Install\n", 1)[1].split("SectionEnd", 1)[0]
+        staging, registration = install.split("maintenance upgrade-install", 1)
+        self.assertIn(r'SetOutPath "$PLUGINSDIR\s"', staging)
+        self.assertIn(r'WriteUninstaller "$PLUGINSDIR\s\uninstall.exe"', staging)
+        self.assertNotIn("WriteReg", staging)
+        self.assertLess(registration.index("Abort"), registration.index("WriteReg"))
+
     def test_routes_cleanup_through_the_maintenance_service(self):
         self.assertIn("maintenance docker-cleanup --context uninstall", self.text)
         self.assertIn("maintenance docker-cleanup --context upgrade", self.text)

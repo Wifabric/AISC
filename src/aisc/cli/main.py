@@ -681,6 +681,12 @@ def _build_parser() -> _AiscArgumentParser:
     mtsub = mtp.add_subparsers(dest="maintenance_command", title="maintenance commands",
                                parser_class=_AiscArgumentParser)
 
+    install = mtsub.add_parser("upgrade-install", help="Install a verified NSIS payload",
+                               allow_abbrev=False)
+    _add_global_args(install, is_subparser=True)
+    for option in ("--install-dir", "--stage"):
+        install.add_argument(option, type=Path, required=True)
+
     preflight = mtsub.add_parser("upgrade-preflight", help="Check installed offline packages",
                                  allow_abbrev=False)
     _add_global_args(preflight, is_subparser=True)
@@ -2440,6 +2446,9 @@ def _cmd_maintenance(
     from aisc.domain.models import CliError
 
     sub = args.maintenance_command
+    if sub == "upgrade-install":
+        from aisc.application.upgrade_install import install_payload
+        return install_payload(args.stage, args.install_dir)
     if sub == "upgrade-preflight":
         from aisc.application.upgrade_preflight import check_downloads
         result = check_downloads(args.install_dir, args.manifest)
