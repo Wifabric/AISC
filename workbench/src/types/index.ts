@@ -371,6 +371,7 @@ export interface PreflightReport {
  * Mirrors the CLI RuntimeSnapshot.to_dict(); no `ready` field (that is on the
  * start payload only). */
 export interface RuntimeSnapshot {
+  socket_rebuild_required?: boolean;
   runtime_id: string;
   state: RuntimeState;
   config: RuntimeConfig;

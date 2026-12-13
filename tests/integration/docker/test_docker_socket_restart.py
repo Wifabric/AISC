@@ -10,7 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from aisc.application.data_root import DataRootResolver
+from aisc.adapters.docker_sdk_backed import default_executor
+from aisc.application.data_root import DataRootResolver, workspace_state_dir
+from aisc.application.runtime import restart_runtime
+from aisc.domain.models import CliError
 
 
 def test_restart_applies_socket_policy(monkeypatch):
@@ -44,9 +47,12 @@ def _exercise_restart(tmp_path, monkeypatch):
             [sys.executable, "-m", "aisc", *args, "--workspace", str(workspace),
              "--format", "json"], capture_output=True, text=True, timeout=120)
         assert result.returncode == 0, result.stdout + result.stderr
+        if args[:2] == ("runtime", "restart"):
+            assert ("writable layer" in result.stderr) == (enabled != last_enabled)
         return json.loads(result.stdout)["data"]
 
     previous = None
+    rollback_checked = False
     try:
         for enabled in (True, False, False, True, True):
             (state / "config.json").write_text(json.dumps({
@@ -57,6 +63,20 @@ def _exercise_restart(tmp_path, monkeypatch):
             assert cfg["provenance"]["defaults.mount_docker_sock"] == "workspace"
             if previous:
                 cli("runtime", "stop", "--runtime-id", rid)
+                stopped = cli("runtime", "inspect", "--runtime-id", rid)
+                assert stopped.get("socket_rebuild_required", False) == (enabled != last_enabled)
+                if not rollback_checked:
+                    # Force a readiness failure after real docker run, before registration.
+                    with pytest.raises(CliError) as error:
+                        restart_runtime(rid, default_executor(), workspace_state_dir(workspace),
+                                        ready_timeout=0, workspace=str(workspace))
+                    assert "did not become ready" in error.value.message
+                    restored = json.loads(docker("inspect", stopped["container_name"]).stdout)[0]
+                    assert restored["Id"] == previous
+                    assert restored["State"]["Status"] == "exited"
+                    assert cli("runtime", "inspect", "--runtime-id", rid)["container_id"] == previous
+                    print("rollback", previous[:12], "exited")
+                    rollback_checked = True
                 snap = cli("runtime", "restart", "--runtime-id", rid)
             else:
                 snap = cli("runtime", "start", "--runtime-id", rid, "--network", "direct",
