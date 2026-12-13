@@ -32,7 +32,7 @@ def configured(tmp_path, monkeypatch):
     rows = {pid: ({"name": pid, "routing_policy": "enabled"}, ["model-id"])
            for pid in ["A", "B", "stored-only"]}
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native=False: None)
     # D-20: mode 动作现在总是 op_switch 重指活动供应商；夹具的 catalog 是
     # mock，真 adapter 查不到这些 provider id，这里把副作用一并 mock 掉。
     monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
@@ -205,6 +205,7 @@ def _fake_adapter(rows):
         rows[pid][0].update({keys.get(k, k): v for k, v in extra.items()})
     return {"_db_merge_meta": merge, "read_snapshot": lambda agent: [],
             "op_switch": lambda agent, pid: None,
+            "sync_native_queue": lambda agent, ordered: None,
             "_point_stub_at_shim": lambda agent: None}
 
 
@@ -213,7 +214,7 @@ def test_routing_and_aggregate_candidate_pools_are_independent(tmp_path, monkeyp
     rows = {pid: (dict(id=pid, name=pid, is_current=pid == "A"), ["m"])
             for pid in ["A", "B", "C"]}
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native=False: None)
     monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
     routes.control("claude", {"action": "save", "model": "m", "mode": "routing",
                               "targets": ["A"]})
@@ -244,7 +245,7 @@ def test_routing_targets_must_be_enabled_instances(tmp_path, monkeypatch):
         "max": (dict(id="max", name="DeepSeek", routing_policy="enabled"), ["m"]),
     }
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native=False: None)
     monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
     routes.control("claude", {"action": "eligibility", "mode": "routing",
                               "provider": "max", "policy": "disabled"})
@@ -329,7 +330,7 @@ def test_official_subscription_is_displayed_but_direct_only(tmp_path, monkeypatc
            "op_switch": lambda agent, pid: None,
            "_db_merge_meta": lambda agent, pid, extra: merged.append((pid, extra))}
     monkeypatch.setattr(routes, "adapter", lambda: api)
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native=False: None)
 
     settings = routes.control("claude", {"action": "get"})
     by_id = {p["id"]: p for p in settings["providers"]}
@@ -374,7 +375,7 @@ def test_disabled_policy_stops_the_current_provider_from_the_pool(tmp_path, monk
     rows = {pid: (dict(id=pid, name=pid, is_current=pid == "cur"), ["m"])
             for pid in ["cur", "other"]}
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native=False: None)
     monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
 
     # The current row is eligible by default.
@@ -401,7 +402,7 @@ def _ordered_rows(tmp_path, monkeypatch):
                        routing_policy="enabled", aggregate_policy="enabled"), ["m"])
             for pid in ["A", "B", "C"]}
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native=False: None)
     monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
     return rows
 
@@ -524,7 +525,7 @@ def test_switching_repoints_current_to_ordered_head(tmp_path, monkeypatch):
             for pid in ["A", "B", "C"]}
     monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native=False: None)
     switched = []
     monkeypatch.setattr(routes, "adapter", lambda: {
         "op_switch": lambda agent, pid: switched.append((agent, pid)),
@@ -554,6 +555,7 @@ def _stateful_dispatch(monkeypatch, rows, current_id):
 
     api = {
         "op_switch": op_switch,
+        "sync_native_queue": lambda agent, ordered: op_switch(agent, ordered[0]),
         "read_snapshot": read_snapshot,
         "_point_stub_at_shim": lambda agent: None,
     }
@@ -570,7 +572,7 @@ def test_direct_selection_survives_routing_roundtrip(tmp_path, monkeypatch):
             for pid in ("A", "B")}
     monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native=False: None)
     switched, _api = _stateful_dispatch(monkeypatch, rows, "A")
 
     routes.control("claude", {"action": "mode", "mode": "direct"})
@@ -589,7 +591,7 @@ def _repoint_rows(tmp_path, monkeypatch, enabled):
             for pid in ("A", "B", "C")}
     monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native=False: None)
     switched, api = _stateful_dispatch(monkeypatch, rows, "A")
     api["_db_merge_meta"] = lambda agent, pid, extra: rows[pid][0].update(
         {"routing_policy" if k == "aiscRoutingPolicy" else "aggregate_policy": v
@@ -632,7 +634,7 @@ def test_claude_default_head_and_aggregate_picker(tmp_path, monkeypatch):
                                 ("b", ["beta", "shared"])]}
     monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native=False: None)
     switched, _ = _stateful_dispatch(monkeypatch, rows, "a")
     routes.control("claude", {"action": "mode", "mode": "routing"})
     routes.control("claude", {"action": "reorder", "order": ["blank", "b", "a"]})
@@ -675,7 +677,7 @@ def test_picker_survives_provider_rewrites(tmp_path, monkeypatch, user_action):
     rows = {"first": (dict(name="first", is_current=True), ["model-a"])}
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
     monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native=False: None)
     _, api = _stateful_dispatch(monkeypatch, rows, "first")
     # cc-switch replaces the settings document during a provider switch.
     api["op_switch"] = lambda agent, pid: path.write_text('{"env":{"existing":"keep"}}')
@@ -862,45 +864,22 @@ def test_inflight_reorder_during_output_keeps_stream(failover_proxy, mode):
     assert proxy.seen == [("A", "m"), ("C", "m")]
 
 
-@pytest.mark.parametrize("mode", ["routing", "aggregate"])
-@pytest.mark.parametrize("failover_proxy", ["claude"], indirect=True)
-def test_claude_priority_refresh_in_same_session(failover_proxy, mode, monkeypatch):
-    proxy = failover_proxy
-    rows = proxy.rows
-    native = "claude-opus-5"
-    other = "routing" if mode == "aggregate" else "aggregate"
-    rows["A"][0].update(routing_policy="inherit", aggregate_policy="inherit")
-    rows["B"][0][other + "_policy"] = "inherit"
+def test_claude_syncs_full_native_queue_without_filtering_models(tmp_path, monkeypatch):
+    rows = _ordered_rows(tmp_path, monkeypatch)
     rows["A"][1].clear()
-    rows["B"][1][:] = [native, "custom"]
-    rows["C"][1][:] = [native, "custom"]
-    rows["C"][0].update(routing_policy="disabled", aggregate_policy="disabled")
-
-    def switch(agent, selected):
-        for pid, (view, _) in rows.items():
-            view["is_current"] = pid == selected
-
-    # Like cc-switch, each read returns a snapshot, not mutable live rows.
-    routes.adapter()["op_switch"] = switch
-    monkeypatch.setattr(routes, "catalog", lambda agent: (
-        {pid: (view.copy(), models) for pid, (view, models) in rows.items()}, True))
-
-    def check(change, expected, enabled):
-        snapshot = routes.control("claude", change)
-        cards = snapshot["providers"]
-        assert [p["id"] for p in cards if p["enabled"]] == list(enabled)
-        assert [p["id"] for p in cards if p["current"]] == [expected]
-        assert proxy.send("same", native) == (200, expected.encode())
-
-    check({"action": "mode", "mode": mode}, "A", "AB")
-    assert proxy.send("same", "custom") == (200, b"B")
-    check({"action": "reorder", "order": ["C", "B", "A"]}, "B", "BA")
-    toggle = {"action": "eligibility", "provider": "B", "mode": mode}
-    check({**toggle, "policy": "disabled"}, "A", "A")
-    check({**toggle, "policy": "enabled"}, "B", "BA")
-    check({"action": "mode", "mode": other}, "A", "A")
-    assert proxy.seen == [("A", native), ("B", "custom"), ("B", native),
-                          ("A", native), ("B", native), ("A", native)]
+    rows["B"][1][:] = ["custom"]
+    rows["C"][0]["routing_policy"] = "disabled"
+    queues = []
+    api = _fake_adapter(rows)
+    api["sync_native_queue"] = lambda agent, ordered: queues.append(ordered)
+    api["op_switch"] = api["_point_stub_at_shim"] = lambda *args: pytest.fail("legacy dispatch")
+    monkeypatch.setattr(routes, "adapter", lambda: api)
+    routes.control("claude", {"action": "mode", "mode": "routing"})
+    routes.control("claude", {"action": "reorder", "order": ["C", "B", "A"]})
+    for pid in ("B", "A"):
+        routes.control("claude", {"action": "eligibility", "mode": "routing",
+                                  "provider": pid, "policy": "disabled"})
+    assert queues == [["A", "B"], ["B", "A"], ["A"], []]
 
 
 @pytest.mark.parametrize("mode", ["routing", "aggregate"])
