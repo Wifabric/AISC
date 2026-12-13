@@ -251,6 +251,7 @@ def preflight_runtime(
         docker_available=docker_available,
         executor=executor,
         mount_docker_sock=mount_docker_sock,
+        allow_socket_restart=True,
     )
 
     # 容器随镜像同步更新 (KI-4): a conflict caused ONLY by a rebuilt
@@ -410,6 +411,7 @@ def _check_runtime_conflict(
     executor: Any,
     proxy_config: Optional[str] = None,
     mount_docker_sock: bool = True,
+    allow_socket_restart: bool = False,
 ) -> tuple[PreflightCheck, Optional[str], List[Dict[str, Any]], Optional[str]]:
     """Check for runtime conflicts.
 
@@ -452,10 +454,10 @@ def _check_runtime_conflict(
             None
         )
 
-    # Compute config fingerprint for this request
+    proxy_hash = _proxy_config_sha256(network, proxy_config)
     fingerprint = compute_config_fingerprint(
         image, network, scope, workspace,
-        proxy_config_sha256=_proxy_config_sha256(network, proxy_config),
+        proxy_config_sha256=proxy_hash,
         mount_docker_sock=mount_docker_sock,
     )
 
@@ -509,8 +511,17 @@ def _check_runtime_conflict(
             })
             continue
 
-        # Same runtime ID, same fingerprint -> can reuse or restart
-        if meta_runtime_id == runtime_id and meta_fingerprint == fingerprint:
+        # Only preflight can recommend a restart on a socket-only mismatch.
+        # Plain start cannot reuse a container with a different bind.
+        socket_only = (
+            allow_socket_restart and meta_runtime_id == runtime_id
+            and docker_state == "stopped"
+            and meta_fingerprint == compute_config_fingerprint(
+                image, network, scope, workspace, proxy_config_sha256=proxy_hash,
+                mount_docker_sock=not mount_docker_sock,
+            )
+        )
+        if meta_runtime_id == runtime_id and (meta_fingerprint == fingerprint or socket_only):
             if docker_state == "not_found":
                 # Stale registry record: the container was deleted (manually or
                 # otherwise) while the registry entry survived. Reusing it would
@@ -541,7 +552,7 @@ def _check_runtime_conflict(
                         "Runtime image updated (image ID changed) — "
                         "remove and start again to recreate on the new image"
                     ),
-                    "recreatable": True,
+                    "recreatable": not socket_only,
                 })
                 continue
             matching_runtime_id = meta_runtime_id
@@ -1828,6 +1839,18 @@ def _stage_replacement(executor: Any, name: str, cid: str):
         raise _restart_error(f"Replacement running; failed to remove stopped runtime {cid}")
 
 
+def resolve_mount_docker_sock(workspace: Optional[str | Path]) -> bool:
+    """D-22: read ``defaults.mount_docker_sock`` for this workspace.
+
+    Default-on: a missing or unreadable config never silently disables the
+    socket mount; only an explicit ``false`` in the user/workspace layer does.
+    """
+    from aisc.application.config_service import effective_defaults
+
+    value = effective_defaults(workspace=str(workspace) if workspace else None).get("mount_docker_sock")
+    return value if isinstance(value, bool) else True
+
+
 def inspect_socket_mount(executor: Any, name: str, runtime_id: str,
                          container_id: str) -> Tuple[Dict[str, Any], bool]:
     from aisc.domain.docker_ownership import LABEL_RUNTIME_ID
@@ -1856,7 +1879,6 @@ def restart_runtime(
     on_rebuild: Optional[Callable[[], None]] = None,
 ) -> RuntimeSnapshot:
     """Reuse unchanged mounts; immutable Docker binds require replacement on drift."""
-    from aisc.application.config_service import effective_defaults
     from aisc.domain.docker_ownership import runtime_labels
 
     name, container_id, meta, registry_state = _resolve_container_for_lifecycle(
@@ -1865,7 +1887,7 @@ def restart_runtime(
     ws = workspace or meta.get("workspace")
     if workspace and meta.get("workspace") and Path(workspace) != Path(meta["workspace"]):
         raise _restart_error("Runtime registry workspace mismatch")
-    enabled = effective_defaults(workspace=ws).get("mount_docker_sock") is not False
+    enabled = resolve_mount_docker_sock(ws)
     info, mounted = inspect_socket_mount(executor, name, runtime_id, container_id)
     cid = info["Id"]
     labels = info["Config"]["Labels"]

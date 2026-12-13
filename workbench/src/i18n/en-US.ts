@@ -555,6 +555,7 @@ export const enUS: Record<string, string> = {
   "ccswitch.mode.direct": "Direct",
   "ccswitch.mode.routing": "Routing",
   "ccswitch.codexRoutingRefresh": "If /model still shows the old list, restart Codex manually after your task finishes.",
+  "ccswitch.routingPending": "The routing queue is out of sync. Requests may still use the previous settings. Adjust providers or switch to Direct.",
   "ccswitch.routingOn": "Routing is active.",
   "ccswitch.routingOff": "Direct connection is active.",
   "ccswitch.routingActivate": "No providers enabled. Enable a third-party provider to start routing.",

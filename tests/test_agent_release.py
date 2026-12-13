@@ -39,6 +39,24 @@ def test_require_exact_push(monkeypatch, change):
         preview.check_ci("head")
 
 
+@pytest.mark.parametrize("marker", ["PASS", "PARTIAL", "FAIL"])
+def test_changed_checkout_invalidates_gate(tmp_path, monkeypatch, marker):
+    monkeypatch.setattr(gates, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["gates"])
+    states = iter([dict(sha="before", dirty=[]), dict(sha="after", dirty=[])])
+    monkeypatch.setattr(gates, "state", lambda: next(states))
+    monkeypatch.setattr(gates, "version", lambda _: "fixture")
+
+    def run(*args, stdout, **kwargs):
+        stdout.write(f"LOCAL GATES: {marker}\n".encode())
+        return 0
+
+    monkeypatch.setattr(gates.subprocess, "call", run)
+    assert gates.main() == 1
+    report = next(tmp_path.rglob("gate-result.json"))
+    assert json.loads(report.read_text())["status"] == "UNKNOWN"
+
+
 def test_clean_evidence(tmp_path):
     path = tmp_path / "gate-result.json"
     log = tmp_path / "gate.log"

@@ -720,7 +720,7 @@ class TestStopRestartRemove(unittest.TestCase):
         from contextlib import redirect_stderr
         from io import StringIO
         from aisc.cli.commands.runtime import (
-            cmd_runtime_inspect, cmd_runtime_restart, cmd_runtime_start, cmd_runtime_stop,
+            cmd_runtime_inspect, cmd_runtime_preflight, cmd_runtime_restart, cmd_runtime_start, cmd_runtime_stop,
         )
 
         warnings = StringIO()
@@ -741,9 +741,27 @@ class TestStopRestartRemove(unittest.TestCase):
             self.assertEqual(warnings.getvalue(), "")
             cmd_runtime_stop(RID_A, ws, executor=ex)
             defaults.return_value = {"mount_docker_sock": False}
+
+            def check(image="super-claude:latest"):
+                return cmd_runtime_preflight(RID_A, ws, image=image, executor=ex)["recommended_action"]
+            self.assertEqual(check("different:latest"), "resolve_conflict")
+            with patch.object(ex, "image_id", "sha256:new-image", create=True):
+                self.assertEqual(check(), "resolve_conflict")
+            self.assertEqual(check(), "restart")
+            with patch.object(ex, "inspect_container", return_value=ProcessResult(
+                    stdout="[]", stderr="missing", exit_code=1)):
+                with self.assertRaises(CliError):
+                    cmd_runtime_inspect(RID_A, ws, ex)
             self.assertTrue(cmd_runtime_inspect(RID_A, ws, ex).get("socket_rebuild_required"))
             cmd_runtime_restart(RID_A, ws, ex)
             self.assertIn("writable layer", ex.notice_before_rename)
+            self.assertEqual(check(), "reuse")
+            defaults.return_value = {"mount_docker_sock": True}
+            self.assertEqual(check(), "resolve_conflict")
+            cmd_runtime_stop(RID_A, ws, executor=ex)
+            self.assertEqual(check(), "restart")
+            cmd_runtime_restart(RID_A, ws, ex)
+            self.assertEqual(check(), "reuse")
 
     def test_restart(self):
         ws = _make_workspace()

@@ -59,6 +59,7 @@ def policy(agent):
 def pin_direct(agent, before=...):
     with state() as db:
         db.execute("INSERT OR REPLACE INTO mode VALUES(?, 'direct')", (agent,))
+        db.execute("DELETE FROM pending_route WHERE agent=?", (agent,))
         _sync_picker(db, agent, before)
 
 
@@ -360,7 +361,14 @@ def control(agent, request):
     action = request.get("action", "get")
     if action not in ("get", "mode", "eligibility", "reorder"):
         raise RouteError("Unknown routing operation")
-    restore_native_route(agent, pending_only=True)
+    # Reconcile on read, but keep correction available if a candidate is
+    # persistently rejected. Writes supersede the failed queue directly.
+    pending = prepare_upgrade(agent)
+    if action == "get" and pending:
+        try:
+            restore_native_route(agent, pending_only=True)
+        except (ValueError, OSError, sqlite3.Error, adapter()["AdapterError"]):
+            pass  # The durable marker below distinguishes intent from live state.
     with state() as db:
         providers, active = candidate_catalog(agent)
         changing = action != "get"
@@ -376,8 +384,12 @@ def control(agent, request):
             if providers[pid][0].get("official"):
                 raise RouteError(
                     "Official subscription is direct-only and cannot join routing")
-            key = "aiscRoutingPolicy"
-            adapter()["_db_merge_meta"](agent, pid, {key: setting})
+            # cc-switch metadata lives in a separate database. Commit the
+            # retry marker before the first non-transactional write.
+            if _mode_row(db, agent) == "routing":
+                db.execute("INSERT OR REPLACE INTO pending_route VALUES(?)", (agent,))
+                db.commit()
+            adapter()["_db_merge_meta"](agent, pid, {"aiscRoutingPolicy": setting})
         elif action == "reorder":
             # Lenient by design: `order` may cover only part of the candidate
             # pool. `_ordered_items` appends any provider not listed here (e.g.
@@ -392,8 +404,6 @@ def control(agent, request):
             db.execute("DELETE FROM provider_order WHERE agent=?", (agent,))
             db.executemany("INSERT INTO provider_order VALUES(?,?,?)",
                            [(agent, seq, pid) for seq, pid in enumerate(order)])
-        if action in ("eligibility", "reorder") and _mode_row(db, agent) == "routing":
-            _sync_queue(db, agent)
         if action == "mode":
             mode = request.get("mode")
             if mode not in ("direct", "routing"):
@@ -401,8 +411,6 @@ def control(agent, request):
             previous_mode = _mode_row(db, agent)
             if previous_mode in (None, "direct") and mode != "direct":
                 _save_direct_selection(db, agent)
-            if mode == "routing":
-                _sync_queue(db, agent)
             if mode == "direct":
                 # Restore the direct-mode choice saved when the user left it;
                 # fall back to cc-switch's current row (old behavior) when the
@@ -422,11 +430,20 @@ def control(agent, request):
         mode = (db.execute("SELECT value FROM mode WHERE agent=?", (agent,)).fetchone()
                 or ("direct",))[0]
         if changing:
-            _sync_picker(db, agent, before)
+            if mode == "routing":
+                # Persist the intended order/mode before native edits. Reuse
+                # startup recovery so reads retry failures before returning.
+                db.execute("INSERT OR REPLACE INTO pending_route VALUES(?)", (agent,))
+                db.commit()
+                restore_native_route(agent, before, pending_only=True)
+            else:
+                _sync_picker(db, agent, before)
+                db.execute("DELETE FROM pending_route WHERE agent=?", (agent,))
             # op_switch can change both current and inherited eligibility.
             # Return the post-switch snapshot to the sidebar in this response.
             providers, active = candidate_catalog(agent)
-        return {"mode": mode, "active": active,
+        pending = db.execute("SELECT 1 FROM pending_route WHERE agent=?", (agent,)).fetchone()
+        return {"mode": mode, "active": active, "sync_pending": bool(pending),
                 "providers": [{"id": pid, "name": view["name"], "models": models,
                                "current": bool(view.get("is_current")),
                                "official": bool(view.get("official")),

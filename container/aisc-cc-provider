@@ -1222,13 +1222,48 @@ def _configure_native_port(agent: str, secrets: list[str]) -> None:
         pass
 
 
+def _empty_codex_profile(port: int):
+    return dict(name="AISC", base_url=f"http://127.0.0.1:{port}/v1",
+                wire_api="responses", experimental_bearer_token="PROXY_MANAGED")
+
+
+def _unblock_official_route(agent: str) -> None:
+    """An empty queue leaves the official row current but blocks its live endpoint."""
+    port = NATIVE_PORTS[agent]
+    if agent == "claude":
+        root = os.environ.get("CLAUDE_CONFIG_DIR")
+        if not root or not (path := Path(root) / "settings.json").is_file():
+            return
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        env = settings.get("env", {})
+        if (env.get("ANTHROPIC_BASE_URL") != f"http://127.0.0.1:{port}"
+                or env.get("ANTHROPIC_AUTH_TOKEN") != "PROXY_MANAGED"):
+            return
+        del env["ANTHROPIC_BASE_URL"], env["ANTHROPIC_AUTH_TOKEN"]
+        text = json.dumps(settings, indent=2)
+    else:
+        root = os.environ.get("CODEX_CONFIG_DIR") or os.environ.get("CODEX_HOME")
+        if not root or not (path := Path(root) / "config.toml").is_file():
+            return
+        text = path.read_text(encoding="utf-8")
+        data = tomllib.loads(text)
+        key = data.get("model_provider", "")
+        if (not re.fullmatch(r"aisc_empty_route_*", key)
+                or data.get("model_providers", {}).get(key) != _empty_codex_profile(port)):
+            return
+        text = _set_catalog_option(text, "model_provider", "openai")
+    with ExitStack() as stack:
+        staged = _stage_catalog_file(stack, path, text.encode())
+        staged.chmod(0o600)
+        staged.replace(path)
+
+
 def _block_empty_codex_route(port: int) -> None:
     """Leave a stopped local endpoint selected even after restoring an official profile."""
     path = _codex_config_dir() / "config.toml"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     providers = tomllib.loads(text).get("model_providers", {})
-    profile = dict(name="AISC", base_url=f"http://127.0.0.1:{port}/v1",
-                   wire_api="responses", experimental_bearer_token="PROXY_MANAGED")
+    profile = _empty_codex_profile(port)
     key = "aisc_empty_route"
     while key in providers and providers[key] != profile:
         key += "_"
@@ -1266,9 +1301,12 @@ def sync_native_queue(agent: str, ordered: list[str]) -> None:
         for row in snapshot:
             if row["id"] in ordered:
                 _normalize_codex_row_auth(agent, row)
-    with closing(sqlite3.connect(_db_path())) as db:
-        queued = {r[0] for r in db.execute(
-            "SELECT id FROM providers WHERE app_type=? AND in_failover_queue=1", (agent,))}
+
+    def queued_ids():
+        with closing(sqlite3.connect(_db_path())) as db:
+            return {r[0] for r in db.execute(
+                "SELECT id FROM providers WHERE app_type=? AND in_failover_queue=1", (agent,))}
+
     port = NATIVE_PORTS[agent]
     if _proxy_listen_port(agent) != port:
         _cli(["proxy", "-a", agent, "config", "--listen-port", str(port)], secrets=secrets)
@@ -1278,6 +1316,8 @@ def sync_native_queue(agent: str, ordered: list[str]) -> None:
         _pin_current_route(agent, secrets)
         failover("clear", "--yes")
         _cli(["proxy", "-a", agent, "disable"], secrets=secrets)
+        if queued_ids():
+            raise AdapterError(ERR_CLI, f"Cannot verify empty {agent} failover queue")
         if agent == "codex":
             _block_empty_codex_route(port)
             return
@@ -1291,6 +1331,7 @@ def sync_native_queue(agent: str, ordered: list[str]) -> None:
         tmp.chmod(0o600)
         tmp.replace(path)
         return
+    queued = queued_ids()
     for pid in ordered:
         if pid not in queued:
             failover("add", pid)
@@ -1299,10 +1340,14 @@ def sync_native_queue(agent: str, ordered: list[str]) -> None:
 
     # The daemon's sort order can differ from insertion order, including
     # when several providers share a null sort index.
-    result = run_cli(["failover", "-a", agent, "list"], "", [])
-    queue = re.findall(r"^│\s*\d+\s*┆\s*([^┆]+?)\s*┆", result.stdout, re.M)
-    if result.returncode or sorted(queue) != sorted(ordered):
-        raise AdapterError(ERR_CLI, f"Cannot verify {agent} failover queue")
+    def read_queue():
+        result = run_cli(["failover", "-a", agent, "list"], "", [])
+        queue = re.findall(r"^│\s*\d+\s*┆\s*([^┆]+?)\s*┆", result.stdout, re.M)
+        if result.returncode or sorted(queue) != sorted(ordered):
+            raise AdapterError(ERR_CLI, f"Cannot verify {agent} failover queue")
+        return queue
+
+    queue = read_queue()
     if queue != ordered:
         # 5.13 rewrites provider rows during move, dropping unknown meta
         # keys. Preserve both policies and user extensions even if a later
@@ -1321,6 +1366,8 @@ def sync_native_queue(agent: str, ordered: list[str]) -> None:
                     missing = {k: v for k, v in row["meta"].items() if k not in after[pid]}
                     if missing:
                         _db_merge_meta(agent, pid, missing)
+        if read_queue() != ordered:
+            raise AdapterError(ERR_CLI, f"Cannot verify {agent} failover queue order")
     if not _tcp_listening(port, attempts=1):
         _cli_switch(agent, ordered[0], secrets)
         _cli(["proxy", "-a", agent, "enable"], secrets=secrets)
@@ -3000,7 +3047,11 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
     secrets = snapshot_secrets(agent, snapshot)
     _pin_current_route(agent, secrets)
     if row["is_current"] and not refresh_official:
+        if (agent == "claude" and provider_id in ("claude-official", "default")
+                and not _settings_are_real(agent, row)):
+            _unblock_official_route(agent)
         if agent == "codex" and _is_official_codex_row(row):
+            _unblock_official_route(agent)
             _apply_codex_model_catalog(row, live=False)
             return op_list(agent)
         # Already active — idempotent success. BUT a previous attempt may
