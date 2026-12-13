@@ -1447,7 +1447,7 @@ Section Install
 
   ; Copy resources
   {{#each resources_dirs}}
-    CreateDirectory "$PLUGINSDIR\s\{{this}}"
+    CreateDirectory "$PLUGINSDIR\s\\{{this}}"
   {{/each}}
   {{#each resources}}
     File /a "/oname={{this.[1]}}" "{{no-escape @key}}"

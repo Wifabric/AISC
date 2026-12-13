@@ -48,6 +48,11 @@ class NsisStaticTests(unittest.TestCase):
         self.assertNotIn("WriteReg", staging)
         self.assertLess(registration.index("Abort"), registration.index("WriteReg"))
 
+    def test_resource_directories_survive_handlebars_rendering(self):
+        # A single backslash escapes the placeholder in Tauri's renderer.
+        self.assertNotRegex(self.text, r"(?<!\\)\\\{\{")
+        self.assertIn(r'CreateDirectory "$PLUGINSDIR\s\\{{this}}"', self.text)
+
     def test_uninstaller_has_no_install_stage_or_cross_section_jumps(self):
         uninstall = self.text.split("Section Uninstall\n", 1)[1].split("SectionEnd", 1)[0]
         self.assertNotIn("stage_failed", uninstall)
