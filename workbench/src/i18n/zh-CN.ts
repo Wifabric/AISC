@@ -709,6 +709,11 @@ export const zhCN = {
   "terminal.pasteImageSaved": "剪贴板图片已上传并插入路径",
   "terminal.narrowTui.title": "窗口太窄",
   "terminal.narrowTui.detail": "{agent} 界面至少需要约 {min} 列，当前约 {cols} 列。请放大窗口——会话仍在后台运行，放大后自动恢复显示。",
+  "terminal.recoveryFailed": "终端显示恢复失败。重新加载只会恢复显示，关闭标签将结束会话。",
+  "terminal.reload": "重新加载终端",
+  "terminal.copyDiagnostics": "复制诊断信息",
+  "terminal.diagnosticsCopied": "诊断信息已复制",
+  "terminal.diagnosticsFailed": "复制失败，请重试。",
   "terminal.clipboardError": "剪贴板不可用：{message}",
   // --- 一键诊断 (G-13, Step 12) ---
   "doctor.title": "诊断",
