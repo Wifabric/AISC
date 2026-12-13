@@ -110,6 +110,10 @@ jobs:
           npx playwright install --with-deps --only-shell chromium
           npm run test:layout
 
+      - name: Production terminal protocol in Chromium
+        working-directory: workbench
+        run: npm run test:protocol
+
   rust:
     # 2026-10-26/27: ubuntu-latest apt twice hung without output for hours.
     # Pin the known-good LTS runner and keep package transport bounded.
