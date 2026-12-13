@@ -88,6 +88,6 @@ def test_report_includes_each_requested_case_once(tmp_path, monkeypatch, capsys,
     assert acceptance.main() == int(full)
     result = json.loads(capsys.readouterr().out)
     checks = [item["case"] for item in result["checks"]]
-    assert len(checks) == len(set(checks)) == (14 if full else 6)
+    assert len(checks) == len(set(checks)) == (16 if full else 8)
     assert len(result["not_run"]) == (0 if full else 8)
     assert result["status"] == ("FAIL" if full else "PASS")

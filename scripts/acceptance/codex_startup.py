@@ -35,24 +35,69 @@ def test_startup(agent, tmp_path, monkeypatch):
             old = config.read_bytes()
             fixture._sync(cc, project, home)
             assert old == config.read_bytes()
-        command = "codex" if agent == "codex" else "bash --norc -c codex"
-        tmux = ["tmux", "-L", f"{agent}{attempt}"]
-        sp.run([*tmux, "new-session", "-d", "-x", "132", "-y", "38", command + "; sleep 3"], check=True)
-        try:
-            for _ in range(120):
-                out = sp.check_output([*tmux, "capture-pane", "-p"], text=True).lower()
-                assert "url is not supported for stdio" not in out
-                if any(msg in out for msg in ("welcome to codex", "sign in with chatgpt",
-                                               "openai codex", "sign in to codex")):
-                    break
-                time.sleep(.1)
-            else:
-                pytest.fail("no Codex welcome screen")
-            github = tomllib.loads(config.read_text())["mcp_servers"]["github"]
-            assert github == {"type": "http", "url": DEFAULT_MCP.OFFICIAL_URL,
-                              "bearer_token_env_var": "MOCK_GITHUB"}
-        finally:
-            sp.run([*tmux, "kill-server"])
+        _open_codex(agent, attempt)
+        github = tomllib.loads(config.read_text())["mcp_servers"]["github"]
+        assert github == {"type": "http", "url": DEFAULT_MCP.OFFICIAL_URL,
+                          "bearer_token_env_var": "MOCK_GITHUB"}
+
+
+@pytest.mark.parametrize("agent", ["codex", "manual"])
+def test_deleted_default_startup(agent, tmp_path, monkeypatch):
+    cc, home = tmp_path / "cc-switch", tmp_path / "codex"
+    home.mkdir()
+    for key, value in dict(CODEX_HOME=home, CODEX_CONFIG_DIR=home, CC_SWITCH_CONFIG_DIR=cc,
+                           AISC_AGENT=agent, TERM="xterm-256color", NPM_CONFIG_PREFIX="/tmp/empty").items():
+        monkeypatch.setenv(key, str(value))
+    proxy = ["cc-switch", "proxy", "-a", "codex"]
+    sp.run([*proxy, "show"], check=True, capture_output=True, timeout=15)
+    fixture = DefaultGithubMcpTests()
+    assert fixture._sync(cc, tmp_path, home) == "installed"
+    config = home / "config.toml"
+    config.write_text('[mcp_servers.github]\ncommand=""\n'
+                      'url="https://api.githubcopilot.com/mcp/"\nbearer_token_env_var="GITHUB_PAT_TOKEN"\n')
+    with sqlite3.connect(cc / "cc-switch.db") as db:
+        db.execute("DELETE FROM mcp_servers WHERE id='github'")
+    sp.run([*proxy, "enable"], check=True, timeout=15)
+    bad = sp.run(["codex-real", "mcp", "list"], capture_output=True, timeout=10)
+    assert bad.returncode and b"url is not supported for stdio" in bad.stderr
+
+    def backup():
+        with sqlite3.connect(cc / "cc-switch.db") as db:
+            return json.loads(db.execute(
+                "SELECT original_config FROM proxy_live_backup WHERE app_type='codex'"
+            ).fetchone()[0])["config"]
+
+    assert "github" in tomllib.loads(backup())["mcp_servers"]
+    _open_codex(agent, 0)
+    before = (config.read_text(), backup())
+    for text in before:
+        assert "github" not in tomllib.loads(text).get("mcp_servers", {})
+    for _ in range(2):
+        assert fixture._sync(cc, tmp_path, home) == "deleted"
+        assert before == (config.read_text(), backup())
+    sp.run([*proxy, "disable"], check=True, timeout=15)
+    assert "github" not in tomllib.loads(config.read_text()).get("mcp_servers", {})
+    _open_codex(agent, 1)
+    assert fixture._row(cc) is None
+    assert "github" not in tomllib.loads(config.read_text()).get("mcp_servers", {})
+
+
+def _open_codex(agent, attempt):
+    command = "codex" if agent == "codex" else "bash --norc -c codex"
+    tmux = ["tmux", "-L", f"{agent}{attempt}"]
+    sp.run([*tmux, "new-session", "-d", "-x", "132", "-y", "38", command + "; sleep 3"], check=True)
+    try:
+        for _ in range(120):
+            out = sp.check_output([*tmux, "capture-pane", "-p"], text=True).lower()
+            assert "url is not supported for stdio" not in out
+            if any(msg in out for msg in ("welcome to codex", "sign in with chatgpt",
+                                           "openai codex", "sign in to codex")):
+                break
+            time.sleep(.1)
+        else:
+            pytest.fail("no Codex welcome screen")
+    finally:
+        sp.run([*tmux, "kill-server"])
 
 
 @pytest.mark.parametrize("fault", ["lock", "copy"])
