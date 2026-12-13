@@ -332,7 +332,7 @@ function mountWebgl() {
       addon.dispose();
 
       if (webgl === addon) webgl = null;
-      if (visible.value && term) term.refresh(0, term.rows - 1);
+      if (visible.value) refreshView();
 
       store.logRendererEvent("context_loss", "error", "webgl|fallback_to_dom");
 
@@ -513,22 +513,16 @@ function b64ToUint8(b64: string): Uint8Array {
 
  * per-chunk writes make high-throughput output render slowly). */
 
-function writeChunks(chunks: string[], trackAltScreen = true): void {
+function writeChunks(chunks: string[], trackAltScreen = true, done?: () => void): void {
   if (!term || chunks.length === 0) return;
   const currentTerm = term;
-  const totalB64 = chunks.reduce((n, c) => n + c.length, 0);
-  const decoded = new Uint8Array(((totalB64 / 4) | 0) * 3);
-  let off = 0;
-  for (const b64 of chunks) {
-    const u8 = b64ToUint8(b64);
-    decoded.set(u8, off);
-    off += u8.length;
-  }
-  const bytes = decoded.subarray(0, off);
+  const bytes = decodeChunks(chunks);
   // Historical pages are intentionally positioned by loadEarlier; only LIVE
   // alt-screen exit restores normal-buffer tracking for the current view.
   const altEvent = trackAltScreen ? altScreenDetector.feed(bytes) : null;
   currentTerm.write(bytes, () => {
+    if (currentTerm !== term) return;
+    done?.();
     if (currentTerm === term && altEvent?.exited && scrollOwnership.shouldFollowOutput()) {
       // xterm restores the saved viewport while parsing the exit sequence.
       // Let that restore settle before claiming ownership for live output.
@@ -593,6 +587,60 @@ function writeWelcomeCard(): void {
 
 }
 
+// At most one PTY batch awaits parsing. While the view is busy the rolling
+// store retains new chunks, including queries that must receive LIVE replies.
+type DisplayFailure = "write-timeout" | "write-error" | "refresh-error" | "rebuild-error";
+const displayFailure = ref<DisplayFailure | null>(null);
+let recovering = false;
+let replaying = false;
+let writeTimer: number | null = null;
+
+function cancelWriteDeadline() {
+  if (writeTimer !== null) window.clearTimeout(writeTimer);
+  writeTimer = null;
+}
+
+function handleDisplayFault(reason: DisplayFailure) {
+  cancelWriteDeadline();
+  if (recovering) {
+    displayFailure.value = reason;
+    return;
+  }
+  recovering = true;
+  rebuildTerminal();
+}
+
+function writeStreamBatch(chunks: string[], replay: boolean, onReady?: () => void) {
+  replaying = replay;
+  // A parser exception may occur asynchronously, leaving write without a
+  // callback. Idle terminals, narrow grids and resize probes never arm this.
+  const timer = window.setTimeout(() => handleDisplayFault("write-timeout"), 10_000);
+  writeTimer = timer;
+  try {
+    writeChunks(chunks, true, () => {
+      if (writeTimer !== timer) return;
+      cancelWriteDeadline();
+      replaying = false;
+      // Require progress on live output before granting another attempt.
+      if (!replay) recovering = false;
+      onReady?.();
+      drainStream();
+    });
+  } catch {
+    handleDisplayFault("write-error");
+  }
+}
+
+function drainStream() {
+  if (!term || displayFailure.value || writeTimer !== null) return;
+  const chunks = store.paneStreams[props.paneId] ?? [];
+  const total = store.streamCursor[props.paneId] ?? 0;
+  const from = computeDisplayFrom(consumed, total, chunks.length);
+  if (from >= chunks.length) return;
+  consumed = total;
+  writeStreamBatch(chunks.slice(from), false);
+}
+
 /** G-06 (A-G06-3): rebuild the Terminal view in place for renderer/font-family
 
  * changes. The session is STORE-owned (output buffered in paneStreams), so the
@@ -602,6 +650,16 @@ function writeWelcomeCard(): void {
  * untouched. */
 
 function rebuildTerminal() {
+  cancelWriteDeadline();
+  try {
+    replaceView();
+  } catch {
+    cancelWriteDeadline();
+    displayFailure.value = "rebuild-error";
+  }
+}
+
+function replaceView() {
 
   const host = container.value;
 
@@ -609,6 +667,8 @@ function rebuildTerminal() {
 
   detachCodexMouseSelection?.();
   detachCodexMouseSelection = null;
+  const focused = document.activeElement === term.textarea;
+  detachTerminalWheelListener();
   term.dispose(); // also disposes loaded addons (webgl/fit/search)
 
   webgl = null;
@@ -617,37 +677,20 @@ function rebuildTerminal() {
 
   searchResult.value = null;
 
-  stickyCell = null; // 2.1.9 T4: re-derive from the new font/renderer
+  const target = createView(host);
 
-  stickyCellAt = 0;
-
-  term = new Terminal(terminalOptions());
-
-  fit = new FitAddon();
-
-  term.loadAddon(fit);
-
-  term.open(host);
-  installTerminalProtocolHandlers(term);
-  // A rebuilt view has a new viewport and starts a fresh ownership epoch.
-  scrollOwnership = createScrollOwnership();
-  altScreenDetector = createAltScreenDetector();
-  attachTerminalWheelListener();
-  attachCodexMouseSelection();
-
-  writeWelcomeCard();
-
-  term.onData(onTermData);
-
-  term.onSelectionChange(onSelectionChange);
-
-  mountWebgl();
-
-  mountSearch();
-
-  writeChunks(store.paneStreams[props.paneId] ?? []);
-
-  consumed = store.streamCursor[props.paneId] ?? 0;
+  const chunks = store.paneStreams[props.paneId] ?? [];
+  const total = store.streamCursor[props.paneId] ?? 0;
+  const history = chunks.slice(0, computeDisplayFrom(consumed, total, chunks.length));
+  const resume = () => {
+    if (focused && visible.value) target.focus();
+  };
+  if (history.length) writeStreamBatch(history, true, resume);
+  else {
+    replaying = false;
+    resume();
+    drainStream();
+  }
 
   if (visible.value) term.refresh(0, term.rows - 1);
 
@@ -688,7 +731,16 @@ function scheduleResize(reason: string) {
  *  parameter was added for the B-05 probe. */
 
 function refreshVisibleTerminal() {
-  if (!document.hidden && visible.value && term) term.refresh(0, term.rows - 1);
+  if (!document.hidden && visible.value) refreshView();
+}
+
+function refreshView() {
+  if (!term || displayFailure.value) return;
+  try {
+    term.refresh(0, term.rows - 1);
+  } catch {
+    handleDisplayFault("refresh-error");
+  }
 }
 
 function onWindowResize() {
@@ -2102,9 +2154,8 @@ const streamTruncatedBytes = computed(
 
 let consumed = 0;
 
-onMounted(() => {
-
-  stickyCell = null; // 2.1.9 T4: fresh instance, fresh metrics
+function createView(host: HTMLElement) {
+  stickyCell = null; // 2.1.9 T4: re-derive from the new font/renderer
 
   stickyCellAt = 0;
 
@@ -2114,8 +2165,9 @@ onMounted(() => {
 
   term.loadAddon(fit);
 
-  term.open(container.value!);
+  term.open(host);
   installTerminalProtocolHandlers(term);
+  // A rebuilt view has a new viewport and starts a fresh ownership epoch.
   scrollOwnership = createScrollOwnership();
   altScreenDetector = createAltScreenDetector();
   attachTerminalWheelListener();
@@ -2123,18 +2175,25 @@ onMounted(() => {
 
   writeWelcomeCard();
 
-  term.onData(onTermData);
+  const target = term;
+  target.onData(data => {
+    if (target === term && !displayFailure.value && !replaying) onTermData(data);
+  });
+  target.attachCustomKeyEventHandler(event =>
+    target === term && !displayFailure.value && !replaying && onTermCustomKey(event),
+  );
 
   term.onSelectionChange(onSelectionChange);
-
-  term.attachCustomKeyEventHandler(onTermCustomKey);
 
   mountWebgl();
 
   mountSearch();
-
   fitGrid();
+  return target;
+}
 
+onMounted(() => {
+  createView(container.value!);
   termCols.value = term?.cols ?? 80;
 
   resizeObserver = new ResizeObserver(() => scheduleResize("observer"));
@@ -2209,7 +2268,7 @@ onMounted(() => {
     const frame = requestAnimationFrame(() => {
       if (!visible.value || !term) return;
       doResize("show");
-      term.refresh(0, term.rows - 1);
+      refreshView();
     });
     onCleanup(() => {
       cancelAnimationFrame(frame);
@@ -2260,7 +2319,7 @@ onMounted(() => {
 
     }
 
-    term.refresh(0, term.rows - 1);
+    refreshView();
 
   });
 
@@ -2282,19 +2341,7 @@ onMounted(() => {
 
     () => store.streamCursor[props.paneId] ?? 0,
 
-    () => {
-
-      const arr = store.paneStreams[props.paneId] ?? [];
-
-      const total = store.streamCursor[props.paneId] ?? 0;
-
-      const from = computeDisplayFrom(consumed, total, arr.length);
-
-      if (from < arr.length) writeChunks(arr.slice(from));
-
-      consumed = Math.max(consumed, total);
-
-    },
+    drainStream,
 
     { immediate: true }
 
@@ -2510,7 +2557,7 @@ watch(
 
   (t, prev) => {
 
-    if (!term || !t) return;
+    if (!term || !t || displayFailure.value) return;
 
     if (t.renderer !== prev?.renderer || t.font_family !== prev?.font_family) {
 
@@ -2537,6 +2584,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  cancelWriteDeadline();
 
   if (resizeObserver) resizeObserver.disconnect();
 
@@ -2594,6 +2642,7 @@ defineExpose({
     ref="container"
 
     class="terminal"
+    :data-display-failure="displayFailure"
 
     :class="{ 'drop-target': dropActive }"
 
