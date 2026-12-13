@@ -137,14 +137,16 @@ class NsisStaticTests(unittest.TestCase):
         self.assertNotIn('== "\\r"', body)
         self.assertNotIn('== "\\n"', body)
 
-    def test_rebuild_omits_old_image_id_when_capture_failed(self):
-        """A bare --old-image-id is an argparse usage error — the rebuild
-        must have a no-old-id variant (the branch without the flag)."""
-        self.assertIn(
-            'maintenance docker-rebuild --root "$INSTDIR\\aisc-bundle" '
-            "--tag super-claude:latest'",
-            self.text,
-        )
+    def test_upgrade_handoff_records_failure_even_for_silent_installs(self):
+        body = self.text.split("Function UpgradeDockerLifecycle", 1)[1].split("FunctionEnd", 1)[0]
+        pending = body.index('"DockerHint" "rebuild_pending"')
+        self.assertLess(body.index("$HadPreviousInstall"), pending)
+        self.assertLess(pending, body.index("Call FindAiscCli"))
+        self.assertNotIn("Silent", body)
+        self.assertIn('maintenance docker-rebuild', body)
+        self.assertIn('--guarded --expected-image-id "$OldImageId"', body)
+        self.assertLess(body.index("maintenance docker-rebuild"), body.index('"DockerHint" "rebuild_complete"'))
+        self.assertNotIn("--old-image-id", body)
 
     def test_uninstall_docker_checkbox_defaults_on(self):
         """README 卸载契约: Docker 资源默认清理(预勾选, 取消勾选或

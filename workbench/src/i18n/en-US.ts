@@ -75,6 +75,7 @@ export const enUS: Record<string, string> = {
   "modules.searchMarket": "Search market",
   "modules.offlineSearch": "Recommendations work offline. Market search requires a running workspace.",
   "modules.save": "Save definition",
+  "imageRebuild.upgradePending": "Workbench installed successfully. The Docker image rebuild did not finish. Confirm to retry once Docker is ready.",
   "imageRebuild.title": "Rebuild image",
   "imageRebuild.localOnly": "Target: Local. Remote rebuilding is not supported yet.",
   "imageRebuild.targetChanged": "The target changed. This view still shows the original local task. Close it and check the current target again.",

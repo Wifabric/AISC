@@ -16,6 +16,7 @@ onMounted(() => panel.value?.focus());
     <div v-if="rebuild.visible" class="rebuild-overlay">
       <section ref="panel" tabindex="-1" class="rebuild-dialog" role="dialog" aria-modal="true" :aria-label="t('imageRebuild.title')">
         <h2>{{ t("imageRebuild.title") }}</h2>
+        <p v-if="rebuild.upgradeRetry && rebuild.buildStatus !== 'complete'" role="status">{{ t("imageRebuild.upgradePending") }}</p>
         <p>{{ t("imageRebuild.localOnly") }}</p>
         <p v-if="rebuild.targetChanged" role="alert">{{ t("imageRebuild.targetChanged") }}</p>
         <template v-if="rebuild.buildStatus === 'idle'">

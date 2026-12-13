@@ -2030,6 +2030,10 @@ pub async fn rebuild_image(app: AppHandle, window: tauri::WebviewWindow, tag: St
             }
         }
     }
+    #[cfg(windows)]
+    if result.is_ok() {
+        crate::installer::record_rebuild_success(&tag);
+    }
     remove_op(&build_ops.0, &key);
     result
 }
