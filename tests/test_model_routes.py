@@ -414,7 +414,7 @@ def test_picker_survives_provider_rewrites(tmp_path, monkeypatch, user_action):
 
 def test_native_picker_compatibility_pins():
     """Upgrade only after rerunning the native picker and dispatch smoke tests."""
-    expected = {"CLAUDE_CODE_VERSION": "2.1.346", "CODEX_VERSION": "0.177.3", "CC_SWITCH_VERSION": "v5.13.0"}
+    expected = {"CLAUDE_CODE_VERSION": "2.1.346", "CODEX_VERSION": "0.177.4", "CC_SWITCH_VERSION": "v5.13.0"}
     for source, prefix in ((container.parent / "config/versions.env", ""),
                            (container / "Dockerfile", "ARG ")):
         lines = source.read_text(encoding="utf-8").splitlines()

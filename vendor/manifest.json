@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated": "2026-12-12",
+  "generated": "2026-12-13",
   "components": [
     {
       "name": "mihomo",
@@ -89,10 +89,10 @@
     {
       "name": "codex",
       "license": "Apache-2.0",
-      "version": "0.177.3",
+      "version": "0.177.4",
       "source": "https://www.npmjs.com/package/@openai/codex",
       "files": [
-        "container/downloads/codex-0.177.3.tgz"
+        "container/downloads/codex-0.177.4.tgz"
       ]
     },
     {

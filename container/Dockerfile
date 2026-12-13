@@ -54,7 +54,7 @@ ARG CC_SWITCH_BUILD_MANIFEST=
 ARG CLAUDE_CODE_VERSION=2.1.346
 
 # Codex CLI npm 版本（@openai/codex）——A5：随 versions.env 出厂 pin
-ARG CODEX_VERSION=0.177.3
+ARG CODEX_VERSION=0.177.4
 
 # AISC geodata snapshot date (not an upstream tag); immutable payload commit.
 ARG GEODATA_VERSION=20261030
