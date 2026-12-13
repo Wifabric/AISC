@@ -1,10 +1,14 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 4 · [第 14 批已正式开启](decisions.md#D-40)，纳入 preview.5 的 U-23、U-24，[已选 Matt](decisions.md#D-41)，[规格已确认](decisions.md#D-42)，[八张工单](batch-14-tickets.md)及依赖[已确认，获准进入 implement-spec](decisions.md#D-43)，[评审起点为 c07fe4b7](decisions.md#D-44)。**
+**状态：阶段 4 · 第 14 批已集成并复核。**
+
+U-23、U-24 的[八张工单](batch-14-tickets.md)已交付实现和验收工具。[PR #152](https://github.com/Wifabric/AISC/pull/152) 的代码提交 `b39fdd9b` 已通过完整本地检查和 CI。[安装版验收 #151](https://github.com/Wifabric/AISC/issues/151) **NOT RUN**，下一候选版构建和发布须由主开发另行决定。
+
+[第 14 批交接与历史](owners/implementation/HANDOFF.md) · [规格 #143](https://github.com/Wifabric/AISC/issues/143) · [评审范围](decisions.md#D-44) · [评审结论](https://github.com/Wifabric/AISC/pull/152#issuecomment-7669436863) · [复测证据](owners/b14-review.evidence.md)
 
 **最新验收** [preview.5 · BLOCKED](preview5.md)
 
-[preview.4 复盘落实与验收边界](owners/preview4-retro.md) · [preview.4 真机复测](preview4.md) · [第 13 批交接及第 12 批历史](owners/implementation/HANDOFF.md) · [评审修复复核](owners/b12-review.evidence.md) · [第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
+[preview.4 复盘落实与验收边界](owners/preview4-retro.md) · [preview.4 真机复测](preview4.md) · [第 12 批评审修复复核](owners/b12-review.evidence.md) · [第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
 
 ## 目标
 
