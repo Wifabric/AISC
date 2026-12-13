@@ -62,7 +62,7 @@ def _fake_adapter(rows):
         rows[pid][0].update({keys.get(k, k): v for k, v in extra.items()})
     return {"_db_merge_meta": merge, "read_snapshot": lambda agent: [],
             "op_switch": lambda agent, pid: None,
-            "sync_native_queue": lambda agent, ordered: None}
+            "sync_native_queue": lambda agent, ordered, **kw: None}
 
 
 def test_legacy_writes_are_rejected_without_changing_routing(tmp_path, monkeypatch):
@@ -70,7 +70,7 @@ def test_legacy_writes_are_rejected_without_changing_routing(tmp_path, monkeypat
     rows = {pid: (dict(id=pid, name=pid, is_current=pid == "A"), ["m"])
             for pid in ["A", "B", "C"]}
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
     for action in ("pending", "decide", "save"):
         with pytest.raises(routes.RouteError, match="Unknown routing operation"):
@@ -116,7 +116,7 @@ def test_official_subscription_is_displayed_but_direct_only(tmp_path, monkeypatc
            "op_switch": lambda agent, pid: None,
            "_db_merge_meta": lambda agent, pid, extra: merged.append((pid, extra))}
     monkeypatch.setattr(routes, "adapter", lambda: api)
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
 
     settings = routes.control("claude", {"action": "get"})
     by_id = {p["id"]: p for p in settings["providers"]}
@@ -161,7 +161,7 @@ def test_disabled_policy_stops_the_current_provider_from_the_pool(tmp_path, monk
     rows = {pid: (dict(id=pid, name=pid, is_current=pid == "cur"), ["m"])
             for pid in ["cur", "other"]}
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
 
     # The current row is eligible by default.
@@ -187,7 +187,7 @@ def _ordered_rows(tmp_path, monkeypatch):
                        routing_policy="enabled"), ["m"])
             for pid in ["A", "B", "C"]}
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
     return rows
 
@@ -226,13 +226,13 @@ def test_codex_switching_verifies_each_entrypoint_after_activation(tmp_path, mon
     monkeypatch.setattr(routes, "adapter", lambda: {
         "read_snapshot": lambda agent: [],
         "op_switch": lambda agent, pid: None,
-        "sync_native_queue": lambda agent, ordered: order.append(ordered),
+        "sync_native_queue": lambda agent, ordered, **kw: order.append(ordered),
     })
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: order.append(("check", agent)))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: order.append(("check", agent)))
 
     routes.control("codex", {"action": "mode", "mode": "routing"})
     assert routes.control("codex", {})["mode"] == "routing"
-    assert order == [["A", "B"], ("check", "codex")]
+    assert order == [["A", "B"], ("check", "codex"), ("check", "codex")]
 
 
 def test_aggregate_mode_with_no_third_party_fails_fast(tmp_path, monkeypatch):
@@ -257,14 +257,14 @@ def test_switching_with_official_current_activates_a_third_party(tmp_path, monke
     order = []
     monkeypatch.setattr(routes, "adapter", lambda: {
         "read_snapshot": lambda agent: [],
-        "sync_native_queue": lambda agent, ordered: switched.append((agent, ordered[0])),
+        "sync_native_queue": lambda agent, ordered, **kw: switched.append((agent, ordered[0])),
     })
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: order.append(f"check:{agent}"))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: order.append(f"check:{agent}"))
 
     routes.control("codex", {"action": "mode", "mode": "routing"})
     assert switched == [("codex", "A")]  # activated the first dispatchable
     assert routes.control("codex", {})["mode"] == "routing"
-    assert order == ["check:codex"]
+    assert order == ["check:codex", "check:codex"]
 
 
 def test_switching_repoints_current_to_ordered_head(tmp_path, monkeypatch):
@@ -277,11 +277,11 @@ def test_switching_repoints_current_to_ordered_head(tmp_path, monkeypatch):
             for pid in ["A", "B", "C"]}
     monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     switched = []
     monkeypatch.setattr(routes, "adapter", lambda: {
         "read_snapshot": lambda agent: [],
-        "sync_native_queue": lambda agent, ordered: switched.append((agent, ordered[0])),
+        "sync_native_queue": lambda agent, ordered, **kw: switched.append((agent, ordered[0])),
     })
     # 侧边栏顺序 C 第一；catalog（sort_index）序和 current 都指向 A。
     routes.control("codex", {"action": "reorder", "order": ["C", "B", "A"]})
@@ -305,7 +305,7 @@ def _stateful_dispatch(monkeypatch, rows, current_id):
 
     api = {
         "op_switch": op_switch,
-        "sync_native_queue": lambda agent, ordered: op_switch(agent, ordered[0]),
+        "sync_native_queue": lambda agent, ordered, **kw: op_switch(agent, ordered[0]),
         "read_snapshot": read_snapshot,
     }
     monkeypatch.setattr(routes, "adapter", lambda: api)
@@ -320,7 +320,7 @@ def test_direct_selection_survives_routing_roundtrip(tmp_path, monkeypatch):
             for pid in ("A", "B")}
     monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     switched, _api = _stateful_dispatch(monkeypatch, rows, "A")
 
     routes.control("claude", {"action": "mode", "mode": "direct"})
@@ -338,7 +338,7 @@ def _repoint_rows(tmp_path, monkeypatch, enabled):
             for pid in ("A", "B", "C")}
     monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     switched, api = _stateful_dispatch(monkeypatch, rows, "A")
     api["_db_merge_meta"] = lambda agent, pid, extra: rows[pid][0].update(
         routing_policy=extra["aiscRoutingPolicy"])
@@ -377,7 +377,7 @@ def test_picker_survives_provider_rewrites(tmp_path, monkeypatch, user_action):
     rows = {"first": (dict(name="first", is_current=True), ["model-a"])}
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
     monkeypatch.setattr(routes, "candidate_catalog", lambda agent: (rows, True))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     _, api = _stateful_dispatch(monkeypatch, rows, "first")
     # cc-switch replaces the settings document during a provider switch.
     api["op_switch"] = lambda agent, pid: path.write_text('{"env":{"existing":"keep"}}')
@@ -434,12 +434,19 @@ def test_syncs_full_native_queue_without_filtering_models(tmp_path, monkeypatch,
     rows["C"][0]["routing_policy"] = "disabled"
     queues = []
     api = _fake_adapter(rows)
-    api["sync_native_queue"] = lambda agent, ordered: queues.append(ordered)
+    api["sync_native_queue"] = lambda agent, ordered, *, has_open_tabs=False: queues.append(ordered)
     api["op_switch"] = lambda *args: pytest.fail("legacy dispatch")
     monkeypatch.setattr(routes, "adapter", lambda: api)
     routes.control(agent, {"action": "mode", "mode": "routing"})
     routes.control(agent, {"action": "reorder", "order": ["C", "B", "A"]})
-    for pid in ("B", "A"):
-        routes.control(agent, {"action": "eligibility", "mode": "routing",
-                                  "provider": pid, "policy": "disabled"})
+    disable = {"action": "eligibility", "mode": "routing", "policy": "disabled"}
+    routes.control(agent, dict(disable, provider="B", has_open_tabs=True))
+    with pytest.raises(routes.RouteError, match="last enabled") as blocked:
+        routes.control(agent, dict(disable, provider="A", has_open_tabs=True))
+    assert blocked.value.code == "AISC_ERR_CC_SWITCH_LAST_PROVIDER"
+    current = routes.control(agent, {"action": "get"})
+    assert not current["sync_pending"]
+    assert [p["id"] for p in current["providers"] if p["enabled"]] == ["A"]
+    empty = routes.control(agent, dict(disable, provider="A", has_open_tabs=False))
+    assert empty["mode"] == "routing" and not any(p["enabled"] for p in empty["providers"])
     assert queues == [["A", "B"], ["B", "A"], ["A"], []]

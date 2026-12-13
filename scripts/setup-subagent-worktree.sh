@@ -51,6 +51,11 @@ if [[ "$OSTYPE" == msys* ]]; then flags=(-c core.filemode=false); fi
 git "${flags[@]}" status --short --branch || exit 1
 git rev-list --left-right --count "$tip...$head" || exit 1
 if [[ "$head" != "$tip" ]]; then echo "Base mismatch. Preserve changes and start from $integration." >&2; exit 1; fi
+if [[ "$OSTYPE" == msys* && -f scripts/worktree-tools.py ]]; then
+  mode=init
+  if $check_only; then mode=check; fi
+  exec python scripts/worktree-tools.py "$mode" "$integration"
+fi
 $check_only && exit 0
 if [[ "$root" -ef "$main" ]]; then echo "Use a linked worktree for implementation" >&2; exit 1; fi
 echo "[setup] worktree      = $root"

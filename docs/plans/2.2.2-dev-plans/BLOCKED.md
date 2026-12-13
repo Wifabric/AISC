@@ -68,3 +68,7 @@ PR #132 已合入 develop，三条 CI、标签构建、哈希核对、覆盖升�
 ## 2026-12-13 · preview.5 已安装，验收未通过
 
 D-36 的合并、依赖、CI 和发布门禁已完成。按 [D-37](decisions.md#D-37) 覆盖安装后，旧包残留导致校验失败，移出旧包后自动化通过。桌面 Codex 标签及 Bash 中启动 Codex 均未显示交互页。见 [U-23、U-24 与未覆盖项](preview5.md)。#141 保持待验，等待主开发裁定。
+
+## 第 14 批 · preview.6 安装版验收
+
+[U-25](decisions.md#U-25) · [首测、证据与缺项](preview6.md)。运行 python scripts/acceptance/status.py docs/plans/2.2.2-dev-plans 检查汇总。真实覆盖、14 项自动化和十组桌面通过。干净 Windows 首装手测、独立引擎故障恢复交互、系统剪贴板及人工签收仍缺证。保持 BLOCKED，未开下一批。

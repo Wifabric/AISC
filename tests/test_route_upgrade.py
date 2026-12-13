@@ -13,6 +13,8 @@ from tests.test_cc_switch_provider_adapter import create_db, seed_provider
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container/lib"))
 import model_routes as routes
+import cc_switch_preset_providers as presets
+import io
 
 
 def test_new_workspace_starts_direct_for_both_engines(tmp_path, monkeypatch):
@@ -36,8 +38,8 @@ def test_empty_route_returns_to_official_without_relogin(tmp_path, monkeypatch, 
     login.write_text('{"tokens":{"access_token":"fixture"}}')
     api = routes.adapter()["sync_native_queue"].__globals__
     monkeypatch.setitem(api, "_cli", lambda *args, **kw: None)
-    monkeypatch.setitem(api, "_proxy_listen_port", lambda name: api["NATIVE_PORTS"][name])
-    monkeypatch.setitem(api, "run_cli", lambda *args: subprocess.CompletedProcess([], 0, ""))
+    monkeypatch.setitem(api, "native_proxy_state", lambda name: (api["NATIVE_PORTS"][name], False, False))
+    monkeypatch.setitem(api, "run_cli", lambda *args: subprocess.CompletedProcess([], 0, "Failover queue is empty."))
 
     def endpoint():
         if agent == "claude":
@@ -59,8 +61,8 @@ def native(tmp_path, monkeypatch):
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     log = []
-    monkeypatch.setitem(routes.adapter(), "sync_native_queue", lambda agent, ids: log.append((agent, ids)))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setitem(routes.adapter(), "sync_native_queue", lambda agent, ids, **kw: log.append((agent, ids)))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     return log
 
 
@@ -85,6 +87,9 @@ def test_upgrade_only_active_legacy_pool(tmp_path, native, agent, other, other_m
         db.execute("INSERT INTO mode VALUES(?, 'aggregate')", (agent,))
         db.execute("INSERT INTO provider_order VALUES(?, 0, 'C')", (agent,))
         db.execute("INSERT INTO mode VALUES(?, ?)", (other, other_mode))
+    assert routes.control(agent, {})["sync_pending"] and not native
+    assert routes.control(agent, {})["retries_left"] == 3
+    assert routes.restore_native_route(agent)
     settings = routes.control(agent, {})
     assert settings["mode"] == "routing"
     assert [p["id"] for p in settings["providers"] if p["enabled"]] == ["C", "A"]
@@ -124,7 +129,7 @@ def test_pending_upgrade_retries_the_frozen_membership(tmp_path, native, monkeyp
     seed(tmp_path, "claude", "A", current=True)
     seed(tmp_path, "claude", "B")
 
-    def fail(agent, ids):
+    def fail(agent, ids, **kw):
         assert ids == ["A"]
         with closing(sqlite3.connect(tmp_path / "cc-switch.db")) as db, db:
             db.execute("UPDATE providers SET is_current=(id='B')")
@@ -136,6 +141,8 @@ def test_pending_upgrade_retries_the_frozen_membership(tmp_path, native, monkeyp
             routes.restore_native_route("claude")
     routes.control("claude", {})
     routes.control("claude", {})
+    assert not native
+    assert routes.restore_native_route("claude")
     assert native == [("claude", ["A"])]
     other = tmp_path / "other"
     other.mkdir()
@@ -147,14 +154,14 @@ def test_pending_upgrade_retries_the_frozen_membership(tmp_path, native, monkeyp
     ({"action": "eligibility", "provider": "A", "policy": "disabled"}, ["B"]),
     ({"action": "reorder", "order": ["B", "A"]}, ["B", "A"]),
 ])
-def test_get_reconciles_interrupted_queue_change(tmp_path, native, monkeypatch, action, expected):
+def test_get_preserves_interrupted_queue_change_until_explicit_sync(tmp_path, native, monkeypatch, action, expected):
     create_db(tmp_path)
     seed(tmp_path, "claude", "A", current=True, aiscAggregatePolicy="enabled")
     seed(tmp_path, "claude", "B", aiscAggregatePolicy="enabled")
-    routes.control("claude", {})
+    assert routes.restore_native_route("claude")
     assert native == [("claude", ["A", "B"])]
 
-    def fail(agent, ordered):
+    def fail(agent, ordered, **kw):
         assert ordered == expected
         raise OSError("daemon unavailable")
 
@@ -163,6 +170,8 @@ def test_get_reconciles_interrupted_queue_change(tmp_path, native, monkeypatch, 
         with pytest.raises(OSError):
             routes.control("claude", action)
         assert routes.control("claude", {})["sync_pending"]
+    assert routes.control("claude", {})["sync_pending"]
+    assert routes.restore_native_route("claude")
     result = routes.control("claude", {})
     assert not result.get("sync_pending")
     assert [p["id"] for p in result["providers"] if p["enabled"]] == expected
@@ -182,7 +191,7 @@ def test_bad_candidate_can_be_disabled_or_bypassed(tmp_path, native, monkeypatch
     api = routes.adapter()
     monkeypatch.setitem(api, "op_switch", lambda agent, target: native.append((agent, target)))
 
-    def sync(agent, ordered):
+    def sync(agent, ordered, **kw):
         if "B" in ordered:
             raise routes.RouteError("B rejected")
         native.append((agent, ordered))
@@ -224,18 +233,126 @@ def test_native_moves_preserve_metadata_and_reordered_pool_after_restart(tmp_pat
     monkeypatch.setitem(api, "_cli_switch", lambda *args: None)
     monkeypatch.setitem(api, "run_cli", listed)
     monkeypatch.setitem(api, "_tcp_listening", lambda *args, **kwargs: True)
-    monkeypatch.setitem(api, "_proxy_listen_port", lambda agent: 15701)
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setitem(api, "native_proxy_state", lambda agent: (15701, True, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     assert routes.restore_native_route("claude")
     with monkeypatch.context() as patch:
         patch.setitem(api, "_cli", lambda *args, **kw: None)  # move silently ignored
         with pytest.raises(routes.RouteError, match="queue"):
             routes.control("claude", {"action": "reorder", "order": ["C", "B", "A"]})
     routes.control("claude", {})
-    assert queue == ["C", "A"]
+    assert queue == ["A", "C"]
     assert routes.restore_native_route("claude")
+    assert queue == ["C", "A"]
     rows = routes.control("claude", {})["providers"]
     assert [row["id"] for row in rows if row["enabled"]] == ["C", "A"]
     meta = {r["id"]: r["meta"] for r in api["read_snapshot"]("claude")}
     assert meta["A"]["custom"] == {"keep": 1}
     assert meta["B"]["aiscRoutingPolicy"] == "disabled"
+
+def test_bounded_retries_apply_saved_order_without_read_resets(tmp_path, native, monkeypatch):
+    create_db(tmp_path)
+    for pid in "AB":
+        seed(tmp_path, "claude", pid, aiscAggregatePolicy="enabled")
+
+    def offline(agent, ordered, **kw):
+        native.append(ordered)
+        raise OSError("daemon unavailable Bearer private-fixture")
+
+    with monkeypatch.context() as patch:
+        patch.setitem(routes.adapter(), "sync_native_queue", offline)
+        with pytest.raises(OSError):
+            routes.control("claude", {"action": "reorder", "order": ["B", "A"]})
+        for remaining in (3, 2, 1, 0, 0):
+            status = routes.control("claude", {})
+            assert "private-fixture" not in json.dumps(status)
+            assert status["retries_left"] == remaining
+            assert routes.control("claude", {"action": "auto_retry"})["sync_pending"]
+        assert native == [["B", "A"]] * 4
+    assert not routes.control("claude", {"action": "retry"})["sync_pending"]
+    assert not routes.control("claude", {"action": "auto_retry"})["sync_pending"]
+    assert native[4:] == [("claude", ["B", "A"])]
+
+
+def test_waiting_retry_pauses_until_tabs_close(tmp_path, monkeypatch):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    create_db(tmp_path)
+    seed(tmp_path, "claude", "A", current=True)
+    api = routes.adapter()
+    checks = []
+
+    def legacy(name):
+        checks.append(name)
+        return (15721, True, True)
+
+    monkeypatch.setitem(api["sync_native_queue"].__globals__, "native_proxy_state", legacy)
+    assert routes.control("claude", {"action": "retry"})["sync_state"] == "waiting_tabs"
+    assert routes.control("claude", {"action": "auto_retry"})["sync_state"] == "waiting_tabs"
+    assert checks == ["claude"]
+    assert routes.control("claude", {"action": "retry", "has_open_tabs": True})["sync_pending"]
+    assert checks == ["claude", "claude"]
+    monkeypatch.setitem(api, "sync_native_queue", lambda *args, **kw: True)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda *args: None)
+    assert not routes.control("claude", {"action": "resume", "has_open_tabs": False})["sync_pending"]
+
+
+def test_patrol_protects_tabs_and_continues_after_one_engine_fails(tmp_path, native, monkeypatch):
+    create_db(tmp_path)
+    for name in ("claude", "codex"):
+        seed(tmp_path, name, "A", current=True)
+        routes.prepare_upgrade(name)
+
+    def sync(agent, ordered, *, has_open_tabs):
+        native.append((agent, has_open_tabs))
+        if agent == "claude":
+            raise OSError("daemon unavailable")
+        return True
+
+    monkeypatch.setitem(routes.adapter(), "sync_native_queue", sync)
+    presets.reconcile_runtime_state(tmp_path, io.StringIO())
+    assert native == [("claude", True), ("codex", True)]
+    assert routes.control("claude", {})["retries_left"] == 3
+    assert not routes.control("codex", {})["sync_pending"]
+
+
+def test_cold_start_has_one_attempt_per_engine_and_three_retries(tmp_path, native, monkeypatch):
+    create_db(tmp_path)
+    for name in ("claude", "codex"):
+        seed(tmp_path, name, "A", current=True)
+        routes.prepare_upgrade(name)
+
+    def sync(agent, ordered, *, has_open_tabs):
+        native.append((agent, has_open_tabs))
+        if agent == "claude":
+            raise OSError("daemon unavailable")
+        return True
+
+    monkeypatch.setitem(routes.adapter(), "sync_native_queue", sync)
+    presets.reconcile_runtime_state(tmp_path, io.StringIO(), defer_routes=True)
+    assert routes.adapter()["main"](["restore-ports"]) != 0
+    assert native == [("claude", False), ("codex", False)]
+    assert not routes.control("codex", {})["sync_pending"]
+    for left in (3, 2, 1, 0, 0):
+        assert routes.control("claude", {})["retries_left"] == left
+        routes.control("claude", {"action": "auto_retry", "has_open_tabs": False})
+    assert native.count(("claude", False)) == 4
+
+
+@pytest.mark.parametrize("message,detail", [
+    ("Cannot verify claude failover queue", "Cannot verify claude failover queue"),
+    ("Cannot verify empty claude failover queue", "Cannot verify empty claude failover queue"),
+    ("claude provider switch failed (exit 19): Bearer secret", "claude provider switch failed (exit 19)"),
+    ("Cannot verify claude CLI endpoint on port 15701", "Cannot verify claude CLI endpoint on port 15701"),
+    ("Route sync incomplete", "Route sync incomplete"),
+])
+def test_failure_shows_safe_operation_without_stderr(tmp_path, native, monkeypatch, message, detail):
+    create_db(tmp_path)
+    seed(tmp_path, "claude", "A", current=True)
+
+    def fail(*args, **kw):
+        raise routes.RouteError(message + " /home/private")
+
+    monkeypatch.setitem(routes.adapter(), "sync_native_queue", fail)
+    status = routes.control("claude", {"action": "retry"})
+    assert status["sync_detail"] == "cc-switch: " + detail

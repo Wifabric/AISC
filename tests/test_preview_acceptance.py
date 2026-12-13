@@ -181,11 +181,12 @@ def test_preview_summary_and_index(tmp_path):
     import runpy
     status = runpy.run_path(str(HERE / "status.py"))
     record = dict.fromkeys(("source", "release", "fresh", "upgrade", "automation", "desktop", "manual"), "PASS")
-    record.update(preview=5, decision="PENDING", intervention="none")
+    record.update(preview=5, decision="PENDING", intervention="none", recovery="PASS")
     assert status["summarize"](record) == "PENDING"
     with pytest.raises(ValueError):
         status["summarize"](dict(record, decision="ACCEPTED"))
-    assert status["summarize"](dict(record, decision="ACCEPTED", decision_id="D-1")) == "ACCEPTED"
+    with pytest.raises(ValueError, match="plan"):
+        status["summarize"](dict(record, decision="ACCEPTED", decision_id="D-1"))
     assert status["summarize"](dict(record, intervention="files")) == "BLOCKED"
     record["desktop"] = "FAIL"
     (tmp_path / "preview5.md").write_text("<!-- acceptance\n" + json.dumps(record) + "\n-->", encoding="utf8")
@@ -221,13 +222,18 @@ def test_upgrade_keeps_preview_five_even_when_no_longer_previous(candidate, expe
     assert result.stdout.splitlines() == ["v2.2.1", *(f"v2.2.2-preview.{n}" for n in expected)]
 
 
+def full_checks():
+    import runpy
+    return [dict(case=name, status="PASS") for name in runpy.run_path(str(HERE / "collect_evidence.py"))["cases"](True)]
+
+
 def test_desktop_is_a_separate_gate():
     import runpy
     status = runpy.run_path(str(HERE / "status.py"))
-    record = dict(preview=5, intervention="files", upgrade="FAIL")
-    full = dict(suite="full", status="PASS", install={"sha256": "A"},
-                checks=[{"status": "PASS"}], intervened=True, first_status="FAIL")
-    desktop = dict(suite="desktop", status="FAIL", install={"sha256": "A"})
+    record = dict(preview=5, intervention="files", upgrade="FAIL", version="2.2.2-preview.5", commit="c", sha256="A", image_id="img")
+    full = dict(suite="full", status="PASS", install={"sha256":"A","version":record["version"]}, image={"id":"img"}, commit="c",
+                checks=full_checks(), intervened=True, first_status="FAIL")
+    desktop = dict(suite="desktop", status="FAIL", install=full["install"], image=full["image"], commit="c")
     outcome = status["from_reports"](record, full, desktop)
     assert outcome["automation"] == "PASS" and outcome["desktop"] == outcome["upgrade"] == "FAIL"
     with pytest.raises(ValueError, match="different installers"):
@@ -239,21 +245,27 @@ def test_desktop_is_a_separate_gate():
 def test_desktop_matrix_needs_two_visible_runs_and_actual_interaction():
     import runpy
     merge = runpy.run_path(str(HERE / "status.py"))["from_reports"]
-    record = dict(preview=6, intervention="none", upgrade="PASS")
+    record = dict(preview=6, intervention="none", upgrade="PASS", version="2.2.2-preview.6", commit="c", sha256="A", image_id="img")
     install = {"sha256": "A", "version": "2.2.2-preview.6"}
-    full = dict(suite="full", status="PASS", install=install, image={"id":"img"}, checks=[{"status": "PASS"}])
+    full = dict(suite="full", status="PASS", install=install, image={"id":"img"}, commit="c", checks=full_checks())
 
     def run(renderer):
         cases = ["bash-codex", "tab-codex", "bash-claude", "tab-claude", "bash"]
         checks = [dict(case=case, renderer=renderer, status="PASS", readyMs=50, launchMs=60,
                        firstScreenMs=30059, responseMs=30060, inputResponse=True) for case in cases]
         checks.append(dict(case="providers", status="PASS"))
-        return dict(suite="desktop", status="PASS", install=install, image={"id":"img"}, checks=checks,
+        return dict(suite="desktop", status="PASS", install=install, image={"id":"img"}, commit="c", checks=checks,
                     renderer=renderer, requested_window="visible", visible_at_end=True)
 
     dom, gl = run("DOM"), run("WebGL")
     assert merge(record, full, dom)["desktop"] == "NOT RUN"
     assert merge(record, full, dom, gl)["desktop"] == "PASS"
+    for checks in (full["checks"][:1], full["checks"] * 2, full["checks"] + [dict(case="other", status="PASS")]):
+        with pytest.raises(ValueError):
+            merge(record, dict(full, checks=checks), dom, gl)
+    for change in (dict(install=dict(install, version="9.9.9-preview.6")), dict(commit="x"), dict(commit=None)):
+        with pytest.raises(ValueError):
+            merge(record, dict(full, **change), dom, gl)
     retry = dict(full, first_status="FAIL", intervened=False, unmodified_pass=False)
     assert merge(record, retry, dom, gl)["automation"] == "FAIL"
     assert merge(record, full, dom, dict(gl, requested_window="hidden"))["desktop"] == "NOT RUN"
@@ -267,3 +279,54 @@ def test_desktop_matrix_needs_two_visible_runs_and_actual_interaction():
         gl["checks"][0].update(change)
         with pytest.raises(ValueError, match="terminal"):
             merge(record, full, dom, gl)
+
+
+def test_signoff_requires_the_actual_matching_decision(tmp_path):
+    import runpy
+    status = runpy.run_path(str(HERE / "status.py"))
+    plan = tmp_path / "2.2.2-dev-plans"
+    plan.mkdir()
+    version = "2.2.2-preview.6"
+    digest = "a"*64
+    record = dict.fromkeys(("source","release","fresh","upgrade","automation","desktop","manual","recovery"), "PASS")
+    record.update(preview=6, version=version, release_decision="D-1", upgrade_decision="D-2", upgrade_target="X:/test", sha256=digest, image_id="sha256:"+"e"*64,
+                  commit="f"*40, decision="ACCEPTED", decision_id="D-3", intervention="none")
+    (plan/"preview6.md").write_text("<!-- acceptance\n"+json.dumps(record)+"\n-->", encoding="utf8")
+    (plan/"README.md").write_text("**状态：阶段 4**\n**最新验收** [preview.6 · ACCEPTED](preview6.md)",encoding="utf8")
+    prefix = (f"### D-1 · 发布\n主开发「发布」\ndecision|D-1|publish|{version}|主开发|develop|发布\n"
+              f"### D-2 · 升级\n主开发「升级」\ndecision|D-2|upgrade|{version}|主开发|X:/test|升级\n")
+    ok = f"### D-3 · 确认\n主开发「签收」\ndecision|D-3|accept|{version}|主开发|{digest}|签收\n"
+    for text in ("", ok*2, ok.replace("accept","publish"), ok.replace(version,"2.2.1-preview.6"),
+                 ok.replace(digest,"b"*64),ok.replace("「签收」","「未决定」")):
+        (plan/"decisions.md").write_text(prefix+text,encoding="utf8")
+        with pytest.raises(ValueError):
+            status["check"](plan)
+    (plan/"decisions.md").write_text(prefix+ok,encoding="utf8")
+    status["check"](plan)
+
+
+def test_recovery_requires_continuity_and_clipboard():
+    import runpy
+    verify = runpy.run_path(str(HERE/"status.py"))["verified_recovery"]
+    points = [dict(name=n, keys=k, step=i, ansi=1, private=1, session="abcd1234", pid="1", sid="2",renderer="DOM")
+              for i,(n,k) in enumerate(zip(["start","auto","repeatBefore","manual","end"],[1,1,2,3,3]))]
+    evidence = dict(samples=points, scales=[1.2,1], closed=True, ended=True, scroll=True, bottom=True,clipboard="NOT RUN")
+    report = dict(renderer="DOM",exercise=evidence)
+    assert not verify(report)
+    evidence["clipboard"]="PASS"
+    assert verify(report)
+    for bad in (dict(ansi=2),dict(keys=4),dict(pid="3"),dict(step=0),dict(renderer="WebGL")):
+        with pytest.raises(ValueError):
+            verify(dict(report,exercise=dict(evidence,samples=points[:3]+[dict(points[3],**bad),points[4]])))
+
+
+def test_legacy_proof_is_bound_to_bytes_and_commit(tmp_path):
+    import runpy
+    load = runpy.run_path(str(HERE/"status.py"))["load_report"]
+    path = tmp_path/"report.json"
+    path.write_bytes(b"{}")
+    record = dict(version="2.2.2-preview.6",commit="a",legacy_reports={hashlib.sha256(path.read_bytes()).hexdigest():"a"})
+    assert load(path,record)["commit"] == "a"
+    path.write_bytes(b"{ }")
+    with pytest.raises(ValueError):
+        load(path,record)

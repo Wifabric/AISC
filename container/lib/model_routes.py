@@ -5,16 +5,20 @@ import os
 import re
 import runpy
 import sqlite3
+import subprocess
 import tempfile
 import tomllib
 from contextlib import closing, contextmanager
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import urlsplit
 
 
 class RouteError(ValueError):
     pass
+
+
+class LastProviderError(RouteError):
+    code = "AISC_ERR_CC_SWITCH_LAST_PROVIDER"
 
 
 def state_path():
@@ -47,6 +51,10 @@ def state():
         db.execute("""CREATE TABLE IF NOT EXISTS direct_selection(agent TEXT PRIMARY KEY,
                       pid TEXT NOT NULL)""")
         db.execute("CREATE TABLE IF NOT EXISTS pending_route(agent TEXT PRIMARY KEY)")
+        db.execute("""CREATE TABLE IF NOT EXISTS route_failure(
+                      agent TEXT PRIMARY KEY, status TEXT, detail TEXT, remaining INTEGER)""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS clear_route_failure AFTER DELETE ON pending_route
+                      BEGIN DELETE FROM route_failure WHERE agent=OLD.agent; END""")
         db.commit()
         yield db
 
@@ -304,7 +312,45 @@ def _append_order(db, agent, items):
                    [(agent, offset + i, pid) for i, (pid, _) in enumerate(items)])
 
 
-def restore_native_route(agent, before=..., *, pending_only=False):
+def _failure(db, agent):
+    return db.execute("SELECT status, detail, remaining FROM route_failure WHERE agent=?",
+                      (agent,)).fetchone()
+
+
+def _diagnostic(error):
+    # Allowlist known cc-switch operations and bounded numeric fields. Even
+    # masked upstream output can contain credentials unknown to the adapter.
+    known = re.search(
+        r"(?:claude|codex) (?:port [0-9]{1,5} occupied|"
+        r"(?:proxy|failover|provider) (?:enable|disable|config|add|remove|move|clear|switch) failed \(exit -?[0-9]{1,3}\))"
+        r"|Route sync incomplete|Cannot verify (?:empty (?:claude|codex) failover queue|previous (?:claude|codex) route)"
+        r"|Cannot (?:read|verify) (?:claude|codex) (?:CLI endpoint on port [0-9]{1,5}|proxy (?:configuration|status|"
+        r"listener on port [0-9]{1,5}|and automatic failover)|failover queue(?: order)?)"
+        r"|migrate port [0-9]{1,5} to [0-9]{1,5}", str(error))
+    if known:
+        return "cc-switch: " + known[0]
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "cc-switch: timeout"
+    if isinstance(error, sqlite3.Error):
+        return "cc-switch: cannot access routing database"
+    if isinstance(error, OSError):
+        return "cc-switch: cannot access configuration or run command"
+    return "cc-switch: cannot apply or verify native routing"
+
+
+def _record_failure(db, agent, error, remaining):
+    # Persist only trusted diagnostics, never stderr, paths or request data.
+    cause = error.__cause__ if isinstance(error, RouteError) and error.__cause__ else error
+    status = getattr(cause, "sync_state", "failed")
+    detail = _diagnostic(cause)
+    if status in ("waiting_tabs", "rollback_failed"):
+        remaining = 0
+    db.execute("INSERT OR REPLACE INTO pending_route VALUES(?)", (agent,))
+    db.execute("INSERT OR REPLACE INTO route_failure VALUES(?,?,?,?)",
+               (agent, status, detail, remaining))
+
+
+def restore_native_route(agent, before=..., *, pending_only=False, has_open_tabs=True, retry=None):
     pending = prepare_upgrade(agent)
     if pending_only and not pending:
         return False
@@ -314,15 +360,34 @@ def restore_native_route(agent, before=..., *, pending_only=False):
             return False
         if pending_only and not db.execute("SELECT 1 FROM pending_route WHERE agent=?", (agent,)).fetchone():
             return False
-        if before is ...:
-            before = picker_before_switch(agent)
-        _sync_queue(db, agent)
-        _sync_picker(db, agent, before)
+        # Check the budget and apply the latest intent under the same write lock.
+        failure = _failure(db, agent)
+        # A patrol cannot infer tab state or start a new recovery round.
+        if retry == "patrol" and failure:
+            return False
+        remaining = 3
+        if retry == "resume" and (not failure or failure["status"] != "waiting_tabs"):
+            return False
+        if retry == "auto_retry":
+            if not failure or not failure["remaining"] or failure["status"] == "waiting_tabs":
+                return False
+            remaining = failure["remaining"] - 1
+        try:
+            if before is ...:
+                before = picker_before_switch(agent)
+            _sync_queue(db, agent, has_open_tabs)
+            _sync_picker(db, agent, before)
+        except Exception as exc:
+            _record_failure(db, agent, exc, remaining)
+            db.commit()
+            if retry:
+                return False
+            raise
         db.execute("DELETE FROM pending_route WHERE agent=?", (agent,))
     return True
 
 
-def _sync_queue(db, agent):
+def _sync_queue(db, agent, has_open_tabs):
     api = adapter()
     third, _ = catalog(agent)
     ordered = []
@@ -335,40 +400,48 @@ def _sync_queue(db, agent):
             setting = "enabled" if enabled else "disabled"
             api["_db_merge_meta"](agent, pid, {"aiscRoutingPolicy": setting})
     try:
-        api["sync_native_queue"](agent, ordered)
+        if not api["sync_native_queue"](agent, ordered, has_open_tabs=has_open_tabs):
+            check_entrypoint(agent, ordered)
     except api["AdapterError"] as exc:
         raise RouteError(str(exc)) from exc
-    if ordered:
-        check_entrypoint(agent)
 
 
-def check_entrypoint(agent):
+def check_entrypoint(agent, ordered):
     api = adapter()
-    port = api["NATIVE_PORTS"][agent]
+    api["verify_native_queue"](agent, ordered)
+    check_native_url(agent, api["NATIVE_PORTS"][agent])
+
+
+def check_native_url(agent, port):
     if agent == "claude":
         path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
         url = json.loads(path.read_text()).get("env", {}).get("ANTHROPIC_BASE_URL", "")
     else:
-        path = api["_codex_config_dir"]() / "config.toml"
+        path = adapter()["_codex_config_dir"]() / "config.toml"
         data = tomllib.loads(path.read_text())
         url = data.get("model_providers", {}).get(data.get("model_provider"), {}).get("base_url", "")
-    entry = urlsplit(url)
-    if entry.hostname != "127.0.0.1" or entry.port != port or not api["_tcp_listening"](port, attempts=1):
-        raise RouteError("Re-activate a third-party provider and reopen sessions using the old connection")
+    expected = f"http://127.0.0.1:{port}" + ("/v1" if agent == "codex" else "")
+    if url != expected:
+        raise RouteError(f"Cannot verify {agent} CLI endpoint on port {port}")
+
+
+def _check_remaining(providers, pid, setting):
+    candidate = providers[pid][0]
+    if (eligible(candidate) and not eligible(dict(candidate, routing_policy=setting))
+            and not any(eligible(view) for other, (view, _) in providers.items() if other != pid)):
+        raise LastProviderError("Cannot disable the last enabled routing provider with open tabs")
 
 
 def control(agent, request):
     action = request.get("action", "get")
+    if action in ("retry", "resume", "auto_retry"):
+        restore_native_route(agent, pending_only=True, retry=action,
+                             has_open_tabs=request.get("has_open_tabs") is not False)
+        action = "get"
     if action not in ("get", "mode", "eligibility", "reorder"):
         raise RouteError("Unknown routing operation")
-    # Reconcile on read, but keep correction available if a candidate is
-    # persistently rejected. Writes supersede the failed queue directly.
-    pending = prepare_upgrade(agent)
-    if action == "get" and pending:
-        try:
-            restore_native_route(agent, pending_only=True)
-        except (ValueError, OSError, sqlite3.Error, adapter()["AdapterError"]):
-            pass  # The durable marker below distinguishes intent from live state.
+    # Reads may record drift, but never run a potentially disruptive repair.
+    prepare_upgrade(agent)
     with state() as db:
         providers, active = candidate_catalog(agent)
         changing = action != "get"
@@ -384,11 +457,19 @@ def control(agent, request):
             if providers[pid][0].get("official"):
                 raise RouteError(
                     "Official subscription is direct-only and cannot join routing")
+            guard = request.get("has_open_tabs") and setting != "enabled"
+            if guard:
+                _check_remaining(providers, pid, setting)
             # cc-switch metadata lives in a separate database. Commit the
             # retry marker before the first non-transactional write.
             if _mode_row(db, agent) == "routing":
                 db.execute("INSERT OR REPLACE INTO pending_route VALUES(?)", (agent,))
                 db.commit()
+                # Two panels can both have seen two candidates. Serialize
+                # the final check and metadata write with native queue sync.
+                db.execute("BEGIN IMMEDIATE")
+                if guard:
+                    _check_remaining(catalog(agent)[0], pid, setting)
             adapter()["_db_merge_meta"](agent, pid, {"aiscRoutingPolicy": setting})
         elif action == "reorder":
             # Lenient by design: `order` may cover only part of the candidate
@@ -432,10 +513,11 @@ def control(agent, request):
         if changing:
             if mode == "routing":
                 # Persist the intended order/mode before native edits. Reuse
-                # startup recovery so reads retry failures before returning.
+                # startup recovery to apply the committed intent.
                 db.execute("INSERT OR REPLACE INTO pending_route VALUES(?)", (agent,))
                 db.commit()
-                restore_native_route(agent, before, pending_only=True)
+                restore_native_route(agent, before, pending_only=True,
+                                     has_open_tabs=request.get("has_open_tabs") is not False)
             else:
                 _sync_picker(db, agent, before)
                 db.execute("DELETE FROM pending_route WHERE agent=?", (agent,))
@@ -443,7 +525,28 @@ def control(agent, request):
             # Return the post-switch snapshot to the sidebar in this response.
             providers, active = candidate_catalog(agent)
         pending = db.execute("SELECT 1 FROM pending_route WHERE agent=?", (agent,)).fetchone()
+        if not changing and mode == "routing" and not pending:
+            try:
+                ordered = [pid for pid, (view, _) in _ordered_items(db, agent, providers)
+                           if eligible(view)]
+                check_entrypoint(agent, ordered)
+            except (ValueError, OSError, KeyError, TypeError, AttributeError, sqlite3.Error,
+                    subprocess.TimeoutExpired, adapter()["AdapterError"]) as exc:
+                db.execute("BEGIN IMMEDIATE")
+                if not _failure(db, agent) and _mode_row(db, agent) == "routing":
+                    _record_failure(db, agent, exc, 3)
+                pending = True
+        if not changing and pending and not db.in_transaction and not _failure(db, agent):
+            # An older image or an interrupted write may leave only the intent.
+            # Recheck under the write lock so polling cannot refill a used budget.
+            db.execute("BEGIN IMMEDIATE")
+            pending = db.execute("SELECT 1 FROM pending_route WHERE agent=?", (agent,)).fetchone()
+            if pending and not _failure(db, agent):
+                _record_failure(db, agent, RouteError("Route sync incomplete"), 3)
+        failure = _failure(db, agent) if pending else None
         return {"mode": mode, "active": active, "sync_pending": bool(pending),
+                **({"sync_state": failure["status"], "sync_detail": failure["detail"],
+                    "retries_left": failure["remaining"]} if failure else {}),
                 "providers": [{"id": pid, "name": view["name"], "models": models,
                                "current": bool(view.get("is_current")),
                                "official": bool(view.get("official")),
@@ -455,6 +558,13 @@ def control(agent, request):
 
 
 if __name__ == "__main__":
+    modes = []
     for engine in ("claude", "codex"):
-        prepare_upgrade(engine)
-    print(policy("codex"))
+        try:
+            prepare_upgrade(engine)
+            modes.append(policy(engine))
+        except Exception:
+            # Do not write ports or import providers on an unknown mode.
+            # restore-ports retries each engine independently after daemon startup.
+            modes.append("unknown")
+    print(*modes)

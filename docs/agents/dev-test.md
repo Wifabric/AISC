@@ -39,3 +39,9 @@ Linux 可用 `python3 scripts/dev-test.py smoke`、`scoped`、`full`，原生门
 - 发布门禁强制执行真实版本检查、tmux 原生选择并派发、双引擎原生代理故障回退、重启双向撤挂与复用、浏览器布局和依赖检查。可单跑 `python scripts/release-runtime.py` 诊断容器部分。安装后按[发布验收](release-close.md)运行独立检查。
 
 每次执行都输出 .tools/gates 下独立目录的 gate.log、gate-result.json 和 evidence.md。缺结束标记或运行期间 HEAD、分支、工作区状态改变为 UNKNOWN。工具缺项的 PARTIAL 返回 3。仅 PASS 返回 0。记录包含本机路径，外发前先脱敏。
+
+## Windows 工单依赖与清理
+
+在 Windows PowerShell 先加载 . ./scripts/agent-env.ps1。新工作树和本地集成工作树须同一基点。用 Git Bash 执行 bash scripts/setup-subagent-worktree.sh 初始化，再加 --check-only 验证。指定分支时使用本地集成分支名。脚本复用集成树的 node_modules、binaries 和 nsis/bundle，检查 Node 22+ 的原生 Rollup、esbuild、Vitest、Python 3.11+、pytest、MSVC Rust 和目标目录。仅验证不会建连接。拒绝与登记目标不符的连接。登记仅支持 ~/.codex/worktrees/工单名/AISC。
+
+合入并确认所有进程退出后，在集成树运行 python scripts/worktree-tools.py finish 工单名 预检。加 --apply 才会执行归档和清理。分支未合入、未知连接、未提交文件或未归类的忽略文件都会中止。核验 .tools/worktree-archive/工单名/提交/manifest.json，确认门禁与日志摘要。保留工单分支，不清理未登记的历史目录。遇到异常先保留现场，禁止强制删除。集成树退役前把归档迁出。

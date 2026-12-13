@@ -65,6 +65,33 @@ try {
           for (const button of buttons) {
             if (await button.isEnabled()) await button.click({ trial: true });
           }
+          if (mode === "routing") {
+            const alert = tab.getByRole("alert");
+            for (const [zh, en, detail] of [
+              ["关闭此工作区", "Close all session tabs", "migrate port"],
+              ["已恢复旧配置", "previous configuration is in effect", "proxy enable failed (exit 91)"],
+              ["恢复失败或无法核验", "could not be restored or verified", "failover queue order"],
+            ]) {
+              await page.waitForFunction(text => document.querySelector('[role="alert"]')?.innerText.includes(text),
+                locale === "zh-CN" ? zh : en);
+              const summary = alert.locator("summary");
+              assert.equal(await summary.innerText(), locale === "zh-CN" ? "错误详情" : "Error details");
+              assert.equal(await alert.locator("strong").innerText(), agent);
+              if (await alert.locator("details[open]").count()) await summary.click();
+              await summary.click();
+              assert((await alert.innerText()).includes(detail));
+              assert(await alert.evaluate(el => el.scrollWidth <= el.clientWidth &&
+                [...el.querySelectorAll("button,summary,details")].every(child => {
+                  const box = child.getBoundingClientRect(), bounds = el.getBoundingClientRect();
+                  return box.left >= bounds.left && box.right <= bounds.right &&
+                    box.top >= bounds.top && box.bottom <= bounds.bottom;
+                })));
+              await alert.getByRole("button", { name: locale === "zh-CN" ? "重试" : "Retry" }).click();
+            }
+            await alert.waitFor({ state: "detached" });
+            await page.reload();
+            await page.locator(".card").nth(5).waitFor();
+          }
         }
       }
     }

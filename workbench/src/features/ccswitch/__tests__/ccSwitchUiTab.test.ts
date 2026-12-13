@@ -6,6 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { mount } from "@vue/test-utils";
+import { useCcSwitchUiStore } from "../../../stores/ccSwitchUi";
 import { useToastStore } from "../../../stores/toast";
 import { nextTick } from "vue";
 import { i18n } from "../../../i18n";
@@ -372,9 +373,9 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
   });
 
   it.each([
-    ["zh-CN", "当前", "切换", "重新选择当前供应商", "设为当前供应商"],
-    ["en-US", "Current", "Switch", "Reselect the current provider", "Make this provider current"],
-  ] as const)("direct labels and switch target agree in %s", async (locale, current, change, reselect, activate) => {
+    ["zh-CN", "当前", "刷新", "切换", "重新应用当前供应商配置", "设为当前供应商"],
+    ["en-US", "Current", "Refresh", "Switch", "Reapply the current provider configuration", "Make this provider current"],
+  ] as const)("direct labels and switch target agree in %s", async (locale, current, refresh, change, reselect, activate) => {
     const runtime = setup();
     i18n.global.locale.value = locale;
     vi.mocked(ipc.ccSwitchRouting).mockResolvedValue(ROUTING("direct"));
@@ -382,7 +383,8 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(2));
     const [active, other] = w.findAll(".card button.start");
-    expect(active!.text()).toBe(current);
+    expect(w.get(".badge.current").text()).toBe(current);
+    expect(active!.text()).toBe(refresh);
     expect(active!.attributes("title")).toBe(reselect);
     expect(other!.text()).toBe(change);
     expect(other!.attributes("title")).toBe(activate);
@@ -391,7 +393,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     await other!.trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledWith(
       runtime.workspace, runtime.runtimeId, "claude", "zhipu"));
-    await vi.waitFor(() => expect(cardNamed(w, "zhipu").get(".start").text()).toBe(current));
+    await vi.waitFor(() => expect(cardNamed(w, "zhipu").get(".start").text()).toBe(refresh));
     w.unmount();
   });
 
@@ -541,8 +543,12 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
-  it("keeps the Codex login when confirmation is dismissed", async () => {
+  it.each([
+    ["zh-CN", "当前", "刷新", "点击刷新官方登录信息，可重新登录"],
+    ["en-US", "Current", "Refresh", "Click to refresh your official account login and sign in again"],
+  ] as const)("keeps the Codex login when confirmation is dismissed in %s", async (locale, badge, refresh, hint) => {
     setup();
+    i18n.global.locale.value = locale;
     const { confirm } = await import("@tauri-apps/plugin-dialog");
     vi.mocked(confirm).mockResolvedValueOnce(false);
     const snap = RESULT(["codex-official"]);
@@ -551,7 +557,9 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snap);
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await w.get('button[aria-label="Codex"]').trigger("click");
-    await vi.waitFor(() => expect(w.get(".card.current button.start").text()).toBe("当前"));
+    await vi.waitFor(() => expect(w.get(".card.current button.start").text()).toBe(refresh));
+    expect(w.get(".badge.current").text()).toBe(badge);
+    expect(w.get(".card.current button.start").attributes("title")).toBe(hint);
     await w.get(".card.current button.start").trigger("click");
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Codex")));
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
@@ -749,6 +757,11 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
   });
 
   it("allows an official switch when only another workspace has a tab", async () => {
+    const direct = ROUTING("direct");
+    vi.mocked(ipc.ccSwitchRouting).mockResolvedValue({
+      ...direct, providers: [{ ...direct.providers[0], id: "default", name: "default",
+        current: false, enabled: false, official: true }, ...direct.providers],
+    });
     const ws = useWorkspacesStore();
     const s = setup();
     await ws.launcher.initTabs([]);
@@ -1064,7 +1077,7 @@ describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
     await segs[1]!.trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "mode", mode: "routing" },
+      { has_open_tabs: false, action: "mode", mode: "routing" },
     ));
     await vi.waitFor(() =>
       expect(w.findAll(".mode-switch button")[1]!.attributes("aria-checked")).toBe("true"));
@@ -1083,6 +1096,50 @@ describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
     await w.get('[data-mode="direct"]').trigger("click");
     await vi.waitFor(() => expect(w.get('[data-mode="direct"]').attributes("aria-checked")).toBe("true"));
     expect(w.text()).not.toContain("路由队列尚未同步");
+    w.unmount();
+  });
+
+  it("recovers transient failures without resetting the timer on reload or retrying after success", async () => {
+    setup();
+    const calls = vi.mocked(ipc.ccSwitchRouting);
+    calls.mockImplementation(async (_ws, _rt, _agent, request) =>
+      (request as { action: string }).action === "auto_retry" ? ROUTING("routing") : {
+        ...ROUTING("routing"), sync_pending: true, sync_state: "failed", retries_left: 3,
+      });
+    vi.useFakeTimers();
+    try {
+      const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(w.find('[role="alert"]').exists()).toBe(true);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(calls.mock.calls.filter(call => (call[3] as { action: string }).action === "auto_retry")).toHaveLength(1);
+      expect(w.find('[role="alert"]').exists()).toBe(false);
+      w.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows only safe diagnostics and retries the saved route", async () => {
+    setup();
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(async (_ws, _rt, _agent, request) => {
+      const action = (request as { action: string }).action;
+      if (action === "mode") throw { technical_detail: "Bearer secret-fixture" };
+      return action === "retry" ? ROUTING("routing") : {
+        ...ROUTING("routing"), sync_pending: true, sync_state: "rolled_back",
+        sync_detail: "cc-switch: claude port 15701 occupied", retries_left: 0,
+      };
+    });
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.text()).toContain("已恢复旧配置"));
+    await w.get('[data-mode="direct"]').trigger("click");
+    await nextTick();
+    expect(w.text()).not.toContain("secret-fixture");
+    expect(w.get('[role="alert"]').text()).toContain("Claude");
+    expect(w.get('[role="alert"] details').text()).toContain("15701 occupied");
+    await vi.waitFor(() => expect(w.get('[role="alert"] button').attributes("disabled")).toBeUndefined());
+    await w.get('[role="alert"] button').trigger("click");
+    await vi.waitFor(() => expect(w.find('[role="alert"]').exists()).toBe(false));
     w.unmount();
   });
 
@@ -1133,7 +1190,7 @@ describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
     // Codex was persisted in routing mode independently of Claude.
     await w.findAll(".agent-toggle button")[1]!.trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenCalledWith(
-      "C:\\ws", "11111111-2222-4333-8444-555555555555", "codex", { action: "get" },
+      "C:\\ws", "11111111-2222-4333-8444-555555555555", "codex", { has_open_tabs: false, action: "get" },
     ));
     await vi.waitFor(() =>
       expect(w.findAll(".mode-switch button")[1]!.attributes("aria-checked")).toBe("true"));
@@ -1142,7 +1199,7 @@ describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
     await w.findAll(".mode-switch button")[0]!.trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "codex",
-      { action: "mode", mode: "direct" },
+      { has_open_tabs: false, action: "mode", mode: "direct" },
     ));
     w.unmount();
   });
@@ -1217,7 +1274,7 @@ describe("CcSwitchUiTab routing candidate pool (R5)", () => {
       expect(button().attributes("title")).toContain(name);
       await button().trigger("click");
       await vi.waitFor(() => expect(h.fn).toHaveBeenCalledWith(runtime.workspace, runtime.runtimeId, "claude",
-        { action: "eligibility", mode, provider: "a", policy }));
+        { has_open_tabs: false, action: "eligibility", mode, provider: "a", policy }));
       await vi.waitFor(() => expect(button().text()).toBe(next));
     }
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
@@ -1240,7 +1297,7 @@ describe("CcSwitchUiTab routing candidate pool (R5)", () => {
     await cardNamed(w, "a").find("button.start").trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "eligibility", mode: "routing", provider: "a", policy: "enabled" },
+      { has_open_tabs: false, action: "eligibility", mode: "routing", provider: "a", policy: "enabled" },
     ));
     await vi.waitFor(() => expect(cardNamed(w, "a").find(".badge.enabled").exists()).toBe(true));
 
@@ -1251,7 +1308,7 @@ describe("CcSwitchUiTab routing candidate pool (R5)", () => {
     await cardNamed(w, "a").find("button.start").trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "eligibility", mode: "routing", provider: "a", policy: "disabled" },
+      { has_open_tabs: false, action: "eligibility", mode: "routing", provider: "a", policy: "disabled" },
     ));
     await vi.waitFor(() => expect(cardNamed(w, "a").find(".badge.enabled").exists()).toBe(false));
     expect(cardNamed(w, "b").find(".badge.enabled").exists()).toBe(true);
@@ -1280,7 +1337,7 @@ describe("CcSwitchUiTab routing candidate pool (R5)", () => {
     await cardNamed(w, "third").find("button.start").trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "eligibility", mode: "routing", provider: "third", policy: "enabled" },
+      { has_open_tabs: false, action: "eligibility", mode: "routing", provider: "third", policy: "enabled" },
     ));
     await vi.waitFor(() => expect(
       cardNamed(w, "third").find(".badge.enabled").exists()).toBe(true));
@@ -1308,7 +1365,7 @@ describe("CcSwitchUiTab card enable follows the active mode (review 误1)", () =
     await alpha().find("button.start").trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "eligibility", mode: "routing", provider: "alpha", policy: "enabled" },
+      { has_open_tabs: false, action: "eligibility", mode: "routing", provider: "alpha", policy: "enabled" },
     ));
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(alpha().find(".badge.enabled").exists()).toBe(true));
@@ -1357,13 +1414,13 @@ describe("CcSwitchUiTab D-20 switch guards", () => {
     s.tabs = [];
     await mode(to).trigger("click");
     await vi.waitFor(() => expect(mode(to).attributes("aria-checked")).toBe("true"));
-    expect(h.fn).toHaveBeenCalledWith(s.workspace, s.runtimeId, "claude", { action: "mode", mode: to });
+    expect(h.fn).toHaveBeenCalledWith(s.workspace, s.runtimeId, "claude", { has_open_tabs: false, action: "mode", mode: to });
     w.unmount();
   });
 
   it.each([
     ["routing", false], ["routing", true],
-  ] as const)("blocks %s eligibility changes with a background split tab, enabled=%s", async (mode, enabled) => {
+  ] as const)("allows %s changes except disabling the last candidate with a split tab, enabled=%s", async (mode, enabled) => {
     const s = setup();
     setTabState(s, "running", "codex");
     const tab = s.tabs[0]!;
@@ -1381,18 +1438,28 @@ describe("CcSwitchUiTab D-20 switch guards", () => {
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
     const button = () => cardNamed(w, "a").get("button.start");
-    const label = button().text();
-    h.fn.mockClear();
+    if (enabled) {
+      await cardNamed(w, "b").get("button.start").trigger("click");
+      await vi.waitFor(() => expect(cardNamed(w, "b").classes()).toContain("enabled"));
+    }
     await button().trigger("click");
-    await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(cardNamed(w, "a").classes().includes("enabled")).toBe(!enabled));
+    expect(message).not.toHaveBeenCalled();
+    const last = enabled ? "b" : "a";
+    const lastButton = () => cardNamed(w, last).get("button.start");
+    const label = lastButton().text();
+    h.fn.mockClear();
+    await lastButton().trigger("click");
+    await vi.waitFor(() => expect(message).toHaveBeenCalledWith(
+      expect.stringContaining("最后一家"), expect.anything()));
     expect(h.fn).not.toHaveBeenCalled();
-    expect(button().text()).toBe(label);
+    expect(lastButton().text()).toBe(label);
     expect(ipc.closeSession).not.toHaveBeenCalled();
     expect(s.tabs[0]?.tree.kind).toBe("split");
     s.tabs = [];
-    await button().trigger("click");
+    await lastButton().trigger("click");
     await vi.waitFor(() => expect(h.fn).toHaveBeenCalledWith(s.workspace, s.runtimeId, "claude",
-      { action: "eligibility", mode, provider: "a", policy: enabled ? "disabled" : "enabled" }));
+      { has_open_tabs: false, action: "eligibility", mode, provider: last, policy: "disabled" }));
     w.unmount();
   });
 
@@ -1418,6 +1485,23 @@ describe("CcSwitchUiTab D-20 switch guards", () => {
 });
 
 describe("CcSwitchUiTab list-view highlight (R10-1)", () => {
+  it("recognizes a last-provider rejection by code after the panel snapshot changes", async () => {
+    const s = setup();
+    s.openCcSwitchUiTab();
+    const h = routingHarness("routing", [
+      { id: "a", name: "Alpha", models: ["m1"], routing: true },
+      { id: "b", name: "Beta", models: ["m1"], routing: true },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(RESULT(["a", "b"]));
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".rank")).toHaveLength(2));
+    vi.mocked(ipc.ccSwitchRouting).mockRejectedValueOnce({ code: "AISC_ERR_CC_SWITCH_LAST_PROVIDER" });
+    await cardNamed(w, "a").get("button.start").trigger("click");
+    await vi.waitFor(() => expect(w.get('[role="alert"]').text()).toContain("最后一家"));
+    w.unmount();
+  });
+
   it("excludes official cards from routing priority and moves past them", async () => {
     const runtime = setup();
     const h = routingHarness("routing", [
@@ -1435,7 +1519,7 @@ describe("CcSwitchUiTab list-view highlight (R10-1)", () => {
     expect(official.get(".start").attributes("disabled")).toBeDefined();
     await cardNamed(w, "alpha").get(".move.down").trigger("click");
     await vi.waitFor(() => expect(h.fn).toHaveBeenCalledWith(runtime.workspace, runtime.runtimeId, "claude",
-      { action: "reorder", order: ["beta", "alpha"] }));
+      { has_open_tabs: false, action: "reorder", order: ["beta", "alpha"] }));
     w.unmount();
   });
 
@@ -1514,7 +1598,7 @@ describe("CcSwitchUiTab drag reorder (R10-2)", () => {
     await cardNamed(w, "gamma").trigger("drop");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "reorder", order: ["beta", "gamma", "alpha"] },
+      { has_open_tabs: true, action: "reorder", order: ["beta", "gamma", "alpha"] },
     ));
     await vi.waitFor(() => expect(w.findAll(".card .name").map((n) => n.text()))
       .toEqual(["beta", "gamma", "alpha"]));
@@ -1545,10 +1629,94 @@ describe("CcSwitchUiTab drag reorder (R10-2)", () => {
     await cardNamed(w, "gamma").find(".move.up").trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "reorder", order: ["alpha", "gamma", "beta"] },
+      { has_open_tabs: false, action: "reorder", order: ["alpha", "gamma", "beta"] },
     ));
     await vi.waitFor(() => expect(w.findAll(".card .name").map((n) => n.text()))
       .toEqual(["alpha", "gamma", "beta"]));
     w.unmount();
+  });
+});
+
+describe("native migration waiting for session tabs", () => {
+  const waiting = { ...ROUTING("routing"), sync_pending: true, sync_state: "waiting_tabs" };
+
+  it("resumes a patrol wait once on first read of an already empty matching workspace", async () => {
+    const s = setup();
+    const ui = useCcSwitchUiStore();
+    const calls = vi.mocked(ipc.ccSwitchRouting).mockResolvedValue(waiting);
+    for (const [ws, rt] of [["other", s.runtimeId], [s.workspace, "other"]] as const) {
+      await ui.routing(ws, rt, "claude", { action: "get" });
+    }
+    await nextTick();
+    expect(calls).toHaveBeenCalledTimes(2);
+    calls.mockClear();
+    for (let i = 0; i < 3; i++) {
+      await ui.routing(s.workspace, s.runtimeId, "claude", { action: "get" });
+      await nextTick();
+    }
+    expect(calls).toHaveBeenNthCalledWith(2, s.workspace, s.runtimeId, "claude",
+      { action: "resume", has_open_tabs: false });
+    expect(calls.mock.calls.filter(call => (call[3] as { action: string }).action === "resume")).toHaveLength(1);
+  });
+
+  it("ignores a late waiting snapshot when a concurrent manual retry already succeeded", async () => {
+    const s = setup();
+    const ui = useCcSwitchUiStore();
+    let finish!: () => void;
+    const held = new Promise<void>(resolve => { finish = resolve; });
+    const calls = vi.mocked(ipc.ccSwitchRouting)
+      .mockImplementationOnce(async () => { await held; return waiting; })
+      .mockResolvedValue(ROUTING("routing"));
+    const reading = ui.routing(s.workspace, s.runtimeId, "claude", { action: "get" });
+    const result = await ui.routing(s.workspace, s.runtimeId, "claude", { action: "retry" });
+    finish();
+    expect(await reading).toEqual(result);
+    await nextTick();
+    expect(calls).toHaveBeenCalledTimes(2);
+  });
+
+  it("resumes once after the last retained tab closes, even after closing the panel", async () => {
+    const s = setup();
+    setTabState(s, "exited", "bash");
+    vi.mocked(ipc.closeSession).mockResolvedValue({ reason: "user_close", exit_code: null, finished_at_ms: 1 });
+    const retained = s.tabs[0]!;
+    setTabState(s, "running", "codex");
+    s.tabs.push({ ...retained, tabId: "retained" });
+    const calls = vi.mocked(ipc.ccSwitchRouting);
+    calls.mockImplementation(async (_ws, _rt, _agent, request) =>
+      (request as { action: string }).action === "resume" ? ROUTING("routing")
+        : { ...ROUTING("routing"), sync_pending: true, sync_state: "waiting_tabs" });
+    const panel = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(panel.get('[data-mode="routing"]').attributes("aria-checked")).toBe("true"));
+    expect(calls).toHaveBeenCalledWith(s.workspace, s.runtimeId, "claude", { action: "get", has_open_tabs: true });
+    panel.unmount();
+    calls.mockClear();
+    await s.removeTab("tab-1");
+    expect(calls).not.toHaveBeenCalled();
+    await s.removeTab("retained");
+    await nextTick();
+    expect(calls).toHaveBeenCalledExactlyOnceWith(s.workspace, s.runtimeId, "claude",
+      { action: "resume", has_open_tabs: false });
+  });
+
+  it.each(["get", "retry"])("resumes once even when %s returns waiting after closure", async action => {
+    const s = setup();
+    setTabState(s, "exited", "claude");
+    const ui = useCcSwitchUiStore();
+    const calls = vi.mocked(ipc.ccSwitchRouting);
+    let finish!: () => void;
+    const hold = new Promise<void>(resolve => { finish = resolve; });
+    calls.mockResolvedValueOnce({ ...ROUTING("routing"), sync_pending: true, sync_state: "waiting_tabs" })
+      .mockImplementation(async () => { await hold; return ROUTING("routing"); });
+    const reading = ui.routing(s.workspace, s.runtimeId, "codex", { action });
+    await s.removeTab("tab-1");
+    await reading;
+    await nextTick();
+    const retry = ui.routing(s.workspace, s.runtimeId, "codex", { action: "retry" });
+    finish();
+    await retry;
+    expect(calls).toHaveBeenCalledTimes(2);
+    expect(calls).toHaveBeenLastCalledWith(s.workspace, s.runtimeId, "codex",
+      { action: "resume", has_open_tabs: false });
   });
 });

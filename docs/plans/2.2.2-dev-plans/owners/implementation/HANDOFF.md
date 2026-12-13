@@ -1,5 +1,36 @@
 # implementation 切片交接
 
+## 第 15 批 · preview.6 反馈
+
+2026-12-13，集成分支 `2.2.2-implementation-integration`，代码提交 `6abd288f`。U-26、U-27 的实现与两轮评审修复已集成。[安装版验收 #160](https://github.com/Wifabric/AISC/issues/160) **NOT RUN**。本批未发布、未覆盖升级、未签收。上一批 [preview.6](../../preview6.md) 仍为 **BLOCKED**，[U-25](../../decisions.md#U-25) 独立补验。
+
+[PR #161](https://github.com/Wifabric/AISC/pull/161) · [规格 #153](https://github.com/Wifabric/AISC/issues/153) · [工单图](../../batch-15-tickets.md) · [批次记录](../../evidence/batch-15.txt) · [评审与复核](https://github.com/Wifabric/AISC/pull/161#issuecomment-7674461870) · [双引擎实收证据与安装版复验单](../b62.evidence.md)
+
+### 集成与验证
+
+下表列出每张工单的集成提交和本机范围门禁编号。各工单最终范围检查均通过，门禁与日志按工单归档在集成树的 `.tools/worktree-archive/`，不入库。
+
+| 工单 | 集成提交 | 范围门禁 | 验证内容 |
+|---|---|---|---|
+| [b56](tickets/b56.md) | `e626ec54` | `0767a96b8b0a` | 正常端口原地同步，核验监听、入口和队列。首次 vendor 失败，随后一次结果 UNKNOWN，固定 `c7a23ec9` 复跑通过。 |
+| [b57](tickets/b57.md) | `d7a78ebc` | `8898eeb7707a` | 无标签时迁移，端口占用时回滚并保留期望队列。 |
+| [b58](tickets/b58.md) | `f28038e7` | `0f1102f4db27` | 模拟 IPC 核对关闭最后一个标签触发恢复，结合 b60 验证后端 resume。 |
+| [b59](tickets/b59.md) | `8c92d72e` | `0a70f7d48783` | 有标签时启停和重排，拦截禁用最后一家，核对在途与下一次请求。 |
+| [b60](tickets/b60.md) | `e73d2674` | `7964d1e425d7` | 最多自动重试三次，手动恢复、错误详情和回滚结果分开验证。 |
+| [b61](tickets/b61.md) | `aee115c5` | `abe951f2553e` | 区分当前徽标、当前行刷新和顶部列表刷新，保留官方账号确认。 |
+| [b62](tickets/b62.md) | `6966256e` | `0f07b9b453d2` | 双引擎在隔离 Docker 中回放，核对等待、回滚、重试、故障回退与上游实收。安装版待验。 |
+
+### 评审修复与复核
+
+依 [D-51](../../decisions.md#D-51) 从 `b9372dc9` 评审整个 PR，包含 [preview.6 复盘改动](../preview6-retro.md)。首次集成 `6966256e` 全量门禁 `2a7b4d6bb619` 通过。
+
+1. `8d7f811e` 合入 `143afdb4`。补明 IPC 模拟边界，覆盖窄屏重试和详情展开，落实稳定错误码、路由键及 VMware 身份验证建议。巡检遵守标签保护，两端启动恢复独立，启动重试计入上限，面板显示失败原因。另修复冷启动提前覆盖旧端口的问题。Claude、Codex 隔离回放通过。范围门禁首次 UNKNOWN，复跑 `be72ab3d59a3` 通过。集成全量门禁 `047f366e268c` 通过，Python 2159 通过、76 跳过，Rust 437 通过、2 忽略，Vitest 1102 通过。[CI 49123565930](https://github.com/Wifabric/AISC/actions/runs/49123565930) 通过。
+2. `0ccf54f2` 合入 `6abd288f`。零标签首读到巡检遗留的 `waiting_tabs` 时只恢复一次，手动重试后忽略旧读取结果。范围门禁 `b3e3e589cb2e` 通过，Vitest 1104 通过。Chromium 验证 24 种布局，覆盖双引擎、中英文、两种模式和三种宽度。12 种路由布局逐一操作等待关页、回滚成功、恢复失败三种提示，36 组展开与重试交互均通过。
+
+### 待验范围
+
+面板测试使用模拟 IPC，容器回放显式传入标签状态。隔离回放覆盖本地模拟上游实收，其中流式请求与下一轮使用真实 tmux CLI，迁移检查按 CLI 配置发请求。获准后按 [b62 复验单](../b62.evidence.md) 在同一候选安装包上核对真实标签变化、另一引擎与其他工作区连续性、直连刷新和登录边界，以及实际派发。逐项记录首次结果、干预与复测，交由主开发签收。
+
 ## 第 14 批 · preview.5 反馈
 
 2026-12-13，集成分支 `2.2.2-implementation-integration`，代码提交 `b39fdd9b`。U-23、U-24 已完成实现和复核。[安装版验收 #151](https://github.com/Wifabric/AISC/issues/151) **NOT RUN**，[preview.5](../../preview5.md) 仍为 **BLOCKED**。构建和发布下一候选版须由主开发另行决定。

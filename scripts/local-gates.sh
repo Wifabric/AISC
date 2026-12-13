@@ -223,6 +223,9 @@ fi
 
 # 发布前门禁（D-28）：3 件离线依赖版本差 + 备用镜像联通探活（需要网络）
 if [ "$RELEASE" = true ]; then
+    step "production frontend" npm --prefix workbench run build
+    step "production protocol" npm --prefix workbench run test:protocol
+    step "desktop probe" node --test scripts/acceptance/desktop/screen.test.mjs
     step "provider layout" npm --prefix workbench run test:layout
     step "native picker, failover and socket restart" "$py" scripts/release-runtime.py
     step "check-version-sync (发布前禁 .dev)" bash -c 'cd "$1" && "$2" scripts/check-version-sync.py --reject-dev' _ "$root" "$py"

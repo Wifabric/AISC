@@ -45,7 +45,7 @@ export async function observe(session) {
             if (c.getChars()) styles.push(c.getFgColor(), c.getBgColor(), c.isInverse(), c.isBold());
           }
         }
-        return {renderer, text:lines.join("\n"), styles:styles.join(",")};
+        return {renderer, top:buffer.viewportY, bottom:buffer.baseY, text:lines.join("\n"), styles:styles.join(",")};
       }.toString()
     });
     if (exceptionDetails) throw Error("cannot read active screen");

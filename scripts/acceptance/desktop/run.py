@@ -13,7 +13,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parents[2] / "src"))
-from collect_evidence import failure, verify_install, verify_image
+from collect_evidence import candidate_commit, failure, verify_install, verify_image
 from aisc.application.runtime import workspace_key_for
 
 
@@ -24,6 +24,9 @@ def docker(*args):
 def run(args, report, root):
     install = args.install.resolve(strict=True)
     report["install"] = verify_install(install, args.installer, install / "aisc-bundle")
+    commit = candidate_commit(args.installer, report["install"])
+    if commit:
+        report["commit"] = commit
     if "workbench.exe" in sp.check_output(["tasklist", "/fi", "IMAGENAME eq workbench.exe", "/fo", "csv"]).lower().decode(errors="ignore"):
         raise RuntimeError("Close Workbench before running isolated tests")
     report["image"] = verify_image(install / "aisc-bundle", "super-claude:latest")
@@ -51,8 +54,11 @@ def run(args, report, root):
     try:
         command = ["node", HERE / "probe.mjs", root, args.out, args.renderer]
         if args.recovery:
-            command.append("--recovery")
-        sp.run(command, check=True, timeout=1800 if args.recovery else 450)
+            command.append("--auto-recovery" if args.auto_recovery else "--recovery")
+            if args.test_clipboard:
+                command.append("--test-clipboard")
+        sp.run(command, check=True, timeout=1800 if args.recovery else 450,
+               env=dict(os.environ, AISC_TEST_VERSION=report["install"]["version"]))
         report.update(json.loads((args.out / "webview.json").read_text(encoding="utf8")))
         handle = sp.check_output(["pwsh", "-NoProfile", "-Command",
                                   f"(Get-Process -Id {app.pid}).MainWindowHandle"], timeout=15)
@@ -82,7 +88,19 @@ def main():
     parser.add_argument("--visible", action="store_true")
     parser.add_argument("--renderer", choices=["DOM", "WebGL"], default="DOM")
     parser.add_argument("--recovery", action="store_true", help="interactive fault exercise in the temporary workspace")
+    parser.add_argument("--auto-recovery", action="store_true", help="drive isolated stream faults and verify counters")
+    parser.add_argument("--test-clipboard", action="store_true", help="dedicated disposable Windows guest only")
     args = parser.parse_args()
+    if args.auto_recovery:
+        args.recovery = True
+    if args.test_clipboard and (not args.auto_recovery or os.getenv("AISC_DISPOSABLE_GUEST") != "YES"):
+        parser.error("dedicated guest and --auto-recovery required")
+    if args.test_clipboard:
+        identity = HERE.parent / "vm" / "check-identity.ps1"
+        check = sp.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(identity),
+                        "-GuestUUID", os.getenv("AISC_GUEST_UUID", "")], timeout=20)
+        if check.returncode:
+            parser.error("VM console identity mismatch")
     if args.recovery and not args.visible:
         parser.error("--recovery requires --visible")
     args.out.mkdir(parents=True, exist_ok=False)
@@ -102,6 +120,8 @@ def main():
                     if attempt == 9:
                         raise
                     time.sleep(1)
+        if args.auto_recovery and (args.out / "exercise.json").exists():
+            report["exercise"] = json.loads((args.out / "exercise.json").read_text(encoding="utf8"))
         if len(report["checks"]) == 6 and not report["errors"] and all(
                 c["status"] == "PASS" for c in report["checks"]):
             if args.recovery:

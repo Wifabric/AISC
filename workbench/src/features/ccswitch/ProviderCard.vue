@@ -52,7 +52,7 @@ const startDisabled = computed(() =>
 const action = computed(() => {
   if (isDirect.value) {
     return isActive.value
-      ? { label: t("ccswitch.badge.current"), title: props.official ? t("ccswitch.reloginHint") : t("ccswitch.reselectHint") }
+      ? { label: t("common.refresh"), title: props.official ? t("ccswitch.reloginHint") : t("ccswitch.reselectHint") }
       : { label: t("ccswitch.switchBtn"), title: t("ccswitch.activateHint") };
   }
   if (props.official) return { label: t("ccswitch.enableBtn"), title: t("ccswitch.officialDirectOnly") };

@@ -1,3 +1,8 @@
+# 2.2.2 preview.6 手测（2026-12-13，主开发直接对话，待裁定）
+
+- [ ] [U-26](plans/2.2.2-dev-plans/decisions.md#U-26) 路由模式直接报错 `cc-switch call failed (exit 1): Error: stop the claude proxy route before changing its listen port`，提示「路由队列尚未同步。以下设置可能与实际派发不同。请调整供应商或切回直连」。
+- [ ] [U-27](plans/2.2.2-dev-plans/decisions.md#U-27) 供应商直连模式下，与「切换」对应的「当前」按钮改名为「刷新」。
+
 # Workbench 2.2.1 正式交付（2026-12-06）
 
 preview.4 → preview.7 四轮真机验证后正式发布：tag `v2.2.1`（final），安装器 sha256 `90bfbcf354b2b5729695246e7b29071ab5303c0d7cdd2f30843e8363c43a28ed`。preview.7 交付确认 P1–P24 全 PASS；转下一版 U-9（工作区身份区分 host）/ U-10（文件选择弹窗统一）/ U-11（cc-switch 官方订阅凭据托管）。详见 [HANDTEST](docs/plans/next-dev-plans/HANDTEST.md) 与 [decisions](docs/plans/next-dev-plans/decisions.md)。

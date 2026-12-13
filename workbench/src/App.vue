@@ -33,6 +33,7 @@ import CommandPalette from "./components/CommandPalette.vue";
 import FloatingPane from "./components/FloatingPane.vue";
 import MenuBar from "./components/MenuBar.vue";
 import { computeWindowTitle } from "./lib/title";
+import { useCcSwitchUiStore } from "./stores/ccSwitchUi";
 import { useRuntimeStore } from "./stores/runtime";
 import { useWorkspacesStore } from "./stores/workspaces";
 import { useSettingsStore } from "./stores/settings";
@@ -52,6 +53,7 @@ import { useOnboardingStore } from "./stores/onboarding";
 const { t } = useI18n();
 const store = useRuntimeStore();
 const ws = useWorkspacesStore();
+useCcSwitchUiStore(); // Watch for pending route recovery before the panel opens.
 const settingsStore = useSettingsStore();
 const imageRebuild = useImageRebuildStore();
 const doctorStore = useDoctorStore();

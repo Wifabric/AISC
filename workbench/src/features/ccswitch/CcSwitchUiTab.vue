@@ -209,14 +209,24 @@ const flashId = ref("");
 let rowFlashTimer: number | null = null;
 
 async function activate(p: CcSwitchProvider): Promise<void> {
-  if (mutating.value || blockSwitch(p.name || p.id)) return;
+  if (mutating.value) return;
   const view = viewGeneration;
   activating.value = true;
   try {
     const mode = await resolveRoutingMode();
-    if (view !== viewGeneration || blockSwitch(p.name || p.id)) return;
-    if (mode === "direct") await activateSelected(p);
-    else await routingRef.value?.toggleCandidate(p.id);
+    if (view !== viewGeneration) return;
+    if (mode === "direct") {
+      if (!blockSwitch(p.name || p.id)) await activateSelected(p);
+      return;
+    }
+    const { ranks } = snapshotMeta.value;
+    if (store.tabs.length && ranks.size === 1 && ranks.has(p.id)) {
+      await message(t("ccswitch.closeTabsBeforeLastDisable"), {
+        title: p.name || p.id, kind: "warning",
+      });
+      return;
+    }
+    await routingRef.value?.toggleCandidate(p.id);
   } finally {
     activating.value = false;
   }

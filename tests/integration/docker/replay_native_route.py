@@ -5,6 +5,8 @@ from native_sse import stream
 import json
 import os
 from pathlib import Path
+import socket
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -58,6 +60,13 @@ class Receipt(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
+            if marker == "42":
+                first, rest = body.split(b"\n\n", 1)
+                self.wfile.write(first + b"\n\n")
+                self.wfile.flush()
+                holding.set()
+                assert release.wait(20)
+                body = rest
             self.wfile.write(body)
             return
         if not release.is_set():
@@ -72,14 +81,14 @@ class Receipt(BaseHTTPRequestHandler):
         self.wfile.write(b'{"type":"message","role":"assistant","content":[]}')
 
 
-def route(action, **kw):
+def route(action, *, has_open_tabs=False, **kw):
     if codex:
         if "provider" in kw:
             kw["provider"] = kw["provider"].lower()
         if "order" in kw:
             kw["order"] = [pid.lower() for pid in kw["order"]]
     reply = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--agent", agent],
-                           input=json.dumps(dict(action=action, **kw)), text=True, capture_output=True, timeout=30)
+                           input=json.dumps(dict(action=action, has_open_tabs=has_open_tabs, **kw)), text=True, capture_output=True, timeout=30)
     assert not reply.returncode, (reply.stdout, reply.stderr)
     return json.loads(reply.stdout)["routing"]
 
@@ -87,18 +96,18 @@ def route(action, **kw):
 default = "gpt-6.2-astra" if codex else "claude-opus-5"
 
 
-def request(model=default):
+def request(model=default, port=15702 if codex else 15701):
     seen.clear()
     if codex:
         cfg = tomllib.loads((config / "config.toml").read_text())
         profile = cfg["model_providers"][cfg["model_provider"]]
-        assert profile["base_url"] == "http://127.0.0.1:15702/v1", profile["base_url"]
+        assert profile["base_url"] == f"http://127.0.0.1:{port}/v1", profile["base_url"]
         req = Request(profile["base_url"] + "/responses", json.dumps(dict(model=model, input="hello")).encode(),
                       {"Content-Type": "application/json",
                        "Authorization": "Bearer " + profile["experimental_bearer_token"]})
     else:
         env = json.loads((config / "settings.json").read_text())["env"]
-        assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:15701", env
+        assert env["ANTHROPIC_BASE_URL"] == f"http://127.0.0.1:{port}", env
         body = dict(model=model, messages=[dict(role="user", content="hello")], max_tokens=32)
         req = Request(env["ANTHROPIC_BASE_URL"] + "/v1/messages", json.dumps(body).encode(),
                       {"Content-Type": "application/json", "anthropic-version": "2023-06-01",
@@ -130,9 +139,188 @@ for pid in "CBA":
                        stdout=subprocess.DEVNULL, check=True)
     route("eligibility", mode="routing", provider=pid, policy="enabled")
 route("reorder", order=list("ABC"))
-route("mode", mode="routing")
+# Fresh profiles use legacy ports. Defer migration until all tabs close.
+def proxy_status():
+    return subprocess.check_output(["cc-switch", "proxy", "-a", agent, "show"], text=True)
+
+
+old = proxy_status()
+assert ("configured 15722" if codex else "configured 15721") in old
+for flags in ({"has_open_tabs": True}, {}, {"has_open_tabs": None}):
+    reply = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--agent", agent],
+                           input=json.dumps(dict(action="mode", mode="routing", **flags)), text=True,
+                           capture_output=True, timeout=30)
+    assert reply.returncode and route("get")["sync_pending"] and proxy_status() == old
+assert route("retry", has_open_tabs=True)["sync_state"] == "waiting_tabs"
+assert not route("resume")["sync_pending"]
 request()
 assert seen == [("A", "model-A")]
+
+# An existing workspace already serving requests through a legacy worker.
+legacy = 15722 if codex else 15721
+target = 15702 if codex else 15701
+
+
+def worker_status():
+    status = subprocess.check_output(["cc-switch", "daemon", "status"], text=True)
+    return next(line for line in status.splitlines()
+                if line.strip().startswith(f"worker[{agent}]:") and "(pid " in line)
+
+
+def start_legacy():
+    for args in (["disable"], ["config", "--listen-port", str(legacy)], ["enable"]):
+        subprocess.run(["cc-switch", "proxy", "-a", agent, *args], check=True)
+    subprocess.run(["cc-switch", "failover", "-a", agent, "enable"], check=True)
+    request(port=legacy)
+    assert seen == [("A", "model-A")]
+
+
+def pending_reorder(order, reason, *, has_open_tabs):
+    order = list(order.lower() if codex else order)
+    result = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--agent", agent],
+                            input=json.dumps(dict(action="reorder", order=order, has_open_tabs=has_open_tabs)), text=True,
+                            capture_output=True, timeout=30)
+    assert result.returncode and reason in result.stdout, result.stdout
+    state = route("get")
+    assert state["mode"] == "routing" and state["sync_pending"]
+    assert [p["id"] for p in state["providers"]][:3] == order
+    request(port=legacy)
+    assert seen == [("A", "model-A")]
+
+
+# The visible order can change twice while a legacy worker still serves A.
+start_legacy()
+# Exercise the real pre-daemon shell block with a stopped legacy worker.
+subprocess.run(["cc-switch", "proxy", "-a", agent, "disable"], check=True)
+entrypoint = (product / "entrypoint.sh").read_text()
+bootstrap = entrypoint.split("# Capture inherited membership", 1)[1].split("CC_SWITCH_DAEMON_READY=0", 1)[0]
+subprocess.run(["bash", "-ec", "# " + bootstrap.replace("/usr/local/bin/lib/model_routes.py",
+                                                     str(product / "lib/model_routes.py"))], check=True)
+assert f"configured {legacy}" in proxy_status(), "pre-daemon bootstrap overwrote legacy port"
+with socket.socket() as blocker:
+    blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    blocker.bind(("127.0.0.1", target))
+    blocker.listen()
+    assert subprocess.run(["python3", product / "aisc-cc-provider", "restore-ports"]).returncode == 1
+    state = route("get")
+    assert state["sync_state"] == "rolled_back" and state["retries_left"] == 3, state["sync_detail"]
+    assert f"configured {legacy}" in proxy_status()
+assert not route("auto_retry")["sync_pending"]
+request()
+assert seen == [("A", "model-A")]
+start_legacy()
+previous_worker = worker_status()
+# Patrolling a recovered daemon has no authoritative session count.
+subprocess.run(["python3", product / "lib/cc_switch_preset_providers.py",
+                "--config-dir", str(home / ".cc-switch"), "--log", str(home / "patrol.log"),
+                "--reconcile"], check=True)
+assert route("get")["sync_state"] == "waiting_tabs"
+assert worker_status() == previous_worker
+for desired in ("CAB", "BAC"):
+    pending_reorder(desired, "close all workspace tabs", has_open_tabs=True)
+    for action in ("get", "auto_retry", "retry"):
+        state = route(action, has_open_tabs=True)
+        assert state["sync_state"] == "waiting_tabs" and state["retries_left"] == 0
+        assert worker_status() == previous_worker
+        request(port=legacy)
+        assert seen == [("A", "model-A")]
+
+with socket.socket() as blocker:
+    blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    blocker.bind(("127.0.0.1", target))
+    blocker.listen()
+    state = route("resume")
+    assert state["sync_state"] == "rolled_back" and state["retries_left"] == 3
+    request(port=legacy)
+    assert seen == [("A", "model-A")]
+assert route("get")["sync_pending"]
+assert not route("auto_retry")["sync_pending"]
+request()
+assert seen == [("B", "model-B")]
+
+assert not route("reorder", order=list("ABC"))["sync_pending"]
+start_legacy()
+with socket.socket() as blocker:
+    blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    blocker.bind(("127.0.0.1", target))
+    blocker.listen()
+    pending_reorder("BAC", "previous route verified", has_open_tabs=False)
+    for left in (3, 2, 1, 0, 0):
+        state = route("get")
+        assert state["sync_state"] == "rolled_back" and state["retries_left"] == left
+        assert route("auto_retry")["sync_pending"]
+assert not route("retry")["sync_pending"]
+request()
+assert seen == [("B", "model-B")]
+assert not route("reorder", order=list("ABC"))["sync_pending"]
+start_legacy()
+
+# Interrupt after the queue has moved and the new worker has started.
+shim = home / "cc-switch"
+shim.write_text(f"""#!/bin/sh
+if [ "$*" = "daemon status" ] && [ -e "{home}/failed" ] && [ -e "{home}/unverified" ]; then
+    echo unknown
+    exit 0
+fi
+if [ "$*" = "failover -a {agent} enable" ] && [ ! -e "{home}/failed" ]; then
+    touch "{home}/failed"
+    exit 91
+fi
+exec "{shutil.which('cc-switch')}" "$@"
+""")
+shim.chmod(0o700)
+original_path = os.environ["PATH"]
+try:
+    os.environ["PATH"] = f"{home}:{original_path}"
+    pending_reorder("BAC", "previous route restored", has_open_tabs=False)
+    assert "exit 91" in route("get")["sync_detail"]
+    (home / "failed").unlink()
+    (home / "unverified").touch()
+    pending_reorder("BAC", "rollback failed or unverified", has_open_tabs=False)
+    assert route("get")["sync_state"] == "rollback_failed"
+finally:
+    os.environ["PATH"] = original_path
+# Startup applies the saved order, without another edit.
+subprocess.run(["python3", product / "aisc-cc-provider", "restore-ports"], check=True)
+assert not route("get")["sync_pending"]
+request()
+assert seen == [("B", "model-B")]
+assert not route("reorder", order=list("ABC"))["sync_pending"]
+
+# A read must report a broken CLI route without repairing it.
+entry = config / ("config.toml" if codex else "settings.json")
+good = entry.read_bytes()
+broken = good.replace(b"127.0.0.1:1570", b"127.0.0.1:1572")
+assert broken != good
+entry.write_bytes(broken)
+for _ in range(2):
+    assert route("get")["sync_pending"]
+    assert entry.read_bytes() == broken
+entry.write_bytes(good)
+assert not route("reorder", order=list("ABC"))["sync_pending"]
+
+# Simulate an out-of-band native queue change.
+subprocess.run(["cc-switch", "failover", "-a", agent, "move", "b" if codex else "B", "up"], check=True)
+assert route("get")["sync_pending"]
+request()
+assert seen == [("B", "model-B")]
+assert not route("retry")["sync_pending"]
+request()
+assert seen == [("A", "model-A")]
+
+# An unreadable daemon status must leave the running queue untouched.
+before = proxy_status()
+shim = home / "cc-switch"
+shim.write_text('#!/bin/sh\nif [ "$*" = "daemon status" ]; then echo unknown; exit 0; fi\nexit 91\n')
+shim.chmod(0o700)
+original_path = os.environ["PATH"]
+try:
+    os.environ["PATH"] = f"{home}:{original_path}"
+    assert route("get")["sync_pending"]
+finally:
+    os.environ["PATH"] = original_path
+assert proxy_status() == before and route("get")["sync_pending"]
+assert not route("reorder", order=list("ABC"))["sync_pending"]
 
 down.add("A")
 request()
@@ -254,11 +442,27 @@ try:
     for marker, head, expected in (("42", "A", "model-A"),
                                    ("43", "C", "model-X" if codex else "claude-haiku-4-5")):
         if head == "C":
-            route("reorder", order=list("CAB"))
             time.sleep(2)
+        if marker == "42":
+            release.clear()
+            holding.clear()
         tmux("send-keys", "-l", "orange" + marker)
         time.sleep(.5)
         tmux("send-keys", "Enter")
+        if marker == "42":
+            try:
+                assert holding.wait(10)
+                status = worker_status()
+                # Change membership and order after the first SSE event.
+                for policy in ("disabled", "enabled"):
+                    assert not route("eligibility", provider="A", mode="routing",
+                                     policy=policy, has_open_tabs=True)["sync_pending"]
+                    assert worker_status() == status
+                for _ in range(2):
+                    assert not route("reorder", order=list("CAB"), has_open_tabs=True)["sync_pending"]
+                    assert worker_status() == status
+            finally:
+                release.set()
         wait_for("PASS" + marker)
         print(agent, "CLI turn, upstream, actual model", turns, "error: none")
         assert [t for t in turns if t[0] == marker] == [(marker, head, expected)]
@@ -274,7 +478,8 @@ def restart():
     subprocess.run(["cc-switch", "daemon", "start", "--detach"], check=True)
     time.sleep(.6)
     subprocess.run(["python3", product / "lib/cc_switch_preset_providers.py",
-                    "--config-dir", str(home / ".cc-switch"), "--log", str(home / "reconcile.log"), "--reconcile"], check=True)
+                    "--config-dir", str(home / ".cc-switch"), "--log", str(home / "reconcile.log"),
+                    "--reconcile", "--defer-routes"], check=True)
     subprocess.run(["python3", product / "aisc-cc-provider", "restore-ports"], check=True)
 
 
@@ -282,9 +487,20 @@ route("reorder", order=list("BAC"))
 restart()
 request()
 assert seen == [("B", "model-B")]
-for pid in "ABC":
-    route("eligibility", mode="routing", provider=pid, policy="disabled")
+for pid in "AB":
+    route("eligibility", mode="routing", provider=pid, policy="disabled", has_open_tabs=True)
+reply = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--agent", agent],
+                       input=json.dumps(dict(action="eligibility", mode="routing", has_open_tabs=True,
+                                             provider="c" if codex else "C", policy="disabled")),
+                       text=True, capture_output=True, timeout=30)
+assert reply.returncode and "last enabled" in reply.stdout + reply.stderr, reply
+request()
+assert seen == [("C", default)]
+empty = route("eligibility", mode="routing", provider="C", policy="disabled", has_open_tabs=False)
+assert empty["mode"] == "routing" and not empty["sync_pending"]
 restart()
+restored = route("get")
+assert restored["mode"] == "routing" and not restored["sync_pending"]
 try:
     request()
 except OSError:

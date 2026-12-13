@@ -140,9 +140,10 @@ try {
     }
   }
   await check("bash", item => terminal(item, "bash", true));
-  if (mode === "--recovery" && checks.at(-1).status === "PASS") {
-    const { exercise } = await import("./exercise.mjs");
-    faultHits = await exercise(page, session, out);
+  if (["--recovery","--auto-recovery"].includes(mode) && checks.at(-1).status === "PASS") {
+    const { exercise } = mode === "--auto-recovery"
+      ? await import("./auto-recovery.mjs") : await import("./exercise.mjs");
+    faultHits = await exercise(page, session, out, renderer, process.argv[6] === "--test-clipboard");
   }
 } catch(e) {
   checks.push({case:"desktop/setup",status:"FAIL",reason:e.name});

@@ -43,8 +43,28 @@ NSIS 工作流在一次性 Windows runner 上验证首次安装、重复安装�
 在 previewN.md 的 acceptance 块登记首测、干预、自动化、桌面和手测结果。原始升级失败保留在 upgrade。全新安装指本机全流程。decision 取 PENDING、REJECTED 或 ACCEPTED，签收须有 decision_id 指向 decisions.md。计划首页只链接最新结果。下面的命令用本机报告复核汇总，未干预时用 first.json。
 
 ```powershell
-python scripts/acceptance/status.py docs/plans/2.2.2-dev-plans --reports "$out/retest.json" "$out/dom/desktop.json" "$out/gl/desktop.json"
+python scripts/acceptance/status.py docs/plans/2.2.2-dev-plans --reports "$out/retest.json" "$out/dom/desktop.json" "$out/gl/desktop.json" "$out/recovery-dom/desktop.json" "$out/recovery-gl/desktop.json"
 bash scripts/check-plan-consistency.sh
 ```
 
 只有同一安装器与镜像的完整、可见双报告才可能汇总为桌面通过。单份可复核历史失败。命令成功代表记录一致。BLOCKED 仍表示验收受阻，PENDING 等待裁定，ACCEPTED 需要主开发明确签收。
+
+## 首测证据和故障恢复
+
+安装包、同名 .sha256 和 candidate.json 由发布脚本生成。版本记录的 acceptance 块写入 version、commit、sha256、image_id、release_decision，实际覆盖通过时还需 upgrade_decision 和 upgrade_target。参见 preview6.md。legacy_reports 仅用于本次改造之前的 preview.6 原始报告，不要复制到新版本。无干预首测使用 first.json。按完整用例名单、版本、提交、安装器摘要、镜像和实际渲染器校验。默认不打印原始终端和剪贴板内容。
+
+在专用临时工作区执行下列命令。日常 Workbench 已运行时探针拒绝启动。两次使用不同的输出目录，保留先前结果。
+
+~~~powershell
+python -B scripts/acceptance/desktop/run.py $install $exe "$out/recovery-dom" --visible --renderer DOM --auto-recovery
+python -B scripts/acceptance/desktop/run.py $install $exe "$out/recovery-gl" --visible --renderer WebGL --auto-recovery
+~~~
+
+核对 exercise.json 和截图。持续任务、首尾滚动、实际页面缩放、故障计数、按键与应答、手动重载和主动关闭均需符合预期。未测试剪贴板的两份报告只计 PENDING。单一渲染器不构成完整证据。手动操作仍使用 --recovery。原始报告为本地材料，主开发签收单独记录。
+
+## 一次性 Windows 来宾机
+
+1. 准备不含真实账号的 Windows 10/11 x64 VMware Workstation 快照，启用嵌套虚拟化与 3D。安装 Docker Desktop WSL2、WebView2、Git、PowerShell 7、Node 22 和 Python 3.11+。准备 AISC 测试依赖、workbench 内的 npm ci、已下载的标签和候选三件套。保存纯净快照和装有前版及合成工作区的快照。不得将日常安装或 XP 机器用作基线。
+2. 关闭基线，从宿主执行 pwsh -File scripts/acceptance/vm/clone.ps1 -Vmrun 路径 -Baseline 基线.vmx -Snapshot 快照名 -Destination 未使用的目录 -WhatIf。复核后去掉 -WhatIf 并按需加 -Start。每个场景创建全新克隆，禁用共享文件夹、复制、粘贴、拖放和 USB 自动连接。检查控制台剪贴板与宿主隔离。
+3. 在克隆的本地控制台核对 (Get-CimInstance Win32_ComputerSystemProduct).UUID。在项目根执行 pwsh -File scripts/acceptance/vm/guest.ps1 -Scenario Preflight -Installer 安装包 -GuestUUID 克隆UUID -OutputDir 新目录。默认只检查身份、引擎、版本、标签和摘要。预检失败时不执行。限制在本地 desktop-linux 引擎，禁止生产凭据、远程 Docker 和共享剪贴板。
+4. 单独授权后指定场景并加 -Execute。Fresh 使用空安装目录。ImageRetry 使用前版快照，按屏幕提示在来宾机中断 Docker、恢复、取消后重开并确认重试。LowSpace 指定独立限额卷，卷标 AISC-QA，剩余空间不超过 256 MiB。三个安装场景均用 -Decision D-N 指向匹配当前来宾机安装路径的授权。Recovery 在已装同一候选版本的克隆中运行两种渲染器并使用专用剪贴板。每轮另存 guest.json、安装和界面报告，保存原始失败。只将脱敏结果回写计划。人工核对原工作区和弹窗后由主开发签收。
