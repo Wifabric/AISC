@@ -2,7 +2,7 @@
 
 **状态：阶段 4 · preview.6 已发布并完成本机覆盖升级，验收 BLOCKED。**
 
-2026-12-13 主开发已按 [D-47](decisions.md#D-47) 正式开启第 15 批，纳入 preview.6 手测反馈 [U-26 路由同步失败](decisions.md#U-26)、[U-27 直连操作文案](decisions.md#U-27)。已选择 [Matt 流程](decisions.md#D-48)并[确认规格 #153](decisions.md#D-49)。[工单及依赖](batch-15-tickets.md)已按 [D-50](decisions.md#D-50) 确认并发布。第 15 批[实施进行中，评审起点已确认](decisions.md#D-51)，见[批次记录](evidence/batch-15.txt)。
+2026-12-13 主开发已按 [D-47](decisions.md#D-47) 正式开启第 15 批，纳入 preview.6 手测反馈 [U-26 路由同步失败](decisions.md#U-26)、[U-27 直连操作文案](decisions.md#U-27)。已选择 [Matt 流程](decisions.md#D-48)并[确认规格 #153](decisions.md#D-49)。[工单及依赖](batch-15-tickets.md)已按 [D-50](decisions.md#D-50) 确认并发布。第 15 批已按 [D-51](decisions.md#D-51) 实施，[PR #161 的评审修复](https://github.com/Wifabric/AISC/pull/161#issuecomment-7674461870)已集成至 `6abd288f`。见[第 15 批交接](owners/implementation/HANDOFF.md)、[批次记录](evidence/batch-15.txt)和[双引擎实收证据](owners/b62.evidence.md)。[安装版验收 #160](https://github.com/Wifabric/AISC/issues/160) **NOT RUN**，本批未发布、未签收。
 
 U-23、U-24 的[八张工单](batch-14-tickets.md)已交付实现和验收工具。[PR #152](https://github.com/Wifabric/AISC/pull/152) 的代码提交 `b39fdd9b` 已通过完整本地检查和 CI。[安装版验收 #151](https://github.com/Wifabric/AISC/issues/151) 已完成自动验收和十组终端验证，[待补验及签收](decisions.md#U-25)。
 

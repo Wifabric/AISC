@@ -14,3 +14,6 @@ to-spec|docs/plans/2.2.2-dev-plans/SPEC.md|第 15 批规格 #153，U-26、U-27�
 confirm-spec|docs/plans/2.2.2-dev-plans/decisions.md|第 15 批 D-49 主开发确认 #153 及两个验收入口
 to-tickets|docs/plans/2.2.2-dev-plans/batch-15-tickets.md|第 15 批 b56–b62 工单图及独立工单草案，待主开发确认
 confirm-tickets|docs/plans/2.2.2-dev-plans/decisions.md|第 15 批 D-50 主开发确认 b56–b62 及依赖，已发布 #154–#160
+implement-spec|docs/plans/2.2.2-dev-plans/owners/implementation/HANDOFF.md|D-51 第 15 批 b56–b61 及 b62 隔离回放已集成，安装版 #160 NOT RUN
+code-review|docs/plans/2.2.2-dev-plans/owners/implementation/HANDOFF.md|D-51 从 b9372dc9 评审 PR #161，含 preview.6 复盘改动，修复 8d7f811e 和 0ccf54f2 已合入，安装版待验
+HANDOFF|docs/plans/2.2.2-dev-plans/owners/implementation/HANDOFF.md|第 15 批代码 6abd288f，双引擎隔离回放与前端复核通过，#160 安装版 NOT RUN，未发布、未签收
