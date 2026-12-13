@@ -58,6 +58,13 @@ class Receipt(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
+            if marker == "42":
+                first, rest = body.split(b"\n\n", 1)
+                self.wfile.write(first + b"\n\n")
+                self.wfile.flush()
+                holding.set()
+                assert release.wait(20)
+                body = rest
             self.wfile.write(body)
             return
         if not release.is_set():
@@ -130,9 +137,58 @@ for pid in "CBA":
                        stdout=subprocess.DEVNULL, check=True)
     route("eligibility", mode="routing", provider=pid, policy="enabled")
 route("reorder", order=list("ABC"))
-route("mode", mode="routing")
+# A fresh cc-switch profile defaults to 15721 / 15722. A queue edit must
+# leave an unexpected port alone until migration is explicitly authorized.
+def proxy_status():
+    return subprocess.check_output(["cc-switch", "proxy", "-a", agent, "show"], text=True)
+
+
+old = proxy_status()
+assert ("configured 15722" if codex else "configured 15721") in old
+reply = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--agent", agent],
+                       input=json.dumps(dict(action="mode", mode="routing")), text=True,
+                       capture_output=True, timeout=30)
+assert reply.returncode and route("get")["sync_pending"] and proxy_status() == old
+subprocess.run(["cc-switch", "proxy", "-a", agent, "config", "--listen-port",
+                "15702" if codex else "15701"], check=True)
+assert not route("mode", mode="routing")["sync_pending"]
 request()
 assert seen == [("A", "model-A")]
+
+# A read must report a broken CLI route without repairing it.
+entry = config / ("config.toml" if codex else "settings.json")
+good = entry.read_bytes()
+broken = good.replace(b"127.0.0.1:1570", b"127.0.0.1:1572")
+assert broken != good
+entry.write_bytes(broken)
+for _ in range(2):
+    assert route("get")["sync_pending"]
+    assert entry.read_bytes() == broken
+entry.write_bytes(good)
+assert not route("reorder", order=list("ABC"))["sync_pending"]
+
+# Simulate an out-of-band native queue change.
+subprocess.run(["cc-switch", "failover", "-a", agent, "move", "b" if codex else "B", "up"], check=True)
+assert route("get")["sync_pending"]
+request()
+assert seen == [("B", "model-B")]
+assert not route("reorder", order=list("ABC"))["sync_pending"]
+request()
+assert seen == [("A", "model-A")]
+
+# An unreadable daemon status must leave the running queue untouched.
+before = proxy_status()
+shim = home / "cc-switch"
+shim.write_text('#!/bin/sh\nif [ "$*" = "daemon status" ]; then echo unknown; exit 0; fi\nexit 91\n')
+shim.chmod(0o700)
+original_path = os.environ["PATH"]
+try:
+    os.environ["PATH"] = f"{home}:{original_path}"
+    assert route("get")["sync_pending"]
+finally:
+    os.environ["PATH"] = original_path
+assert proxy_status() == before and route("get")["sync_pending"]
+assert not route("reorder", order=list("ABC"))["sync_pending"]
 
 down.add("A")
 request()
@@ -256,9 +312,21 @@ try:
         if head == "C":
             route("reorder", order=list("CAB"))
             time.sleep(2)
+        if marker == "42":
+            release.clear()
+            holding.clear()
         tmux("send-keys", "-l", "orange" + marker)
         time.sleep(.5)
         tmux("send-keys", "Enter")
+        if marker == "42":
+            try:
+                assert holding.wait(10)
+                status = proxy_status()
+                for _ in range(2):
+                    assert not route("reorder", order=list("ABC"))["sync_pending"]
+                    assert proxy_status() == status  # includes running worker PID
+            finally:
+                release.set()
         wait_for("PASS" + marker)
         print(agent, "CLI turn, upstream, actual model", turns, "error: none")
         assert [t for t in turns if t[0] == marker] == [(marker, head, expected)]
@@ -284,7 +352,9 @@ request()
 assert seen == [("B", "model-B")]
 for pid in "ABC":
     route("eligibility", mode="routing", provider=pid, policy="disabled")
+assert not route("get")["sync_pending"]
 restart()
+assert not route("get")["sync_pending"]
 try:
     request()
 except OSError:
