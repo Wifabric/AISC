@@ -403,8 +403,12 @@ describe("WorkspaceExplorer toolbar (2.2.0 b5)", () => {
     wrapper.unmount();
   });
 
-  it("refresh targets the Providers pane when that panel is active (D-20)", async () => {
+  it.each([
+    ["zh-CN", "刷新供应商列表"],
+    ["en-US", "Refresh the provider list"],
+  ] as const)("refresh targets the Providers pane in %s", async (locale, label) => {
     const { explorer } = await setup();
+    i18n.global.locale.value = locale;
     const refresh = vi.fn();
     const wrapper = mount(WorkspaceExplorer, {
       global: {
@@ -415,7 +419,10 @@ describe("WorkspaceExplorer toolbar (2.2.0 b5)", () => {
     await flushPromises();
     explorer.activeKind = "providers";
     await flushPromises();
-    await wrapper.findAll(".explorer-actions button")[0].trigger("click");
+    const button = wrapper.findAll(".explorer-actions button")[0];
+    expect(button.attributes("title")).toBe(label);
+    expect(button.attributes("aria-label")).toBe(label);
+    await button.trigger("click");
     await flushPromises();
     expect(refresh).toHaveBeenCalledTimes(1);
     wrapper.unmount();
