@@ -83,8 +83,12 @@ class _Replacement:
             return
         if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError("unsafe destination")
-        original = self.backup / relative
-        original.parent.mkdir(parents=True, exist_ok=True)
+        # Keep backups short even when the installed resource nearly fills
+        # MAX_PATH. Record the mapping before moving anything, including for
+        # manual recovery when Windows denies a rollback rename.
+        original = self.backup / str(len(self.saved))
+        with (self.backup / "files.jsonl").open("a", encoding="utf-8") as index:
+            index.write(json.dumps({original.name: relative.as_posix()}) + "\n")
         path.rename(original)
         self.saved[path] = original
 

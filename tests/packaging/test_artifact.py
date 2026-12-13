@@ -605,6 +605,30 @@ class TestManifestValidation(unittest.TestCase):
         self.assertEqual(install().returncode, 0)
         self.assertEqual((target / "notes.txt").read_bytes(), b"old")
 
+    def test_transaction_refuses_an_alias_to_an_external_file(self):
+        _, target, install = self._transaction()
+        target.mkdir()
+        external = self.td / "user-file"
+        external.write_bytes(b"keep")
+        alias = target / "workbench.exe"
+        alias.hardlink_to(external)
+        self.assertEqual(install().returncode, 44)
+        self.assertTrue(alias.samefile(external))
+        self.assertEqual(external.read_bytes(), b"keep")
+        self.assertEqual(list(target.iterdir()), [alias])
+
+    def test_transaction_reinstalls_with_a_long_resource_path(self):
+        stage, target, install = self._transaction()
+        prefix = Path("aisc-bundle/apps")
+        name = "x" * (249 - len(str(target / prefix)) - 1)
+        relative = prefix / name
+        (stage / relative).write_bytes(b"new")
+        (target / prefix).mkdir(parents=True)
+        (target / relative).write_bytes(b"old")
+        self.assertEqual(install().returncode, 0)
+        self.assertEqual((target / relative).read_bytes(), b"new")
+        self.assertFalse(list(target.glob(".aisc-rollback-*")))
+
     def test_valid(self): b=self._mb(); self.assertEqual(_art.verify_staged_bundle(b),[])
     def test_missing(self): b=self._mb(); (b/"manifest.json").unlink(); self.assertTrue(any("missing" in e for e in _art.verify_staged_bundle(b)))
     def test_malformed(self): b=self._mb(); (b/"manifest.json").write_text("not json{"); self.assertTrue(any("not valid JSON" in e for e in _art.verify_staged_bundle(b)))

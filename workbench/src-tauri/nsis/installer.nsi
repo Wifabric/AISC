@@ -1810,10 +1810,6 @@ Section Uninstall
   ${EndIf}
 
   ; Delete the app directory and its content from disk
-  ; NSIS owns this private stage and cleans it on both exit paths.
-  ClearErrors
-  SetOutPath "$PLUGINSDIR\s"
-  IfErrors stage_failed
   ; Copy main executable
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
 

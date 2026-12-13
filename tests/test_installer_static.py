@@ -48,6 +48,11 @@ class NsisStaticTests(unittest.TestCase):
         self.assertNotIn("WriteReg", staging)
         self.assertLess(registration.index("Abort"), registration.index("WriteReg"))
 
+    def test_uninstaller_has_no_install_stage_or_cross_section_jumps(self):
+        uninstall = self.text.split("Section Uninstall\n", 1)[1].split("SectionEnd", 1)[0]
+        self.assertNotIn("stage_failed", uninstall)
+        self.assertNotIn(r"$PLUGINSDIR\s", uninstall)
+
     def test_routes_cleanup_through_the_maintenance_service(self):
         self.assertIn("maintenance docker-cleanup --context uninstall", self.text)
         self.assertIn("maintenance docker-cleanup --context upgrade", self.text)
