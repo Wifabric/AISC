@@ -384,14 +384,14 @@ def _sync_picker(db, agent, mode, before=...):
 def _dispatchable_ordered(db, agent, mode, third):
     """Eligible third-party providers in the user's card order."""
     dispatchable = {pid: entry for pid, entry in third.items()
-                    if eligible(entry[0], mode) and (agent == "claude" or entry[1])}
+                    if eligible(entry[0], mode) and (native_route(agent, mode) or agent == "claude" or entry[1])}
     if not dispatchable:
         return []
     return [pid for pid, _ in _ordered_items(db, agent, dispatchable)]
 
 
 def native_route(agent, mode):
-    return agent == "claude" and mode == "routing"
+    return agent in ("claude", "codex") and mode == "routing"
 
 
 def restore_native_route(agent, before=...):

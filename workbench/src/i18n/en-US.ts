@@ -558,6 +558,7 @@ export const enUS: Record<string, string> = {
   "ccswitch.mode.aggregate": "Aggregate",
   "ccswitch.aggregateOn": "Aggregate mode is active.",
   "ccswitch.chooseOtherModel": "{agent} · {session} · {model} is unavailable. Choose a model for this request.",
+  "ccswitch.codexRoutingRefresh": "If /model still shows the old list, restart Codex manually after your task finishes.",
   "ccswitch.routingOn": "Routing is active.",
   "ccswitch.routingOff": "Direct connection is active.",
   "ccswitch.routingActivate": "Activate a third-party API provider to use model routing. Official accounts use their native login.",
