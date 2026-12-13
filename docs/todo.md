@@ -1,4 +1,9 @@
-# 2.2.2 preview.6 手测（2026-12-13，主开发直接对话，待裁定）
+# 2.2.2 preview.7 真机验收（2026-12-14，待裁定）
+
+- [ ] [U-28](plans/2.2.2-dev-plans/decisions.md#U-28) 在新工作区首次确认 Claude 官方刷新后仍保留测试登录标记。
+- [ ] [U-29](plans/2.2.2-dev-plans/decisions.md#U-29) 恢复探针在持续输出时单次滚动未回底，需复核判据。
+
+# 2.2.2 preview.6 手测（2026-12-13，已纳入第 15 批，见 [preview.7 结果](plans/2.2.2-dev-plans/preview7.md)）
 
 - [ ] [U-26](plans/2.2.2-dev-plans/decisions.md#U-26) 路由模式直接报错 `cc-switch call failed (exit 1): Error: stop the claude proxy route before changing its listen port`，提示「路由队列尚未同步。以下设置可能与实际派发不同。请调整供应商或切回直连」。
 - [ ] [U-27](plans/2.2.2-dev-plans/decisions.md#U-27) 供应商直连模式下，与「切换」对应的「当前」按钮改名为「刷新」。
