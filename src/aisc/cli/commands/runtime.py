@@ -6,6 +6,7 @@ Implements aisc runtime subcommands: preflight, start, stop, list, inspect, etc.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -20,6 +21,7 @@ from aisc.application.runtime import (
     start_runtime,
     list_runtimes,
     inspect_runtime,
+    inspect_socket_mount,
     stop_runtime,
     restart_runtime,
     remove_runtime,
@@ -205,7 +207,18 @@ def cmd_runtime_inspect(
     exec_ = executor or default_executor()
     _ws, reg_root = _resolve_workspace_and_registry(workspace)
     snapshot = inspect_runtime(runtime_id=runtime_id, executor=exec_, registry_root=reg_root)
-    return snapshot.to_dict()
+    data = snapshot.to_dict()
+    if snapshot.state == "stopped" and snapshot.registry_state == "registered":
+        try:
+            _, mounted = inspect_socket_mount(
+                exec_, snapshot.container_name, runtime_id, snapshot.container_id,
+            )
+        except (CliError, OSError):
+            # Advisory only. Restart independently verifies identity before mutation.
+            return data
+        if mounted != _resolve_mount_docker_sock(Path(_ws)):
+            data["socket_rebuild_required"] = True
+    return data
 
 
 def cmd_runtime_status(
@@ -259,8 +272,13 @@ def cmd_runtime_restart(
     """Execute ``aisc runtime restart`` per contract §5.5."""
     exec_ = executor or default_executor()
     _ws, reg_root = _resolve_workspace_and_registry(workspace)
+
+    def warn_rebuild() -> None:
+        print("Warning: Docker socket mount changed. Rebuilding the container may lose "
+              "data in its writable layer.", file=sys.stderr, flush=True)
+
     snapshot = restart_runtime(runtime_id=runtime_id, executor=exec_, registry_root=reg_root,
-                               workspace=_ws)
+                               workspace=_ws, on_rebuild=warn_rebuild)
     return snapshot.to_dict()
 
 

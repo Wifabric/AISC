@@ -159,6 +159,8 @@ class RuntimeFakeExecutor:
         if cmd == "ps":
             return self._ps_result(argv)
         if cmd == "rename":
+            if argv[2] in self.containers:
+                return ProcessResult(stdout="", stderr="name already in use", exit_code=1)
             self.containers[argv[2]] = self.containers.pop(self._name(argv[1]))
             return ProcessResult(stdout="", stderr="", exit_code=0)
         if cmd == "start":
@@ -714,6 +716,35 @@ class TestStopRestartRemove(unittest.TestCase):
         # registry entry preserved
         self.assertIn("aisc-wb-550e8400", list_containers_readonly(ws / ".aisc"))
 
+    def test_restart_warns_before_socket_replacement_only(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from aisc.cli.commands.runtime import (
+            cmd_runtime_inspect, cmd_runtime_restart, cmd_runtime_start, cmd_runtime_stop,
+        )
+
+        warnings = StringIO()
+
+        class ObservedDocker(RuntimeFakeExecutor):
+            def run_captured(self, argv, **kwargs):
+                if argv[0] == "rename":
+                    self.notice_before_rename = warnings.getvalue()
+                return super().run_captured(argv, **kwargs)
+
+        ws, ex = str(_make_workspace()), ObservedDocker()
+        with patch("aisc.application.config_service.effective_defaults",
+                   return_value={"mount_docker_sock": True}) as defaults, redirect_stderr(warnings):
+            cmd_runtime_start(RID_A, ws, executor=ex)
+            cmd_runtime_stop(RID_A, ws, executor=ex)
+            self.assertFalse(cmd_runtime_inspect(RID_A, ws, ex).get("socket_rebuild_required"))
+            cmd_runtime_restart(RID_A, ws, ex)
+            self.assertEqual(warnings.getvalue(), "")
+            cmd_runtime_stop(RID_A, ws, executor=ex)
+            defaults.return_value = {"mount_docker_sock": False}
+            self.assertTrue(cmd_runtime_inspect(RID_A, ws, ex).get("socket_rebuild_required"))
+            cmd_runtime_restart(RID_A, ws, ex)
+            self.assertIn("writable layer", ex.notice_before_rename)
+
     def test_restart(self):
         ws = _make_workspace()
         ex = RuntimeFakeExecutor()
@@ -750,6 +781,31 @@ class TestStopRestartRemove(unittest.TestCase):
         self.assertEqual(restored.container_id, old.container_id)
         self.assertEqual(restored.state, "stopped")
         self.assertEqual(len(ex.containers), 1)
+
+    @patch("aisc.application.config_service.effective_defaults",
+           return_value={"mount_docker_sock": False})
+    def test_failed_docker_run_frees_new_name_for_stopped_original(self, _):
+        class StartFailure(RuntimeFakeExecutor):
+            def run_captured(self, argv, **kwargs):
+                result = super().run_captured(argv, **kwargs)
+                if argv[0] == "run" and self._next == 2:
+                    # Docker can create a named container before failing to start it.
+                    name = self._arg_after(argv, "--name")
+                    self.containers[name].update(container_id="a" * 64, state="stopped")
+                    return ProcessResult(stdout="a" * 64, stderr="OCI runtime create failed",
+                                         exit_code=125)
+                return result
+
+        ws, ex = _make_workspace(), StartFailure()
+        self._start(ws, ex)
+        old = stop_runtime(RID_A, ex, ws / ".aisc")
+        with self.assertRaises(CliError) as caught:
+            restart_runtime(RID_A, ex, ws / ".aisc")
+        self.assertIn("OCI runtime create failed", caught.exception.message)
+        restored = inspect_runtime(RID_A, ex, ws / ".aisc")
+        self.assertEqual(restored.container_id, old.container_id)
+        self.assertEqual(restored.state, "stopped")
+        self.assertEqual(len(ex.removed), 1)
 
     def test_restart_rejects_replaced_container_identity(self):
         ws, ex = _make_workspace(), RuntimeFakeExecutor()

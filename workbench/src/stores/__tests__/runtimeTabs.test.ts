@@ -6,6 +6,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
+import { useToastStore } from "../toast";
 import { useRuntimeStore } from "../runtime";
 import { useWorkRecordsStore } from "../workRecords";
 import { normalizePath } from "../tabLayout";
@@ -67,6 +68,17 @@ describe("createTab (A-G08-1/8)", () => {
     expect(mockIpc.runtimeRestart).toHaveBeenCalledWith("/ws", "rid");
     expect(s.runtimeState).toBe("running");
     expect(s.tabs.find(t => t.tabId === id)?.sessionState).toBe("disconnected");
+  });
+  it.each([true, false])("warns before restart only on mount drift (%s)", async (changed) => {
+    const s = useRuntimeStore();
+    s.runtimeId = "rid"; s.workspace = "/ws";
+    mockIpc.runtimeInspect.mockResolvedValueOnce({ state: "stopped", socket_rebuild_required: changed });
+    mockIpc.runtimeRestart.mockImplementationOnce(async () => {
+      const notices = useToastStore().toasts.map(t => t.message);
+      expect(notices.some(m => /可写层|writable layer/.test(m))).toBe(changed);
+      return { state: "running" };
+    });
+    await s.prepareConversationResume();
   });
   it("preserves resume identity through a disconnected pane reopen", async () => {
     mockIpc.getProviderStatus.mockResolvedValue({ auth_status: "configured" });
