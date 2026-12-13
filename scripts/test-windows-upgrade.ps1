@@ -1,4 +1,5 @@
 param(
+    [string]$BaselineInstaller, [string]$BaselineVersion = "2.1.19", [string]$BaselineDigest,
     [Parameter(Mandatory)][string]$CandidateInstaller,
     [Parameter(Mandatory)][string]$ReportDirectory,
     [string]$ExpectedVersion = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../workbench/src-tauri/tauri.conf.json') | ConvertFrom-Json).version
@@ -12,10 +13,10 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {
 $candidate = (Resolve-Path -LiteralPath $CandidateInstaller).Path
 New-Item -ItemType Directory -Force -Path $ReportDirectory | Out-Null
 $reportPath = Join-Path $ReportDirectory 'upgrade-result.json'
-$result = [ordered]@{ baseline = '2.1.19'; candidateSha256 = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash; steps = @() }
+$result = [ordered]@{ baseline = $BaselineVersion; candidateSha256 = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash; steps = @() }
 $appDir = Join-Path $env:LOCALAPPDATA 'AISC Workbench'
 $dataRoot = Join-Path $env:LOCALAPPDATA 'AISC\data'
-$workspace = Join-Path $env:RUNNER_TEMP 'aisc-upgrade-project'
+$workspace = Join-Path $env:RUNNER_TEMP "aisc-upgrade-$BaselineVersion"
 $app = $null
 $caught = $null
 
@@ -60,19 +61,24 @@ function Stop-TestApplication([System.Diagnostics.Process]$target) {
 }
 
 try {
-    $baseline = Join-Path $env:RUNNER_TEMP 'AISC-Workbench-2.1.19-setup.exe'
-    Invoke-WebRequest -Uri 'https://github.com/Wifabric/AISC/releases/download/v2.1.19/AISC-Workbench-2.1.19-setup.exe' -OutFile $baseline
-    # GitHub release asset digest, verified when the upgrade test was added.
-    $digest = 'c790ed32e2360964813500382f578952617cd76b7dd4a9344f39427fc82be60d'
+    if ($BaselineInstaller) {
+        $baseline = $BaselineInstaller
+        $digest = $BaselineDigest
+    } else {
+        $baseline = Join-Path $env:RUNNER_TEMP 'AISC-Workbench-2.1.19-setup.exe'
+        Invoke-WebRequest -Uri 'https://github.com/Wifabric/AISC/releases/download/v2.1.19/AISC-Workbench-2.1.19-setup.exe' -OutFile $baseline
+        # GitHub release asset digest, verified when the upgrade test was added.
+        $digest = 'c790ed32e2360964813500382f578952617cd76b7dd4a9344f39427fc82be60d'
+    }
     if ((Get-FileHash -LiteralPath $baseline -Algorithm SHA256).Hash -ine $digest) {
-        throw 'Official 2.1.19 installer SHA-256 does not match.'
+        throw "Installer SHA-256 mismatch for $BaselineVersion"
     }
     Install-Package $baseline
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AISC Workbench'
-    if ((Get-ItemProperty -LiteralPath $key).DisplayVersion -ne '2.1.19') {
-        throw 'The installed baseline is not official 2.1.19.'
+    if ((Get-ItemProperty -LiteralPath $key).DisplayVersion -ne $BaselineVersion) {
+        throw "Unexpected baseline, expected $BaselineVersion"
     }
-    Record-Step 'Install official 2.1.19'
+    Record-Step "Install official $BaselineVersion"
 
     $config = Join-Path $dataRoot 'config'
     New-Item -ItemType Directory -Force -Path $config, $workspace | Out-Null
@@ -115,6 +121,9 @@ with sqlite3.connect(sys.argv[1]) as db:
         $expected[$path] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     }
     Install-Package $candidate
+    python packaging/artifact.py verify --bundle (Join-Path $appDir 'aisc-bundle')
+    if ($LASTEXITCODE) { throw "Installed bundle failed verification after upgrade from $BaselineVersion" }
+    Record-Step 'Verify installed bundle after upgrade'
     Check-Files $expected
     $version = (Get-ItemProperty -LiteralPath $key).DisplayVersion
     if ($version -ne $ExpectedVersion) { throw "Unexpected installed version: $version (expected $ExpectedVersion)." }

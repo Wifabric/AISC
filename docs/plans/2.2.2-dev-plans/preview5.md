@@ -1,5 +1,12 @@
 # preview.5 真机验收 · 2026-12-13
 
+<!-- acceptance
+{"preview":5,"source":"PASS","release":"PASS","fresh":"NOT RUN","upgrade":"FAIL",
+ "automation":"PASS","intervention":"files","desktop":"FAIL","manual":"NOT RUN","decision":"PENDING"}
+-->
+
+全新安装指同机完整手测，隔离解包和 CI 冒烟单独计。自动化结果为移出文件后复测。
+
 **未通过，#141 待验。** [D-36](decisions.md#D-36) 和 [D-37](decisions.md#D-37) 已执行。以下两项反馈待主开发裁定，未开下一批。
 
 ## U-23 · 从 preview.4 覆盖升级后离线包校验失败
@@ -34,3 +41,11 @@ Windows 本机 14:18–14:24（UTC+8），安装前 Workbench 与受管容器已
 [PR #142](https://github.com/Wifabric/AISC/pull/142) 更新 Codex 后 [CI 通过](https://github.com/Wifabric/AISC/actions/runs/49072204202)。develop 与 v2.2.2-preview.5 同为 `c07fe4b7037d0531b0a8c7ee793a2f05627c069d`。[Workbench](https://github.com/Wifabric/AISC/actions/runs/49072424850)、[CLI](https://github.com/Wifabric/AISC/actions/runs/49072424877)、[Linux/macOS](https://github.com/Wifabric/AISC/actions/runs/49072424795) 均通过。发布门禁 30ed7d00d4fe PASS，Python 2103 通过、76 跳过，Rust 437 通过、2 忽略，Vitest 1080 通过。
 
 第四次 [CI 预览构建](https://github.com/Wifabric/AISC/actions/runs/49073238588) 通过，含 Windows 静默安装、PATH 保留和 2.1.19 升级冒烟。[preview.5 安装器](https://github.com/Wifabric/AISC/releases/tag/v2.2.2-preview.5) SHA-256 核对一致，`7e8ad8c6f6c3a38482557bef6a2f796bd534362f303dab52bde52d1ee1309d48`。
+
+## R1–R7 工具复核 · 2026-12-13
+
+复测仍使用上文移出旧包后的安装目录，未更换安装器。用安装目录的隔离副本重新放入两个旧包，实际校验器退出 1，结构化报告准确列出两个相对路径。未执行新一轮覆盖安装。
+
+按[安装版验收入口](../../../scripts/acceptance/README.md) 复核。首次探针存在面板加载时序、窄窗口及清理问题，修订后复测。可见窗口以 1580×960、DOM 渲染运行，面板及两个 Claude 入口均通过首屏和方向键检查。两个 Codex 入口均超时并报 Nee.requestMode 的 ReferenceError。Bash 读取到 0 个字符，Codex 标签有 163 个字符但未出现交互首屏。此前隐藏启动测试的同一异常也出现两次。尚未证明因果关系。可见窗口报告与原自动化报告汇总为 BLOCKED。
+
+安装版 CLI 生命周期复测五轮通过，容器 ID 前缀依次 f3e3502ad78c、15f089111ed4、15f089111ed4、4e6ea2f99a58、4e6ea2f99a58。未补做安装版回滚故障注入。新增 CI 矩阵待后续已授权标签运行。未开启新批次。

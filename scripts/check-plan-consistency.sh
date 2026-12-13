@@ -19,6 +19,11 @@ if [ -z "$readme" ]; then
 fi
 plan_dir="$(dirname "$readme")"
 
+if ! python3 scripts/acceptance/status.py "$plan_dir"; then
+  echo "DRIFT: preview 验收状态与计划入口不一致"
+  bad=$((bad + 1))
+fi
+
 # 1.5. plan README 必须有「状态：阶段 N」行（version-cycle 续跑固定点）
 if ! grep -qE '^\*\*状态：阶段 [1-6]' "$readme"; then
   echo "MISSING status: $readme 缺「**状态：阶段 N（…）**」行"

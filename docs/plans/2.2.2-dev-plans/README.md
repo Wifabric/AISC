@@ -1,8 +1,8 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 4 · [preview.5 已发布并覆盖升级，真机验收未通过](preview5.md)。U-23 旧包残留、U-24 桌面终端空白待主开发裁定。未开启下一批。**
+**状态：阶段 4 · blocked · 等待主开发裁定反馈处理，未开启下一批。**
 
-**preview.5 实施范围** · [U-22 · Claude 与 Codex 使用原生路由并迁移旧聚合配置](preview4.md#u-22)。路由遵循原生队列，原聚合引擎自动迁移至路由，沿用聚合已启用名单及排序，空名单保持为空并提示手动启用供应商。本期移除聚合入口及相关 UI，聚合能力待 CLI 上游支持后再补充。已纳入第 13 批。
+**最新验收** [preview.5 · BLOCKED](preview5.md)
 
 [preview.4 复盘落实与验收边界](owners/preview4-retro.md) · [preview.4 真机复测](preview4.md) · [第 13 批交接及第 12 批历史](owners/implementation/HANDOFF.md) · [评审修复复核](owners/b12-review.evidence.md) · [第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
 
@@ -86,4 +86,4 @@ Workbench 2.2.2（PATCH），共 20 项 D-1…D-22：8 悬账/WRITEBACK + 11 反
 
 截至 `bf88ea3d`，集成分支已合入工单 01（`a9fd44d1`）、02（`6dd4f2b1`）、03（`f7beb25d`）、04（`bf88ea3d`）、06（`7df29472`）。该提交的 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/49064647964) 通过。安装版验收仍待工单 08 完成。
 
-随后已合入工单 05（`e7c7e7ee`）、07（`dcec4a9a`）和 08 的复测工具（`a46130b0`）。[该提交的 Workbench CI](https://github.com/Wifabric/AISC/actions/runs/49068543141) 通过。评审修复 `08999387` 已合入 `36f452b5`，见 [PR #142](https://github.com/Wifabric/AISC/pull/142) 和[第 13 批交接](owners/implementation/HANDOFF.md)。依赖更新前的 PR 提交 `39d0d3f5` 已通过 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/49070611337)。更新后须重新验证再合入 develop，同一 develop 提交的三条 push CI 和发布门禁通过后，方可触发 `v2.2.2-preview.5` 构建。[工单 08 安装版四项验收](owners/b47.evidence.md)均为 NOT RUN。
+随后已合入工单 05（`e7c7e7ee`）、07（`dcec4a9a`）和 08 的复测工具（`a46130b0`）。[该提交的 Workbench CI](https://github.com/Wifabric/AISC/actions/runs/49068543141) 通过。评审修复 `08999387` 已合入 `36f452b5`，见 [PR #142](https://github.com/Wifabric/AISC/pull/142) 和[第 13 批交接](owners/implementation/HANDOFF.md)。

@@ -42,3 +42,9 @@
   - **Rust data-root —— 纯路径哈希**：`workbench/src-tauri/src/data_root.rs:126-133` `workspace_hash_v1 = "sha256-v1:" + sha256(路径)`，镜像 Python `src/aisc/domain/data_root.py:62-81`。
 - 全仓**无自动 host 指纹**读取（无 `/etc/machine-id`、无 Windows `MachineGuid`、无 hostname 用于身份）；唯一机器区分是 `remoteMachines` 用户配置，且只覆盖远端 SSH——本地主机无 profile。
 - 改 D-2 的正确姿势：让 reconcile/lease/registry 复用 history 的 machine 维度（或统一三处），不新造第四套口径。
+
+## 安装版验收
+
+- 终端从 CLI 经 PTY、Rust IPC、WebView2 和 xterm 到达用户。tmux 只覆盖 CLI 侧。改动任一层后，用安装版检查首屏、键盘响应和 WebView 异常。分别记录可见窗口和隐藏窗口。
+- 升级从依赖锁定经 Bundle 清单、NSIS 同目录覆盖、已安装文件校验，再到 Docker 镜像和工作区。改锁或安装规则时，检查上次发行的旧包是否残留。保留升级前数据标记及首次失败。
+- [执行入口与证据范围](../../scripts/acceptance/README.md)
