@@ -573,6 +573,10 @@ type DisplayFailure = "write-timeout" | "write-error" | "refresh-error" | "rebui
 const displayFailure = ref<DisplayFailure | null>(null);
 let recovering = false;
 let replaying = false;
+// Keep the exact unacknowledged batch even if the rolling window advances.
+// Only parser replies form a prefix. Keystrokes, mouse and focus never do.
+let pendingBatch: { chunks: string[]; end: number; replies: number } | null = null;
+let replyIndex = 0;
 let writeTimer: number | null = null;
 
 function cancelWriteDeadline() {
@@ -628,7 +632,11 @@ function writeStreamBatch(chunks: string[], replay: boolean, onReady?: () => voi
       cancelWriteDeadline();
       replaying = false;
       // Require progress on live output before granting another attempt.
-      if (!replay) recovering = false;
+      if (!replay && pendingBatch) {
+        consumed = pendingBatch.end;
+        pendingBatch = null;
+        recovering = false;
+      }
       onReady?.();
       drainStream();
     });
@@ -639,12 +647,18 @@ function writeStreamBatch(chunks: string[], replay: boolean, onReady?: () => voi
 
 function drainStream() {
   if (!term || displayFailure.value || writeTimer !== null) return;
+  if (pendingBatch) {
+    replyIndex = 0;
+    writeStreamBatch(pendingBatch.chunks, false);
+    return;
+  }
   const chunks = store.paneStreams[props.paneId] ?? [];
   const total = store.streamCursor[props.paneId] ?? 0;
   const from = computeDisplayFrom(consumed, total, chunks.length);
   if (from >= chunks.length) return;
-  consumed = total;
-  writeStreamBatch(chunks.slice(from), false);
+  pendingBatch = { chunks: chunks.slice(from), end: total, replies: 0 };
+  replyIndex = 0;
+  writeStreamBatch(pendingBatch.chunks, false);
 }
 
 /** G-06 (A-G06-3): rebuild the Terminal view in place for renderer/font-family
@@ -2183,7 +2197,14 @@ function createView(host: HTMLElement) {
 
   const target = term;
   target.onData(data => {
-    if (target === term && !displayFailure.value && !replaying) onTermData(data);
+    if (target !== term || displayFailure.value || replaying) return;
+    if (pendingBatch && isTerminalGeneratedInput(data) && !/^\x1b\[[IO<]/.test(data)) {
+      // A fault can happen between two responses in the same xterm write.
+      // Skip only the prefix already forwarded, including repeated queries.
+      if (replyIndex++ < pendingBatch.replies) return;
+      pendingBatch.replies++;
+    }
+    onTermData(data);
   });
   target.attachCustomKeyEventHandler(event =>
     target === term && !displayFailure.value && !replaying && onTermCustomKey(event),
