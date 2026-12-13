@@ -1,8 +1,8 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 5 · 2.2.2 收尾，preview.7 已签收，正式发布等待主开发裁定。**
+**状态：阶段 5 · 2.2.2 收尾，preview.7 已签收，[正式发布已获授权](decisions.md#D-60)，待核验发布结果。**
 
-第 15 批 [D-47 至 D-53](decisions.md#D-47) 覆盖 U-26、U-27。[PR #161](https://github.com/Wifabric/AISC/pull/161) 已合入 develop，CI 通过后发布 preview.7。[安装版 #160](https://github.com/Wifabric/AISC/issues/160) 已实测，路由主要场景通过，Claude 官方刷新和终端滚动验收仍有 [U-28](decisions.md#U-28)、[U-29](decisions.md#U-29)。按 [D-54 至 D-59](decisions.md#D-54) 进入收尾，U-28 转下一版，U-29 和缺测项[后续补验](BLOCKED.md)。[正式版说明草稿](../../releases/v2.2.2.md)已备，尚未授权正式发布。见[交接](owners/implementation/HANDOFF.md)、[批次记录](evidence/batch-15.txt)、[工单图](batch-15-tickets.md)及[复测单](owners/b62.evidence.md)。
+第 15 批 [D-47 至 D-53](decisions.md#D-47) 覆盖 U-26、U-27。[PR #161](https://github.com/Wifabric/AISC/pull/161) 已合入 develop，CI 通过后发布 preview.7。[安装版 #160](https://github.com/Wifabric/AISC/issues/160) 已实测，路由主要场景通过，Claude 官方刷新和终端滚动验收仍有 [U-28](decisions.md#U-28)、[U-29](decisions.md#U-29)。按 [D-54 至 D-59](decisions.md#D-54) 进入收尾，U-28 转下一版，U-29 和缺测项[后续补验](BLOCKED.md)。[正式版说明](../../releases/v2.2.2.md)已定稿。见[交接](owners/implementation/HANDOFF.md)、[批次记录](evidence/batch-15.txt)、[工单图](batch-15-tickets.md)及[复测单](owners/b62.evidence.md)。
 
 U-23、U-24 的[八张工单](batch-14-tickets.md)已交付实现和验收工具。[PR #152](https://github.com/Wifabric/AISC/pull/152) 的代码提交 `b39fdd9b` 已通过完整本地检查和 CI。[安装版验收 #151](https://github.com/Wifabric/AISC/issues/151) 已完成自动验收和十组终端验证，[待补验及签收](decisions.md#U-25)。
 
