@@ -22,6 +22,7 @@ ROOT = HERE.parents[1]
 def cases(full):
     for agent in ("codex", "manual"):
         yield f"accept/codex_startup.py::test_startup[{agent}]"
+        yield f"accept/codex_startup.py::test_deleted_default_startup[{agent}]"
     if full:
         for fault in ("lock", "copy"):
             yield f"accept/codex_startup.py::test_fallback[{fault}]"
