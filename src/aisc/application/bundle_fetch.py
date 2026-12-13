@@ -533,23 +533,25 @@ def _verify_yazi_payload(bundle_root: Path) -> List[str]:
 
 
 def _audit_forbidden(bundle_root: Path) -> List[str]:
-    es = []
+    return [f"{reason}: {path}" for reason, path in forbidden_entries(bundle_root)]
+
+
+def forbidden_entries(bundle_root: Path):
+    """Yield the same relative paths for installed-tree preflight and strict verification."""
     for dp, dns, fns in os.walk(str(bundle_root)):
-        rp = Path(dp).relative_to(bundle_root)
-        rs = str(rp).replace("\\", "/")
+        parent = Path(dp).relative_to(bundle_root)
         for dn in dns:
             if dn == "__pycache__" or dn.startswith(".pytest_cache"):
-                es.append(f"Forbidden dir: {rs}/{dn}")
+                yield "Forbidden dir", (parent / dn).as_posix()
         for fn in fns:
-            fr = (rs + "/" + fn) if rs != "." else fn
+            relative = (parent / fn).as_posix()
             if fn.endswith(".pyc"):
-                es.append(f"Forbidden .pyc: {fr}")
-            if fn in (".env", "api-keys", ".git-credentials") and len(fr.split("/")) > 1:
-                es.append(f"Forbidden file: {fr}")
+                yield "Forbidden .pyc", relative
+            if fn in (".env", "api-keys", ".git-credentials") and parent.parts:
+                yield "Forbidden file", relative
     for fb in BUNDLE_FORBIDDEN_TOP:
         if (bundle_root / fb).exists():
-            es.append(f"Forbidden top-level: {fb}")
-    return es
+            yield "Forbidden top-level", fb
 
 
 def _verify_dockerfile_sources(df: Path, br: Path) -> List[str]:

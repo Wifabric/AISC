@@ -181,14 +181,26 @@ with sqlite3.connect(sys.argv[1]) as db:
                     if ($failure -eq 44) {
                         $lock = [IO.File]::OpenRead((Join-Path $appDir 'uninstall.exe'))
                     } else {
+                        # Inject only after the first original has moved, during the real copy.
+                        $process = Start-Process -FilePath $candidate -ArgumentList '/S' -WindowStyle Hidden -PassThru
+                        do {
+                            $moved = Get-ChildItem -LiteralPath $appDir -Force -Directory -Filter '.aisc-rollback-*' |
+                                Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName '0') }
+                            if ($process.HasExited) { throw 'Installer exited before replacement injection.' }
+                            Start-Sleep -Milliseconds 10
+                        } until ($moved)
                         Set-Content -LiteralPath $forbidden -Value 'keep'
+                        $process.WaitForExit()
+                        $status = $process.ExitCode
+                        if ((Get-Content -LiteralPath $forbidden) -ne 'keep') { throw 'Probe overwritten.' }
                     }
-                    $status = (Start-Process -FilePath $candidate -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru).ExitCode
-                    if ($failure -eq 45 -and (Get-Content -LiteralPath $forbidden) -ne 'keep') { throw 'Probe overwritten.' }
+                    if ($failure -eq 44) {
+                        $status = (Start-Process -FilePath $candidate -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru).ExitCode
+                    }
                 }
             } finally {
                 if ($lock) { $lock.Dispose() }
-                if ($failure -eq 45) { Remove-Item -LiteralPath $forbidden }
+                if ($failure -eq 45 -and (Test-Path -LiteralPath $forbidden)) { Remove-Item -LiteralPath $forbidden }
             }
             if ($status -ne $failure) { throw "Expected rollback $failure, got $status" }
             if ((Get-InstallSnapshot) -cne $before) { throw "Registration or files changed after failure $failure" }

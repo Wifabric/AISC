@@ -687,6 +687,8 @@ def _build_parser() -> _AiscArgumentParser:
     for option in ("--install-dir", "--stage"):
         install.add_argument(option, type=Path, required=True)
 
+    install.add_argument("--register", nargs=3, metavar=("VERSION", "PATH_ACTION", "SIZE_KB"))
+
     preflight = mtsub.add_parser("upgrade-preflight", help="Check installed offline packages",
                                  allow_abbrev=False)
     _add_global_args(preflight, is_subparser=True)
@@ -2447,8 +2449,13 @@ def _cmd_maintenance(
 
     sub = args.maintenance_command
     if sub == "upgrade-install":
-        from aisc.application.upgrade_install import install_payload
-        return install_payload(args.stage, args.install_dir)
+        from aisc.application.upgrade_install import CLEANUP_PENDING, install_payload
+        from aisc.application.upgrade_registration import Registration, UserRegistry
+        registration = Registration(UserRegistry(), *args.register) if args.register else None
+        result, code, warnings = install_payload(args.stage, args.install_dir, registration)
+        if result.get("cleanup_pending"):
+            code = CLEANUP_PENDING
+        return result, code, warnings
     if sub == "upgrade-preflight":
         from aisc.application.upgrade_preflight import check_downloads
         result = check_downloads(args.install_dir, args.manifest)

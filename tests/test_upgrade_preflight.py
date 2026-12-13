@@ -71,3 +71,22 @@ def test_fresh_then_known_and_unrelated_files_can_proceed(tmp_path):
     assert status == 0
     assert report["obsolete"] == ["aisc-bundle/container/downloads/codex-old.tgz"]
     assert (dl / "notes.txt").read_text() == "keep"
+
+
+def test_strict_bundle_conflicts_are_reported_before_replacement(tmp_path):
+    root = tmp_path / "old" / "aisc-bundle"
+    paths = ["container/downloads/user.pyc", "config/.env", "extra/sub/api-keys",
+             "container/downloads/nested/.git-credentials", "apps/__pycache__",
+             "tests", "config/.pytest_cache-private"]
+    for name in paths:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.name in {"user.pyc", ".env", "api-keys", ".git-credentials"}:
+            path.write_bytes(b"keep")
+        else:
+            path.mkdir()
+    status, report = run_preflight(tmp_path, {"x.dat": "0" * 64})
+    assert status != 0
+    expected = {"aisc-bundle/" + name for name in paths}
+    assert set(report["conflicts"]) == expected
+    assert set((tmp_path / "report.json.txt").read_text(encoding="utf-16-le").splitlines()) == expected
