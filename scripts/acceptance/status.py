@@ -21,29 +21,51 @@ def summarize(record):
     return "ACCEPTED" if record["decision"] == "ACCEPTED" else "PENDING"
 
 
-def from_reports(record, automated, desktop):
+def terminal_evidence(report):
+    expected = {"bash-codex", "tab-codex", "bash-claude", "tab-claude", "bash", "providers"}
+    checks = report["checks"]
+    if len(checks) != len(expected) or {c.get("case") for c in checks} != expected:
+        raise ValueError("missing or duplicate terminal cases")
+    for case in checks:
+        if case["case"] == "providers":
+            continue
+        times = [case.get(k) for k in ("readyMs", "launchMs", "firstScreenMs", "responseMs")]
+        if (case.get("renderer") != report["renderer"] or case.get("inputResponse") is not True
+                or not all(type(ms) is int and ms >= 0 for ms in times)
+                or times != sorted(times) or times[-1] - times[1] > 30000):
+            raise ValueError("invalid terminal interaction evidence")
+
+
+def from_reports(record, automated, desktop, *additional):
     """Never promote smoke runs, hidden windows or mixed installers to a clean pass."""
-    if automated.get("suite") != "full" or desktop.get("suite") != "desktop":
+    runs = (desktop, *additional)
+    if automated.get("suite") != "full" or any(d.get("suite") != "desktop" for d in runs):
         raise ValueError("full and desktop reports required")
-    identities = [r.get("install", {}).get("sha256") for r in (automated, desktop)]
-    if all(identities) and identities[0] != identities[1]:
+    reports = (automated, *runs)
+    identities = {r.get("install", {}).get("sha256") for r in reports}
+    if len(identities - {None}) > 1:
         raise ValueError("different installers")
-    for report in (automated, desktop):
+    for report in reports:
         version = report.get("install", {}).get("version", "")
         if version and not version.endswith(f"-preview.{record['preview']}"):
             raise ValueError("wrong preview number")
-    merged = dict(record)
-    for key, report in (("automation", automated), ("desktop", desktop)):
-        checks = report.get("checks", [])
-        result = report["status"]
-        if result == "PASS":
+        if report["status"] == "PASS":
+            checks = report.get("checks", [])
             if not report.get("install", {}).get("sha256") or not checks or report.get("not_run"):
                 raise ValueError("incomplete evidence")
             if any(c.get("status") != "PASS" for c in checks) or report.get("errors"):
                 raise ValueError("contradictory evidence")
-            if key == "desktop" and not report.get("visible_at_end"):
-                result = "NOT RUN"
-        merged[key] = result
+    merged = dict(record, automation=automated["status"], desktop="NOT RUN")
+    if any(d["status"] == "FAIL" for d in runs):
+        merged["desktop"] = "FAIL"
+    elif (len(runs) == 2 and {d.get("renderer") for d in runs} == {"DOM", "WebGL"}
+          and all(d["status"] == "PASS" and d.get("requested_window") == "visible"
+                  and d.get("visible_at_end") is True for d in runs)):
+        if len({r.get("image", {}).get("id") for r in reports}) != 1 or not automated.get("image", {}).get("id"):
+            raise ValueError("missing or different image IDs")
+        for report in runs:
+            terminal_evidence(report)
+        merged["desktop"] = "PASS"
     if automated.get("intervened") and merged["intervention"] == "none":
         raise ValueError("missing intervention record")
     if automated.get("first_status") == "FAIL" and merged["upgrade"] == "PASS" and merged["intervention"] != "none":
@@ -71,6 +93,8 @@ def check(plan, reports=None):
         raise ValueError("expected one acceptance block in " + name)
     record = json.loads(blocks[0])
     if reports:
+        if len(reports) not in (2, 3):
+            raise ValueError('expected full report and one or two desktop reports')
         merged = from_reports(record, *(json.loads(p.read_text(encoding="utf-8-sig")) for p in reports))
         print(json.dumps(merged, ensure_ascii=False))
         if merged != record:
@@ -90,6 +114,6 @@ def check(plan, reports=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("plan", type=Path)
-    parser.add_argument("--reports", nargs=2, type=Path, metavar=("FULL", "DESKTOP"))
+    parser.add_argument("--reports", nargs="+", type=Path, metavar="REPORT")
     args = parser.parse_args()
     check(args.plan, args.reports)

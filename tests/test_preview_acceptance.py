@@ -234,3 +234,34 @@ def test_desktop_is_a_separate_gate():
         status["from_reports"](record, full, dict(desktop, install={"sha256": "B"}))
     with pytest.raises(ValueError, match="intervention"):
         status["from_reports"](dict(record, intervention="none"), full, desktop)
+
+
+def test_desktop_matrix_needs_two_visible_runs_and_actual_interaction():
+    import runpy
+    merge = runpy.run_path(str(HERE / "status.py"))["from_reports"]
+    record = dict(preview=6, intervention="none", upgrade="PASS")
+    install = {"sha256": "A", "version": "2.2.2-preview.6"}
+    full = dict(suite="full", status="PASS", install=install, image={"id":"img"}, checks=[{"status": "PASS"}])
+
+    def run(renderer):
+        cases = ["bash-codex", "tab-codex", "bash-claude", "tab-claude", "bash"]
+        checks = [dict(case=case, renderer=renderer, status="PASS", readyMs=50, launchMs=60,
+                       firstScreenMs=30059, responseMs=30060, inputResponse=True) for case in cases]
+        checks.append(dict(case="providers", status="PASS"))
+        return dict(suite="desktop", status="PASS", install=install, image={"id":"img"}, checks=checks,
+                    renderer=renderer, requested_window="visible", visible_at_end=True)
+
+    dom, gl = run("DOM"), run("WebGL")
+    assert merge(record, full, dom)["desktop"] == "NOT RUN"
+    assert merge(record, full, dom, gl)["desktop"] == "PASS"
+    assert merge(record, full, dom, dict(gl, requested_window="hidden"))["desktop"] == "NOT RUN"
+    with pytest.raises(ValueError, match="different installers"):
+        merge(record, full, dom, dict(gl, install={"sha256": "B"}))
+    with pytest.raises(ValueError, match="image IDs"):
+        merge(record, full, dom, dict(gl, image={"id": "old"}))
+    for change in (dict(renderer="DOM"), dict(responseMs=30061), dict(inputResponse=False),
+                   dict(case="bash"), dict(firstScreenMs=None)):
+        gl = run("WebGL")
+        gl["checks"][0].update(change)
+        with pytest.raises(ValueError, match="terminal"):
+            merge(record, full, dom, gl)
