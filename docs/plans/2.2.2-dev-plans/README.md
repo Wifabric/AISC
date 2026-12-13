@@ -1,8 +1,8 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 4（preview.5 发布准备，D-36 已授权 PR #142 验证后合入 develop 及第四次 CI 预览。Codex 目标 0.177.4，依赖更新与门禁待验证。尚未合并或发布，新安装版 U-19～U-22 验收 NOT RUN）**
+**状态：阶段 4 · [preview.5 已发布并覆盖升级，真机验收未通过](preview5.md)。U-23 旧包残留、U-24 桌面终端空白待主开发裁定。未开启下一批。**
 
-**preview.5 待解决问题** · [U-22 · Claude 与 Codex 使用原生路由并迁移旧聚合配置](preview4.md#u-22)。路由遵循原生队列，原聚合引擎自动迁移至路由，沿用聚合已启用名单及排序，空名单保持为空并提示手动启用供应商。本期移除聚合入口及相关 UI，聚合能力待 CLI 上游支持后再补充。已纳入第 13 批。
+**preview.5 实施范围** · [U-22 · Claude 与 Codex 使用原生路由并迁移旧聚合配置](preview4.md#u-22)。路由遵循原生队列，原聚合引擎自动迁移至路由，沿用聚合已启用名单及排序，空名单保持为空并提示手动启用供应商。本期移除聚合入口及相关 UI，聚合能力待 CLI 上游支持后再补充。已纳入第 13 批。
 
 [preview.4 复盘落实与验收边界](owners/preview4-retro.md) · [preview.4 真机复测](preview4.md) · [第 13 批交接及第 12 批历史](owners/implementation/HANDOFF.md) · [评审修复复核](owners/b12-review.evidence.md) · [第 12 批工单图](owners/implementation/SPEC.md#第-12-批工单图) · [修复规格](SPEC.md) · [门禁缺项](BLOCKED.md)
 

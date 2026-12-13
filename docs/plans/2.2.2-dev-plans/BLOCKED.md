@@ -64,3 +64,7 @@ PR #132 已合入 develop，三条 CI、标签构建、哈希核对、覆盖升�
 1. 依赖更新前的 `39d0d3f5` 已通过 [PR CI](https://github.com/Wifabric/AISC/actions/runs/49070611337)。按 [D-36](decisions.md) 将 Codex 更新至 0.177.4，复核依赖与更新后的 PR，验证通过后合入 develop。
 2. 同一干净 develop 提交须通过 Workbench、CLI、Linux/macOS 三条 push CI 和发布门禁。预览入口引用 `docs/plans/2.2.2-dev-plans/decisions.md#D-36` 作为第四次 CI 预览的授权依据，核对远端编号后再触发 `v2.2.2-preview.5`。
 3. 尚未构建或安装 preview.5。核对 CI 安装包和 SHA-256 后执行[工单 08](owners/b47.evidence.md) 的安装版真机验收。四项结果仍为 NOT RUN。
+
+## 2026-12-13 · preview.5 已安装，验收未通过
+
+D-36 的合并、依赖、CI 和发布门禁已完成。按 [D-37](decisions.md#D-37) 覆盖安装后，旧包残留导致校验失败，移出旧包后自动化通过。桌面 Codex 标签及 Bash 中启动 Codex 均未显示交互页。见 [U-23、U-24 与未覆盖项](preview5.md)。#141 保持待验，等待主开发裁定。
