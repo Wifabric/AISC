@@ -1288,9 +1288,56 @@ def _serialize_codex_mutation(operation):
     return run
 
 
+def native_proxy_state(agent: str) -> tuple[int, bool, bool]:
+    """Return configured port, verified running state and automatic failover."""
+    # Even 'proxy show' and 'failover list' in 5.13 can restore direct
+    # credentials over a blocked empty route. Inspect the DB and daemon only.
+    with closing(sqlite3.connect(f"file:{_db_path().as_posix()}?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT enabled, auto_failover_enabled "
+                         "FROM proxy_config WHERE app_type=?", (agent,)).fetchone()
+        # proxy_config.listen_port is the shared legacy port, even for Codex.
+        prefs = db.execute("SELECT value FROM settings WHERE key='proxy_preferences_cli_only'").fetchone()
+    default = 15721 if agent == "claude" else 15722
+    try:
+        apps = json.loads(prefs[0]).get("apps", {}) if prefs else {}
+        port = apps.get(agent, {}).get("preferredPort", default)
+    except (ValueError, TypeError, AttributeError):
+        port = None
+    if not row or any(flag not in (0, 1) for flag in row) or type(port) is not int or not 0 < port < 65536:
+        raise AdapterError(ERR_CLI, f"Cannot read {agent} proxy configuration")
+    enabled, failover = row
+    result = run_cli(["daemon", "status"], "", [])
+    text = result.stdout or ""
+    active = re.search(rf"(?m)^\s*takeovers: .*\b{agent}=(true|false)\b", text)
+    worker = re.search(rf"(?m)^\s*worker\[{agent}\]:\s+127\.0\.0\.1:(\d+) \(pid \d+\)$", text)
+    # Disabling the last worker also removes the daemon socket.
+    stopped = text.startswith("daemon not reachable: No such file or directory")
+    if result.returncode or not (active or stopped):
+        raise AdapterError(ERR_CLI, f"Cannot read {agent} proxy status")
+    running = bool(active and active[1] == "true")
+    if (running != enabled or (worker[1] if worker else None) != (str(port) if running else None)
+            or running != _tcp_listening(port, attempts=1, delay=0)):
+        raise AdapterError(ERR_CLI, f"Cannot verify {agent} proxy listener on port {port}")
+    return port, running, bool(failover)
+
+
+def verify_native_queue(agent, ordered):
+    if native_proxy_state(agent) != (NATIVE_PORTS[agent], bool(ordered), bool(ordered)):
+        raise AdapterError(ERR_CLI, f"Cannot verify {agent} proxy and automatic failover")
+    with closing(sqlite3.connect(f"file:{_db_path().as_posix()}?mode=ro", uri=True)) as db:
+        queue = [row[0] for row in db.execute(
+            "SELECT id FROM providers WHERE app_type=? AND in_failover_queue=1 "
+            "ORDER BY sort_index NULLS LAST, id", (agent,))]
+    if queue != ordered:
+        raise AdapterError(ERR_CLI, f"Cannot verify {agent} failover queue order")
+
+
 @_serialize_codex_mutation
 def sync_native_queue(agent: str, ordered: list[str]) -> None:
     """Keep the daemon running across reorders. Only cc-switch handles requests."""
+    port, running, _ = native_proxy_state(agent)
+    if port != NATIVE_PORTS[agent]:
+        raise AdapterError(ERR_CLI, f"{agent} proxy port {port} requires migration to {NATIVE_PORTS[agent]}")
     snapshot = read_snapshot(agent)
     secrets = snapshot_secrets(agent, snapshot)
 
@@ -1307,9 +1354,6 @@ def sync_native_queue(agent: str, ordered: list[str]) -> None:
             return {r[0] for r in db.execute(
                 "SELECT id FROM providers WHERE app_type=? AND in_failover_queue=1", (agent,))}
 
-    port = NATIVE_PORTS[agent]
-    if _proxy_listen_port(agent) != port:
-        _cli(["proxy", "-a", agent, "config", "--listen-port", str(port)], secrets=secrets)
     if not ordered:
         # Disabling takeover restores direct credentials. Block that path
         # too, keeping unrelated live settings and the stored provider intact.
@@ -1368,7 +1412,7 @@ def sync_native_queue(agent: str, ordered: list[str]) -> None:
                         _db_merge_meta(agent, pid, missing)
         if read_queue() != ordered:
             raise AdapterError(ERR_CLI, f"Cannot verify {agent} failover queue order")
-    if not _tcp_listening(port, attempts=1):
+    if not running:
         _cli_switch(agent, ordered[0], secrets)
         _cli(["proxy", "-a", agent, "enable"], secrets=secrets)
     failover("enable")
@@ -3831,7 +3875,8 @@ def main(argv: list[str] | None = None) -> int:
             import model_routes
             try:
                 result = model_routes.control(args.agent, request)
-            except (ValueError, KeyError, OSError, sqlite3.Error, model_routes.adapter()["AdapterError"]) as exc:
+            except (ValueError, KeyError, OSError, sqlite3.Error, subprocess.TimeoutExpired,
+                    model_routes.adapter()["AdapterError"]) as exc:
                 raise AdapterError(ERR_BAD_REQUEST, str(exc)) from exc
             print(json.dumps({**_envelope(args.op, True), "routing": result}))
             return 0

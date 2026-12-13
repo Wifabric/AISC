@@ -36,8 +36,8 @@ def test_empty_route_returns_to_official_without_relogin(tmp_path, monkeypatch, 
     login.write_text('{"tokens":{"access_token":"fixture"}}')
     api = routes.adapter()["sync_native_queue"].__globals__
     monkeypatch.setitem(api, "_cli", lambda *args, **kw: None)
-    monkeypatch.setitem(api, "_proxy_listen_port", lambda name: api["NATIVE_PORTS"][name])
-    monkeypatch.setitem(api, "run_cli", lambda *args: subprocess.CompletedProcess([], 0, ""))
+    monkeypatch.setitem(api, "native_proxy_state", lambda name: (api["NATIVE_PORTS"][name], False, False))
+    monkeypatch.setitem(api, "run_cli", lambda *args: subprocess.CompletedProcess([], 0, "Failover queue is empty."))
 
     def endpoint():
         if agent == "claude":
@@ -60,7 +60,7 @@ def native(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     log = []
     monkeypatch.setitem(routes.adapter(), "sync_native_queue", lambda agent, ids: log.append((agent, ids)))
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     return log
 
 
@@ -85,6 +85,8 @@ def test_upgrade_only_active_legacy_pool(tmp_path, native, agent, other, other_m
         db.execute("INSERT INTO mode VALUES(?, 'aggregate')", (agent,))
         db.execute("INSERT INTO provider_order VALUES(?, 0, 'C')", (agent,))
         db.execute("INSERT INTO mode VALUES(?, ?)", (other, other_mode))
+    assert routes.control(agent, {})["sync_pending"] and not native
+    assert routes.restore_native_route(agent)
     settings = routes.control(agent, {})
     assert settings["mode"] == "routing"
     assert [p["id"] for p in settings["providers"] if p["enabled"]] == ["C", "A"]
@@ -136,6 +138,8 @@ def test_pending_upgrade_retries_the_frozen_membership(tmp_path, native, monkeyp
             routes.restore_native_route("claude")
     routes.control("claude", {})
     routes.control("claude", {})
+    assert not native
+    assert routes.restore_native_route("claude")
     assert native == [("claude", ["A"])]
     other = tmp_path / "other"
     other.mkdir()
@@ -147,11 +151,11 @@ def test_pending_upgrade_retries_the_frozen_membership(tmp_path, native, monkeyp
     ({"action": "eligibility", "provider": "A", "policy": "disabled"}, ["B"]),
     ({"action": "reorder", "order": ["B", "A"]}, ["B", "A"]),
 ])
-def test_get_reconciles_interrupted_queue_change(tmp_path, native, monkeypatch, action, expected):
+def test_get_preserves_interrupted_queue_change_until_explicit_sync(tmp_path, native, monkeypatch, action, expected):
     create_db(tmp_path)
     seed(tmp_path, "claude", "A", current=True, aiscAggregatePolicy="enabled")
     seed(tmp_path, "claude", "B", aiscAggregatePolicy="enabled")
-    routes.control("claude", {})
+    assert routes.restore_native_route("claude")
     assert native == [("claude", ["A", "B"])]
 
     def fail(agent, ordered):
@@ -163,6 +167,8 @@ def test_get_reconciles_interrupted_queue_change(tmp_path, native, monkeypatch, 
         with pytest.raises(OSError):
             routes.control("claude", action)
         assert routes.control("claude", {})["sync_pending"]
+    assert routes.control("claude", {})["sync_pending"]
+    assert routes.restore_native_route("claude")
     result = routes.control("claude", {})
     assert not result.get("sync_pending")
     assert [p["id"] for p in result["providers"] if p["enabled"]] == expected
@@ -224,16 +230,17 @@ def test_native_moves_preserve_metadata_and_reordered_pool_after_restart(tmp_pat
     monkeypatch.setitem(api, "_cli_switch", lambda *args: None)
     monkeypatch.setitem(api, "run_cli", listed)
     monkeypatch.setitem(api, "_tcp_listening", lambda *args, **kwargs: True)
-    monkeypatch.setitem(api, "_proxy_listen_port", lambda agent: 15701)
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: None)
+    monkeypatch.setitem(api, "native_proxy_state", lambda agent: (15701, True, True))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     assert routes.restore_native_route("claude")
     with monkeypatch.context() as patch:
         patch.setitem(api, "_cli", lambda *args, **kw: None)  # move silently ignored
         with pytest.raises(routes.RouteError, match="queue"):
             routes.control("claude", {"action": "reorder", "order": ["C", "B", "A"]})
     routes.control("claude", {})
-    assert queue == ["C", "A"]
+    assert queue == ["A", "C"]
     assert routes.restore_native_route("claude")
+    assert queue == ["C", "A"]
     rows = routes.control("claude", {})["providers"]
     assert [row["id"] for row in rows if row["enabled"]] == ["C", "A"]
     meta = {r["id"]: r["meta"] for r in api["read_snapshot"]("claude")}

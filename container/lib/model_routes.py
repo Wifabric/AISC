@@ -5,12 +5,12 @@ import os
 import re
 import runpy
 import sqlite3
+import subprocess
 import tempfile
 import tomllib
 from contextlib import closing, contextmanager
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import urlsplit
 
 
 class RouteError(ValueError):
@@ -336,13 +336,12 @@ def _sync_queue(db, agent):
             api["_db_merge_meta"](agent, pid, {"aiscRoutingPolicy": setting})
     try:
         api["sync_native_queue"](agent, ordered)
+        check_entrypoint(agent, ordered)
     except api["AdapterError"] as exc:
         raise RouteError(str(exc)) from exc
-    if ordered:
-        check_entrypoint(agent)
 
 
-def check_entrypoint(agent):
+def check_entrypoint(agent, ordered):
     api = adapter()
     port = api["NATIVE_PORTS"][agent]
     if agent == "claude":
@@ -352,8 +351,9 @@ def check_entrypoint(agent):
         path = api["_codex_config_dir"]() / "config.toml"
         data = tomllib.loads(path.read_text())
         url = data.get("model_providers", {}).get(data.get("model_provider"), {}).get("base_url", "")
-    entry = urlsplit(url)
-    if entry.hostname != "127.0.0.1" or entry.port != port or not api["_tcp_listening"](port, attempts=1):
+    api["verify_native_queue"](agent, ordered)
+    expected = f"http://127.0.0.1:{port}" + ("/v1" if agent == "codex" else "")
+    if url != expected:
         raise RouteError("Re-activate a third-party provider and reopen sessions using the old connection")
 
 
@@ -361,14 +361,8 @@ def control(agent, request):
     action = request.get("action", "get")
     if action not in ("get", "mode", "eligibility", "reorder"):
         raise RouteError("Unknown routing operation")
-    # Reconcile on read, but keep correction available if a candidate is
-    # persistently rejected. Writes supersede the failed queue directly.
-    pending = prepare_upgrade(agent)
-    if action == "get" and pending:
-        try:
-            restore_native_route(agent, pending_only=True)
-        except (ValueError, OSError, sqlite3.Error, adapter()["AdapterError"]):
-            pass  # The durable marker below distinguishes intent from live state.
+    # Reads may record drift, but never run a potentially disruptive repair.
+    prepare_upgrade(agent)
     with state() as db:
         providers, active = candidate_catalog(agent)
         changing = action != "get"
@@ -432,7 +426,7 @@ def control(agent, request):
         if changing:
             if mode == "routing":
                 # Persist the intended order/mode before native edits. Reuse
-                # startup recovery so reads retry failures before returning.
+                # startup recovery to apply the committed intent.
                 db.execute("INSERT OR REPLACE INTO pending_route VALUES(?)", (agent,))
                 db.commit()
                 restore_native_route(agent, before, pending_only=True)
@@ -443,6 +437,15 @@ def control(agent, request):
             # Return the post-switch snapshot to the sidebar in this response.
             providers, active = candidate_catalog(agent)
         pending = db.execute("SELECT 1 FROM pending_route WHERE agent=?", (agent,)).fetchone()
+        if not changing and mode == "routing" and not pending:
+            try:
+                ordered = [pid for pid, (view, _) in _ordered_items(db, agent, providers)
+                           if eligible(view)]
+                check_entrypoint(agent, ordered)
+            except (ValueError, OSError, KeyError, TypeError, AttributeError, sqlite3.Error,
+                    subprocess.TimeoutExpired, adapter()["AdapterError"]):
+                db.execute("INSERT OR REPLACE INTO pending_route VALUES(?)", (agent,))
+                pending = True
         return {"mode": mode, "active": active, "sync_pending": bool(pending),
                 "providers": [{"id": pid, "name": view["name"], "models": models,
                                "current": bool(view.get("is_current")),
