@@ -1370,7 +1370,7 @@ describe("CcSwitchUiTab D-20 switch guards", () => {
 
   it.each([
     ["routing", false], ["routing", true],
-  ] as const)("blocks %s eligibility changes with a background split tab, enabled=%s", async (mode, enabled) => {
+  ] as const)("allows %s changes except disabling the last candidate with a split tab, enabled=%s", async (mode, enabled) => {
     const s = setup();
     setTabState(s, "running", "codex");
     const tab = s.tabs[0]!;
@@ -1388,18 +1388,28 @@ describe("CcSwitchUiTab D-20 switch guards", () => {
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
     const button = () => cardNamed(w, "a").get("button.start");
-    const label = button().text();
-    h.fn.mockClear();
+    if (enabled) {
+      await cardNamed(w, "b").get("button.start").trigger("click");
+      await vi.waitFor(() => expect(cardNamed(w, "b").classes()).toContain("enabled"));
+    }
     await button().trigger("click");
-    await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(cardNamed(w, "a").classes().includes("enabled")).toBe(!enabled));
+    expect(message).not.toHaveBeenCalled();
+    const last = enabled ? "b" : "a";
+    const lastButton = () => cardNamed(w, last).get("button.start");
+    const label = lastButton().text();
+    h.fn.mockClear();
+    await lastButton().trigger("click");
+    await vi.waitFor(() => expect(message).toHaveBeenCalledWith(
+      expect.stringContaining("最后一家"), expect.anything()));
     expect(h.fn).not.toHaveBeenCalled();
-    expect(button().text()).toBe(label);
+    expect(lastButton().text()).toBe(label);
     expect(ipc.closeSession).not.toHaveBeenCalled();
     expect(s.tabs[0]?.tree.kind).toBe("split");
     s.tabs = [];
-    await button().trigger("click");
+    await lastButton().trigger("click");
     await vi.waitFor(() => expect(h.fn).toHaveBeenCalledWith(s.workspace, s.runtimeId, "claude",
-      { action: "eligibility", mode, provider: "a", policy: enabled ? "disabled" : "enabled" }));
+      { action: "eligibility", mode, provider: last, policy: "disabled" }));
     w.unmount();
   });
 
@@ -1521,7 +1531,7 @@ describe("CcSwitchUiTab drag reorder (R10-2)", () => {
     await cardNamed(w, "gamma").trigger("drop");
     await vi.waitFor(() => expect(ipc.ccSwitchRouting).toHaveBeenLastCalledWith(
       "C:\\ws", "11111111-2222-4333-8444-555555555555", "claude",
-      { action: "reorder", order: ["beta", "gamma", "alpha"] },
+      expect.objectContaining({ action: "reorder", order: ["beta", "gamma", "alpha"] }),
     ));
     await vi.waitFor(() => expect(w.findAll(".card .name").map((n) => n.text()))
       .toEqual(["beta", "gamma", "alpha"]));

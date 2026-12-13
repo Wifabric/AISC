@@ -434,12 +434,18 @@ def test_syncs_full_native_queue_without_filtering_models(tmp_path, monkeypatch,
     rows["C"][0]["routing_policy"] = "disabled"
     queues = []
     api = _fake_adapter(rows)
-    api["sync_native_queue"] = lambda agent, ordered: queues.append(ordered)
+    api["sync_native_queue"] = lambda agent, ordered, *, has_open_tabs=False: queues.append(ordered)
     api["op_switch"] = lambda *args: pytest.fail("legacy dispatch")
     monkeypatch.setattr(routes, "adapter", lambda: api)
     routes.control(agent, {"action": "mode", "mode": "routing"})
     routes.control(agent, {"action": "reorder", "order": ["C", "B", "A"]})
-    for pid in ("B", "A"):
-        routes.control(agent, {"action": "eligibility", "mode": "routing",
-                                  "provider": pid, "policy": "disabled"})
+    disable = {"action": "eligibility", "mode": "routing", "policy": "disabled"}
+    routes.control(agent, dict(disable, provider="B", has_open_tabs=True))
+    with pytest.raises(routes.RouteError, match="last enabled"):
+        routes.control(agent, dict(disable, provider="A", has_open_tabs=True))
+    current = routes.control(agent, {"action": "get"})
+    assert not current["sync_pending"]
+    assert [p["id"] for p in current["providers"] if p["enabled"]] == ["A"]
+    empty = routes.control(agent, dict(disable, provider="A", has_open_tabs=False))
+    assert empty["mode"] == "routing" and not any(p["enabled"] for p in empty["providers"])
     assert queues == [["A", "B"], ["B", "A"], ["A"], []]

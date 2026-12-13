@@ -222,6 +222,12 @@ assert seen == [("C", default)]
 }))
 
 
+def worker_status():
+    status = subprocess.check_output(["cc-switch", "daemon", "status"], text=True)
+    return next(line for line in status.splitlines()
+                if line.strip().startswith(f"worker[{agent}]:") and "(pid " in line)
+
+
 def tmux(*args):
     return subprocess.check_output(["tmux", "-S", str(home / "socket"), *args], text=True)
 
@@ -310,7 +316,6 @@ try:
     for marker, head, expected in (("42", "A", "model-A"),
                                    ("43", "C", "model-X" if codex else "claude-haiku-4-5")):
         if head == "C":
-            route("reorder", order=list("CAB"))
             time.sleep(2)
         if marker == "42":
             release.clear()
@@ -321,10 +326,15 @@ try:
         if marker == "42":
             try:
                 assert holding.wait(10)
-                status = proxy_status()
+                status = worker_status()
+                # Change membership and order after the first SSE event.
+                for policy in ("disabled", "enabled"):
+                    assert not route("eligibility", provider="A", mode="routing",
+                                     policy=policy, has_open_tabs=True)["sync_pending"]
+                    assert worker_status() == status
                 for _ in range(2):
-                    assert not route("reorder", order=list("ABC"))["sync_pending"]
-                    assert proxy_status() == status  # includes running worker PID
+                    assert not route("reorder", order=list("CAB"), has_open_tabs=True)["sync_pending"]
+                    assert worker_status() == status
             finally:
                 release.set()
         wait_for("PASS" + marker)
@@ -350,11 +360,20 @@ route("reorder", order=list("BAC"))
 restart()
 request()
 assert seen == [("B", "model-B")]
-for pid in "ABC":
-    route("eligibility", mode="routing", provider=pid, policy="disabled")
-assert not route("get")["sync_pending"]
+for pid in "AB":
+    route("eligibility", mode="routing", provider=pid, policy="disabled", has_open_tabs=True)
+reply = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--agent", agent],
+                       input=json.dumps(dict(action="eligibility", mode="routing", has_open_tabs=True,
+                                             provider="c" if codex else "C", policy="disabled")),
+                       text=True, capture_output=True, timeout=30)
+assert reply.returncode and "last enabled" in reply.stdout + reply.stderr, reply
+request()
+assert seen == [("C", default)]
+empty = route("eligibility", mode="routing", provider="C", policy="disabled", has_open_tabs=False)
+assert empty["mode"] == "routing" and not empty["sync_pending"]
 restart()
-assert not route("get")["sync_pending"]
+restored = route("get")
+assert restored["mode"] == "routing" and not restored["sync_pending"]
 try:
     request()
 except OSError:
