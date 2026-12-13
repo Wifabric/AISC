@@ -9,7 +9,7 @@
  * capability-driven for every Provider row; until cc-switch hosts official
  * credentials, the native-login row cannot be deleted (and Claude's cannot
  * be edited). In direct mode, reselecting the current provider pins it.
- * R10-2: routing/aggregate expose a left ⋮⋮ drag handle (HTML5 drag) plus
+ * R10-2: routing expose a left ⋮⋮ drag handle (HTML5 drag) plus
  * ▲/▼ buttons for touch/keyboard — the card list order IS the fallback chain.
  */
 import { computed } from "vue";
@@ -23,15 +23,15 @@ const props = withDefaults(defineProps<{
   canEdit: boolean;
   canRemove: boolean;
   /** R10-1: highlight follows the active connection mode. Direct marks the
-   * unique current row; routing/aggregate mark candidate-pool membership and
+   * unique current row; routing mark candidate-pool membership and
    * the fallback order number. Pure presentation — activation is unchanged. */
   mode?: RoutingMode;
   enabled?: boolean;
   rank?: number | null;
-  /** R10-2: routing/aggregate only — dragging/keyboard reorders the list. */
+  /** R10-2: routing only — dragging/keyboard reorders the list. */
   reorderable?: boolean;
   /** D-20 subitem 6: the official subscription is direct-only; its 启用
-   * button is disabled in routing/aggregate. */
+   * button is disabled in routing. */
   official?: boolean;
 }>(), { mode: "direct", enabled: false, rank: null, reorderable: false, official: false });
 const emit = defineEmits<{
@@ -98,7 +98,7 @@ function onDragStart(event: DragEvent): void {
 
 <template>
   <!-- R10-1: the active card is accent-bordered and tinted, with a 当前 badge
-       (direct) or 已启用 badge + fallback rank (routing/aggregate). -->
+       (direct) or 已启用 badge + fallback rank (routing). -->
   <div class="card" :class="{
          current: isDirect && provider.is_current,
          enabled: !isDirect && isActive,

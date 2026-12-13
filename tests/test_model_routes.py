@@ -123,7 +123,7 @@ def test_native_retry_identity_scopes_the_same_input_to_one_conversation():
     assert shim.turn_identity("codex", {}, "/v1/responses", {"model": "m"})[1] is None
 
 
-def test_aggregate_default_and_enabled_catalog(tmp_path, monkeypatch):
+def test_legacy_enabled_catalog(tmp_path, monkeypatch):
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
     providers = {
         pid: (dict(id=pid, name=pid, is_current=pid == "current", **settings), ["m"])
@@ -134,14 +134,14 @@ def test_aggregate_default_and_enabled_catalog(tmp_path, monkeypatch):
         ]
     }
     monkeypatch.setattr(routes, "catalog", lambda agent: (providers, True))
-    assert routes.control("codex", {})["mode"] == "aggregate"
+    assert routes.control("codex", {})["mode"] == "direct"
     # D-19: the user's card order is the fallback priority; `is_current` no
     # longer forces itself to the front. The mocked catalog's insertion order
     # (queue, current, override) is the default global order.
     assert list(routes.aggregate_providers("codex")) == ["queue", "current", "override"]
     routes.pin_direct("codex")
     assert routes.policy("codex")[0] == "direct"
-    assert routes.policy("claude")[0] == "aggregate"
+    assert routes.policy("claude")[0] == "direct"
 
 
 def test_aggregate_models_is_a_ordered_deduplicated_union(tmp_path, monkeypatch):
@@ -209,7 +209,7 @@ def _fake_adapter(rows):
             "_point_stub_at_shim": lambda agent: None}
 
 
-def test_routing_and_aggregate_candidate_pools_are_independent(tmp_path, monkeypatch):
+def test_legacy_writes_are_rejected_without_changing_routing(tmp_path, monkeypatch):
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
     rows = {pid: (dict(id=pid, name=pid, is_current=pid == "A"), ["m"])
             for pid in ["A", "B", "C"]}
@@ -225,15 +225,11 @@ def test_routing_and_aggregate_candidate_pools_are_independent(tmp_path, monkeyp
                                   "provider": pid, "policy": "enabled"})
     assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]} == {
         "A": True, "B": True, "C": True}
-    # The aggregate pool starts fresh (only the current provider). Enabling C
-    # there must not disturb the routing pool.
-    routes.control("claude", {"action": "mode", "mode": "aggregate"})
-    routes.control("claude", {"action": "eligibility", "mode": "aggregate",
-                              "provider": "C", "policy": "enabled"})
-    assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]} == {
-        "A": True, "B": False, "C": True}
-    # Back to routing: B/C routing state survived the aggregate edits.
-    routes.control("claude", {"action": "mode", "mode": "routing"})
+    with pytest.raises(routes.RouteError):
+        routes.control("claude", {"action": "mode", "mode": "aggregate"})
+    with pytest.raises(routes.RouteError):
+        routes.control("claude", {"action": "eligibility", "mode": "aggregate",
+                                  "provider": "C", "policy": "disabled"})
     assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]} == {
         "A": True, "B": True, "C": True}
 
@@ -337,8 +333,8 @@ def test_official_subscription_is_displayed_but_direct_only(tmp_path, monkeypatc
     assert "claude-official" in by_id
     assert by_id["claude-official"]["models"] == ["official-model"]
     assert by_id["claude-official"]["official"] is True
-    # The native current row is listed, but aggregate is not a home for it.
-    assert by_id["claude-official"]["enabled"] is False
+    assert settings["mode"] == "direct"
+    assert by_id["claude-official"]["enabled"] is True
     official_view = routes.official_candidates("claude")["claude-official"][0]
     assert not routes.eligible(official_view, "routing")
     assert not routes.eligible(official_view, "aggregate")
@@ -379,13 +375,12 @@ def test_disabled_policy_stops_the_current_provider_from_the_pool(tmp_path, monk
     monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
 
     # The current row is eligible by default.
-    assert "cur" in routes.aggregate_providers("claude")
+    routes.control("claude", {"action": "mode", "mode": "routing"})
     assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]}["cur"] is True
 
     # Disabling it removes it from the pool despite `is_current`.
-    routes.control("claude", {"action": "eligibility", "mode": "aggregate",
+    routes.control("claude", {"action": "eligibility", "mode": "routing",
                               "provider": "cur", "policy": "disabled"})
-    assert "cur" not in routes.aggregate_providers("claude")
     assert {p["id"]: p["enabled"] for p in routes.control("claude", {})["providers"]}["cur"] is False
 
     # Direct mode is unaffected: the same row is still the single current.
@@ -460,19 +455,16 @@ def test_codex_switching_verifies_each_entrypoint_after_activation(tmp_path, mon
     monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
     order = []
     monkeypatch.setattr(routes, "adapter", lambda: {
+        "read_snapshot": lambda agent: [],
         "op_switch": lambda agent, pid: None,
         "sync_native_queue": lambda agent, ordered: order.append(ordered),
         "_point_stub_at_shim": lambda agent: order.append(f"stub:{agent}"),
     })
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native=False: order.append(("check", native)))
 
-    routes.control("codex", {"action": "mode", "mode": "aggregate"})
-    assert routes.control("codex", {})["mode"] == "aggregate"
-    assert order == ["stub:codex", ("check", False)]  # heal BEFORE check
-
     routes.control("codex", {"action": "mode", "mode": "routing"})
     assert routes.control("codex", {})["mode"] == "routing"
-    assert order == ["stub:codex", ("check", False), ["A", "B"], ("check", True)]
+    assert order == [["A", "B"], ("check", True)]
 
 
 def test_aggregate_mode_with_no_third_party_fails_fast(tmp_path, monkeypatch):
@@ -486,7 +478,7 @@ def test_aggregate_mode_with_no_third_party_fails_fast(tmp_path, monkeypatch):
 
 
 def test_switching_with_official_current_activates_a_third_party(tmp_path, monkeypatch):
-    """官方订阅为当前、但有已启用的第三方候选时，切 routing/aggregate 应
+    """官方订阅为当前、但有已启用的第三方候选时，切 routing 应
     激活第一个可派发第三方（op_switch），而不是报
     「Activate a third-party provider」。"""
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
@@ -498,19 +490,20 @@ def test_switching_with_official_current_activates_a_third_party(tmp_path, monke
     switched = []
     order = []
     monkeypatch.setattr(routes, "adapter", lambda: {
-        "op_switch": lambda agent, pid: switched.append((agent, pid)),
+        "read_snapshot": lambda agent: [],
+        "sync_native_queue": lambda agent, ordered: switched.append((agent, ordered[0])),
         "_point_stub_at_shim": lambda agent: order.append(f"stub:{agent}"),
     })
-    monkeypatch.setattr(routes, "check_entrypoint", lambda agent: order.append(f"check:{agent}"))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native: order.append(f"check:{agent}"))
 
-    routes.control("codex", {"action": "mode", "mode": "aggregate"})
+    routes.control("codex", {"action": "mode", "mode": "routing"})
     assert switched == [("codex", "A")]  # activated the first dispatchable
-    assert routes.control("codex", {})["mode"] == "aggregate"
-    assert order == ["stub:codex", "check:codex"]
+    assert routes.control("codex", {})["mode"] == "routing"
+    assert order == ["check:codex"]
 
 
 def test_switching_repoints_current_to_ordered_head(tmp_path, monkeypatch):
-    """preview.6 #3: 已有 current（active=True）时切 routing/aggregate，op_switch
+    """preview.6 #3: 已有 current（active=True）时切 routing，op_switch
     必须重指到 provider_order 的 seq-0（侧边栏排序1），而不是沿用旧 current、
     也不是 catalog 的 sort_index 序。"""
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
@@ -522,15 +515,14 @@ def test_switching_repoints_current_to_ordered_head(tmp_path, monkeypatch):
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native=False: None)
     switched = []
     monkeypatch.setattr(routes, "adapter", lambda: {
-        "op_switch": lambda agent, pid: switched.append((agent, pid)),
+        "read_snapshot": lambda agent: [],
+        "sync_native_queue": lambda agent, ordered: switched.append((agent, ordered[0])),
         "_point_stub_at_shim": lambda agent: None,
     })
     # 侧边栏顺序 C 第一；catalog（sort_index）序和 current 都指向 A。
     routes.control("codex", {"action": "reorder", "order": ["C", "B", "A"]})
-    # 默认模式即 aggregate：排序落盘后 rank-1 已经接管派发（子项 8）。
-    assert switched[-1] == ("codex", "C")
-    switched.clear()
-    routes.control("codex", {"action": "mode", "mode": "aggregate"})
+    assert not switched  # direct mode ignores routing order
+    routes.control("codex", {"action": "mode", "mode": "routing"})
     # 落到 provider_order 头 C，而非 current A / catalog 头 A。
     assert switched == [("codex", "C")]
 
@@ -615,6 +607,13 @@ def test_reorder_in_active_mode_repoints_dispatch(tmp_path, monkeypatch):
     assert switched[-1] == "C"
 
 
+def _legacy_picker():
+    # Historical shim fixtures only. The public adapter rejects this mode.
+    with routes.state() as db:
+        db.execute("INSERT OR REPLACE INTO mode VALUES('claude', 'aggregate')")
+        routes._sync_picker(db, "claude", "aggregate")
+
+
 def test_claude_default_head_and_aggregate_picker(tmp_path, monkeypatch):
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
@@ -640,7 +639,8 @@ def test_claude_default_head_and_aggregate_picker(tmp_path, monkeypatch):
     assert routes.candidates("claude", "alpha")[0] == ["a"]
     with pytest.raises(routes.RouteError):
         routes.candidates("claude", "unrelated")
-    routes.control("claude", {"action": "mode", "mode": "aggregate"})
+    monkeypatch.setattr(routes, "prepare_upgrade", lambda agent: False)
+    _legacy_picker()
     assert switched[-1] == "blank"
 
     def picker():
@@ -675,7 +675,8 @@ def test_picker_survives_provider_rewrites(tmp_path, monkeypatch, user_action):
     _, api = _stateful_dispatch(monkeypatch, rows, "first")
     # cc-switch replaces the settings document during a provider switch.
     api["op_switch"] = lambda agent, pid: path.write_text('{"env":{"existing":"keep"}}')
-    routes.control("claude", {"action": "mode", "mode": "aggregate"})
+    monkeypatch.setattr(routes, "prepare_upgrade", lambda agent: False)
+    _legacy_picker()
     assert json.loads(path.read_text())["modelPicker"]["options"] == [{"model": "model-a"}]
     expected = original
     settings = json.loads(path.read_text())
@@ -723,6 +724,9 @@ def failover_proxy(tmp_path, monkeypatch, request):
     api = routes.adapter()
     api["AdapterError"] = RuntimeError
     monkeypatch.setattr(routes, "adapter", lambda: api)
+    monkeypatch.setattr(routes, "prepare_upgrade", lambda agent: False)
+    with routes.state() as db:
+        db.execute("INSERT OR REPLACE INTO mode VALUES(?, 'aggregate')", (agent,))
     proxy = SimpleNamespace(rows=rows, seen=[], replies={})
 
     class Upstream(BaseHTTPRequestHandler):
@@ -804,7 +808,7 @@ def test_inflight_reorder_preserves_fallback_and_refreshes_new_request(failover_
     routes.adapter()["op_switch"] = switch
     monkeypatch.setattr(routes, "catalog", lambda agent: (
         {pid: (view.copy(), models) for pid, (view, models) in proxy.rows.items()}, True))
-    routes.control("codex", {"action": "mode", "mode": mode})
+    assert routes.policy("codex")[0] == mode
     started, release = Event(), Event()
 
     def hold(handler):
@@ -830,7 +834,7 @@ def test_inflight_reorder_preserves_fallback_and_refreshes_new_request(failover_
 @pytest.mark.parametrize("mode", ["aggregate"])
 def test_inflight_reorder_during_output_keeps_stream(failover_proxy, mode):
     proxy = failover_proxy
-    routes.control("codex", {"action": "mode", "mode": mode})
+    assert routes.policy("codex")[0] == mode
     first = b'data: {"type":"response.output_text.delta","delta":"hello"}\n\n'
     done = b'data: {"type":"response.completed"}\n\n'
     release = Event()
@@ -880,7 +884,7 @@ def test_syncs_full_native_queue_without_filtering_models(tmp_path, monkeypatch,
 @pytest.mark.parametrize("mode", ["aggregate"])
 def test_failover_in_order_then_restart_at_preferred(failover_proxy, mode):
     proxy = failover_proxy
-    routes.control("codex", {"action": "mode", "mode": mode})
+    assert routes.policy("codex")[0] == mode
     for attempts in ("A", "AB", "ABC"):
         pid = attempts[-1]
         assert proxy.send() == (200, pid.encode())
@@ -899,7 +903,7 @@ def test_failover_in_order_then_restart_at_preferred(failover_proxy, mode):
 @pytest.mark.parametrize("mode", ["aggregate"])
 def test_failover_rejects_bad_request_without_replay(failover_proxy, mode):
     proxy = failover_proxy
-    routes.control("codex", {"action": "mode", "mode": mode})
+    assert routes.policy("codex")[0] == mode
     proxy.replies["A"] = 400
     status, data = proxy.send()
     assert status == 400 and b"400" in data
@@ -909,7 +913,7 @@ def test_failover_rejects_bad_request_without_replay(failover_proxy, mode):
 @pytest.mark.parametrize("mode", ["aggregate"])
 def test_failover_before_output_only(failover_proxy, mode):
     proxy = failover_proxy
-    routes.control("codex", {"action": "mode", "mode": mode})
+    assert routes.policy("codex")[0] == mode
     setup = b'data: {"type":"response.created"}\n\n'
     for failure in (401, 403, 429, 500, 599, b"", "disconnect", setup, setup + b'data: {"ty',
                     b'data: {"delta":1}\n\n', b'data: {"choices":[null]}\n\n', b'data: {"choices":[{"delta":true}]}\n\n',
@@ -936,7 +940,7 @@ def test_failover_before_output_only(failover_proxy, mode):
 @pytest.mark.parametrize("mode", ["aggregate"])
 def test_truncated_retry_does_not_complete_or_notify(failover_proxy, mode):
     proxy = failover_proxy
-    routes.control("codex", {"action": "mode", "mode": mode})
+    assert routes.policy("codex")[0] == mode
 
     def truncated(handler):
         handler.send_response(200)
@@ -1050,7 +1054,7 @@ def test_aggregate_failover_requires_a_choice_after_exhaustion(failover_proxy, d
 @pytest.mark.parametrize("reorder", [False, True])
 def test_failover_client_disconnect_stops_native_retry(failover_proxy, mode, tmp_path, has_alternate, reorder):
     proxy = failover_proxy
-    routes.control("codex", {"action": "mode", "mode": mode})
+    assert routes.policy("codex")[0] == mode
     if not has_alternate:
         proxy.rows["B"][1][:] = ["other"]
         proxy.rows["C"][1][:] = ["other"]
@@ -1092,7 +1096,7 @@ def test_native_picker_dispatch(tmp_path, failover_proxy):
     proxy.rows["C"][0]["aggregate_policy"] = "disabled"
     settings = tmp_path / "settings.json"
     settings.write_text(json.dumps({"modelPicker": {"options": [{"model": "personal"}]}}))
-    routes.control("claude", {"action": "mode", "mode": "aggregate"})
+    _legacy_picker()
     (tmp_path / ".claude.json").write_text(json.dumps({
         "theme": "dark", "hasCompletedOnboarding": True,
         "projects": {str(tmp_path): {"hasTrustDialogAccepted": True}},
@@ -1185,9 +1189,11 @@ def test_native_picker_dispatch(tmp_path, failover_proxy):
         finally:
             tmux("kill-server")
 
-    routes.control("claude", {"action": "eligibility", "provider": "B", "policy": "disabled"})
+    proxy.rows["B"][0]["aggregate_policy"] = "disabled"
+    routes.refresh_claude_picker()
     assert reopen() == [("2", "alpha"), ("3", "shared")]
-    routes.control("claude", {"action": "eligibility", "provider": "B", "policy": "enabled"})
+    proxy.rows["B"][0]["aggregate_policy"] = "enabled"
+    routes.refresh_claude_picker()
     routes.refresh_claude_picker()
     assert reopen() == [("2", "edited"), ("3", "shared"), ("4", "alpha")]
     for mode in ("routing", "direct"):
@@ -1198,7 +1204,7 @@ def test_native_picker_dispatch(tmp_path, failover_proxy):
 @pytest.mark.parametrize("mode", ["aggregate"])
 def test_first_response_deadline_ignores_setup_and_heartbeats(failover_proxy, mode, monkeypatch):
     proxy = failover_proxy
-    routes.control("codex", {"action": "mode", "mode": mode})
+    assert routes.policy("codex")[0] == mode
     monkeypatch.setattr(shim, "FIRST_RESPONSE_TIMEOUT", .35)
 
     def delayed(handler):
@@ -1223,7 +1229,7 @@ def test_first_response_deadline_ignores_setup_and_heartbeats(failover_proxy, mo
 @pytest.mark.parametrize("mode", ["aggregate"])
 def test_upstream_connection_deadline_excludes_local_listener(failover_proxy, mode, monkeypatch, tmp_path):
     proxy = failover_proxy
-    routes.control("codex", {"action": "mode", "mode": mode})
+    assert routes.policy("codex")[0] == mode
     monkeypatch.setattr(shim, "CONNECT_TIMEOUT", .4)
     # A real isolated worker accepts the POST immediately. Delay its outgoing
     # connect, then delay headers longer than the connect budget in both cases.
@@ -1265,7 +1271,7 @@ def test_upstream_connection_deadline_excludes_local_listener(failover_proxy, mo
 @pytest.mark.parametrize("mode", ["aggregate"])
 def test_idle_timeout_reports_without_replay(failover_proxy, mode, monkeypatch):
     proxy = failover_proxy
-    routes.control("codex", {"action": "mode", "mode": mode})
+    assert routes.policy("codex")[0] == mode
     monkeypatch.setattr(shim, "FIRST_RESPONSE_TIMEOUT", .3)
     monkeypatch.setattr(shim, "IDLE_TIMEOUT", .5)
     tool = b'data: {"type":"response.output_item.added","item":{"type":"function_call"}}\n\n'
@@ -1300,7 +1306,7 @@ def test_idle_timeout_reports_without_replay(failover_proxy, mode, monkeypatch):
 @pytest.mark.parametrize("mode", ["aggregate"])
 def test_empty_setup_is_not_output_but_normal_completion_is(failover_proxy, mode):
     proxy = failover_proxy
-    routes.control("codex", {"action": "mode", "mode": mode})
+    assert routes.policy("codex")[0] == mode
     setup = (b'data: {"type":"content_block_start","content_block":{"type":"thinking","thinking":""}}\n\n'
              b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":""}}\n\n'
              b'data: {"type":"response.output_item.added","item":{"type":"reasoning"}}\n\n'
@@ -1319,7 +1325,8 @@ def test_empty_setup_is_not_output_but_normal_completion_is(failover_proxy, mode
 def test_workbench_notice_source(failover_proxy, tmp_path):
     # Expose this temporary scope to the separate docker exec adapter process.
     Path("/tmp/notice").symlink_to(tmp_path, target_is_directory=True)
-    routes.control("codex", {"action": "mode", "mode": os.environ["AISC_TEST_MODE"]})
+    with routes.state() as db:
+        db.execute("INSERT OR REPLACE INTO mode VALUES(?, ?)", ("codex", os.environ["AISC_TEST_MODE"]))
     proxy = failover_proxy
     proxy.replies.update(A=503, B=401)
     assert proxy.send() == (200, b"C")
@@ -1329,7 +1336,7 @@ def test_workbench_notice_source(failover_proxy, tmp_path):
 @pytest.mark.parametrize("mode", ["aggregate"])
 def test_failover_feedback_only_for_completed_retry(failover_proxy, mode, capsys):
     proxy = failover_proxy
-    routes.control("codex", {"action": "mode", "mode": mode})
+    assert routes.policy("codex")[0] == mode
     proxy.query = "?key=private-query"
     proxy.rows["B"][0].update(name="private-config", api_key="secret-key")
 

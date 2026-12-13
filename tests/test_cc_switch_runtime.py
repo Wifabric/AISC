@@ -105,6 +105,9 @@ class CcSwitchRuntimeTests(unittest.TestCase):
         )
 
         self.assertIn('[ -s "$CODEX_CONFIG_DIR/config.toml" ]', entrypoint)
+        self.assertLess(entrypoint.index("python3 /usr/local/bin/lib/model_routes.py"),
+                        entrypoint.index("cc-switch proxy -a claude config"))
+        self.assertIn('[ "$CODEX_PROVIDER_MODE" = "direct" ]', entrypoint[daemon_ready:current_check])
         self.assertLess(current_check, import_live)
         self.assertLess(import_live, official_fallback)
         codex_proxy_enable_commands = [

@@ -12,15 +12,19 @@ try {
   page.setDefaultTimeout(5000);
   page.on("pageerror", console.error);
   const fixture = server.resolvedUrls.local[0] + "src/features/ccswitch/__tests__/providerLayout.html";
+  const cases = new Set();
   for (const agent of ["Claude", "Codex"]) {
     for (const locale of ["zh-CN", "en-US"]) {
-      for (const mode of ["routing", "aggregate", "direct"]) {
+      for (const mode of ["routing", "direct"]) {
         await page.goto(fixture + "?locale=" + locale + "&mode=" + mode + "&agent=" + agent.toLowerCase());
         await page.locator(`[aria-label="${agent}"][aria-selected=true]`).waitFor();
         await page.locator('[data-mode="' + mode + '"][aria-checked=true]').waitFor();
         await page.locator(".card").nth(5).waitFor();
+        assert.deepEqual(await page.locator("[data-mode]").evaluateAll(els => els.map(el => el.dataset.mode)), ["direct", "routing"]);
+        assert.doesNotMatch(await page.locator(".ccswitch-tab").innerText(), /aggregate|聚合/i);
         // panelLayout.ts defaults to 320 and persists this width across window maximization.
-        for (const [width, height, panel] of [[800, 600, 320], [800, 600, 240], [1920, 1080, 320], [1920, 1080, 600]]) {
+        for (const [width, height, panel] of [[800, 600, 320], [800, 600, 240], [1920, 1080, 600]]) {
+          cases.add([agent, locale, mode, panel].join("/"));
           await page.setViewportSize({ width, height });
           await page.locator("#app").evaluate(async (el, px) => {
             el.style.width = px + "px";
@@ -65,6 +69,7 @@ try {
       }
     }
   }
+  assert.equal(cases.size, 24);
 } finally {
   await browser?.close();
   await server.close();

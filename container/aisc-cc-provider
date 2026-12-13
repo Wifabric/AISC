@@ -1318,11 +1318,24 @@ def sync_native_queue(agent: str, ordered: list[str]) -> None:
     queue = re.findall(r"^│\s*\d+\s*┆\s*([^┆]+?)\s*┆", result.stdout, re.M)
     if result.returncode or sorted(queue) != sorted(ordered):
         raise AdapterError(ERR_CLI, f"Cannot verify {agent} failover queue")
-    for target, pid in enumerate(ordered):
-        position = queue.index(pid)
-        for _ in range(position - target):
-            failover("move", pid, "up")
-        queue.insert(target, queue.pop(position))
+    if queue != ordered:
+        # 5.13 rewrites provider rows during move, dropping unknown meta
+        # keys. Preserve both policies and user extensions even if a later
+        # move fails, before the head switch or any subsequent restore.
+        try:
+            for target, pid in enumerate(ordered):
+                position = queue.index(pid)
+                for _ in range(position - target):
+                    failover("move", pid, "up")
+                queue.insert(target, queue.pop(position))
+        finally:
+            after = {row["id"]: row["meta"] for row in read_snapshot(agent)}
+            for row in snapshot:
+                pid = row["id"]
+                if pid in after:
+                    missing = {k: v for k, v in row["meta"].items() if k not in after[pid]}
+                    if missing:
+                        _db_merge_meta(agent, pid, missing)
     if not _tcp_listening(port, attempts=1):
         _cli_switch(agent, ordered[0], secrets)
         _cli(["proxy", "-a", agent, "enable"], secrets=secrets)

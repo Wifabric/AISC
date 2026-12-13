@@ -437,7 +437,7 @@ export const ccSwitchTemplates = (workspace: string, runtimeId: string, agent: s
     { workspace, runtimeId, agent });
 
 export interface ModelRoutingSettings {
-  mode: "aggregate" | "routing" | "direct";
+  mode: "routing" | "direct";
   active: boolean;
   providers: { id: string; name: string; models: string[]; current: boolean; enabled: boolean;
     official: boolean; queue_enabled: boolean; policy: "inherit" | "enabled" | "disabled" }[];

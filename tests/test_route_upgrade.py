@@ -1,0 +1,149 @@
+"""Upgrade through the adapter's public settings and startup boundaries."""
+from contextlib import closing
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests.test_cc_switch_provider_adapter import create_db, seed_provider
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container/lib"))
+import model_routes as routes
+
+
+def test_new_workspace_starts_direct_for_both_engines(tmp_path, monkeypatch):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    for agent in ("claude", "codex"):
+        assert routes.control(agent, {})["mode"] == "direct"
+        assert routes.policy(agent)[0] == "direct"
+        with pytest.raises(routes.RouteError):
+            routes.control(agent, {"action": "mode", "mode": "aggregate"})
+
+
+@pytest.fixture
+def native(tmp_path, monkeypatch):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    log = []
+    monkeypatch.setitem(routes.adapter(), "sync_native_queue", lambda agent, ids: log.append((agent, ids)))
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native: None)
+    return log
+
+
+def seed(root, agent, pid, current=False, **meta):
+    config = ('model_provider = "api"\n[model_providers.api]\n'
+              'base_url = "https://example.invalid"\napi_key = "fixture"\n')
+    seed_provider(root, pid, {"ANTHROPIC_BASE_URL": "https://example.invalid",
+                              "ANTHROPIC_AUTH_TOKEN": "fixture"}, agent=agent,
+                  settings={"config": config} if agent == "codex" else None,
+                  is_current=current, meta=meta)
+
+
+@pytest.mark.parametrize("agent,other", [("claude", "codex"), ("codex", "claude")])
+@pytest.mark.parametrize("other_mode", ["routing", "direct"])
+def test_upgrade_only_active_legacy_pool(tmp_path, native, agent, other, other_mode):
+    create_db(tmp_path)
+    for engine in (agent, other):
+        seed(tmp_path, engine, "A", current=True, aiscRoutingPolicy="disabled")
+        seed(tmp_path, engine, "B", aiscRoutingPolicy="enabled")
+        seed(tmp_path, engine, "C", aiscAggregatePolicy="enabled")
+    with routes.state() as db:
+        db.execute("INSERT INTO mode VALUES(?, 'aggregate')", (agent,))
+        db.execute("INSERT INTO provider_order VALUES(?, 0, 'C')", (agent,))
+        db.execute("INSERT INTO mode VALUES(?, ?)", (other, other_mode))
+    settings = routes.control(agent, {})
+    assert settings["mode"] == "routing"
+    assert [p["id"] for p in settings["providers"] if p["enabled"]] == ["C", "A"]
+    assert native == [(agent, ["C", "A"])]
+    untouched = routes.control(other, {})
+    assert untouched["mode"] == other_mode
+    assert [p["id"] for p in untouched["providers"] if p["enabled"]] == (
+        ["B"] if other_mode == "routing" else ["A"])
+    assert len(native) == 1
+    routes.control(agent, {"action": "reorder", "order": ["A", "B", "C"]})
+    routes.control(agent, {"action": "eligibility", "provider": "C", "policy": "disabled"})
+    assert routes.restore_native_route(agent)
+    assert native[-2:] == [(agent, ["A"]), (agent, ["A"])]
+
+
+@pytest.mark.parametrize("failover", [False, True])
+def test_startup_with_only_old_provider_db(tmp_path, native, failover):
+    create_db(tmp_path)
+    for agent in ("claude", "codex"):
+        seed(tmp_path, agent, "A", current=True, aiscAggregatePolicy="disabled")
+        seed(tmp_path, agent, "B", aiscRoutingPolicy="enabled")
+        seed_provider(tmp_path, agent+"-official", {}, agent=agent,
+                      meta={"aiscAggregatePolicy": "enabled"})
+    with closing(sqlite3.connect(tmp_path / "cc-switch.db")) as db, db:
+        db.execute("UPDATE providers SET in_failover_queue=1 WHERE id='B'")
+        db.execute("INSERT INTO proxy_config VALUES('claude',?)", (failover,))
+    assert routes.restore_native_route("claude")
+    assert routes.restore_native_route("codex")
+    assert native == [("claude", ["B"] if failover else []), ("codex", [])]
+    assert routes.restore_native_route("codex")
+    assert native[-1] == ("codex", [])
+    assert not any(row["enabled"] for row in routes.control("codex", {})["providers"])
+
+
+def test_pending_upgrade_retries_the_frozen_membership(tmp_path, native, monkeypatch):
+    create_db(tmp_path)
+    seed(tmp_path, "claude", "A", current=True)
+    seed(tmp_path, "claude", "B")
+
+    def fail(agent, ids):
+        assert ids == ["A"]
+        with closing(sqlite3.connect(tmp_path / "cc-switch.db")) as db, db:
+            db.execute("UPDATE providers SET is_current=(id='B')")
+        raise OSError("daemon unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setitem(routes.adapter(), "sync_native_queue", fail)
+        with pytest.raises(OSError):
+            routes.restore_native_route("claude")
+    routes.control("claude", {})
+    routes.control("claude", {})
+    assert native == [("claude", ["A"])]
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(other))
+    assert routes.control("claude", {})["mode"] == "direct"
+
+
+def test_native_moves_preserve_metadata_and_reordered_pool_after_restart(tmp_path, monkeypatch):
+    """CLI 5.13 rewrites the moved rows, dropping unrecognized metadata."""
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    create_db(tmp_path)
+    seed(tmp_path, "claude", "A", aiscAggregatePolicy="enabled", custom={"keep": 1})
+    seed(tmp_path, "claude", "B", current=True, aiscAggregatePolicy="disabled")
+    seed(tmp_path, "claude", "C", aiscAggregatePolicy="enabled")
+    queue = ["A", "C"]
+
+    def cli(args, **kw):
+        if args[3] == "move":
+            with closing(sqlite3.connect(tmp_path / "cc-switch.db")) as db, db:
+                db.execute("UPDATE providers SET meta='{}' WHERE id IN ('A', 'C')")
+            queue.reverse()
+
+    def listed(args, *unused):
+        return subprocess.CompletedProcess(args, 0, "".join(
+            f"│ {i} ┆ {pid} ┆ test\n" for i, pid in enumerate(queue)))
+
+    api = routes.adapter()["sync_native_queue"].__globals__
+    monkeypatch.setitem(api, "_cli", cli)
+    monkeypatch.setitem(api, "_cli_switch", lambda *args: None)
+    monkeypatch.setitem(api, "run_cli", listed)
+    monkeypatch.setitem(api, "_tcp_listening", lambda *args, **kwargs: True)
+    monkeypatch.setitem(api, "_proxy_listen_port", lambda agent: 15701)
+    monkeypatch.setattr(routes, "check_entrypoint", lambda agent, native: None)
+    assert routes.restore_native_route("claude")
+    routes.control("claude", {"action": "reorder", "order": ["C", "B", "A"]})
+    assert queue == ["C", "A"]
+    assert routes.restore_native_route("claude")
+    rows = routes.control("claude", {})["providers"]
+    assert [row["id"] for row in rows if row["enabled"]] == ["C", "A"]
+    meta = {r["id"]: r["meta"] for r in api["read_snapshot"]("claude")}
+    assert meta["A"]["custom"] == {"keep": 1}
+    assert meta["B"]["aiscRoutingPolicy"] == "disabled"

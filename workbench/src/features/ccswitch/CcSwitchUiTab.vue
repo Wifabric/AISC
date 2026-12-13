@@ -57,7 +57,7 @@ async function resolveRoutingMode(): Promise<RoutingMode> {
   return routingSettings.value?.mode ?? "direct";
 }
 
-// R10-2: card order is the routing/aggregate fallback chain. The snapshot's
+// R10-2: card order is the routing fallback chain. The snapshot's
 // provider list is already in the backend's global order; dragging a card
 // persists that order through the panel (the snapshot owner).
 const dragId = ref<string | null>(null);
@@ -356,14 +356,13 @@ const displayProviders = computed(() => {
     - (snapshotMeta.value.index.get(b.id) ?? Number.MAX_SAFE_INTEGER));
 });
 // R10-1: the list highlight follows the active connection mode. Direct marks
-// the unique current row; routing/aggregate mark candidate-pool membership
+// the unique current row; routing mark candidate-pool membership
 // and the fallback rank (= card order). Purely presentational.
 const routingMode = computed<RoutingMode>(
   () => routingSettings.value?.mode ?? "direct");
 const usageHint = computed(() => {
   switch (routingMode.value) {
     case "routing": return t("ccswitch.usageHint.routing");
-    case "aggregate": return t("ccswitch.usageHint.aggregate");
     case "direct": return t("ccswitch.usageHint.direct");
   }
 });
