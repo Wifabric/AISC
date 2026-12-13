@@ -951,6 +951,7 @@ export const enUS: Record<string, string> = {
   "runtime.dockerTimeout": "Docker engine start timed out; please open Docker Desktop manually",
   "runtime.pickCli": "Choose the AISC CLI executable",
   "runtime.pickWorkspace": "Choose a workspace directory",
+  "runtime.socketRebuild": "The Docker socket mount changed. Rebuilding this container may erase files in its writable layer.",
   "runtime.proxyNotConnected": "Proxy started but not reachable yet; open Network & Usage to check the subscription or nodes.",
 
   // --- workspace explorer (Stage 3, 3c) ---
