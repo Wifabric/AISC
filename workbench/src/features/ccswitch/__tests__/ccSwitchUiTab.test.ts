@@ -388,7 +388,8 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     expect(active!.attributes("title")).toBe(reselect);
     expect(other!.text()).toBe(change);
     expect(other!.attributes("title")).toBe(activate);
-    expect(w.get(".hidden-note").text()).toContain(change);
+    expect(w.get(".hidden-note").text()).toBe(locale === "zh-CN"
+      ? "请求由当前选中的供应商处理。" : "The selected provider handles requests.");
     await other!.trigger("click");
     await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledWith(
       runtime.workspace, runtime.runtimeId, "claude", "zhipu"));
@@ -482,8 +483,8 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     const { confirm } = await import("@tauri-apps/plugin-dialog");
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledTimes(1));
-    // Cancel-proxy still flows the pseudo target to the adapter.
-    expect(vi.mocked(ipc.ccSwitchSwitch).mock.calls[0]![3]).toBe("official");
+    // An ordinary switch must never request a login reset.
+    expect(vi.mocked(ipc.ccSwitchSwitch).mock.calls[0]![3]).toBe("claude-official");
     const toast = useToastStore();
     await vi.waitFor(() =>
       expect(toast.toasts.map((x) => x.message).join("|"))
@@ -491,7 +492,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
-  it("refresh on the official-direct route reapplies it and reloads the provider status (D-20)", async () => {
+  it("only confirmed official re-login triggers login guidance (D-26)", async () => {
     const s = setup();
     s.runtimeState = "running";
     const snap = RESULT(["deepseek", "zhipu"]);
@@ -511,11 +512,18 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     });
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(3));
-    // Official-direct is current → 刷新 re-applies it (the adapter clears
-    // the local CLI login) instead of a plain list fetch.
+    const { confirm } = await import("@tauri-apps/plugin-dialog");
+    vi.mocked(ipc.ccSwitchProviders).mockClear();
     await (w.vm as any).refresh();
-    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(ipc.ccSwitchSwitch).mock.calls[0]![3]).toBe("official");
+    expect(ipc.ccSwitchProviders).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    const current = w.get(".card.current button.start");
+    expect(current.attributes("title")).toBe("点击刷新官方登录信息，可重新登录");
+    await current.trigger("click");
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Claude")));
+    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledWith(
+      s.workspace, s.runtimeId, "claude", "official"));
     // ... and the reloaded status flips the EXISTING re-login guide input
     // (GuidePane reads providerStatuses[agent].auth_status) to login_required.
     await vi.waitFor(() =>
@@ -535,22 +543,21 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
-  it("re-activates the current official card idempotently, not as a login reset (R7)", async () => {
+  it("keeps the Codex login when confirmation is dismissed", async () => {
     setup();
-    const snap = RESULT(["deepseek", "claude-official"]);
-    snap.providers[0]!.is_current = false;
-    snap.providers[1]!.base_url = "";
-    snap.providers[1]!.is_current = true;
+    const { confirm } = await import("@tauri-apps/plugin-dialog");
+    vi.mocked(confirm).mockResolvedValueOnce(false);
+    const snap = RESULT(["codex-official"]);
+    snap.agent = "codex";
+    Object.assign(snap.providers[0]!, { app_type: "codex", base_url: "", has_api_key: false });
     vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snap);
-    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(snap);
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
-    await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(2));
-    // The current official card keeps the same 启用 action as any Provider;
-    // its row id (not the destructive "official" refresh target) is sent.
-    await w.findAll(".card")[1]!.get("button.start").trigger("click");
-    await vi.waitFor(() => expect(ipc.ccSwitchSwitch)
-      .toHaveBeenCalledWith("C:\\ws", "11111111-2222-4333-8444-555555555555",
-        "claude", "claude-official"));
+    await w.get('button[aria-label="Codex"]').trigger("click");
+    await vi.waitFor(() => expect(w.get(".card.current button.start").text()).toBe("当前"));
+    await w.get(".card.current button.start").trigger("click");
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Codex")));
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    expect(ipc.getProviderStatus).not.toHaveBeenCalled();
     w.unmount();
   });
 
@@ -690,7 +697,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     expect(ipc.openSession).not.toHaveBeenCalled();
   });
 
-  it("blocks refresh on an official-direct route while tabs are open (D-30)", async () => {
+  it("allows read-only refresh but blocks official re-login while tabs are open", async () => {
     const s = setup();
     setTabState(s, "running");
     const snap = RESULT(["deepseek", "zhipu"]);
@@ -704,7 +711,11 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     const { message } = await import("@tauri-apps/plugin-dialog");
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(3));
+    vi.mocked(ipc.ccSwitchProviders).mockClear();
     await (w.vm as any).refresh();
+    expect(ipc.ccSwitchProviders).toHaveBeenCalledTimes(1);
+    expect(message).not.toHaveBeenCalled();
+    await w.get(".card.current button.start").trigger("click");
     await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
     w.unmount();
@@ -755,7 +766,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(3));
     await w.findAll(".card")[0]!.get("button.start").trigger("click");
-    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledWith("C:/second", "second-runtime", "claude", "official"));
+    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledWith("C:/second", "second-runtime", "claude", "claude-official"));
     expect(other.tabs.value[0]?.sessionState).toBe("running");
     expect(ipc.closeSession).not.toHaveBeenCalled();
     w.unmount();
@@ -1169,7 +1180,8 @@ describe("CcSwitchUiTab routing/aggregate candidate pool (R5)", () => {
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     const button = () => cardNamed(w, "a").get(".start");
     await vi.waitFor(() => expect(button().text()).toBe(enable));
-    expect(w.get(".hidden-note").text()).toContain(name);
+    if (mode === "routing" && locale === "zh-CN")
+      expect(w.get(".hidden-note").text()).toBe("按优先级选择已启用的供应商，故障时自动回退。");
     expect(w.get(".hidden-note").text()).toContain(fallback);
     expect(w.find(".actual").exists()).toBe(false);
     for (const [label, policy, next] of [[enable, "enabled", disable], [disable, "disabled", enable]] as const) {
@@ -1410,7 +1422,7 @@ describe("CcSwitchUiTab D-20 switch guards", () => {
 
     const official = cardNamed(w, "claude-official").find("button.start");
     expect(official.attributes("disabled")).toBeDefined();
-    expect(official.attributes("title")).toContain("直连");
+    expect(official.attributes("title")).toBe("官方订阅仅支持直连");
     expect(cardNamed(w, "third").find("button.start").attributes("disabled"))
       .toBeUndefined();
     w.unmount();
@@ -1418,6 +1430,27 @@ describe("CcSwitchUiTab D-20 switch guards", () => {
 });
 
 describe("CcSwitchUiTab list-view highlight (R10-1)", () => {
+  it("excludes official cards from routing priority and moves past them", async () => {
+    const runtime = setup();
+    const h = routingHarness("routing", [
+      { id: "alpha", name: "Alpha", models: ["m1"], routing: true },
+      { id: "claude-official", name: "Claude", models: [], official: true },
+      { id: "beta", name: "Beta", models: ["m1"], routing: true },
+    ]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(h.fn);
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(RESULT(["alpha", "claude-official", "beta"]));
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(cardNamed(w, "beta").get(".rank").text()).toBe("2"));
+    const official = cardNamed(w, "claude-official");
+    expect(official.find(".handle-group").exists()).toBe(false);
+    expect(official.find(".rank").exists()).toBe(false);
+    expect(official.get(".start").attributes("disabled")).toBeDefined();
+    await cardNamed(w, "alpha").get(".move.down").trigger("click");
+    await vi.waitFor(() => expect(h.fn).toHaveBeenCalledWith(runtime.workspace, runtime.runtimeId, "claude",
+      { action: "reorder", order: ["beta", "alpha"] }));
+    w.unmount();
+  });
+
   it("marks enabled cards with 已启用 plus their fallback rank in routing mode", async () => {
     setup();
     const h = routingHarness("routing", [
@@ -1445,6 +1478,7 @@ describe("CcSwitchUiTab list-view highlight (R10-1)", () => {
 
     // A card outside the pool is dimmed and carries no 已启用 badge.
     expect(card("beta").classes()).toContain("dim");
+    expect(card("beta").find(".rank").exists()).toBe(false);
     expect(card("beta").find(".badge.enabled").exists()).toBe(false);
     w.unmount();
   });
