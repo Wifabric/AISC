@@ -1,0 +1,16 @@
+intake|docs/todo.md|b15 preview.6 U-26 U-27
+fix|docs/plans/2.2.2-dev-plans/decisions.md|U-26 路由队列同步失败
+diagnosing-bugs|docs/plans/2.2.2-dev-plans/decisions.md|U-26 preview.6 隔离容器复现与端口对照
+reproduced|docs/plans/2.2.2-dev-plans/decisions.md|U-26 两端端口写入失败且 sync_pending 为真
+cause|docs/plans/2.2.2-dev-plans/decisions.md|U-26 原生代理运行时拒绝写端口
+grill-with-docs|docs/plans/2.2.2-dev-plans/decisions.md|U-26 Q1–Q7 迁移、标签保护、回滚和重试
+approve|docs/plans/2.2.2-dev-plans/decisions.md|U-26 D-47 主开发纳入
+feature|docs/plans/2.2.2-dev-plans/decisions.md|U-27 直连当前供应商按钮文案
+grill-with-docs|docs/plans/2.2.2-dev-plans/decisions.md|U-27 Q1–Q3 操作文案和登录边界
+approve|docs/plans/2.2.2-dev-plans/decisions.md|U-27 D-47 主开发纳入
+start-batch|docs/plans/2.2.2-dev-plans/decisions.md|b15 preview.6 U-26 U-27
+decision|docs/plans/2.2.2-dev-plans/decisions.md|matt
+to-spec|docs/plans/2.2.2-dev-plans/SPEC.md|第 15 批规格 #153，U-26、U-27，验收入口已确认，规格待主开发确认
+confirm-spec|docs/plans/2.2.2-dev-plans/decisions.md|第 15 批 D-49 主开发确认 #153 及两个验收入口
+to-tickets|docs/plans/2.2.2-dev-plans/batch-15-tickets.md|第 15 批 b56–b62 工单图及独立工单草案，待主开发确认
+confirm-tickets|docs/plans/2.2.2-dev-plans/decisions.md|第 15 批 D-50 主开发确认 b56–b62 及依赖，已发布 #154–#160
