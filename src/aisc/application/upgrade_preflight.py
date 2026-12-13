@@ -1,0 +1,67 @@
+"""Read-only classification of installed offline packages for NSIS."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import stat
+
+DOWNLOADS = Path("aisc-bundle/container/downloads")
+
+
+def _matches(path: Path, digests: list[str]) -> bool:
+    # Release checksums are SHA-256. npm companion integrity uses SHA-512.
+    algorithms = {64: hashlib.sha256, 128: hashlib.sha512}
+    hashes = [factory() for size, factory in algorithms.items()
+              if any(isinstance(d, str) and len(d) == size for d in digests)]
+    if not hashes:
+        return False
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            for digest in hashes:
+                digest.update(chunk)
+    return any(h.hexdigest() in digests for h in hashes)
+
+
+def _linked(info) -> bool:
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def check_downloads(install_dir: Path, manifest: Path) -> dict:
+    """Trust only the incoming installer's catalog, never the installed copy."""
+    catalog = json.loads(manifest.read_text(encoding="utf-8"))
+    candidate, history = catalog["candidate"], catalog["history"]
+    if not candidate:
+        raise ValueError("empty download catalog")
+    replacements = {name.casefold() for name in candidate}
+    result = {"conflicts": [], "obsolete": [], "protected": []}
+    directory = install_dir
+    for part in (".", *DOWNLOADS.parts):
+        directory /= part
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            return result
+        if _linked(info) or not stat.S_ISDIR(info.st_mode):
+            result["conflicts"].append(directory.relative_to(install_dir).as_posix())
+            return result
+
+    for path in sorted(directory.iterdir(), key=lambda p: p.name):
+        name = path.name
+        relative = (DOWNLOADS / name).as_posix()
+        info = path.lstat()
+        if (not _linked(info) and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and _matches(path, [candidate.get(name), *history.get(name, [])])):
+            if name not in candidate:
+                result["obsolete"].append(relative)
+            continue
+        result["protected"].append(relative)
+        # Match the Windows globs in verify_staged_bundle, including case aliases.
+        key = name.casefold()
+        if (key in replacements or
+                (key.startswith(("codex-", "claude-code-")) and key.endswith(".tgz")) or
+                (key.startswith("yazi-") and key.endswith(".zip"))):
+            result["conflicts"].append(relative)
+    return result
