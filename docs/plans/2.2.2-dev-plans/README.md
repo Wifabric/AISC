@@ -1,6 +1,6 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 4（第 13 批代码、复测工具及评审修复已合入集成分支，最终 CI 待核验，D-35 发布依赖检查 FAIL，未合入 develop，未发布，新安装版 U-19～U-22 验收 NOT RUN，交付仍阻断）**
+**状态：阶段 4（preview.5 发布准备，D-36 已授权 PR #142 验证后合入 develop 及第四次 CI 预览。Codex 目标 0.177.4，依赖更新与门禁待验证。尚未合并或发布，新安装版 U-19～U-22 验收 NOT RUN）**
 
 **preview.5 待解决问题** · [U-22 · Claude 与 Codex 使用原生路由并迁移旧聚合配置](preview4.md#u-22)。路由遵循原生队列，原聚合引擎自动迁移至路由，沿用聚合已启用名单及排序，空名单保持为空并提示手动启用供应商。本期移除聚合入口及相关 UI，聚合能力待 CLI 上游支持后再补充。已纳入第 13 批。
 
@@ -80,10 +80,10 @@ Workbench 2.2.2（PATCH），共 20 项 D-1…D-22：8 悬账/WRITEBACK + 11 反
 | U-21 | 清理可确认的默认 GitHub MCP 残留，覆盖当前配置和代理恢复副本，保护自定义项 | D-24 |
 | U-22 | Claude、Codex 采用原生后台路由，移除自研派发及聚合 UI，迁移旧聚合配置和空名单 | D-27 |
 
-[裁定记录](decisions.md) · [诊断与验收](preview4.md)。U-20、U-21 各有主开发明确的单项澄清技能豁免，不补记为已调用。D-34 评审已覆盖 b37、b38，安装版仍须单独验收。原生聚合及桌面版核心替换不在本批范围。在 `bf88ea3d` 复验确认 Codex 版本仍有差异。按 D-35 保持 0.177.3 完成 8 张工单，发布前另行裁定，见[发布依赖检查](BLOCKED.md)。流程见 D-29，未授权发布。
+[裁定记录](decisions.md) · [诊断与验收](preview4.md)。U-20、U-21 各有主开发明确的单项澄清技能豁免，不补记为已调用。D-34 评审已覆盖 b37、b38，安装版仍须单独验收。原生聚合及桌面版核心替换不在本批范围。在 `bf88ea3d` 复验确认 Codex 版本仍有差异。D-35 实施期间保留 0.177.3。D-36 确认发布准备阶段更新到 0.177.4，见[发布依赖检查](BLOCKED.md)。
 
 [第 13 批工单图（D-31）](batch-13-tickets.md)
 
 截至 `bf88ea3d`，集成分支已合入工单 01（`a9fd44d1`）、02（`6dd4f2b1`）、03（`f7beb25d`）、04（`bf88ea3d`）、06（`7df29472`）。该提交的 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/49064647964) 通过。安装版验收仍待工单 08 完成。
 
-随后已合入工单 05（`e7c7e7ee`）、07（`dcec4a9a`）和 08 的复测工具（`a46130b0`）。[该提交的 Workbench CI](https://github.com/Wifabric/AISC/actions/runs/49068543141) 通过。评审修复 `08999387` 已合入 `36f452b5`，见 [PR #142](https://github.com/Wifabric/AISC/pull/142) 和[第 13 批交接](owners/implementation/HANDOFF.md)。最终 CI 待核验，[工单 08 安装版四项验收](owners/b47.evidence.md)均为 NOT RUN。
+随后已合入工单 05（`e7c7e7ee`）、07（`dcec4a9a`）和 08 的复测工具（`a46130b0`）。[该提交的 Workbench CI](https://github.com/Wifabric/AISC/actions/runs/49068543141) 通过。评审修复 `08999387` 已合入 `36f452b5`，见 [PR #142](https://github.com/Wifabric/AISC/pull/142) 和[第 13 批交接](owners/implementation/HANDOFF.md)。依赖更新前的 PR 提交 `39d0d3f5` 已通过 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/49070611337)。更新后须重新验证再合入 develop，同一 develop 提交的三条 push CI 和发布门禁通过后，方可触发 `v2.2.2-preview.5` 构建。[工单 08 安装版四项验收](owners/b47.evidence.md)均为 NOT RUN。

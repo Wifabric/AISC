@@ -353,3 +353,18 @@ waiver|b13|preview.4|U-21|grill-with-docs|主开发|2026-12-13|此前已完成�
 ### D-35 · 2026-12-13 · 第 13 批保留 Codex 0.177.3
 
 集成提交 `bf88ea3d` 执行 `bash scripts/check-release-deps.sh` 返回 1，唯一版本差异为 Codex 固定 0.177.3、上游 0.177.4。主开发答「保持 0.177.3，先完成 8 张工单，发布前另行裁定」。本批实施期间保持现有版本，发布依赖门禁仍须通过。本裁定未豁免门禁，未授权发布。
+
+<a id="D-36"></a>
+### D-36 · 2026-12-13 · PR #142 合并、Codex 版本与第四次 CI 预览授权
+
+主开发对以下三项答「1+2+3」。
+
+1. 主开发裁定 [PR #142](https://github.com/Wifabric/AISC/pull/142) 合入 develop。
+2. 裁定 Codex 版本并通过发布门禁。
+3. 独立授权构建 preview.5，进行安装版真机验收。
+
+D-35 对实施期的版本安排已执行。发布准备采用此前讨论的 Codex 0.177.4，2026-12-13 查询 npm 注册表 `@openai/codex` 的 latest 确认为 0.177.4。依赖更新前的 `39d0d3f5` 已通过 [PR CI](https://github.com/Wifabric/AISC/actions/runs/49070611337)。更新依赖后重新验证，确认通过再合入 develop。
+
+按 D-23 已计 preview.1、preview.2、preview.4 三次 CI 预览，本地 preview.3 不计。D-23 未设次数上限。本次明确授权第四次 CI 预览。须先确认同一干净 develop 提交的 Workbench、CLI、Linux/macOS 三条 push CI 均成功且发布门禁 PASS，复核远端编号后再以该提交推送新标签 `v2.2.2-preview.5`，由 CI 构建预览安装包。核对产物和 SHA-256 后执行[安装版真机验收](owners/b47.evidence.md)。
+
+本裁定不豁免门禁。安装版尚未签收，未授权正式发布或结项。
