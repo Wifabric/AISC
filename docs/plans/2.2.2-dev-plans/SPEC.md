@@ -435,11 +435,11 @@ Workbench 保留直连和路由。用户通过供应商面板管理顺序和启�
 
 允许经验证升级同项目 CLI。原生能力不足则列出缺口交主开发裁定。已有分支结果不能代替安装版验收。规格、工单、实施和发布各自保留独立记录。
 
-## 第 14 批 · preview.5 反馈（规格草案，待主开发确认）
+## 第 14 批 · preview.5 反馈（主开发已确认，D-42）
 
 [GitHub 规格 #143](https://github.com/Wifabric/AISC/issues/143) · [D-38～D-41](decisions.md#D-38) · [本机复现与对照](preview5.md)
 
-**Workbench 2.2.2 · 第 14 批 · preview.5 反馈 · P0 · 待主开发确认**
+**Workbench 2.2.2 · 第 14 批 · preview.5 反馈 · P0 · 已确认，见 [D-42](decisions.md#D-42)**
 
 D-38、D-39 确定修复边界，D-40 正式开批，D-41 选择 Matt。本规格覆盖 U-23 和 U-24。规格确认、工单确认和发布授权分别记录。
 

@@ -14,3 +14,5 @@ approve|docs/plans/2.2.2-dev-plans/decisions.md|U-24 D-39 Q15 确认 P0 候选
 start-batch|docs/plans/2.2.2-dev-plans/decisions.md|b14 preview.5 U-23 U-24
 decision|docs/plans/2.2.2-dev-plans/decisions.md|matt
 to-spec|docs/plans/2.2.2-dev-plans/SPEC.md|第 14 批规格草案 #143，U-23、U-24，待主开发确认
+confirm-spec|docs/plans/2.2.2-dev-plans/decisions.md|第 14 批 D-42 主开发确认 #143 及两个验收入口
+to-tickets|docs/plans/2.2.2-dev-plans/batch-14-tickets.md|第 14 批 b48–b55 工单图及独立工单草案，待主开发确认
