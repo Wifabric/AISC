@@ -240,6 +240,17 @@ Function PageReinstall
 
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
+  ; NSIS upgrades must never invoke the old uninstaller before preflight.
+  ; Keep explicit same-version uninstall and the legacy MSI migration separate.
+  ${If} $WixMode != 1
+  ${AndIf} $R0 = 1
+    Abort
+  ${EndIf}
+  ${If} $WixMode != 1
+  ${AndIf} $PassiveMode = 1
+  ${AndIf} $R0 = 0
+    Abort
+  ${EndIf}
   ; Reinstalling the same version
   ${If} $R0 = 0
     StrCpy $R1 "$(alreadyInstalledLong)"
@@ -697,6 +708,43 @@ Section EarlyChecks
   ${EndIf}
   !endif
 
+  ; The directory page and /D have resolved INSTDIR. Use the incoming
+  ; sidecar and catalog only, before touching the old install or WebView2.
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  {{#each binaries}}
+    !if "{{this}}" == "aisc.exe"
+      File "/oname=aisc.exe" "{{no-escape @key}}"
+    !endif
+  {{/each}}
+  {{#each resources}}
+    !if "{{this.[1]}}" == "aisc-bundle\config\upgrade-downloads.json"
+      File "/oname=upgrade-downloads.json" "{{no-escape @key}}"
+    !endif
+  {{/each}}
+  nsExec::ExecToLog '"$PLUGINSDIR\aisc.exe" maintenance upgrade-preflight --install-dir "$INSTDIR" --manifest "$PLUGINSDIR\upgrade-downloads.json" --report "$PLUGINSDIR\preflight.json"'
+  Pop $0
+  ${If} $0 != "0"
+    ${IfNot} ${Silent}
+    ${AndIf} $PassiveMode != 1
+      ClearErrors
+      FileOpen $1 "$PLUGINSDIR\preflight.json.txt" r
+      ${If} ${Errors}
+        MessageBox MB_ICONSTOP "无法完成升级预检。请检查安装目录权限和安装包完整性后重试。"
+      ${Else}
+        preflight_read:
+          ClearErrors
+          FileReadUTF16LE $1 $2
+          IfErrors preflight_done
+          MessageBox MB_ICONSTOP "无法确认文件归属，继续安装会覆盖文件或导致校验失败。请将下列文件备份并移出安装目录后重试。$\r$\n$2"
+          Goto preflight_read
+        preflight_done:
+        FileClose $1
+      ${EndIf}
+    ${EndIf}
+    SetErrorLevel 42
+    Abort
+  ${EndIf}
 SectionEnd
 
 Section WebView2
@@ -1390,16 +1438,6 @@ Section Install
   ; aisc-*.exe on disk yet) and when the old CLI predates the
   ; maintenance commands (scan fails -> empty id -> rebuild skips handoff).
   Call CaptureOldImageId
-
-  ; In-place upgrades overlay resources. Retire only the five superseded
-  ; 2.2.1 presets, leaving unrelated downloads and user files untouched.
-  IfFileExists "$INSTDIR\aisc-bundle\manifest.json" 0 done221Presets
-    Delete "$INSTDIR\aisc-bundle\container\downloads\cc-switch-cli-v5.11.4-linux-x64-musl.tar.gz"
-    Delete "$INSTDIR\aisc-bundle\container\downloads\claude-code-2.1.337.tgz"
-    Delete "$INSTDIR\aisc-bundle\container\downloads\claude-code-linux-x64-2.1.337.tgz"
-    Delete "$INSTDIR\aisc-bundle\container\downloads\codex-0.174.0.tgz"
-    Delete "$INSTDIR\aisc-bundle\container\downloads\codex-linux-x64-0.174.0-linux-x64.tgz"
-  done221Presets:
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"

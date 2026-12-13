@@ -176,6 +176,21 @@ def _find_files(root: Path, subdir: str) -> List[str]:
             if not _should_exclude(rel): r.append(rel)
     return r
 
+def _stage_download_catalog(bundle: Path) -> None:
+    # Stage after npm/yazi downloads: platform companions need not be in git.
+    candidate = {p.name: _sha256_file(p) for p in (bundle / "container/downloads").glob("*")
+                 if p.is_file()}
+    history: Dict[str, List[str]] = {}
+    releases = Path(__file__).parent / "windows/downloads-history.txt"
+    for line in releases.read_text(encoding="utf-8").splitlines():
+        digest, name, _tag = line.split()
+        history.setdefault(name, []).append(digest)
+    (bundle / "config/upgrade-downloads.json").write_text(
+        json.dumps({"candidate": candidate, "history": history}, sort_keys=True),
+        encoding="utf-8",
+    )
+
+
 def stage_bundle(root: Path, output_dir: Path, *, verify_version: bool = True) -> Path:
     if verify_version: _assert_version_guard(root)
     pv = get_version(root)
@@ -216,6 +231,7 @@ def stage_bundle(root: Path, output_dir: Path, *, verify_version: bool = True) -
     for x in ["vendor/manifest.json","vendor/checksums.txt"]:
         if not any(f==x for f in vf): sys.exit(f"ERROR: required vendor file missing: {x}")
     for rel in vf: _stage_file(root / rel, br, rel)
+    _stage_download_catalog(br)
     _write_manifest(br/"manifest.json", {"schema_version":1,"compatible_cli_versions":[pv]})
     (br/"VERSION").write_text(pv+"\n", encoding="utf-8")
     return br

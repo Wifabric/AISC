@@ -503,6 +503,17 @@ class TestStaging(unittest.TestCase):
             fp=r/f; cs.append(f"{hh.sha256(fp.read_bytes()).hexdigest()}  {f}")
         (v/"checksums.txt").write_text("\n".join(cs)+"\n")
     def test_basic(self): self._cr(self.td); b=_art.stage_bundle(self.td,self.td/"out"); self.assertTrue(b.is_dir()); self.assertTrue((b/"manifest.json").is_file()); self.assertTrue((b/"VERSION").is_file())
+    def test_installer_catalog_includes_staged_bytes_and_release_history(self):
+        import hashlib
+        self._cr(self.td)
+        bundle = _art.stage_bundle(self.td, self.td / "out")
+        catalog = json.loads((bundle / "config/upgrade-downloads.json").read_text())
+        self.assertEqual(catalog["candidate"]["test.dat"],
+                         hashlib.sha256((self.td / "container/downloads/test.dat").read_bytes()).hexdigest())
+        self.assertIn("3bcbeb5c8384cd6bce9f1c1e77bab745622eea9aa089940e05cb371f3092618c",
+                      catalog["history"]["codex-0.177.3.tgz"])
+        self.assertIn("codex-linux-x64-0.177.3-linux-x64.tgz", catalog["history"])
+
     def test_plugin_cache_never_staged(self):
         # b31: cache/ is a materialized copy of marketplaces/; only the source
         # ships so NSIS does not carry both copies.
