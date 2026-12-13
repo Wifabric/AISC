@@ -52,7 +52,7 @@ const startDisabled = computed(() =>
 const action = computed(() => {
   if (isDirect.value) {
     return isActive.value
-      ? { label: t("ccswitch.badge.current"), title: t("ccswitch.reselectHint") }
+      ? { label: t("ccswitch.badge.current"), title: props.official ? t("ccswitch.reloginHint") : t("ccswitch.reselectHint") }
       : { label: t("ccswitch.switchBtn"), title: t("ccswitch.activateHint") };
   }
   if (props.official) return { label: t("ccswitch.enableBtn"), title: t("ccswitch.officialDirectOnly") };
@@ -161,9 +161,9 @@ function onDragStart(event: DragEvent): void {
                 @click.stop="emit('move', 1)">▼</button>
       </span>
     </span>
-    <span v-if="!isDirect" class="rank" :class="{ dim: !isActive }"
-          :aria-label="isActive && rank ? t('ccswitch.fallbackRank', { rank }) : undefined">
-      {{ isActive && rank ? rank : "—" }}
+    <span v-if="!isDirect && isActive && rank" class="rank"
+          :aria-label="t('ccswitch.fallbackRank', { rank })">
+      {{ rank }}
     </span>
     <span class="actions persistent" @click.stop @keydown.stop>
       <button class="start" :disabled="startDisabled" :title="action.title"
@@ -238,7 +238,6 @@ function onDragStart(event: DragEvent): void {
   color: var(--text-muted); font-size: var(--font-xs); font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
-.rank.dim { color: var(--text-faint); font-weight: 400; }
 .glyph {
   flex: none; width: 36px; height: 36px; border-radius: var(--radius-full);
   display: inline-flex; align-items: center; justify-content: center;

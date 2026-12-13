@@ -6,23 +6,30 @@ import { createApp } from "vue";
 import { createPinia } from "pinia";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { i18n } from "../../../i18n";
+import { useCcSwitchUiStore } from "../../../stores/ccSwitchUi";
 import { useRuntimeStore } from "../../../stores/runtime";
 import "../../../styles.css";
 import CcSwitchUiTab from "../CcSwitchUiTab.vue";
 
 const query = new URLSearchParams(location.search);
+const agent = query.get("agent");
 const mode = query.get("mode");
 const locale = query.get("locale");
 const names = locale === "zh-CN" ? ["星河", "星光", "星辰"] : ["Aster", "Atlas", "Amber"];
 names.push(names[0].repeat(18) + "-east", names[0].repeat(18) + "-west");
 const providers = names.map((name, index) => ({
-  id: String(index), name, app_type: "claude", base_url: "https://long-example.test/api/v1",
+  id: String(index), name, app_type: agent, base_url: "https://long-example.test/api/v1",
   is_current: index === 0, enabled: index % 2 === 0, model: "example", models: ["example"],
   has_api_key: true, api_key_mask: "", official: false,
 }));
+providers.push({
+  id: agent + "-official", name: agent === "codex" ? "Codex" : "Claude", app_type: agent,
+  base_url: "", is_current: false, enabled: false, model: "", models: [],
+  has_api_key: false, api_key_mask: "", official: true,
+});
 mockIPC(cmd => {
   if (cmd === "cc_switch_routing") return { mode, providers, active: true, rules: {} };
-  if (cmd === "cc_switch_providers") return { agent: "claude", providers, operation_id: "fixture" };
+  if (cmd === "cc_switch_providers") return { agent, providers, operation_id: "fixture" };
   if (cmd === "cc_switch_templates") return { templates: [] };
   throw new Error(cmd);
 });
@@ -30,5 +37,6 @@ const app = createApp(CcSwitchUiTab, { visible: true });
 app.use(createPinia()).use(i18n);
 i18n.global.locale.value = locale;
 Object.assign(useRuntimeStore(), { status: "ready", workspace: "/fixture", runtimeId: "layout" });
+useCcSwitchUiStore().agent = agent;
 app.mount("#app");
 </script>
