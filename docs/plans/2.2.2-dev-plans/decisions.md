@@ -560,3 +560,17 @@ decision|D-47|batch|2.2.2|主开发|b15 preview.6 U-26 U-27|正式开启第 15 �
 主开发已触发「进入 /implement-spec，开始第 15 批实施」。按 [D-50](#D-50) 确认的[工单依赖](batch-15-tickets.md)从 b56、b61 开始实施。
 
 主开发对 code-review 起点答「从 preview.6 的 develop 提交 b9372dc9 开始，覆盖整个 PR 和复盘改动（推荐）」。以 `b9372dc9ae48da46064486a5696154992ec140e1` 为基点，评审整个 PR，包含 [preview.6 复盘改动](owners/preview6-retro.md)与 U-26、U-27。
+
+<a id="D-52"></a>
+### D-52 · 2026-12-13 · 第 15 批合入与 preview.7 发布
+
+decision|D-52|publish|2.2.2-preview.7|主开发|develop|继续按 version-cycle 走，合入 develop，CI 通过后构建 preview.7，进行真机验收
+
+主开发答「继续按 version-cycle 走，合入 develop，CI 通过后构建 preview.7，进行真机验收」。批准合入 [PR #161](https://github.com/Wifabric/AISC/pull/161)，追加本次 CI 预览。仅在同一 develop 提交的三项 CI 和发布门禁通过后创建新标签。安装版 [#160](https://github.com/Wifabric/AISC/issues/160) 另行验收。
+
+<a id="D-53"></a>
+### D-53 · 2026-12-13 · preview.7 本机验收边界
+
+decision|D-53|upgrade|2.2.2-preview.7|主开发|E:/AISC Workbench|允许直接覆盖升级并重建镜像，保留工作区数据，故障注入仅在隔离环境执行
+
+主开发对本机 E:/AISC Workbench 覆盖升级、注册信息更新和镜像重建答「允许直接覆盖升级并重建镜像，保留工作区数据，故障注入仅在隔离环境执行」。该授权不含签收。
