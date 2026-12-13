@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -203,6 +204,22 @@ def test_installer_workflow_checks_installed_tree_and_cross_version():
     assert "scripts/acceptance/upgrade/matrix.ps1" in workflow
     script = (repo / "scripts/test-windows-upgrade.ps1").read_text(encoding="utf8")
     assert script.index("Install-Package $candidate") < script.index("verify --bundle") < script.index("Check-Files $expected")
+
+@pytest.mark.skipif(not shutil.which("pwsh"), reason="PowerShell 7 unavailable")
+@pytest.mark.parametrize("candidate,expected", [
+    ("2.2.2-preview.6", ["5"]),
+    ("2.2.2-preview.7", ["6", "5"]),
+    ("2.2.2", ["6", "5"]),
+])
+def test_upgrade_keeps_preview_five_even_when_no_longer_previous(candidate, expected):
+    result = subprocess.run([
+        "pwsh", "-NoProfile", "-Command",
+        '$releases = 5,6 | ForEach-Object { @{tag_name="v2.2.2-preview.$_"} }; '
+        f"(& ./baselines.ps1 -Version {candidate} -Stable @{{tag_name='v2.2.1'}} "
+        "-Releases $releases -IncludeResidue).tag_name",
+    ], cwd=HERE / "upgrade", capture_output=True, text=True, check=True)
+    assert result.stdout.splitlines() == ["v2.2.1", *(f"v2.2.2-preview.{n}" for n in expected)]
+
 
 def test_desktop_is_a_separate_gate():
     import runpy
