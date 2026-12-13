@@ -438,6 +438,9 @@ export const ccSwitchTemplates = (workspace: string, runtimeId: string, agent: s
 
 export interface ModelRoutingSettings {
   sync_pending?: boolean;
+  sync_state?: "waiting_tabs" | "rolled_back" | "rollback_failed" | "failed";
+  sync_detail?: string;
+  retries_left?: number;
   mode: "routing" | "direct";
   active: boolean;
   providers: { id: string; name: string; models: string[]; current: boolean; enabled: boolean;

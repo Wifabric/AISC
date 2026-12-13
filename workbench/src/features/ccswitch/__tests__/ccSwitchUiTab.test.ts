@@ -757,6 +757,11 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
   });
 
   it("allows an official switch when only another workspace has a tab", async () => {
+    const direct = ROUTING("direct");
+    vi.mocked(ipc.ccSwitchRouting).mockResolvedValue({
+      ...direct, providers: [{ ...direct.providers[0], id: "default", name: "default",
+        current: false, enabled: false, official: true }, ...direct.providers],
+    });
     const ws = useWorkspacesStore();
     const s = setup();
     await ws.launcher.initTabs([]);
@@ -1091,6 +1096,50 @@ describe("CcSwitchUiTab routing mode segmented control (R4)", () => {
     await w.get('[data-mode="direct"]').trigger("click");
     await vi.waitFor(() => expect(w.get('[data-mode="direct"]').attributes("aria-checked")).toBe("true"));
     expect(w.text()).not.toContain("路由队列尚未同步");
+    w.unmount();
+  });
+
+  it("recovers transient failures without resetting the timer on reload or retrying after success", async () => {
+    setup();
+    const calls = vi.mocked(ipc.ccSwitchRouting);
+    calls.mockImplementation(async (_ws, _rt, _agent, request) =>
+      (request as { action: string }).action === "auto_retry" ? ROUTING("routing") : {
+        ...ROUTING("routing"), sync_pending: true, sync_state: "failed", retries_left: 3,
+      });
+    vi.useFakeTimers();
+    try {
+      const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(w.find('[role="alert"]').exists()).toBe(true);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(calls.mock.calls.filter(call => (call[3] as { action: string }).action === "auto_retry")).toHaveLength(1);
+      expect(w.find('[role="alert"]').exists()).toBe(false);
+      w.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows only safe diagnostics and retries the saved route", async () => {
+    setup();
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(async (_ws, _rt, _agent, request) => {
+      const action = (request as { action: string }).action;
+      if (action === "mode") throw { technical_detail: "Bearer secret-fixture" };
+      return action === "retry" ? ROUTING("routing") : {
+        ...ROUTING("routing"), sync_pending: true, sync_state: "rolled_back",
+        sync_detail: "cc-switch: claude port 15701 occupied", retries_left: 0,
+      };
+    });
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.text()).toContain("已恢复旧配置"));
+    await w.get('[data-mode="direct"]').trigger("click");
+    await nextTick();
+    expect(w.text()).not.toContain("secret-fixture");
+    expect(w.get('[role="alert"]').text()).toContain("Claude");
+    expect(w.get('[role="alert"] details').text()).toContain("15701 occupied");
+    await vi.waitFor(() => expect(w.get('[role="alert"] button').attributes("disabled")).toBeUndefined());
+    await w.get('[role="alert"] button').trigger("click");
+    await vi.waitFor(() => expect(w.find('[role="alert"]').exists()).toBe(false));
     w.unmount();
   });
 

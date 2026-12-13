@@ -3,7 +3,7 @@
  * R10-2 (D-18/D-19): connection-mode picker + candidate-pool controller.
  * Card order is persisted through the backend's global `reorder` op by the tab.
  */
-import { onMounted, ref, watch } from "vue";
+import { onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useCcSwitchUiStore, type CcSwitchAgent } from "../../stores/ccSwitchUi";
 import type { ModelRoutingSettings } from "../../lib/ipc";
@@ -53,6 +53,13 @@ async function reorder(order: string[]): Promise<void> {
 }
 defineExpose({ toggleCandidate, reorder });
 
+onUnmounted(ui.onRoutingResult((ws, rt, agent, result) => {
+  if (busy.value || ws !== props.workspace || rt !== props.runtimeId || agent !== props.agent) return;
+  settings.value = result;
+  error.value = "";
+  emit("settings", result);
+}));
+
 async function load(request: object): Promise<void> {
   settings.value = await ui.routing<ModelRoutingSettings>(
     props.workspace, props.runtimeId, props.agent, request);
@@ -65,12 +72,17 @@ async function update(request: { action: string; [key: string]: unknown }): Prom
   try {
     await load(request);
   } catch (e) {
-    error.value = (e as {technical_detail?: string; message?: string})?.technical_detail
-      || (e as Error)?.message || String(e);
+    const detail = (e as {technical_detail?: string})?.technical_detail || (e as Error)?.message || "";
+    error.value = t(detail.includes("Cannot disable the last enabled routing provider")
+      ? "ccswitch.lastProvider" : "ccswitch.routingError");
     // A failed native write may have persisted a new mode or candidate set.
     // Fetch that intent so the user can undo it without reopening the panel.
     if (request.action !== "get") {
-      try { await load({ action: "get" }); } catch { /* keep the original error */ }
+      const original = error.value;
+      try {
+        await load({ action: "get" });
+        error.value = settings.value?.sync_pending ? "" : original;
+      } catch { /* keep the original error */ }
     }
   } finally {
     busy.value = false;
@@ -98,7 +110,18 @@ onMounted(() => { void update({ action: "get" }); });
     >{{ t(MODE_LABELS[m]) }}</button>
   </div>
   <p v-if="error" class="hint err" role="alert">{{ error }}</p>
-  <p v-if="settings?.sync_pending" class="hint err" role="alert">{{ t("ccswitch.routingPending") }}</p>
+  <div v-if="settings?.sync_pending" class="hint err" role="alert">
+    <strong>{{ agent === "claude" ? "Claude" : "Codex" }}</strong>
+    {{ t("ccswitch." + (settings.sync_state || "routingPending")) }}
+    <span v-if="settings.retries_left">{{ t("ccswitch.retriesLeft", { count: settings.retries_left }) }}</span>
+    <button type="button" class="btn" :disabled="busy" @click="update({ action: 'retry' })">
+      {{ t("app.error.retry") }}
+    </button>
+    <details v-if="settings.sync_detail">
+      <summary>{{ t("ccswitch.routingDetails") }}</summary>
+      {{ settings.sync_detail }}
+    </details>
+  </div>
   <p v-else-if="settings && !error" class="hint">
     {{ t(settings.mode === "routing" ? "ccswitch.routingOn" : "ccswitch.routingOff") }}
   </p>
@@ -138,6 +161,7 @@ onMounted(() => { void update({ action: "get" }); });
 }
 .mode-switch button:disabled { opacity: 0.45; cursor: default; }
 .hint { margin: 0; color: var(--text-muted); font-size: var(--font-sm); }
-.hint.err { color: var(--error-fg); }
+.hint.err { color: var(--error-fg); overflow-wrap: anywhere; }
+.hint summary { cursor: pointer; }
 .hint.warn { color: var(--warn-fg); }
 </style>

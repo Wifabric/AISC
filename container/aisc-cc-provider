@@ -92,10 +92,11 @@ _CLAUDE_ROLE_ENV_KEYS = _CLAUDE_MODEL_ROLE_KEYS + (
 
 
 class AdapterError(Exception):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, sync_state="failed"):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.sync_state = sync_state
 
 
 # ---------------------------------------------------------------------------
@@ -1339,7 +1340,8 @@ def sync_native_queue(agent: str, ordered: list[str], *, has_open_tabs=False) ->
     port, running, failover = native_proxy_state(agent)
     target = NATIVE_PORTS[agent]
     if port != target and has_open_tabs:
-        raise AdapterError(ERR_CLI, f"{agent}: close all workspace tabs to migrate port {port} to {target}")
+        raise AdapterError(ERR_CLI, f"{agent}: close all workspace tabs to migrate port {port} to {target}",
+                           sync_state="waiting_tabs")
     snapshot = read_snapshot(agent)
     secrets = snapshot_secrets(agent, snapshot)
     if port == target:
@@ -1367,7 +1369,8 @@ def sync_native_queue(agent: str, ordered: list[str], *, has_open_tabs=False) ->
 
     if _tcp_listening(target, attempts=1, delay=0):
         verify_previous()
-        raise AdapterError(ERR_CLI, f"{agent} port {target} occupied; previous route verified; sync pending")
+        raise AdapterError(ERR_CLI, f"{agent} port {target} occupied; previous route verified; sync pending",
+                           sync_state="rolled_back")
     try:
         if running:
             proxy("disable")
@@ -1401,9 +1404,10 @@ def sync_native_queue(agent: str, ordered: list[str], *, has_open_tabs=False) ->
             verify_previous()
         except Exception as recovery:
             raise AdapterError(ERR_CLI, f"{agent} migration failed: {error}; "
-                               f"rollback failed or unverified: {recovery}; sync pending") from recovery
+                               f"rollback failed or unverified: {recovery}; sync pending",
+                               sync_state="rollback_failed") from recovery
         raise AdapterError(ERR_CLI, f"{agent} migration failed: {error}; "
-                           "previous route restored; sync pending") from error
+                           "previous route restored; sync pending", sync_state="rolled_back") from error
 
 
 def _migration_rows(agent):

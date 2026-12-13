@@ -47,6 +47,10 @@ def state():
         db.execute("""CREATE TABLE IF NOT EXISTS direct_selection(agent TEXT PRIMARY KEY,
                       pid TEXT NOT NULL)""")
         db.execute("CREATE TABLE IF NOT EXISTS pending_route(agent TEXT PRIMARY KEY)")
+        db.execute("""CREATE TABLE IF NOT EXISTS route_failure(
+                      agent TEXT PRIMARY KEY, status TEXT, detail TEXT, remaining INTEGER)""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS clear_route_failure AFTER DELETE ON pending_route
+                      BEGIN DELETE FROM route_failure WHERE agent=OLD.agent; END""")
         db.commit()
         yield db
 
@@ -304,7 +308,40 @@ def _append_order(db, agent, items):
                    [(agent, offset + i, pid) for i, (pid, _) in enumerate(items)])
 
 
-def restore_native_route(agent, before=..., *, pending_only=False, has_open_tabs=False):
+def _failure(db, agent):
+    return db.execute("SELECT status, detail, remaining FROM route_failure WHERE agent=?",
+                      (agent,)).fetchone()
+
+
+def _diagnostic(error):
+    # Allowlist known cc-switch operations and bounded numeric fields. Even
+    # masked upstream output can contain credentials unknown to the adapter.
+    known = re.search(
+        r"(?:claude|codex) (?:port [0-9]{1,5} occupied|"
+        r"(?:proxy|failover) (?:enable|disable|config|add|remove|move) failed \(exit -?[0-9]{1,3}\))"
+        r"|Cannot (?:read|verify) (?:claude|codex) (?:proxy (?:configuration|status|"
+        r"listener on port [0-9]{1,5}|and automatic failover)|failover queue order)"
+        r"|migrate port [0-9]{1,5} to [0-9]{1,5}", str(error))
+    if known:
+        return "cc-switch: " + known[0]
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "cc-switch: timeout"
+    return "cc-switch: " + type(error).__name__
+
+
+def _record_failure(db, agent, error, remaining):
+    # Persist only trusted diagnostics, never stderr, paths or request data.
+    cause = error.__cause__ if isinstance(error, RouteError) and error.__cause__ else error
+    status = getattr(cause, "sync_state", "failed")
+    detail = _diagnostic(cause)
+    if status in ("waiting_tabs", "rollback_failed"):
+        remaining = 0
+    db.execute("INSERT OR REPLACE INTO pending_route VALUES(?)", (agent,))
+    db.execute("INSERT OR REPLACE INTO route_failure VALUES(?,?,?,?)",
+               (agent, status, detail, remaining))
+
+
+def restore_native_route(agent, before=..., *, pending_only=False, has_open_tabs=False, retry=None):
     pending = prepare_upgrade(agent)
     if pending_only and not pending:
         return False
@@ -314,10 +351,26 @@ def restore_native_route(agent, before=..., *, pending_only=False, has_open_tabs
             return False
         if pending_only and not db.execute("SELECT 1 FROM pending_route WHERE agent=?", (agent,)).fetchone():
             return False
-        if before is ...:
-            before = picker_before_switch(agent)
-        _sync_queue(db, agent, has_open_tabs)
-        _sync_picker(db, agent, before)
+        # Check the budget and apply the latest intent under the same write lock.
+        failure = _failure(db, agent)
+        remaining = 3
+        if retry == "resume" and (not failure or failure["status"] != "waiting_tabs"):
+            return False
+        if retry == "auto_retry":
+            if not failure or not failure["remaining"] or failure["status"] == "waiting_tabs":
+                return False
+            remaining = failure["remaining"] - 1
+        try:
+            if before is ...:
+                before = picker_before_switch(agent)
+            _sync_queue(db, agent, has_open_tabs)
+            _sync_picker(db, agent, before)
+        except Exception as exc:
+            _record_failure(db, agent, exc, remaining)
+            db.commit()
+            if retry:
+                return False
+            raise
         db.execute("DELETE FROM pending_route WHERE agent=?", (agent,))
     return True
 
@@ -369,6 +422,10 @@ def _check_remaining(providers, pid, setting):
 
 def control(agent, request):
     action = request.get("action", "get")
+    if action in ("retry", "resume", "auto_retry"):
+        restore_native_route(agent, pending_only=True, retry=action,
+                             has_open_tabs=request.get("has_open_tabs") is not False)
+        action = "get"
     if action not in ("get", "mode", "eligibility", "reorder"):
         raise RouteError("Unknown routing operation")
     # Reads may record drift, but never run a potentially disruptive repair.
@@ -462,10 +519,15 @@ def control(agent, request):
                            if eligible(view)]
                 check_entrypoint(agent, ordered)
             except (ValueError, OSError, KeyError, TypeError, AttributeError, sqlite3.Error,
-                    subprocess.TimeoutExpired, adapter()["AdapterError"]):
-                db.execute("INSERT OR REPLACE INTO pending_route VALUES(?)", (agent,))
+                    subprocess.TimeoutExpired, adapter()["AdapterError"]) as exc:
+                db.execute("BEGIN IMMEDIATE")
+                if not _failure(db, agent) and _mode_row(db, agent) == "routing":
+                    _record_failure(db, agent, exc, 3)
                 pending = True
+        failure = _failure(db, agent) if pending else None
         return {"mode": mode, "active": active, "sync_pending": bool(pending),
+                **({"sync_state": failure["status"], "sync_detail": failure["detail"],
+                    "retries_left": failure["remaining"]} if failure else {}),
                 "providers": [{"id": pid, "name": view["name"], "models": models,
                                "current": bool(view.get("is_current")),
                                "official": bool(view.get("official")),

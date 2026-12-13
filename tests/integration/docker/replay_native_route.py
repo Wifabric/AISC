@@ -151,7 +151,8 @@ for flags in ({"has_open_tabs": True}, {}, {"has_open_tabs": None}):
                            input=json.dumps(dict(action="mode", mode="routing", **flags)), text=True,
                            capture_output=True, timeout=30)
     assert reply.returncode and route("get")["sync_pending"] and proxy_status() == old
-assert not route("mode", mode="routing")["sync_pending"]
+assert route("retry", has_open_tabs=True)["sync_state"] == "waiting_tabs"
+assert not route("resume")["sync_pending"]
 request()
 assert seen == [("A", "model-A")]
 
@@ -183,6 +184,10 @@ with socket.socket() as blocker:
     blocker.bind(("127.0.0.1", target))
     blocker.listen()
     failed_migration("previous route verified")
+    for left in (3, 2, 1, 0, 0):
+        state = route("get")
+        assert state["sync_state"] == "rolled_back" and state["retries_left"] == left
+        assert route("auto_retry")["sync_pending"]
 # Interrupt after the queue has moved and the new worker has started.
 shim = home / "cc-switch"
 shim.write_text(f"""#!/bin/sh
@@ -201,9 +206,11 @@ original_path = os.environ["PATH"]
 try:
     os.environ["PATH"] = f"{home}:{original_path}"
     failed_migration("previous route restored")
+    assert "exit 91" in route("get")["sync_detail"]
     (home / "failed").unlink()
     (home / "unverified").touch()
     failed_migration("rollback failed or unverified")
+    assert route("get")["sync_state"] == "rollback_failed"
 finally:
     os.environ["PATH"] = original_path
 # Startup applies the saved order, without another edit.
@@ -230,7 +237,7 @@ subprocess.run(["cc-switch", "failover", "-a", agent, "move", "b" if codex else 
 assert route("get")["sync_pending"]
 request()
 assert seen == [("B", "model-B")]
-assert not route("reorder", order=list("ABC"))["sync_pending"]
+assert not route("retry")["sync_pending"]
 request()
 assert seen == [("A", "model-A")]
 
