@@ -49,3 +49,22 @@ Windows 本机 14:18–14:24（UTC+8），安装前 Workbench 与受管容器已
 按[安装版验收入口](../../../scripts/acceptance/README.md) 复核。首次探针存在面板加载时序、窄窗口及清理问题，修订后复测。可见窗口以 1580×960、DOM 渲染运行，面板及两个 Claude 入口均通过首屏和方向键检查。两个 Codex 入口均超时并报 Nee.requestMode 的 ReferenceError。Bash 读取到 0 个字符，Codex 标签有 163 个字符但未出现交互首屏。此前隐藏启动测试的同一异常也出现两次。尚未证明因果关系。可见窗口报告与原自动化报告汇总为 BLOCKED。
 
 安装版 CLI 生命周期复测五轮通过，容器 ID 前缀依次 f3e3502ad78c、15f089111ed4、15f089111ed4、4e6ea2f99a58、4e6ea2f99a58。未补做安装版回滚故障注入。新增 CI 矩阵待后续已授权标签运行。未开启新批次。
+
+## 批次前诊断 · 2026-12-13
+
+主开发指定先查 U-23、U-24。这两项分别发生在安装目录和桌面终端，独立记录。Windows 本机使用上文已核验的 preview.5 和 0.177.4 镜像。以下命令在 AISC 集成工作树根运行，.tools 为本地诊断工具和脱敏结果目录。诊断对照不计为产品修复或签收。
+
+### U-23 · 已复现，确认覆盖安装没有清理 0.177.3
+
+- 期望同目录升级后无需手工移包即可通过完整校验。原现场是 preview.4 → preview.5 安装退出 0，校验退出 1。此次在新解包副本做文件级重放，未再降级或覆盖本机。
+- 命令 `python -B .tools/preview5-diagnosis/overlay.py`。用新包的 versions.env、0.177.4 主包和平台包作为基线，按安装脚本的删除清单处理旧包，再调用真实的 _verify_npm_presets。无旧包 PASS，分别加入 0.177.3 主包、平台包各报一条 npm preset stale or unexpected，两者一起报两条，移出后 PASS。新包本身没有这两个文件。
+- v2.2.2-preview.4 的 config/versions.env 固定 0.177.3，c07fe4b7 改为 0.177.4。workbench/src-tauri/nsis/installer.nsi:1394–1414 先按 2.2.1 的五个固定文件名清理，再按新包逐文件覆盖。两个旧文件均未命中，文件名又与新版本不同。tests/test_installer_static.py:34–47 把这五个名称锁定。src/aisc/application/bundle_fetch.py:432–458 依据当前版本和主包声明核对平台包，正确拒绝残留。
+- 历史归属边界。根 manifest.json 只记录兼容性。preview.4 的 vendor/checksums.txt:593 可核主包 SHA-256，平台包完整性在 scripts/stage_npm.py 构建时取得。仅依赖上次安装的版本号无法识别跨多次覆盖的遗留项。待主开发决定清理范围和未知文件处置。
+
+### U-24 · 已复现，确认生产构建中终端模式查询中断输出
+
+- 期望 Codex 标签和 Bash 的 codex 均显示交互首屏并接受方向键。隔离容器 PTY 两个入口均先发 ANSI `ESC[8$p`，再发私有查询 `ESC[?1007$p`。workbench/src/features/terminal/Terminal.vue:400–410 只接管后者。第一条由 @xterm/xterm 6.0.0 的 src/common/InputHandler.ts:267–268、2245 起的 requestMode 解析。
+- 最小复现 `node .tools/u24-diag/exact.mjs`。Chromium 写入 A、上述两条查询、B。原 ESM 显示 AB，收到两条应答且写入回调完成。Vite 6.4.3 与 esbuild 0.25.12 的默认生产构建只显示 A，无应答，回调未完成，报未声明变量。仅关闭摇树仍失败。分别只保留逻辑赋值语法、关闭压缩、改 ES2021 目标或使用 CJS 均恢复。正常应答依次为 `ESC[8;0$y` 和 `ESC[?1007;0$y`。
+- `node .tools/u24-diag/full.mjs` 使用项目 Vite 配置内存构建。默认生成与安装版同名的 index-f_tPmQfW.js。在 642:103744，局部枚举初始化被压缩和语法降级成 `void 0||(n={})`，丢失局部声明。仅声明支持 logical-assignment 时保留局部变量及逻辑赋值，最小测试通过。
+- 安装版单变量对照命令为 `python -B .tools/preview5-diagnosis/run.py <安装目录> <已验安装器> <全新输出目录>`。先设 QA_ARM=local，仅在隔离 WebView 的该脚本响应中给 requestMode 补一处局部声明，命中一次。Bash 和标签分别显示 1969、657 字符，均识别 OpenAI Codex，方向键响应通过，零异常。再设 QA_ARM=control 不改响应，分别为 0、163 字符，两个入口均超时并报 Nee.requestMode 的 ReferenceError。两次均为 DOM、1580×960，结束时原生窗口可见。证据在 .tools/preview5-diagnosis/{local3,control}/desktop.json。
+- 以上实验无需更改 MCP、供应商、容器内 CLI 或正式安装文件。恢复局部声明即可消除两入口空白，本次故障与此前 MCP 的 stdio 配置错误分别追踪。生产方案、运行环境兼容性和验收条件仍待澄清。
