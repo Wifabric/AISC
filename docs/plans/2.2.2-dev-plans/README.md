@@ -1,6 +1,6 @@
 # Workbench 2.2.2 阶段计划
 
-**状态：阶段 4 · blocked · [第 14 批已正式开启](decisions.md#D-40)，纳入 preview.5 的 U-23、U-24，等待主开发选择本批流程。**
+**状态：阶段 4 · blocked · [第 14 批已正式开启](decisions.md#D-40)，纳入 preview.5 的 U-23、U-24，[已选 Matt](decisions.md#D-41)，等待主开发触发 /to-spec。**
 
 **最新验收** [preview.5 · BLOCKED](preview5.md)
 
