@@ -29,7 +29,13 @@ set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root" || exit 1
 
-trap 'rc=$?; if ((rc != 0 && rc != 3)); then echo "LOCAL GATES: FAIL" >&2; fi' EXIT
+gate_finished() {
+    local rc=$?
+    if ((rc != 0 && rc != 3)); then echo "LOCAL GATES: FAIL" >&2; fi
+    if [[ ${AISC_GATE_CAPTURE:-} == 1 ]]; then printf 'AISC_GATE_EXIT=%d\n' "$rc"; fi
+    exit "$rc"
+}
+trap gate_finished EXIT
 partial=()
 SCOPED=false
 RELEASE=false

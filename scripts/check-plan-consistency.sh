@@ -9,6 +9,9 @@ set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
+# Reject orphan files before falling back to the last archived plan.
+python3 scripts/check-doc-layout.py || exit 1
+
 bad=0
 tauri_ver="$(grep -oE '"version": "[^"]+"' workbench/src-tauri/tauri.conf.json | sed 's/.*"version": "//; s/"$//')"
 

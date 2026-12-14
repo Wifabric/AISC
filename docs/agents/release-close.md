@@ -1,7 +1,7 @@
 # 发布与结项
 
 - **发布后验证**：全新安装和覆盖升级由主开发在 Windows 核验。缺测或采用 CI 证据需单独记录主开发裁定，保留实际结果。
-- 发布前门禁：`bash scripts/local-gates.sh --release`（全量门禁 + `scripts/check-release-deps.sh`：3 件离线依赖当前版 vs 最新版 + 备用镜像探活；红即停）
+- 发布前门禁：Windows 用 `pwsh -File scripts/agent-gates.ps1 -Release`，Linux 用 `bash scripts/local-gates.sh --release`（全量门禁 + `scripts/check-release-deps.sh`：3 件离线依赖当前版 vs 最新版 + 备用镜像探活；红即停）
 - 监听 CI 构建：轮询 `gh run view <id> --json conclusion` 判 `success/failure`；别用 `gh run watch --exit-status | tail`（管道退出码被 tail 吞掉，误判成败）
 - **任何判断成败的命令都别接 `| tail`**：`bash scripts/local-gates.sh 2>&1 | tail` 同理，门禁 `exit 1` 被 `tail` 的 `exit 0` 吞掉；要判成败就 `set -o pipefail` 或直接看 `PASS`/`PARTIAL`/`FAIL` 标记。
 
@@ -9,6 +9,7 @@
 
 | 工作流 | 触发和用途 |
 |---|---|
+| [Documentation](../../.github/workflows/documentation.yml) | develop、main 的 push 和 PR 及手动运行，检查文档归档、版本说明与计划证据。 |
 | [Workbench CI](../../.github/workflows/workbench-ci.yml) | 手动或匹配路径的 push、PR。核对提交及具体作业，含浏览器布局矩阵。 |
 | [Tests](../../.github/workflows/tests.yml) | 手动触发 Python 检查。 |
 | [CLI sidecar](../../.github/workflows/cli-sidecar.yml) | 手动或 develop、main 指定路径变更，检查随包 CLI。 |
@@ -23,7 +24,7 @@
 
 ## 结项归档
 
-按两条产品线分别核对版本事实源。保留当前 CLI 和 Workbench 的发布说明，以及尚在验证的候选文件。已被取代的说明移至 [历史发布说明](../archive/releases/)，更新相对链接。不要改动已发布标签。计划目录只留索引与活动版本，专题记录和旧环境手册随交付归档。
+按[文档归档检查](dev-test.md#文档归档检查)逐目录核对现行文件、归档与例外，记录每项去向和依据。按两条产品线分别核对版本事实源。保留当前 CLI 和 Workbench 的发布说明，以及尚在验证的候选文件。已被取代的说明移至 [历史发布说明](../archive/releases/)，更新相对链接。不要改动已发布标签。计划目录只留索引与活动版本，专题记录和旧环境手册随交付归档。
 
 
 将正式版摘要与证据链接写入 [DEVLOG](../DEVLOG.md)，逐项核对 [TODO](../TODO.md)，保留转期原因和补验条件。归档后检查路径大小写、锚点及脚本引用。

@@ -54,6 +54,8 @@
 
 ## 5. 门禁与快速验证
 
+Windows 统一使用 `pwsh -File scripts/agent-gates.ps1`，见[报告与范围](docs/agents/dev-test.md#windows-工作树与分层验证)。Linux 使用下列命令。
+
 ```bash
 # 本地全门禁：Python（排除 integration） + cargo test --lib + vitest + vue-tsc（需完整工具链）
 bash scripts/local-gates.sh
@@ -131,9 +133,7 @@ python -m pytest tests/
 
 ## 12. 提交前检查
 
-```bash
-bash scripts/local-gates.sh
-```
+按[平台运行门禁](#5-门禁与快速验证)。
 
 改 `container/` 或 `vendor/` 时，pre-commit 钩子自动跑 `tools/vendor-verify.sh` 拦 checksum 漂移（`scripts/install-hooks.sh` 安装）。
 

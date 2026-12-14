@@ -1,0 +1,23 @@
+name: Documentation
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  documentation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check documentation, release notes and plan evidence
+        run: bash scripts/check-plan-consistency.sh
+      - name: Exercise the documentation checks
+        run: python -m unittest discover -s tests -p test_doc_layout.py

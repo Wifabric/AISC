@@ -44,6 +44,14 @@ def verdict(code, log):
     return "PASS" if clean.splitlines()[-1:] == ["LOCAL GATES: PASS"] else "UNKNOWN"
 
 
+def gate_output(wrapper_code, output):
+    # Preserve the Bash status independently of PowerShell's process status.
+    marker = re.search(r"(?m)^AISC_GATE_EXIT=(\d+)\s*\Z", output)
+    if not marker:
+        return wrapper_code, output
+    return int(marker[1]), output[:marker.start()]
+
+
 def version(tool):
     try:
         return subprocess.check_output([tool, "--version"], timeout=10,
@@ -102,18 +110,22 @@ def main():
     except UnicodeDecodeError:
         output = raw.decode("mbcs" if os.name == "nt" else "utf-8", "replace")
     output = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    wrapper_code = code
+    code, output = gate_output(wrapper_code, output)
     result = verdict(code, output)
+    if wrapper_code and wrapper_code != code:
+        result = "FAIL"
     after = state()
     if any(data[k] != after[k] for k in after) or (
             args.release and result == "PASS" and data["dirty"]):
         result = "UNKNOWN"
     summary = [line.strip() for line in output.splitlines() if re.search(
-        r"^=== |\d+ passed|test result:|\d+ skipped|\d+ warnings|LOCAL GATES:|^\[i18n\]", line)]
-    data.update(status=result, exit_code=code, after=after, ended=now(),
+        r"^docs: |^=== |\d+ passed|test result:|\d+ skipped|\d+ warnings|LOCAL GATES:|^\[i18n\]", line)]
+    data.update(status=result, exit_code=code, wrapper_exit_code=wrapper_code, after=after, ended=now(),
                 seconds=round(time.monotonic() - start, 2), summary=summary,
                 log_sha256=hashlib.sha256(raw).hexdigest())
     save(folder, data)
-    report = f"# {scope} · {result}\n\n{data['sha']} · {data['seconds']}s · [log](gate.log)\n\n" + "\n".join("- " + s for s in summary)
+    report = f"# {scope} · {result}\n\n{data['sha']} · {data['seconds']}s · exit {code} · wrapper {wrapper_code} · [log](gate.log)\n\n" + "\n".join("- " + s for s in summary)
     (folder / "evidence.md").write_text(report + "\n", encoding="utf-8")
     print(report)
     return 0 if result == "PASS" else 3 if result == "PARTIAL" else 1

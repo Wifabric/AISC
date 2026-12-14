@@ -58,6 +58,24 @@ def test_changed_checkout_invalidates_gate(tmp_path, monkeypatch, marker):
     assert json.loads(report.read_text())["status"] == "UNKNOWN"
 
 
+def test_agent_preserves_child_exit_even_if_log_says_pass(tmp_path, monkeypatch):
+    monkeypatch.setattr(gates, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["gates"])
+    monkeypatch.setattr(gates, "state", lambda: dict(sha="head", dirty=[]))
+    monkeypatch.setattr(gates, "version", lambda _: "fixture")
+
+    def run(*args, stdout, **kwargs):
+        stdout.write(b"LOCAL GATES: PASS\\n")
+        return 7
+
+    monkeypatch.setattr(gates.subprocess, "call", run)
+    assert gates.main() == 1
+    report = next(tmp_path.rglob("gate-result.json"))
+    data = json.loads(report.read_text(encoding="utf8"))
+    assert (data["status"], data["exit_code"]) == ("FAIL", 7)
+    assert "exit 7" in report.with_name("evidence.md").read_text(encoding="utf8")
+
+
 def test_clean_evidence(tmp_path):
     path = tmp_path / "gate-result.json"
     log = tmp_path / "gate.log"
@@ -283,3 +301,10 @@ def test_vm_readiness_without_guest_never_authorizes(tmp_path):
         preview.check_readiness(version,path)
         with pytest.raises(SystemExit):
             preview.check_readiness("2.2.2-preview.8",path)
+
+
+@pytest.mark.parametrize("code,expected", [(0, "PASS"), (1, "FAIL")])
+def test_capture_bash_exit_independent_of_wrapper(code, expected):
+    actual, output = gates.gate_output(0, f"LOCAL GATES: PASS\r\nAISC_GATE_EXIT={code}\r\n")
+    assert actual == code
+    assert gates.verdict(actual, output) == expected

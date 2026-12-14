@@ -30,9 +30,9 @@
 
 ## 门禁
 
-- batch-verify：提交前运行 `bash scripts/local-gates.sh`，FAIL 停止，PARTIAL 记录缺项。Windows、Docker、范围验证和 CLI 升级见 [开发验证](docs/agents/dev-test.md)。
+- batch-verify：Windows 提交前运行 `pwsh -File scripts/agent-gates.ps1`，Linux 用 `bash scripts/local-gates.sh`，FAIL 停止，PARTIAL 记录缺项。Windows、Docker、范围验证和 CLI 升级见 [开发验证](docs/agents/dev-test.md)。
 - 写/改 `docs/plans/*/HANDTEST.md` 前先读 `scripts/check-plan-consistency.sh` 的格式要求：需 `| 版本与测试范围 |` 行（值须等于 `tauri.conf.json` 版本），且 P 编号不得重复——否则 `local-gates.sh` 的 plan-consistency 步判 DRIFT。
-- 实现子代理跑 `bash scripts/local-gates.sh --scoped`（只测改动面）；merger 合入集成分支后跑一次全量 `bash scripts/local-gates.sh`。
+- 实现子代理用对应平台的范围检查（Windows `-Scoped`，Linux `--scoped`），merger 合入集成分支后跑一次全量。
 - 改 `container/`/`vendor/` 时，pre-commit 钩子自动跑 `tools/vendor-verify.sh`，checksum 漂移拦提交（`scripts/install-hooks.sh` 安装）。
 - 改 `.vue`/`.css` 必跑 `npx vitest run src/lib/__tests__/tokens.test.ts src/domain/__tests__/layerContract.test.ts`（token 契约 + 前端分层契约）；改 `src/aisc/`/`container/` 必跑对应 pytest 模块——这是子代理完成判据，不止靠全量门禁兜底。
 - Python 测试使用装有开发依赖的解释器运行 `python -m pytest`。跨工作树先按[环境自检](docs/agents/dev-test.md#环境自检)核对源码来源。
@@ -65,7 +65,7 @@
 ## 发布
 
 - 版本事实源：Workbench → `workbench/src-tauri/tauri.conf.json`；CLI → `src/aisc/VERSION`
-- 预览及正式发布前运行 `bash scripts/local-gates.sh --release`，只接受 PASS。CI、安装验证与结项操作见 [发布与结项](docs/agents/release-close.md)。
+- 预览及正式发布前在 Windows 运行 `pwsh -File scripts/agent-gates.ps1 -Release`，Linux 用 `bash scripts/local-gates.sh --release`，只接受 PASS。CI、安装验证与结项操作见 [发布与结项](docs/agents/release-close.md)。
 
 ## Agent skills
 

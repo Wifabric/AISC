@@ -5,7 +5,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($env:AISC_GATE_CAPTURE) { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }
-. "$PSScriptRoot/dev-env.ps1"
+if (!$env:AISC_GATE_CAPTURE) { . "$PSScriptRoot/agent-env.ps1" }
 $bash = Join-Path $env:ProgramFiles 'Git/bin/bash.exe'
 if (!(Test-Path $bash)) { $bash = (Get-Command bash.exe).Source }
 $options = @()
