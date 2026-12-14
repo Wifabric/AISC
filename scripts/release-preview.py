@@ -58,8 +58,14 @@ def read_url(request, timeout, size=None):
     return retry_read(fetch)
 
 
+def release_dir(version):
+    if "-preview." in version:
+        return ROOT / ".tools/previews" / version
+    return ROOT / ".tools/releases" / ("v" + version)
+
+
 def persist(version, name, data):
-    folder = ROOT / ".tools/previews" / version
+    folder = release_dir(version)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / name
     tmp = path.with_suffix(".tmp")
@@ -130,16 +136,18 @@ def preflight(args, base, number):
         print("Lead decision", args.decision)
 
 
-def verify_assets(version):
+def verify_assets(version, *, final=False):
     release = api("releases/tags/v" + version)
-    require(release["tag_name"] == "v" + version and release["prerelease"] and not release["draft"],
-            "Expected a published prerelease")
+    require(release["tag_name"] == "v" + version and release["prerelease"] is (not final) and not release["draft"],
+            "Unexpected release type or draft")
     assets = {item["name"]: item for item in release["assets"]}
     name = f"AISC-Workbench-{version}-setup.exe"
-    folder = ROOT / ".tools/previews" / version
+    folder = release_dir(version)
     folder.mkdir(parents=True, exist_ok=True)
     for filename in (name + ".sha256", name):
         item = assets[filename]
+        if final:
+            require(item["state"] == "uploaded" and item.get("digest"), "Missing final asset metadata")
         url = f"https://github.com/{REPO}/releases/download/v{version}/{filename}"
         require(item["browser_download_url"] == url, "Unexpected asset URL")
         cached = folder / filename
@@ -190,6 +198,20 @@ def verify(version, base, sha, wait):
         time.sleep(60)
 
 
+def check_readiness(version, path):
+    require(path, "Run scripts/acceptance/vm/readiness.ps1 and supply --readiness for this preview")
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    cases = data.get("scenarios", {})
+    require(isinstance(cases, dict) and data.get("checked") and data.get("fallback"),
+            "Missing readiness evidence")
+    require(data.get("version") == version and set(cases) == {"Fresh", "Recovery", "ImageRetry", "LowSpace"}
+            and data.get("readOnlyPreflight") in ("READY", "MISSING_ENV")
+            and all(v in ("AUTH_REQUIRED", "MISSING_ENV") for v in cases.values())
+            and (data["readOnlyPreflight"] == "READY" or set(cases.values()) == {"MISSING_ENV"}),
+            "Invalid or stale preview readiness")
+    print("Guest planning only", cases, data["fallback"])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("version")
@@ -198,6 +220,7 @@ def main():
     mode.add_argument("--publish", action="store_true")
     mode.add_argument("--verify-only", action="store_true")
     parser.add_argument("--decision")
+    parser.add_argument("--readiness", type=Path)
     parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     match = re.fullmatch(r"((?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})-preview\.([1-9][0-9]*)", args.version)
@@ -221,6 +244,7 @@ def main():
     check_ci(args.commit)
     if not args.publish:
         return print("Checks passed. No tag pushed.")
+    check_readiness(args.version, args.readiness)
     require(args.evidence, "Missing gate result")
     check_evidence(args.evidence, args.commit)
     preflight(args, base, int(number))

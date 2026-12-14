@@ -23,6 +23,7 @@ for (const renderer of ["DOM", "WebGL"]) {
         window.fallback = () => addon.dispose();
       }
       term.focus();
+      window.fixture = term;
       term.writeln("START");
       term.onData(data => { if (data === "\x1b[B") term.write("DOWN"); });
     }, renderer);
@@ -35,6 +36,27 @@ for (const renderer of ["DOM", "WebGL"]) {
     await page.keyboard.press("ArrowDown");
     await page.waitForTimeout(100);
     assert.match((await read()).text, /DOWN/);
+    await page.evaluate(() => {
+      fixture.writeln("QA-START AB");
+      for (let i=0; i<45; i++) fixture.writeln("output");
+      window.timer = setInterval(() => fixture.writeln("moving"), 150);
+    });
+    await page.locator(".xterm-screen").hover();
+    const wheel = delta => page.mouse.wheel(0,delta);
+    const key = k => page.evaluate(k => {
+      if (k === "p") {
+        clearInterval(window.timer);
+        fixture.writeln("QA-PAUSED");
+      }
+    }, k);
+    const trace = [];
+    await scrollEvidence(read,wheel,key,trace);
+    assert.equal(trace.at(-1).phase,"static-down");
+    await page.evaluate(() => window.addEventListener("wheel", e => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }, {capture:true, passive:false}));
+    await assert.rejects(scrollEvidence(read,wheel,key,[],()=>page.waitForTimeout(8)), /scroll timeout: start/);
     if (renderer === "WebGL") {
       await page.evaluate(() => window.fallback());
       assert.equal((await read()).renderer, "DOM");
@@ -78,7 +100,7 @@ test("injection stays on the selected view, spans rebuilds and is removable", as
   assert.match(await page.evaluate(() => other.buffer.active.getLine(0).translateToString(true)), /outside/);
 });
 
-import {sample, safeDiagnostic} from "./auto-recovery.mjs";
+import {sample, safeDiagnostic, scrollEvidence} from "./auto-recovery.mjs";
 
 test("stream records only the most recent complete counter line", () => {
   const line = "sid=1 pid=2 step=7 session=deadbeef k=3 ansi=1 private=1";

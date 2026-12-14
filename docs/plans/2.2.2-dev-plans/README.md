@@ -38,12 +38,15 @@ Workbench 2.2.2（PATCH），共 20 项 D-1…D-22：8 悬账/WRITEBACK + 11 反
 | 4 | implementation | b12–b15 扩展/内嵌/脚本/文档（D-17、D-16、D-6、D-7/8） | b13 等 b8 | Matt | 已完成 |
 | 5 | implementation | b16–b17 阶段4 入口追加裁定（b12 删除级联 + zsh 5.9.2） | b16 等 b12，b17 等 b13 | Matt | 已完成 |
 | 6 | implementation | b18–b20 preview.2 修复批次（HANDTEST T1–T5 FAIL） | 无 | Matt | 已完成 |
-| 7 | implementation | b21–b23 preview.3 修复批次（HANDTEST 复测 T3/T5 FAIL） | 无 | Matt | 已完成 |
+| 7 | implementation | b21–b23 preview.3 本地包修复批次（HANDTEST 复测 T3/T5 FAIL） | 无 | Matt | 已完成 |
 | 8 | implementation | [b24](owners/implementation/tickets/b24.md) Claude 默认派发与聚合选模、[b25](owners/implementation/tickets/b25.md) Codex 自更新启动 | b24 承接 b22、b23，b25 承接 b21 | Matt | 已完成 |
 | 9 | implementation | [b26](owners/implementation/tickets/b26.md) 开工基点、门禁、Docker 验证、版本契约与启动诊断 | b24、b25 | Matt | 已完成 |
 | 10 | implementation | [b27](owners/b27.evidence.md) 跨平台发布门禁和测试夹具 | b26 | Matt | 已完成 |
 | 11 | implementation | [b28](owners/b28.evidence.md) 2.2.1 升级残留包清理与安装复测 | b27 | Matt | 已完成 |
-| 12 | implementation | [b29–b36](owners/implementation/HANDOFF.md) Codex 启动、模式切换、供应商派发、聚合选模与回退 | b34、b35 等 b32，b36 等 b31 和 b32 | Matt | 已合入 develop，preview.4 已复测，待裁定 |
+| 12 | implementation | [b29–b36](owners/implementation/HANDOFF.md) Codex 启动、模式切换、供应商派发、聚合选模与回退 | b34、b35 等 b32，b36 等 b31 和 b32 | Matt | [preview.4](preview4.md) 反馈转第 13 批 |
+| 13 | implementation | [工单图](batch-13-tickets.md) 原生路由与旧工作区迁移 | 12 | Matt | [preview.5](preview5.md) 首测差异转第 14 批 |
+| 14 | implementation | [工单图](batch-14-tickets.md) 升级残留与终端恢复 | 13 | Matt | [preview.6](preview6.md) 路由和按钮反馈转第 15 批 |
+| 15 | implementation | [工单图](batch-15-tickets.md) 代理迁移与直连刷新 | 14 | Matt | [preview.7](preview7.md) 已签收，[U-28 转期](decisions.md#D-56)、[U-29 补验](decisions.md#D-57)，[正式发布](final.md) |
 
 [第 9 批证据](owners/b26.evidence.md) · [开发验证入口](../../agents/dev-test.md)。本地集成提交 e49dec4a。当时的 PARTIAL 已由[第 10 批 Windows 发布门禁 PASS](owners/b27.evidence.md)补齐。真实手测状态见[第 11 批证据](owners/b28.evidence.md)。
 

@@ -583,6 +583,16 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     const official = cards.find(card => card.get(".name").text() === "Claude Official")!;
     expect(official).toBeDefined();
     expect(official.classes()).toContain("current");
+    // U-28: merged legacy row must use the login refresh IPC on the first confirmation.
+    const { confirm } = await import("@tauri-apps/plugin-dialog");
+    vi.mocked(confirm).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(snapshot);
+    await official.get("button.start").trigger("click");
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    await official.get("button.start").trigger("click");
+    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), "claude", "official"));
     const custom = cards.find(card => card.get(".name").text() === "My relay");
     expect(custom?.find("button.edit").exists()).toBe(true);
     w.unmount();

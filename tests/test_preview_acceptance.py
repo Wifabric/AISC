@@ -308,7 +308,8 @@ def test_signoff_requires_the_actual_matching_decision(tmp_path):
     index.write_text(index.read_text(encoding="utf8").replace("阶段 4", "阶段 5"), encoding="utf8")
     with pytest.raises(ValueError, match="decision ID"):
         status["check"](plan)
-    record.update(close_decision="D-4", fresh="NOT RUN", waivers={"fresh": "D-5"})
+    record.update(close_decision="D-4", fresh="NOT RUN", waivers={"fresh": "D-5"},
+                  report_sha256=["a"*64,"b"*64])
     (plan/"preview6.md").write_text("<!-- acceptance\n"+json.dumps(record)+"\n-->", encoding="utf8")
     (plan/"decisions.md").write_text(prefix + ok +
         f"### D-4 · 收尾\n主开发「收尾」\ndecision|D-4|close|2.2.2|主开发|{version}|收尾\n"
@@ -384,3 +385,44 @@ def test_waivers_are_individual_and_never_replace_signoff(tmp_path):
         decisions.write_text(bad, encoding="utf8")
         with pytest.raises(ValueError):
             summarize(record, tmp_path)
+
+
+def test_close_and_batch_index(tmp_path):
+    import runpy
+    check = runpy.run_path(str(HERE/"status.py"))["check"]
+    plan = tmp_path/"1.2.3-dev-plans"
+    plan.mkdir()
+    sha = "c"*40
+    digest = "b"*64
+    candidate = "1.2.3-preview.1"
+    record = dict.fromkeys(("source","release","upgrade","automation","desktop","manual","recovery"),"PASS")
+    record.update(preview=1, version=candidate, commit=sha, sha256=digest, image_id="sha256:"+digest,
+                  decision="ACCEPTED", intervention="none", fresh="NOT RUN", waivers={"fresh":"D-6"},
+                  report_sha256=["a"*64,digest], release_decision="D-1", upgrade_decision="D-2",
+                  upgrade_target="X:/test", decision_id="D-3", close_decision="D-4")
+    items = [("publish",candidate,"develop"), ("upgrade",candidate,"X:/test"), ("accept",candidate,digest),
+             ("close","1.2.3",candidate), ("publish","1.2.3","develop"), ("waive",candidate,digest+":fresh:NOT RUN")]
+    decisions = "".join(f"### D-{n} · 裁定\n「确认」\ndecision|D-{n}|{kind}|{v}|主开发|{scope}|确认\n"
+                        for n,(kind,v,scope) in enumerate(items,1))
+    files = {
+        "decisions.md": decisions,
+        "preview1.md": "<!-- acceptance\n"+json.dumps(record)+"\n-->",
+        "README.md": "**状态：阶段 6**\n**最新验收** [preview.1 · ACCEPTED](preview1.md)\n| 1 | [图](batch-1-tickets.md) |",
+        "batch-1-tickets.md": "# Batch",
+        "final.md": f"[正式发布裁定](decisions.md#D-5) [tag](https://github.com/Wifabric/AISC/releases/tag/v1.2.3) "
+                    f"`v1.2.3` 指向 `{sha}` [sha](https://github.com/Wifabric/AISC/commit/{sha})",
+    }
+    for name,text in files.items():
+        (plan/name).write_text(text, encoding="utf8")
+    check(plan)
+    for name, old, new in [
+        ("decisions.md","decision|D-4","removed"), ("decisions.md","decision|D-5","removed"),
+        ("decisions.md","decision|D-6","removed"), ("README.md","[图](batch-1-tickets.md)",""),
+        ("final.md","/commit/"+sha,"/commit/"+"d"*40), ("final.md","v1.2.3","v1.2.4"),
+        ("preview1.md","a"*64,"bad"), ("preview1.md","a"*64,digest),
+    ]:
+        path = plan/name
+        path.write_text(files[name].replace(old,new),encoding="utf8")
+        with pytest.raises(ValueError):
+            check(plan)
+        path.write_text(files[name],encoding="utf8")

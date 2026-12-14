@@ -1,5 +1,6 @@
 import hashlib
 import importlib.util
+import shutil
 import json
 from pathlib import Path
 import sys
@@ -182,3 +183,100 @@ def test_only_matching_published_decision_authorizes(monkeypatch,tmp_path):
             preview.preflight(args,"2.2.2",7)
     (tmp_path/path).write_text(good,encoding="utf8")
     preview.preflight(args,"2.2.2",7)
+
+
+final = script("release-final")
+SHA = "a"*40
+
+
+def run_record(**changes):
+    repo = {"full_name": "Wifabric/AISC"}
+    record = dict(id=1, head_sha=SHA, head_branch="develop", event="push",
+                  path=".github/workflows/workbench-ci.yml", repository=repo, head_repository=repo,
+                  status="completed", conclusion="success", run_attempt=1, html_url="test")
+    return dict(record, **changes)
+
+
+@pytest.mark.parametrize("delta", [
+    {"head_sha": "b"*40}, {"head_branch": "main"}, {"event": "pull_request"},
+    {"head_repository": {"full_name": "fork/AISC"}}, {"path": "unexpected"},
+    {"conclusion": "failure", "id": 2}, {"status": "in_progress", "id": 2},
+])
+def test_final_only_latest_matching_ci(monkeypatch, delta):
+    runs = [run_record(**delta)]
+    if "id" in delta:
+        runs.append(run_record())
+    monkeypatch.setattr(final.release, "WORKFLOWS", ("workbench-ci.yml",))
+    monkeypatch.setattr(final.release, "api", lambda _: dict(total_count=len(runs), workflow_runs=runs))
+    with pytest.raises(SystemExit, match="non-green"):
+        final.check_ci(SHA)
+    runs[:] = [run_record(event="workflow_dispatch")]
+    assert final.check_ci(SHA)["workbench-ci.yml"]["event"] == "workflow_dispatch"
+
+
+def test_final_replay_never_pushes(monkeypatch, tmp_path):
+    plan = tmp_path/"docs/plans/1.2.3-dev-plans"
+    plan.mkdir(parents=True)
+    decision = plan/"decisions.md"
+    valid = "### D-9 · 发布\n主开发「正式发布」\ndecision|D-9|publish|1.2.3|主开发|develop|正式发布"
+    decision.write_text(valid, encoding="utf8")
+    monkeypatch.setattr(final.release, "ROOT", tmp_path)
+    calls = []
+
+    def git(*args):
+        assert args[0] == "remote"
+        return "https://github.com/Wifabric/AISC.git"
+
+    monkeypatch.setattr(final.release, "git", git)
+    monkeypatch.setattr(final, "remote", lambda tag: ("newer", SHA))
+    monkeypatch.setattr(final, "check_ci", lambda _: {})
+    monkeypatch.setattr(final, "verify", lambda *args: calls.append(args))
+    args = ["1.2.3", SHA, "--decision", "D-9"]
+    final.main(args)
+    final.main(args+["--publish"])
+    assert len(calls) == 2
+    monkeypatch.setattr(final, "remote", lambda tag: (SHA, None))
+    monkeypatch.setattr(final, "preflight", lambda *args: None)
+    final.main(args)
+    monkeypatch.setattr(final, "remote", lambda tag: (SHA, "b"*40))
+    with pytest.raises(SystemExit, match="Tag target"):
+        final.main(args+["--publish"])
+    for bad in ("", valid.replace("1.2.3", "1.2.3-preview.7"), valid.replace("publish","close")):
+        decision.write_text(bad, encoding="utf8")
+        with pytest.raises(ValueError):
+            final.main(args)
+
+
+def test_final_asset_type_and_digest(monkeypatch, tmp_path):
+    from io import BytesIO
+    name = "AISC-Workbench-1.2.3-setup.exe"
+    files = {name: b"installer", name+".sha256": (hashlib.sha256(b"installer").hexdigest()+"  "+name).encode()}
+    assets = [dict(name=k, state="uploaded", digest="sha256:"+hashlib.sha256(v).hexdigest(),
+                   size=len(v), browser_download_url=f"https://github.com/Wifabric/AISC/releases/download/v1.2.3/{k}")
+              for k,v in files.items()]
+    meta = dict(tag_name="v1.2.3", draft=False, prerelease=True, assets=assets)
+    monkeypatch.setattr(final.release,"ROOT",tmp_path)
+    monkeypatch.setattr(final.release,"api",lambda _:meta)
+    monkeypatch.setattr(final.release,"urlopen",lambda url,timeout:BytesIO(files[url.split("/")[-1]]))
+    with pytest.raises(SystemExit):
+        final.release.verify_assets("1.2.3",final=True)
+    meta["prerelease"]=False
+    assert final.release.verify_assets("1.2.3",final=True) == hashlib.sha256(b"installer").hexdigest()
+    assets[0]["digest"] = "sha256:"+"b"*64
+    with pytest.raises(SystemExit,match="digest"):
+        final.release.verify_assets("1.2.3",final=True)
+
+
+@pytest.mark.skipif(not shutil.which("pwsh"), reason="PowerShell required")
+def test_vm_readiness_without_guest_never_authorizes(tmp_path):
+    import subprocess
+    script_path = Path(__file__).parents[1]/"scripts/acceptance/vm/readiness.ps1"
+    version = "2.2.2-preview.7"
+    path = tmp_path/"plan.json"
+    for extra in ([], ["-GuestUUID", "invalid", "-IsolatedClipboard"]):
+        output = subprocess.check_output(["pwsh","-NoProfile","-File",script_path,"-Version",version,*extra])
+        path.write_bytes(output)
+        assert set(json.loads(output)["scenarios"].values()) == {"MISSING_ENV"}
+        preview.check_readiness(version,path)
+        with pytest.raises(SystemExit):
+            preview.check_readiness("2.2.2-preview.8",path)

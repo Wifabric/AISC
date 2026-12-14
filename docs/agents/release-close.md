@@ -13,7 +13,23 @@
 - 清理开发分支：删当次产生的 `<version>-*` 分支（本地 `git branch -D` + 远端 `git push origin --delete`），保留 develop/main 与 tag
 - 回写反馈站状态：`Wifabric/aisc-issues-feedback`，改 `status`/`updated_at` + 追加「开发者回复」，索引不手改（自动同步）
 
+## 正式版发布与只读回放
+
+从仓库根运行 [release-final.py](../../scripts/release-final.py)。先对照原话核实正式发布授权。完整版本、提交和授权号分别取自产品版本、目标提交及计划裁定。已发布的例子可直接只读回放。
+
+~~~powershell
+python -B scripts/release-final.py 2.2.2 579f3c63c85856f698f16b8fd03f7ea711965790 --decision D-60
+~~~
+
+新标签使用相同入口，加 `--evidence <gate-result.json> --reports <安装版全量> <DOM> <WebGL> <恢复DOM> <恢复WebGL>`。报告使用上一预览签收时的原文件。先不带 `--publish` 只读预检。脚本要求阶段 5、签收、收尾、正式 publish 裁定、干净 HEAD、对应本地发布门禁、发布说明和远端 develop 一致。三条工作流取同仓同提交 develop 的最新 push 或 workflow_dispatch。路径过滤未触发时在 develop 补跑指定工作流，等待通过。
+
+核实明确授权后才追加 `--publish`。仅创建新正式标签。已有同提交标签时仅核验，无需重新跑旧门禁。网络中断时重用原参数去掉 `--publish`。核对 NSIS、正式 Release、资产摘要及下载文件。结果位于 `.tools/releases/v版本/`。接口配额不足可使用进程级 GH_TOKEN。不要在命令行或报告中写入令牌。
+
+阶段 6 的 final.md 使用本期格式，列出唯一正式发布裁定链接、标签指向的完整提交及 GitHub Release 和提交链接。离线一致性检查只比对登记，远端事实由上述命令复核。将每个 batch-N-tickets.md 链入计划首页对应的第 N 批表格行。
+
 ## 主开发预览入口
+
+先按[隔离预检](../../scripts/acceptance/README.md#preview-readiness)记录环境与缺项。新标签发布时加 `-Readiness <本版预检记录.json>`。旧标签核验不补造记录。
 
 用 `pwsh -File scripts/release-preview.ps1 -Version <X.Y.Z-preview.N> -Commit <40位SHA>` 执行只读预检。确认产品版本、干净 HEAD、远端 develop 和预览编号。每次发布都要用 -Decision 传入 docs/plans/版本-dev-plans/decisions.md#D-N。已有三次预览时只读预检也要求该引用。校验发布类型、完整版本、develop 和主开发原话，另按对话确认有效性。API 配额不足可通过进程环境 GH_TOKEN 提供访问权限，禁止把令牌放进命令行或证据。
 

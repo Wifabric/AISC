@@ -129,21 +129,26 @@ try {
   page.on("pageerror", e => errors.push({type:e.name, frame:e.stack?.split("\n")[1]?.match(/at ([\w$.]+)/)?.[1]}));
   page.on("dialog", d => d.dismiss());
   await page.getByRole("textbox").first().fill(join(root,"workspace"));
-  await button("下一步");
-  await role("button","启动").click({timeout:60000});
-  await role("button","供应商").waitFor({timeout:90000});
-  readyMs = now();
-  await check("providers",panel);
-  for (const agent of ["codex","claude"]) {
-    for (const shell of [true,false]) {
-      await check((shell ? "bash-" : "tab-") + agent, item => terminal(item,agent,shell));
+  if (mode === "--official-refresh") {
+    const { officialRefresh } = await import("./official-refresh.mjs");
+    await officialRefresh(page, checks, ...process.argv.slice(6));
+  } else {
+    await button("下一步");
+    await role("button","启动").click({timeout:60000});
+    await role("button","供应商").waitFor({timeout:90000});
+    readyMs = now();
+    await check("providers",panel);
+    for (const agent of ["codex","claude"]) {
+      for (const shell of [true,false]) {
+        await check((shell ? "bash-" : "tab-") + agent, item => terminal(item,agent,shell));
+      }
     }
-  }
-  await check("bash", item => terminal(item, "bash", true));
-  if (["--recovery","--auto-recovery"].includes(mode) && checks.at(-1).status === "PASS") {
-    const { exercise } = mode === "--auto-recovery"
-      ? await import("./auto-recovery.mjs") : await import("./exercise.mjs");
-    faultHits = await exercise(page, session, out, renderer, process.argv[6] === "--test-clipboard");
+    await check("bash", item => terminal(item, "bash", true));
+    if (["--recovery","--auto-recovery"].includes(mode) && checks.at(-1).status === "PASS") {
+      const { exercise } = mode === "--auto-recovery"
+        ? await import("./auto-recovery.mjs") : await import("./exercise.mjs");
+      faultHits = await exercise(page, session, out, renderer, process.argv[6] === "--test-clipboard");
+    }
   }
 } catch(e) {
   checks.push({case:"desktop/setup",status:"FAIL",reason:e.name});

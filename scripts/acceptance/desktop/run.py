@@ -49,6 +49,11 @@ def run(args, report, root):
     startup = sp.STARTUPINFO()
     startup.dwFlags |= sp.STARTF_USESHOWWINDOW
     startup.wShowWindow = 1 if args.visible else 0
+    if args.official_refresh:
+        config = root / "data/config"
+        config.mkdir(exist_ok=True)
+        (config / "settings.json").write_text(json.dumps(
+            {"schema_version": 1, "ui": {"language": args.official_refresh}}))
     app = sp.Popen([install / "workbench.exe", "--aisc-cli", install / "aisc.exe"],
                    env=env, cwd=root, startupinfo=startup, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     try:
@@ -57,6 +62,8 @@ def run(args, report, root):
             command.append("--auto-recovery" if args.auto_recovery else "--recovery")
             if args.test_clipboard:
                 command.append("--test-clipboard")
+        if args.official_refresh:
+            command.extend(["--official-refresh", args.official_refresh, label, str(app.pid)])
         sp.run(command, check=True, timeout=1800 if args.recovery else 450,
                env=dict(os.environ, AISC_TEST_VERSION=report["install"]["version"]))
         report.update(json.loads((args.out / "webview.json").read_text(encoding="utf8")))
@@ -90,7 +97,10 @@ def main():
     parser.add_argument("--recovery", action="store_true", help="interactive fault exercise in the temporary workspace")
     parser.add_argument("--auto-recovery", action="store_true", help="drive isolated stream faults and verify counters")
     parser.add_argument("--test-clipboard", action="store_true", help="dedicated disposable Windows guest only")
+    parser.add_argument("--official-refresh", choices=["en-US", "zh-CN"])
     args = parser.parse_args()
+    if args.official_refresh and (args.recovery or args.auto_recovery or not args.visible):
+        parser.error("official refresh requires its own visible session")
     if args.auto_recovery:
         args.recovery = True
     if args.test_clipboard and (not args.auto_recovery or os.getenv("AISC_DISPOSABLE_GUEST") != "YES"):
@@ -104,7 +114,8 @@ def main():
     if args.recovery and not args.visible:
         parser.error("--recovery requires --visible")
     args.out.mkdir(parents=True, exist_ok=False)
-    report = {"suite": "recovery" if args.recovery else "desktop",
+    suite = "official-refresh" if args.official_refresh else "recovery" if args.recovery else "desktop"
+    report = {"suite": suite, "locale": args.official_refresh,
               "started": datetime.now(timezone.utc).isoformat(), "requested_window": "visible" if args.visible else "hidden",
               "renderer": args.renderer, "viewport": [1580, 960], "status": "FAIL", "checks": []}
     try:
@@ -122,7 +133,8 @@ def main():
                     time.sleep(1)
         if args.auto_recovery and (args.out / "exercise.json").exists():
             report["exercise"] = json.loads((args.out / "exercise.json").read_text(encoding="utf8"))
-        if len(report["checks"]) == 6 and not report["errors"] and all(
+        expected = 4 if args.official_refresh else 6
+        if len(report["checks"]) == expected and not report["errors"] and all(
                 c["status"] == "PASS" for c in report["checks"]):
             if args.recovery:
                 if report.get("faultHits") == {"once": 1, "repeat": 2, "close": 2}:

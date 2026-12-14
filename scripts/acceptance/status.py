@@ -165,16 +165,46 @@ def unique_fields(pairs):
     return fields
 
 
+def check_index(plan, index):
+    rows = re.findall(r"^\| (\d+) \| (.*)$", index, re.M)
+    for chart in plan.glob("batch-*-tickets.md"):
+        number = re.fullmatch(r"batch-([1-9]\d*)-tickets.md", chart.name)
+        if number:
+            matches = [line for n, line in rows if n == number[1]]
+            if len(matches) != 1 or f"]({chart.name})" not in matches[0]:
+                raise ValueError(f"missing batch index: {chart.name}")
+    for name in re.findall(r"\]\((batch-\d+-tickets\.md)\)", index):
+        if not (plan / name).is_file():
+            raise ValueError(f"missing chart: {name}")
+
+
+def check_final(plan, version):
+    # Offline consistency only. release-final.py verifies the remote tag.
+    doc = (plan / "final.md").read_text(encoding="utf8")
+    refs = re.findall(r"\[正式发布裁定\]\(decisions.md#(D-\d+)\)", doc)
+    if len(refs) != 1:
+        raise ValueError("expected one final publish decision")
+    require_decision(plan, refs[0], "publish", version, "develop")
+    target = re.findall(r"`(v[\d.]+)` 指向 `([a-f0-9]{40})`", doc)
+    if len(target) != 1 or target[0][0] != "v"+version:
+        raise ValueError("invalid final tag or commit")
+    tag, sha = target[0]
+    for path in ("releases/tag/"+tag, "commit/"+sha):
+        if f"](https://github.com/Wifabric/AISC/{path})" not in doc:
+            raise ValueError("final reference mismatch")
+
+
 def check(plan, reports=None):
     versions = [int(m[1]) for p in plan.glob("preview*.md")
                 if (m := re.fullmatch(r"preview([1-9]\d*)\.md", p.name))]
+    index = (plan / "README.md").read_text(encoding="utf8")
+    check_index(plan, index)
     if not versions:
-        if "**最新验收**" in (plan / "README.md").read_text(encoding="utf-8"):
+        if "**最新验收**" in index or "**状态：阶段 6" in index:
             raise ValueError("missing preview record")
         return
     latest = max(versions)
     name = f"preview{latest}.md"
-    index = (plan / "README.md").read_text(encoding="utf-8")
     statuses = re.findall(r"^\*\*状态：阶段 .*", index, re.M)
     entries = re.findall(r"^\*\*最新验收.*", index, re.M)
     if len(statuses) != 1 or len(entries) != 1:
@@ -196,6 +226,13 @@ def check(plan, reports=None):
                              record.get("upgrade_target"))
         if record.get("release") == "PASS":
             require_decision(plan, record.get("release_decision"), "publish", record["version"], "develop")
+    if record.get("waivers"):
+        hashes = record.get("report_sha256")
+        if (not isinstance(hashes, list) or not 2 <= len(hashes) <= 5
+                or not all(isinstance(h, str) and re.fullmatch("[a-f0-9]{64}", h) for h in hashes)
+                or hashes != sorted(set(hashes))):
+            raise ValueError("invalid waiver report digests")
+        print("Checking original reports" if reports else "Registry only: original reports not supplied")
     if reports:
         if not 2 <= len(reports) <= 5:
             raise ValueError('expected full report, desktop and optional recovery reports')
@@ -212,12 +249,15 @@ def check(plan, reports=None):
         raise ValueError("preview pointer or status drift")
     if status != "ACCEPTED" and not statuses[0].startswith("**状态：阶段 4"):
         raise ValueError("pending preview requires stage 4")
-    if statuses[0].startswith("**状态：阶段 5"):
+    if statuses[0].startswith(("**状态：阶段 5", "**状态：阶段 6")):
         require_decision(plan, record.get("close_decision"), "close",
                          plan.name.removesuffix("-dev-plans"), record["version"])
+    if statuses[0].startswith("**状态：阶段 6"):
+        check_final(plan, plan.name.removesuffix("-dev-plans"))
     for item, ref in record.get("waivers", {}).items():
         print(f"{item}: {record[item]} (waived by {ref})")
     print(name, status)
+    return status
 
 
 if __name__ == "__main__":

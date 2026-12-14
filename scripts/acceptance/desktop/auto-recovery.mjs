@@ -22,6 +22,33 @@ export function safeDiagnostic(raw, version, renderer) {
   } catch { return false; }
 }
 
+// The marker comes from the isolated stream fixture, never from the system clipboard.
+export async function scrollEvidence(read, wheel, key, trace, wait=pause) {
+  async function seek(phase, delta, reached) {
+    const deadline = Date.now()+8000;
+    for (let n=0; n<60 && Date.now()<deadline; n++) {
+      await wheel(delta);
+      await wait(120);
+      const view = await read();
+      trace.push({phase, top:view.top, bottom:view.bottom});
+      if (reached(view)) return view;
+    }
+    throw Error("scroll timeout: "+phase);
+  }
+  const up = await seek("start", -8000, v => v.top < v.bottom &&
+    v.text.includes("QA-START") && v.text.includes("AB"));
+  await seek("moving", 8000, v => v.top > up.top && v.bottom > up.bottom);
+  await key("p");
+  try {
+    await seek("pause", 8000, v => v.text.includes("QA-PAUSED"));
+    const anchor = await seek("static-up", -8000, v => v.top < v.bottom);
+    await seek("static-down", 8000, v => v.top === anchor.bottom &&
+      v.bottom === anchor.bottom && v.text.includes("QA-PAUSED"));
+  } finally {
+    await key("r");
+  }
+}
+
 export async function exercise(page, session, out, renderer, clipboard) {
   const report = {clipboard:"NOT RUN", samples:[]}, hits = {};
   const input = page.locator(".xterm-helper-textarea:visible").last();
@@ -60,15 +87,10 @@ export async function exercise(page, session, out, renderer, clipboard) {
     const read = await observe(session);
     for (let i=0; i<50 && (await read()).bottom < 10; i++) await pause(200);
     await page.locator(".xterm-screen:visible").last().hover();
-    await page.mouse.wheel(0, -8000);
-    await pause(450);
-    const up = await read();
-    report.scroll = up.top < up.bottom && up.text.includes("QA-START") && up.text.includes("AB");
+    report.scrollTrace = [];
+    await scrollEvidence(read, delta => page.mouse.wheel(0, delta), key, report.scrollTrace);
+    report.scroll = report.bottom = true;
     await snap("scroll");
-    await page.mouse.wheel(0, 8000);
-    await pause(450);
-    const down = await read();
-    report.bottom = down.top === down.bottom;
     report.scales = [];
     for (const factor of [1.2, 1]) {
       await session.send("Emulation.setPageScaleFactor", {pageScaleFactor:factor});

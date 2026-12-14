@@ -2,7 +2,7 @@
 
 [正式发布裁定](decisions.md#D-60) · [安装授权](decisions.md#D-61) · [GitHub Release](https://github.com/Wifabric/AISC/releases/tag/v2.2.2) · [安装包与摘要](../../releases/v2.2.2.md)
 
-`v2.2.2` 指向 `579f3c63c85856f698f16b8fd03f7ea711965790`。03:30 发布，已确认 latest、非草稿、非预发布。GitHub Release 使用标签提交内的说明。发布后补录仅更新账本。
+`v2.2.2` 指向 `579f3c63c85856f698f16b8fd03f7ea711965790`。[核验提交](https://github.com/Wifabric/AISC/commit/579f3c63c85856f698f16b8fd03f7ea711965790)。03:30 发布，已确认 latest、非草稿、非预发布。GitHub Release 使用标签提交内的说明。发布后补录仅更新账本。
 
 | 项目 | 结果与证据 |
 |---|---|

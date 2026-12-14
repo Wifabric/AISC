@@ -62,6 +62,30 @@ python -B scripts/acceptance/desktop/run.py $install $exe "$out/recovery-gl" --v
 
 核对 exercise.json 和截图。持续任务、首尾滚动、实际页面缩放、故障计数、按键与应答、手动重载和主动关闭均需符合预期。未测试剪贴板的两份报告只计 PENDING。单一渲染器不构成完整证据。手动操作仍使用 --recovery。原始报告为本地材料，主开发签收单独记录。
 
+## 官方刷新回归
+
+关闭 Workbench 后运行以下命令。使用前文定义的安装路径和已核验安装器，正式版安装器在 .tools/releases/v版本 下。每个输出目录须为新目录。
+
+~~~powershell
+foreach ($locale in 'zh-CN','en-US') {
+    python -B scripts/acceptance/desktop/run.py $install $exe "$out/official-$locale" --visible --official-refresh $locale
+    if ($LASTEXITCODE) { Write-Warning "Inspect $out/official-$locale/desktop.json" }
+}
+~~~
+
+仅在临时数据根、临时工作区容器内设置合成标记和显式官方测试行。分别记录初始 default 和显式官方、两端、取消、列表刷新、确认及另一端标记。任一项失败则该语言进程返回非零。2.2.2 的 Claude 初始行已知失败须保留，不能以第二次确认为通过。此套件独立于普通桌面报告。
+
+自动恢复使用持续输出与暂停后的固定末行两段检查。exercise.json 的 scrollTrace 只记阶段和行号。未测隔离剪贴板的报告仍为 PENDING。
+
+<a id="preview-readiness"></a>
+## 预览前隔离环境清单
+
+~~~powershell
+pwsh -File scripts/acceptance/vm/readiness.ps1 -Version $version > "$out/readiness.json"
+~~~
+
+无独立基线时直接运行，四项记 MISSING_ENV。若已有专用快照，在来宾控制台加 -GuestUUID 和实际 -InstallDir。确认禁用宿主共享剪贴板后才加 -IsolatedClipboard。READY 仅表示只读环境预检成功，AUTH_REQUIRED 表示该场景仍需授权和安装包核验。每个快照分别记录。将当前版本、快照类别、四项状态、CI 可替代范围和待裁项记入本轮计划。预检不会安装或注入故障，缺环境时不转用日常机器。恢复场景实际执行也需 -IsolatedClipboard。
+
 ## 一次性 Windows 来宾机
 
 1. 准备不含真实账号的 Windows 10/11 x64 VMware Workstation 快照，启用嵌套虚拟化与 3D。安装 Docker Desktop WSL2、WebView2、Git、PowerShell 7、Node 22 和 Python 3.11+。准备 AISC 测试依赖、workbench 内的 npm ci、已下载的标签和候选三件套。保存纯净快照和装有前版及合成工作区的快照。不得将日常安装或 XP 机器用作基线。

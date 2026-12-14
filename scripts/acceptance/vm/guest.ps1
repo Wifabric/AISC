@@ -7,17 +7,11 @@ param(
     [Parameter(Mandatory)][string]$GuestUUID,
     [string]$InstallDir = 'C:\AISC Workbench',
     [string]$Decision,
+    [switch]$IsolatedClipboard,
     [switch]$Execute
 )
 $ErrorActionPreference = 'Stop'
-& "$PSScriptRoot/check-identity.ps1" -GuestUUID $GuestUUID
-if ($env:DOCKER_HOST -or $env:DOCKER_CONTEXT -or (docker context show) -ne 'desktop-linux' -or
-    (docker context inspect desktop-linux --format '{{.Endpoints.docker.Host}}') -ne 'npipe:////./pipe/dockerDesktopLinuxEngine') {
-    throw 'Dedicated local Docker Desktop engine required'
-}
-if ((docker info --format '{{.OSType}}') -ne 'linux' -or (docker ps -q) -or $LASTEXITCODE -or (Get-Process workbench -ErrorAction SilentlyContinue)) {
-    throw 'Need idle local Linux engine and closed Workbench'
-}
+& "$PSScriptRoot/environment.ps1" -GuestUUID $GuestUUID
 $exe = (Resolve-Path -LiteralPath $Installer).Path
 $manifest = Get-Content (Join-Path (Split-Path $exe) 'candidate.json') -Raw | ConvertFrom-Json
 $version = $manifest.version
@@ -31,6 +25,9 @@ if ($Scenario -eq 'Preflight' -or !$Execute) { Write-Output "Preflight OK $versi
 if ($InstallDir -notmatch '^[A-Z]:\\AISC Workbench$') { throw 'Dedicated guest location required' }
 if ($Scenario -in 'Fresh','LowSpace' -and (Test-Path -LiteralPath $InstallDir)) { throw 'Empty guest required' }
 if ($Scenario -eq 'ImageRetry' -and !(Test-Path "$InstallDir/workbench.exe")) { throw 'Install baseline first' }
+if ($Scenario -eq 'Recovery' -and !$IsolatedClipboard) {
+    throw 'Confirm host clipboard isolation before Recovery'
+}
 if ($Scenario -ne 'Recovery') {
     if (!$Decision) { throw 'Explicit guest installation decision required' }
     python scripts/acceptance/decision.py $plan $Decision upgrade $version ($InstallDir.Replace('\','/'))
