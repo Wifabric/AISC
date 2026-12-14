@@ -15,6 +15,16 @@
 - 清理开发分支：删当次产生的 `<version>-*` 分支（本地 `git branch -D` + 远端 `git push origin --delete`），保留 develop/main 与 tag
 - 回写反馈站状态：`Wifabric/aisc-issues-feedback`，改 `status`/`updated_at` + 追加「开发者回复」，索引不手改（自动同步）
 
+### 阶段 6 的 Docker 资源清理
+
+正式版验收完成且本期测试结束后，在执行过构建或验收的每台主机上核对 Docker 上下文。将结果记入本期归档的 `WRITEBACK.md`，先保存验收报告、构建日志和回滚所需信息。
+
+1. **清点**。用 `docker context show`、`docker image ls --no-trunc`、`docker ps -a --no-trunc` 和 `docker system df` 记录上下文、镜像标签与 ID、容器和缓存占用。对照本期工单、构建和验收记录确认归属。用 `docker inspect --format '{{.Image}}' <容器ID>` 核对实际引用，包含已停止的容器。
+2. **逐个处理**。检查 `aisc-dev-test:local`、`aisc-dev-test:rollback-*`、`aisc-qa:*`、临时检查镜像及工单专用的 `:base`、`:qa`。名称只用于筛选。确认属于本期、无容器引用、后续测试和回滚均不再需要后，复核标签仍指向清点时的 ID，再用 `docker image rm --no-prune <仓库:精确标签>` 逐个删除。共享、仍在用或归属不清的资源保留。
+3. **保护运行环境**。保留正式版 `super-claude:latest`、在用的其他正式版镜像和可复用的 `aisc-node-base:*`。不得强制删除、全局清扫、停止或移除用户容器，也不得删除卷、挂载目录或工作区数据。
+4. **单独核对构建缓存**。用 `docker buildx ls` 和 `docker buildx du --builder <构建器>` 核对范围。共享缓存默认保留。仅在明确授权覆盖目标构建器及清理范围、确认没有活跃构建后，才可用 `docker buildx prune --builder <构建器>` 按授权范围清理。不得将结项视为清空共享缓存的授权。
+5. **复查**。重跑清点命令，对照正式版镜像 ID、容器状态及缓存占用。记录已删标签、保留原因、失败或未检查项及后续负责人。没有本期资源也要记录。正式版或工作区异常时停止清理并报告。
+
 ## 正式版发布与只读回放
 
 从仓库根运行 [release-final.py](../../scripts/release-final.py)。先对照原话核实正式发布授权。完整版本、提交和授权号分别取自产品版本、目标提交及计划裁定。已发布的例子可直接只读回放。
