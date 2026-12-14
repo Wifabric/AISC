@@ -15,7 +15,7 @@
 | 第 14–15 批 | [preview.6](preview6.md) 已有终端和安装证据，运行中的代理仍能阻断队列同步。[preview.7](preview7.md) 直接观察模拟上游实收、重排、失败回退和端口冲突，并发现 Claude 首次刷新与恢复探针差异。 |
 | 正式发布 | [D-58、D-59](decisions.md#D-58) 仅解除预览两项阻断。正式版按 [D-61](decisions.md#D-61) 另验。CI 干净首装通过，六份升级报告 62/62 步通过，本机原位升级首次 14/14 通过。未覆盖的恢复与剪贴板场景仍在[待办](../../todo.md)。 |
 
-[preview.4 复盘](owners/preview4-retro.md)和[preview.6 复盘](owners/preview6-retro.md)已经交付预览发布、验收汇总、隔离来宾机和恢复探针等工具。以下只列剩余缺口。每项均为建议，未开批、未实施。
+[preview.4 复盘](owners/preview4-retro.md)和[preview.6 复盘](owners/preview6-retro.md)已经交付预览发布、验收汇总、隔离来宾机和恢复探针等工具。以下保留最初提案。主开发随后裁定全部落实，见[执行结果](#retro-results)。
 
 ## 按风险排序的改进提案
 
@@ -66,3 +66,19 @@
 **最小改动**　AISC 计划维护者在 README.md 补第 13–15 批索引、对应预览及最终处置链接。复用 scripts/check-plan-consistency.sh 检查已登记工单图是否缺少入口。保留各轮首测原文。
 
 **验收**　从计划首页能定位 15 批、正式版验证和转期事项。缺一份已登记工单图的链接即报错。preview.3 明示本地包，历史失败不改写。
+
+<a id="retro-results"></a>
+## 执行结果 · 2026-12-14
+
+依据 [D-63](decisions.md#D-63)，集成提交 `47cff057`。本次只更新工具、测试和计划。正式标签仍指向 `579f3c63`。
+
+| 项 | 执行证据 | 尚待验证 |
+|---|---|---|
+| R1 | [正式入口](../../../scripts/release-final.py) 用 D-60 两次只读回放 2.2.2。首次匿名 API 请求遇到 403，使用进程内认证后复核三条同提交 CI、NSIS、既有标签及安装器摘要，未重复推送。见[操作说明](../../agents/release-close.md)。 | 创建新标签的路径仅作离线测试。 |
+| R2 | [验收脚本](../../../scripts/acceptance/status.py) 由原计划一致性入口调用。阶段 6 继续核对 close，另验正式 publish、标签与提交链接。缺裁定、错提交、重复摘要反例通过。原五份预览报告重算仍为 ACCEPTED，首装 NOT RUN 和恢复 FAIL 原样保留。 | 离线校验仅比对登记，实证须传入原件。 |
+| R3 | [安装版回归](../../../scripts/acceptance/desktop/official-refresh.mjs) 用正式安装器对应程序和独立容器实测。中英文各 3/4 通过，唯一失败均为 Claude default 首次确认保留标记。Claude 显式官方与 Codex 两种入口均通过。两端取消、列表刷新和另一端标记均符合预期。组件测试验证首次确认调用 official。 | U-28 仍是产品已知失败。未使用个人账号。 |
+| R4 | [恢复探针](../../../scripts/acceptance/desktop/auto-recovery.mjs) 在 DOM、WebGL 实测。动态视口分别从 8 到 11、7 到 10。静止回底 16/16、15/15。两端按键计数均为 1、1、2、3、3。Chromium 实际禁用滚动时两端均按预期报超时。 | 两份恢复报告为 PENDING，隔离剪贴板 NOT RUN。 |
+| R5 | [环境清单](../../../scripts/acceptance/vm/readiness.ps1) 接入新预览标签发布前检查。无来宾与错误 UUID 均未授予执行权限。跨版本记录拒绝。现有来宾执行入口仍独立核验身份和候选。 | 缺可用 Windows 来宾基线。Fresh、Recovery、ImageRetry、LowSpace 的来宾执行均未跑。不影响已发布的 2.2.2。 |
+| R6 | [计划首页](README.md) 补齐 13–15 批与最终处置。preview.3 标为本地包。缺工单图链接的反例通过。 | 归档移动留在后续结项步骤。 |
+
+本地证据在集成树 `.tools/checks/retro222-*`。zh1 首轮错误假定 Codex 首次刷新后会切到显式官方行。已改为在一次性测试库设置第二个场景，正式对照看 zh2 和 en1。恢复看 dom1、gl1 的 exercise.json 和 desktop.json。首次失败保留。范围门禁 `0a799edc6c3f` 通过，Python 2171 通过、76 跳过，Vitest 1104 通过，类型与计划一致性通过。另跑桌面探针 5 项通过，发布及验收定向测试 60 项通过。

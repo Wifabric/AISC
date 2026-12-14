@@ -1,7 +1,7 @@
 # 2.2.2 正式发布后待办（2026-12-14，[发布验证](plans/2.2.2-dev-plans/final.md)）
 
-- [ ] [U-28](plans/2.2.2-dev-plans/decisions.md#U-28) 下一版修复 Claude 官方首次刷新，验证首次确认清除登录标记、取消保留。
-- [ ] [U-29](plans/2.2.2-dev-plans/decisions.md#U-29) 恢复探针在持续输出时单次滚动未回底，后续复核判据并[补验首装、剪贴板等场景](plans/2.2.2-dev-plans/BLOCKED.md)。
+- [ ] [U-28](plans/2.2.2-dev-plans/decisions.md#U-28) [中英文安装版回归已覆盖](plans/2.2.2-dev-plans/WRITEBACK.md#retro-results)，下一版修复 Claude 官方首次刷新后重跑两种语言。
+- [ ] [U-29](plans/2.2.2-dev-plans/decisions.md#U-29) 恢复探针在持续输出时单次滚动未回底，新探针的动态推进和静态回底已通过，仍须[补验首装、剪贴板等场景](plans/2.2.2-dev-plans/BLOCKED.md)。
 
 # 2.2.2 preview.6 手测（2026-12-13，已纳入第 15 批，见 [preview.7 结果](plans/2.2.2-dev-plans/preview7.md)）
 
