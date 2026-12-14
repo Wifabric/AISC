@@ -2,7 +2,7 @@
 
 ## Workbench 2.2.0 正式发布（2026-11-30）
 
-2.2.0 经 8 个 preview 迭代（v2.2.0-preview.1 … preview.8）真机验证后正式发布：tag `v2.2.0`（final，非 prerelease），setup.exe 434.65 MB + sha256 `e84ff6a9…7507`。preview.8 交付确认 3/3 PASS（T2 策略组可点 / T8 终端闪烁根修 / 设置导航）；发布后验证经主开发裁定跳过。离线依赖刷新 cc-switch v5.11.4 / codex 0.172.0 / claude 2.1.332。计划集已归档 `docs/archive/2.2.0-dev-plans/`，结项 WRITEBACK 见 `WRITEBACK.md`。见[发布说明](../../releases/v2.2.0.md)。
+2.2.0 经 8 个 preview 迭代（v2.2.0-preview.1 … preview.8）真机验证后正式发布：tag `v2.2.0`（final，非 prerelease），setup.exe 434.65 MB + sha256 `e84ff6a9…7507`。preview.8 交付确认 3/3 PASS（T2 策略组可点 / T8 终端闪烁根修 / 设置导航）；发布后验证经主开发裁定跳过。离线依赖刷新 cc-switch v5.11.4 / codex 0.172.0 / claude 2.1.332。计划集已归档 `docs/archive/2.2.0-dev-plans/`，结项 WRITEBACK 见 `WRITEBACK.md`。见[发布说明](../releases/v2.2.0.md)。
 
 ## Workbench 2.2.0 批次完成（2026-11-28）
 

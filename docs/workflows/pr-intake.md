@@ -143,7 +143,7 @@ PR 关闭未合并不等于需求取消：仍需将需求保留为待实现、�
 - [ ] 冲突、失败、缺失 CI、未验收项都有真实状态、责任人和下一步。
 - [ ] 合入后已验证实际目标提交；TODO、阶段进度和 DEVLOG 一致。
 
-首次只读演练及边界见[流程改进计划](../plans/pr-intake-workflow.md)。
+首次只读演练及边界见[流程改进计划](../archive/workflows/pr-intake-workflow.md)。
 
 <a id="workflow-example"></a>
 

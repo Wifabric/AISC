@@ -10,13 +10,13 @@
 
 | 内容 | 入口 | 作用 |
 | --- | --- | --- |
-| 项目地图 | [PROJECT_MAP](../../PROJECT_MAP.md) | 接入版本循环和角色入口 |
-| 主开发人员流程 | [PR intake](../workflows/pr-intake.md) | 全仓收集、去重、依赖、批次、审查与集成证据 |
-| 职责划分 | [开发职责 v1.0](../workflows/development-roles.md) | 16 类开发工作及双方交接 |
-| 任务开发人员流程 | [贡献者工作流](../workflows/contributor-workflow.md) | 承接、方案、实现、自测、PR、返修与交接 |
-| 历史讨论 | [v0.1 讨论稿](../archive/workflows/development-responsibilities-draft.md) | 保留分工形成过程；实际执行使用 v1.0 |
-| 规则自查 | [流程评审](../archive/reviews/develop-wiki-workflow.md) | 静态场景和交接检查，非独立评审 |
-| 本地演练 | [隔离仓库记录](../archive/reviews/local-workflow-trial.md) | 单代理角色模拟的实际返修、冲突处理与集成；非真实多人验收 |
+| 项目地图 | [PROJECT_MAP](../../../PROJECT_MAP.md) | 接入版本循环和角色入口 |
+| 主开发人员流程 | [PR intake](../../workflows/pr-intake.md) | 全仓收集、去重、依赖、批次、审查与集成证据 |
+| 职责划分 | [开发职责 v1.0](../../workflows/development-roles.md) | 16 类开发工作及双方交接 |
+| 任务开发人员流程 | [贡献者工作流](../../workflows/contributor-workflow.md) | 承接、方案、实现、自测、PR、返修与交接 |
+| 历史讨论 | [v0.1 讨论稿](development-responsibilities-draft.md) | 保留分工形成过程；实际执行使用 v1.0 |
+| 规则自查 | [流程评审](../reviews/develop-wiki-workflow.md) | 静态场景和交接检查，非独立评审 |
+| 本地演练 | [隔离仓库记录](../reviews/local-workflow-trial.md) | 单代理角色模拟的实际返修、冲突处理与集成；非真实多人验收 |
 
 ## 迁移约束
 
@@ -49,4 +49,4 @@
 
 ## 2026-11-08 本轮接续
 
-以上为 #65 独立专题的历史约束。本轮用户 D-12 明确将 Issue 修复与流程/Skill 更新合为 2.1.18，按 [本版整合计划](../archive/2.1.18-dev-plans/team-workflow.md) 同步 §1.4 的统一 Preview 默认、直接小修正和仓库开发 Skill。b3–b10 已实际走过单代理自查、精确提交 CI、develop 集成；统一候选用户验收已完成；真实多人交接效果仍未实测，跟随 team-workflow 如实保留后续事项。
+以上为 #65 独立专题的历史约束。本轮用户 D-12 明确将 Issue 修复与流程/Skill 更新合为 2.1.18，按 [本版整合计划](../2.1.18-dev-plans/team-workflow.md) 同步 §1.4 的统一 Preview 默认、直接小修正和仓库开发 Skill。b3–b10 已实际走过单代理自查、精确提交 CI、develop 集成；统一候选用户验收已完成；真实多人交接效果仍未实测，跟随 team-workflow 如实保留后续事项。

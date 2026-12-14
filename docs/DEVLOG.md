@@ -8,7 +8,7 @@
 |---|---|
 | [2.2.2](archive/2.2.2-dev-plans/DEVLOG.md) | CLI 0.3.2。终端与安装升级、原生路由和直连刷新。15 批，preview.3 仅本地，其余六个预览有标签。[正式验证](archive/2.2.2-dev-plans/final.md) · [复盘](archive/2.2.2-dev-plans/WRITEBACK.md) |
 | [2.2.1](archive/2.2.1-dev-plans/DEVLOG.md) | 供应商配置、远程 SSH、文件排序与镜像重建。[手测](archive/2.2.1-dev-plans/HANDTEST.md) |
-| [2.2.0](archive/2.2.0-dev-plans/DEVLOG.md) | 策略组、终端闪烁和设置导航，八轮预览。[发布说明](releases/v2.2.0.md) |
+| [2.2.0](archive/2.2.0-dev-plans/DEVLOG.md) | 策略组、终端闪烁和设置导航，八轮预览。[发布说明](archive/releases/v2.2.0.md) |
 | [2.1.20](archive/2.1.20-dev-plans/DEVLOG.md) | CLI 0.3.1 发布并复核安装。候选记录不能证明预览标签已发布。[交付](archive/2.1.20-dev-plans/DELIVERY.md) |
 | [2.1.19](archive/2.1.19-dev-plans/DEVLOG.md) | CLI 0.3.0 定版，安装交互复验。[交付](archive/2.1.19-dev-plans/DELIVERY.md) |
 | [2.1.18](archive/2.1.18-dev-plans/DEVLOG.md) | 随包 CLI 0.2.0，扩展模块和个人能力。PyPI 上传另计。[交付](archive/2.1.18-dev-plans/DELIVERY.md) |
@@ -20,6 +20,8 @@
 | [2.1.12](archive/2.1.12-dev-plans/DEVLOG.md) | 分发策略调整，Workbench 和 CLI 分轨。[决策](archive/2.1.12-dev-plans/decisions.md) |
 
 ## 早期版本与专题
+
+- [贡献者 PR 接入与职责分工](archive/workflows/pr-intake-workflow.md) · [历史发布说明](archive/releases/)
 
 - 开发标签与供应商、性能和 SSH 补记。[2.1.11](archive/2.1.11-dev-plans/DEVLOG.md) · [2.1.10](archive/2.1.10-dev-plans/DEVLOG.md) · [2.1.9](archive/2.1.9-dev-plans/DEVLOG.md)
 - 独立分发早期记录，旧 v0.x 名称沿用当时记录，随包版本、标签和 PyPI 上传分别核对。[0.1.1](archive/early-history/0.1.1.md) · [0.1.0](archive/0.1.0-dev-plans/DEVLOG.md)

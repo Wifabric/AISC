@@ -10,7 +10,7 @@
 | 补验 | [U-25 与 D-57](archive/2.2.2-dev-plans/BLOCKED.md) | 同摘要干净 Windows 首装、隔离剪贴板、Docker 安装失败恢复、原工作区、双语面板、分屏与后台、退出标签、第二工作区连续请求、回滚失败。故障注入仅限隔离环境。首装 NOT RUN 与恢复 FAIL 的豁免仅限 preview.7。 |
 | 等上游 | [U-22](archive/2.2.2-dev-plans/decisions.md#D-27) | cc-switch 原生聚合可用后再评估，当前无聚合入口。 |
 | 暂缓 | [历史卡死](archive/2.2.2-dev-plans/decisions.md) | 原现场已失，复现后先诊断再裁定。 |
-| 试验 | [贡献者协作](plans/pr-intake-workflow.md) | 用真实贡献者 PR 验证接入、复审和合入，再评估提炼协作元技能。 |
+| 试验 | [贡献者协作](archive/workflows/pr-intake-workflow.md) | 用真实贡献者 PR 验证接入、复审和合入，再评估提炼协作元技能。 |
 
 ## 历史对账
 

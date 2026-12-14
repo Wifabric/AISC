@@ -5,7 +5,7 @@
 #
 # 设计约束：不修改宿主机全局配置。
 #   - Node 22 是 .tools\node22 便携副本（宿主机 Node 26 保持原样；Node >=26 的原生
-#     localStorage 会遮蔽 vitest jsdom 注入，panelLayout 测试必挂——见 docs/win-dev-on-linux.md 1.2）。
+#     localStorage 会遮蔽 vitest jsdom 注入，panelLayout 测试必挂——见 docs/archive/testing/win-dev-on-linux.md 1.2）。
 #   - rustup 安装用了 --no-modify-path，~\.cargo\bin 由本脚本前置。
 #   - Python venv 基于 .tools\python312（nuget 便携版，与 CI 的 3.12 对齐——
 #     docs/agents/dev-test.md）。宿主 3.14 跑全测会挂 streaming 超时用例：3.14 Windows

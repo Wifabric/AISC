@@ -6,7 +6,7 @@
 
 Workbench **2.1.19** 已发布为 [Latest](https://github.com/Wifabric/AISC/releases/tag/v2.1.19)，随包 CLI **0.3.0**。正式源码重建、静默新装、2.1.18 升级、启动/CLI/PATH、保留及公开下载摘要均通过。功能与完整安装交互由用户确认通过。独立 CLI **0.3.0** 已发布至 [PyPI](https://pypi.org/project/aisc-cli/0.3.0/)，TestPyPI 与正式 index 安装验证通过。
 
-完整成果、来源、分项验证、下载摘要及渠道状态见 [DELIVERY](DELIVERY.md)，操作参考见 [HANDTEST](HANDTEST.md)，版本变化见 [Workbench 正式说明](../../releases/v2.1.19.md)和 [CLI 正式说明](../../releases/v0.3.0.md)。
+完整成果、来源、分项验证、下载摘要及渠道状态见 [DELIVERY](DELIVERY.md)，操作参考见 [HANDTEST](HANDTEST.md)，版本变化见 [Workbench 正式说明](../releases/v2.1.19.md)和 [CLI 正式说明](../releases/v0.3.0.md)。
 
 ## 范围与实际结果
 

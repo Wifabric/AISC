@@ -32,7 +32,7 @@
 | 项目 | 交付内容与完成条件 |
 | --- | --- |
 | 版本与来源 | Windows Workbench 2.1.20、CLI 0.3.1；CLI 定版覆盖会话、节点及市场适配器的实际变化。以审核并合入 main 的提交为发布来源。 |
-| 文档 | [Workbench 说明](../../releases/v2.1.20.md)、[CLI 说明](../../releases/v0.3.1.md)、[使用手册](../../../README.md)、[开发手册](DEVELOP_WIKI.md)、[开发日志](../../DEVLOG.md)、[待办](../../TODO.md)。 |
+| 文档 | [Workbench 说明](../releases/v2.1.20.md)、[CLI 说明](../releases/v0.3.1.md)、[使用手册](../../../README.md)、[开发手册](DEVELOP_WIKI.md)、[开发日志](../../DEVLOG.md)、[待办](../../TODO.md)。 |
 | Windows | 确认后使用 `v2.1.20`，GitHub Release 交付 `AISC-Workbench-2.1.20-setup.exe` 和同名 `.sha256`。发布后从公开下载独立核对，并验证旧版更新发现。 |
 | 独立 CLI | 同源 `cli-v0.3.1`，先 TestPyPI 实装，再通过正式 PyPI 发布和实装验证。渠道结果分别回填。 |
 | 反馈及收尾 | 发布可下载后逐条回复 11 项并回读；复核 Latest、发布证据与长期分支、归档阶段记录，向负责人交付最终下载及状态。 |

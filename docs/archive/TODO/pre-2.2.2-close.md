@@ -442,7 +442,7 @@ Workbench 正式发布及主体收尾已完成；反馈回写已完成；PyPI �
 
 ## 开发协作文档专题（2026-11-05 起；本次更新按 D-12 整合进 2.1.18）
 
-范围与材料见[专题计划](../../plans/pr-intake-workflow.md)。
+范围与材料见[专题计划](../workflows/pr-intake-workflow.md)。
 
 - [x] 补充 WIKI 的 PR 输入与协作入口，明确 TODO／批次／PR 记录职责。
 - [x] 完成主开发人员 PR intake、开发职责与贡献者流程文档。

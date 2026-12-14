@@ -28,7 +28,15 @@
 - [2.1.7-dev-plans](2.1.7-dev-plans/README.md)
 - [0.1.0-dev-plans](0.1.0-dev-plans/README.md)
 
+## 发布说明
+
+[历史发布说明](releases/)按标签和候选版本保留。当前 [Workbench](../releases/v2.2.2.md) 和 [CLI](../releases/v0.3.2.md) 仍由发布检查读取。是否正式发布以当期交付记录为准。
+
 ## 专题与交接
+
+- [2.1.10 架构图](2.1.10-dev-plans/architecture/index.html) · [2.1.17 个人功能整合](2.1.17-dev-plans/integrations/personal-features.md) · [2.1.19 交付](2.1.19-dev-plans/DELIVERY.md)
+- [PR 接入专题](workflows/pr-intake-workflow.md) · [旧 Linux 与 Windows 虚拟机手册](testing/win-dev-on-linux.md)
+
 
 [旧开发手册](2.1.20-dev-plans/DEVELOP_WIKI.md) · [交接](2.1.20-dev-plans/AISC-开发流程交接.md) · [旧待办](TODO/pre-2.2.2-close.md) · [终端调研](2.1.17-dev-plans/terminal-experience-intake.md)
 

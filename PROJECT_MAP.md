@@ -146,5 +146,5 @@ bash scripts/local-gates.sh
 | 发布与结项 | [操作说明](docs/agents/release-close.md) | [历史交接](docs/archive/2.1.20-dev-plans/AISC-开发流程交接.md) |
 | 当前待办/悬账 | `docs/TODO.md` | `docs/DEVLOG.md` |
 | 计划与交付 | `docs/plans/` | `docs/archive/` |
-| 发布说明 | `docs/releases/` | — |
+| 发布说明 | `docs/releases/` | [历史说明](docs/archive/releases/) |
 | 反馈站（输入源） | Wifabric/aisc-issues-feedback（文件式：索引.md + issues/，非 GitHub Issues） | 开题输入 |

@@ -126,7 +126,7 @@ agent 不得把自动化、数据面或注入测试冒充 CU PASS，也不得静
 
 审查记录绑定 base/head SHA；作者自报、主审验证、CI、用户验收分别记账。合并后检查实际目标提交，再按当前阶段验收条件闭环；可自动合并、已合并或已发布不能代替验收。本文 §1.2 范围纪律、§1.4 验收模式及发布规则继续适用。
 
-修改前后对照与完整示例见[使用效果示例](../../workflows/pr-intake.md#workflow-example)；本次[专题计划与演练](../../plans/pr-intake-workflow.md)记录真实 PR 依赖和验证边界。贡献者的对应流程见 §1.6，真实多人使用效果继续记录。
+修改前后对照与完整示例见[使用效果示例](../../workflows/pr-intake.md#workflow-example)；本次[专题计划与演练](../workflows/pr-intake-workflow.md)记录真实 PR 依赖和验证边界。贡献者的对应流程见 §1.6，真实多人使用效果继续记录。
 
 ### 1.6 开发职责与贡献者流程
 
@@ -308,7 +308,7 @@ python3 -c "import aisc; print(aisc.__file__)"
 
 记录实际提交和对应 CI，核对 Workbench、冻结 CLI、bundle 与镜像来源。仅启动 Vite 无法验证桌面桥接、远程 CLI 或容器行为。便携版同样会写入工作区和 Docker 资源，验收时使用隔离目录。历史安装验证见 [2.1.19 交付记录](../2.1.19-dev-plans/DELIVERY.md)。
 
-CLI 0.3.0 新增接口包括 `network nodes list/select/delay`（必填 workspace/runtime ID）、`session open --working-directory`（工作区相对子目录）和 serve `fs.move`。serve protocol 仍为 4；旧 CLI 同协议号不代表已实现这些接口。兼容性与错误边界见 [CLI Release Notes](../../releases/v0.3.0.md)。文件移动不能降级为覆盖目标的操作；端口冲突清理仅作用于本次返回的完整容器 ID。
+CLI 0.3.0 新增接口包括 `network nodes list/select/delay`（必填 workspace/runtime ID）、`session open --working-directory`（工作区相对子目录）和 serve `fs.move`。serve protocol 仍为 4；旧 CLI 同协议号不代表已实现这些接口。兼容性与错误边界见 [CLI Release Notes](../releases/v0.3.0.md)。文件移动不能降级为覆盖目标的操作；端口冲突清理仅作用于本次返回的完整容器 ID。
 
 ### 常用检查
 
@@ -904,7 +904,7 @@ dev 迭代仅 TestPyPI：使用新的 `.devN` 和对应 tag，每次上传前同
 
 不要覆盖已发布 tag 或 force-push 发布引用。正式发布前必须有完整发布说明，不能依赖自动生成 notes 掩盖遗漏；失败渠道单独保留未完成状态。
 
-发布说明参照相邻正式版本（如 [2.1.17](../../releases/v2.1.17.md)）的清晰程度，按用户功能分组写触发场景、变化后的行为、使用入口和兼容限制；不要只罗列“修复若干问题”或链接到计划。测试证据、未执行项与渠道状态另列，完整原始记录放 DELIVERY。文件名必须与实际 tag 对应，修改名称时同步入口链接；候选文档不能写成 final 已上线。README 正文、WIKI、教程、devlog、TODO 与阶段状态一并核对，不以添加一个链接代替内容同步。
+发布说明参照相邻正式版本（如 [2.1.17](../releases/v2.1.17.md)）的清晰程度，按用户功能分组写触发场景、变化后的行为、使用入口和兼容限制；不要只罗列“修复若干问题”或链接到计划。测试证据、未执行项与渠道状态另列，完整原始记录放 DELIVERY。文件名必须与实际 tag 对应，修改名称时同步入口链接；候选文档不能写成 final 已上线。README 正文、WIKI、教程、devlog、TODO 与阶段状态一并核对，不以添加一个链接代替内容同步。
 
 ## 12. 安全边界
 

@@ -15,7 +15,7 @@ CLI 0.2.0 的正式 PyPI 渠道继续单独跟踪，本轮未操作该渠道。2
 | Workbench | 2.1.18；Windows x86_64；正式 tag `v2.1.18`，只在已核对的 main 提交上创建 |
 | CLI | 0.2.0，serve protocol 4；随 Workbench 提供；独立正式 tag `cli-v0.2.0`，通过 PyPI `aisc-cli` 分发 |
 | 功能范围 | F1–F8/b1–b10、离线通用技能、在线科研/开发模块、个人能力迭代、S16 主题体验、开发流程/Skill；无新增工具升级或跨平台桌面发行承诺 |
-| 发布说明 | [Workbench](../../releases/v2.1.18.md)、[CLI](../../releases/v0.2.0.md)；README 已按实际入口更新 |
+| 发布说明 | [Workbench](../releases/v2.1.18.md)、[CLI](../releases/v0.2.0.md)；README 已按实际入口更新 |
 | Workbench 资产 | `AISC-Workbench-2.1.18-setup.exe` 与 `.sha256`；正式 Release 非 draft/prerelease，核对 Latest、公开下载和更新发现 |
 | CLI 渠道 | wheel/sdist 的守卫、TestPyPI 安装验证、实际 environment 审批、正式 PyPI 及安装验证；不附独立 CLI 安装器/归档/SBOM 到 Workbench Release |
 | 反馈 | 本版 F1–F8 八条；[最终回复记录](feedback-replies-draft.md) 已发送，列表和详情核验通过 |
