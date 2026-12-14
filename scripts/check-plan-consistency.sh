@@ -10,12 +10,23 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 bad=0
+tauri_ver="$(grep -oE '"version": "[^"]+"' workbench/src-tauri/tauri.conf.json | sed 's/.*"version": "//; s/"$//')"
 
 # 1. 已完成批次 → 证据文件
 readme="$(find docs/plans -maxdepth 2 -name README.md -path '*dev-plans*' 2>/dev/null | grep -v '/archive/' | sort | tail -1)"
 if [ -z "$readme" ]; then
-  echo 'check-plan-consistency: 未找到 active plan README'
-  exit 1
+  # Between cycles validate the exact shipped version. Never hide a broken active plan.
+  archive="docs/archive/$tauri_ver-dev-plans"
+  if [[ ! "$tauri_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+     find docs/plans -maxdepth 2 -name HANDTEST.md -print -quit | grep -q . ||
+     ! grep -qF "](../archive/$tauri_ver-dev-plans/README.md)" docs/plans/README.md ||
+     ! grep -qE '^\*\*状态：阶段 6( |\*)' "$archive/README.md" ||
+     [[ ! -s "$archive/WRITEBACK.md" || ! -s "$archive/HANDTEST.md" || ! -s "$archive/final.md" ]]; then
+    echo 'check-plan-consistency: 缺活动计划或当前正式版的完整结项记录'
+    exit 1
+  fi
+  readme="$archive/README.md"
+  echo "check-plan-consistency: archived $tauri_ver"
 fi
 plan_dir="$(dirname "$readme")"
 
@@ -48,18 +59,17 @@ while IFS= read -r batch; do
 done < <(grep -E '^\| b[0-9]+ ' "$readme" | grep '| 已完成 |' | grep -oE 'b[0-9]+' | sort -u)
 
 # 2. HANDTEST 产物来源版本 == tauri 版本
-handtest="$(find docs/plans -maxdepth 2 -name HANDTEST.md -path '*dev-plans*' 2>/dev/null | grep -v '/archive/' | sort | tail -1)"
-tauri_ver="$(grep -oE '"version": "[^"]+"' workbench/src-tauri/tauri.conf.json | sed 's/.*"version": "//; s/"$//')"
+handtest="$plan_dir/HANDTEST.md"
 if [ -z "$tauri_ver" ]; then
   echo 'check-plan-consistency: 无法解析 tauri.conf.json 版本'
   bad=$((bad + 1))
-elif [ -n "$handtest" ] && ! grep -E '^\| 版本与测试范围 \|' "$handtest" | grep -qF "$tauri_ver"; then
+elif [ -f "$handtest" ] && ! grep -E '^\| 版本与测试范围 \|' "$handtest" | grep -qF "$tauri_ver"; then
   echo "DRIFT: HANDTEST「版本与测试范围」未等于当前版本 $tauri_ver"
   bad=$((bad + 1))
 fi
 
 # 2.5. HANDTEST P 编号不得重复（retro 落实：R1/R4 各自编 P11 冲突）
-if [ -n "$handtest" ]; then
+if [ -f "$handtest" ]; then
   dupes="$(grep -oE '\| P[0-9]+ ' "$handtest" | grep -oE 'P[0-9]+' | sort | uniq -d | tr '\n' ' ')"
   if [ -n "$dupes" ]; then
     echo "DUPLICATE: HANDTEST P 编号重复: $dupes"

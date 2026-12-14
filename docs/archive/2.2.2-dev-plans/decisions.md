@@ -647,3 +647,17 @@ decision|D-61|upgrade|2.2.2|主开发|E:/AISC Workbench|允许覆盖本机 previ
 ### D-63 · 2026-12-14 · 整版复盘改进范围
 
 主开发答「全部落实 R1-R6，R3 先补回归测试，产品修复留到下一版」。已落实[开发环境及测试改进](WRITEBACK.md#retro-results)，未修改产品行为。U-28 继续按 D-56 转期。
+
+<a id="D-64"></a>
+### D-64 · 2026-12-14 · 结项归档
+
+主开发答「1+2+3，继续按 version-cycle 完成阶段 6 结项归档」，另答「授权更新状态并发布逐条回复」。范围包括复盘改进合入 develop、CI、归档、合入 main、清理本版开发分支及预发布条目。保留全部 Git 标签及正式 Release。未裁定下一版版本号或开发批次。
+
+| 事项 | 最终去向 |
+|---|---|
+| D-1 至 D-22 | 版本和范围见 [INTAKE](INTAKE.md) 与[批次表](README.md)。D-9 家目录仓的 check-git-auth.sh 已有 --fix，D-10 环境表已分列。D-12 的偶发卡住继续观察，D-20 的聚合方案由 D-27 取代。未覆盖实测不作通过声明。 |
+| D-23 至 D-53 | 保留预览来源、三轮修复范围、授权和验收差异。preview.3 为本地包，正式 CI 预览标签共六个。 |
+| D-54 至 D-61 | [签收](preview7.md)、[正式发布和验证](final.md)完成。U-28 转期，U-25、U-29 的隔离补验保留。 |
+| D-62 至 D-64 | [复盘六项](WRITEBACK.md#retro-results)已落实。后续输入见[待办](../../todo.md)。 |
+
+[反馈站回写](https://github.com/Wifabric/aisc-issues-feedback/commit/a1d0aef0126aa74e5c7dea2b5ee00feaecdc5035)共 11 条。需求 #12 和反馈 #53–59、#61 已上线或解决。#23、#60 已回复，分别保留偶发卡顿观察和 Claude 首次刷新限制。未改同号的反馈 #12 或自动索引。

@@ -28,7 +28,7 @@ python -B scripts/acceptance/desktop/run.py $install $exe "$out/gl" --visible --
 
 逐次保存 desktop.json 与截图。顶层 renderer 为目标，格内 renderer 来自当前 xterm 的活动 WebGL2 画布或 DOM 行。WebGL 未启用或回退则该格失败。readyMs、launchMs、firstScreenMs、responseMs 均为当次 Node 探针起点后的单调毫秒数。就绪后分别从点击新建普通 Bash、点击官方登录、在 Bash 提交 CLI 命令计时。启动至明确的按键反馈需 ≤30000 ms。探针仅导航登录页，不提交登录或真实请求。CLI 按方向键前后比较当前缓冲区文本与样式，Bash 使用两次 printf。缓冲区更新不能证明像素显示，须逐格核对窗口和截图，排除空白、异步重绘与无关键盘变化。
 
-在另一轮独立的手测中加入 `--recovery`。仅在临时窗口给当前 Bash 视图的 xterm.write 注入异常，无产品开关。按 [b55 手测步骤](../../docs/plans/2.2.2-dev-plans/HANDTEST-supplement.md#b55) 逐条操作，需专用剪贴板。手测流程完整也只记 PENDING。测试脚本本身可用 `node --test scripts/acceptance/desktop/screen.test.mjs` 复核，需已安装的 Playwright Chromium。
+在另一轮独立的手测中加入 `--recovery`。仅在临时窗口给当前 Bash 视图的 xterm.write 注入异常，无产品开关。按 [b55 手测步骤](../../docs/archive/2.2.2-dev-plans/HANDTEST-supplement.md#b55) 逐条操作，需专用剪贴板。手测流程完整也只记 PENDING。测试脚本本身可用 `node --test scripts/acceptance/desktop/screen.test.mjs` 复核，需已安装的 Playwright Chromium。
 
 仅在可信本机镜像上明确启用 socket 测试。用安装版 CLI 创建临时工作区，核对五轮挂载、ID、限制和持久标记。输出 checks 各列依次为策略、容器 ID 前缀、挂载、socket 检测退出码和 docker ps 退出码。故障注入仍由源码集成测试负责。
 

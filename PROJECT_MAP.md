@@ -18,9 +18,9 @@
 
 | 引用 | 角色 | 自动化 | 核验 |
 |---|---|---|---|
-| main | 正式发布线，PR 合入后打正式 tag | Release / Latest | `git rev-parse --verify main` |
+| main | 结项时合入已发布的 develop，保留合并历史 | Release / Latest | `git rev-parse --verify main` |
 | develop | 开发基线，下一版起点 | — | `git rev-parse --verify develop` |
-| v2.2.0（Workbench）/ cli-v0.3.1（CLI） | 上一版正式 tag | Release / PyPI | `git rev-parse --verify v2.2.0` |
+| v2.2.2（Workbench）/ 内嵌 CLI 0.3.2 | 正式版，标签来自 develop | GitHub Release | `git rev-parse --verify v2.2.2` |
 
 ## 3. 开发环境
 
@@ -30,7 +30,7 @@
 
 | 组件 | 版本 | 安装·配置 | 核验方式 |
 |---|---|---|---|
-| Python | 3.11.2（`pyproject.toml` 要求 >=3.11） | 用 `.venv/bin/python`；系统 `python3` 未装 pytest | `.venv/bin/python --version` 返回 3.11.2；`.venv/bin/python -m pytest --version` 返回 pytest 9.2.0 |
+| Python | 3.11.2（`pyproject.toml` 要求 >=3.11） | Linux 使用 `.venv/bin/python`（仅容器内生成，Windows 工作树 UNVERIFIED）；系统 `python3` 未装 pytest | `.venv/bin/python --version` 返回 3.11.2；`.venv/bin/python -m pytest --version` 返回 pytest 9.2.0 |
 | Node | 26.13.0（`.nvmrc` = 22；Node≥26 须 `NODE_OPTIONS=--no-experimental-webstorage`） | `workbench/node_modules` 已装 | `node --version` 返回 v26.13.0；`workbench/node_modules/.bin/vitest --version` 与 `workbench/node_modules/.bin/vue-tsc --version` 可运行 |
 | Docker（必装） | NOT RUN | 本容器无 Docker（嵌套容器、无 `cap_sys_admin`）；容器复现类批次须在真机 Docker 环境验证，不得在本容器假跑 | `docker --version` 不可运行（硬前置 BLOCKED） |
 
@@ -65,7 +65,7 @@ bash scripts/local-gates.sh
 python3 -m pytest tests/
 ```
 
-**2026-12-02，develop 提交 206e2798。** Windows 上执行全门禁，在 Python 阶段返回 1。1905 条通过、59 条跳过、29 条失败。单独运行 Windows Rust 测试有 427 条通过、2 条忽略，Vitest 共 994 条全过，vue-tsc 及计划一致性检查均返回 0。Linux 克隆带入当前计划后执行原门禁，Python 有 1974 条通过、15 条跳过、231 个子测试通过，Node 22 前端 994 条通过，类型及计划一致性检查通过。两边均按项目门禁排除 tests/integration。Linux 缺少 Rust 工具链，该项在 Windows 运行。失败用例清单和环境见[本轮基线记录](docs/plans/next-dev-plans/BLOCKED.md)。
+**2026-12-14**　Workbench 2.2.2 已发布，正式版[验收记录](docs/archive/2.2.2-dev-plans/final.md)和[复盘](docs/archive/2.2.2-dev-plans/WRITEBACK.md)已归档。新版本开题前，计划一致性检查核对当前版本的阶段 6 归档。操作见[发布与结项](docs/agents/release-close.md)。
 
 上次 Linux 容器记录（2026-11-28，2.2.0）中，Python、409 条 Rust 测试、Vitest 和 vue-tsc 通过，Docker 当时未装。完整 CI 定义见 `.github/workflows/`。
 

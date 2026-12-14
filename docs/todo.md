@@ -1,12 +1,13 @@
-# 2.2.2 正式发布后待办（2026-12-14，[发布验证](plans/2.2.2-dev-plans/final.md)）
+# 2.2.2 正式发布后待办（2026-12-14，[发布验证](archive/2.2.2-dev-plans/final.md)）
 
-- [ ] [U-28](plans/2.2.2-dev-plans/decisions.md#U-28) [中英文安装版回归已覆盖](plans/2.2.2-dev-plans/WRITEBACK.md#retro-results)，下一版修复 Claude 官方首次刷新后重跑两种语言。
-- [ ] [U-29](plans/2.2.2-dev-plans/decisions.md#U-29) 恢复探针在持续输出时单次滚动未回底，新探针的动态推进和静态回底已通过，仍须[补验首装、剪贴板等场景](plans/2.2.2-dev-plans/BLOCKED.md)。
+- [ ] 反馈 #23 的标签状态对账和诊断已交付。若再现单标签卡住，按时间和终端类型对照诊断，勿记录凭据。
+- [ ] [U-28](archive/2.2.2-dev-plans/decisions.md#U-28) [中英文安装版回归已覆盖](archive/2.2.2-dev-plans/WRITEBACK.md#retro-results)，下一版修复 Claude 官方首次刷新后重跑两种语言。
+- [ ] [U-29](archive/2.2.2-dev-plans/decisions.md#U-29) 恢复探针在持续输出时单次滚动未回底，新探针的动态推进和静态回底已通过，仍须[补验首装、剪贴板等场景](archive/2.2.2-dev-plans/BLOCKED.md)。
 
-# 2.2.2 preview.6 手测（2026-12-13，已纳入第 15 批，见 [preview.7 结果](plans/2.2.2-dev-plans/preview7.md)）
+# 2.2.2 preview.6 手测（2026-12-13，已纳入第 15 批，见 [preview.7 结果](archive/2.2.2-dev-plans/preview7.md)）
 
-- [ ] [U-26](plans/2.2.2-dev-plans/decisions.md#U-26) 路由模式直接报错 `cc-switch call failed (exit 1): Error: stop the claude proxy route before changing its listen port`，提示「路由队列尚未同步。以下设置可能与实际派发不同。请调整供应商或切回直连」。
-- [ ] [U-27](plans/2.2.2-dev-plans/decisions.md#U-27) 供应商直连模式下，与「切换」对应的「当前」按钮改名为「刷新」。
+- [x] [U-26](archive/2.2.2-dev-plans/decisions.md#U-26) 路由模式直接报错 `cc-switch call failed (exit 1): Error: stop the claude proxy route before changing its listen port`，提示「路由队列尚未同步。以下设置可能与实际派发不同。请调整供应商或切回直连」。
+- [x] [U-27](archive/2.2.2-dev-plans/decisions.md#U-27) 供应商直连模式下，与「切换」对应的「当前」按钮改名为「刷新」。
 
 # Workbench 2.2.1 正式交付（2026-12-06）
 

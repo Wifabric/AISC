@@ -7,6 +7,8 @@
 
 ### 结项归档
 
+归档后在 docs/plans/README.md 链接归档首页。尚无下一版活动计划时，check-plan-consistency.sh 核对当前 Workbench 版本的归档、阶段 6 授权、正式标签与提交引用。历史验收材料和未提交工作须保留。清理前逐一检查开发分支可达性，预发布只删除本版已被正式版取代的 Release 条目。
+
 - 计划集归档：`docs/plans/<version>-dev-plans/` → `docs/archive/<version>-dev-plans/`
 - 合入 main：结项时先确认 develop CI 绿（`gh run list --branch develop --workflow=workbench-ci.yml --json conclusion` 判 `success`），红则先修再合；绿后 `git checkout main && git merge --no-ff develop && git push origin main`，使 main 反映本轮已发布版本
 - 清理 superseded 的 prerelease：`gh release delete <tag> --yes`（删 GitHub Release 条目，git tag 保留不删）
