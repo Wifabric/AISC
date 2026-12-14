@@ -1,21 +1,39 @@
 # 发布与结项
 
-- **发布后验证**：全新安装 + 覆盖升级由主开发在 Windows 执行、或明确裁定跳过（容器无 Windows，不可做）。
+- **发布后验证**：全新安装和覆盖升级由主开发在 Windows 核验。缺测或采用 CI 证据需单独记录主开发裁定，保留实际结果。
 - 发布前门禁：`bash scripts/local-gates.sh --release`（全量门禁 + `scripts/check-release-deps.sh`：3 件离线依赖当前版 vs 最新版 + 备用镜像探活；红即停）
 - 监听 CI 构建：轮询 `gh run view <id> --json conclusion` 判 `success/failure`；别用 `gh run watch --exit-status | tail`（管道退出码被 tail 吞掉，误判成败）
 - **任何判断成败的命令都别接 `| tail`**：`bash scripts/local-gates.sh 2>&1 | tail` 同理，门禁 `exit 1` 被 `tail` 的 `exit 0` 吞掉；要判成败就 `set -o pipefail` 或直接看 `PASS`/`PARTIAL`/`FAIL` 标记。
 
-### 结项归档
+## 打包与渠道
+
+| 工作流 | 触发和用途 |
+|---|---|
+| [Workbench CI](../../.github/workflows/workbench-ci.yml) | 手动或匹配路径的 push、PR。核对提交及具体作业，含浏览器布局矩阵。 |
+| [Tests](../../.github/workflows/tests.yml) | 手动触发 Python 检查。 |
+| [CLI sidecar](../../.github/workflows/cli-sidecar.yml) | 手动或 develop、main 指定路径变更，检查随包 CLI。 |
+| [Bundle Linux/macOS](../../.github/workflows/bundle-linux-macos.yml) | 手动或匹配 push，构建跨平台包。 |
+| [Artifact](../../.github/workflows/artifact.yml) | 手动构建独立产物。 |
+| [NSIS](../../.github/workflows/nsis-installer.yml) | 手动或匹配标签，检查首装、升级矩阵和版本对应的资产。 |
+| [PyPI](../../.github/workflows/pypi-publish.yml) | 手动选择 CLI 发布渠道。随包版本不能证明已上传。 |
+
+本地从根目录运行 `python packaging/artifact.py --help`。stage 按清单收集 bundle，verify 核验清单、vendor 和禁入路径，build-onefile 构建 CLI，archive 打包独立产物。Windows 正式安装器使用 [Tauri NSIS 模板](../../workbench/src-tauri/nsis/)。构建网络与运行时代理分别检查，宿主代理不保证 BuildKit 可联网。
+
+预览与正式版分别核对主开发授权、目标 develop 提交、CI 结果和版本事实源。按 [验收流程](../../scripts/acceptance/README.md) 使用 release-preview.py 或 release-final.py，禁止重打标签。发布后核对 Release 类型、安装器与 SHA256、实际下载及安装证据。保留首测结果、干预、缺测和单项豁免。覆盖安装必须逐版授权。
+
+## 结项归档
+
+将正式版摘要与证据链接写入 [DEVLOG](../DEVLOG.md)，逐项核对 [TODO](../TODO.md)，保留转期原因和补验条件。归档后检查路径大小写、锚点及脚本引用。
 
 归档后在 docs/plans/README.md 链接归档首页。尚无下一版活动计划时，check-plan-consistency.sh 核对当前 Workbench 版本的归档、阶段 6 授权、正式标签与提交引用。历史验收材料和未提交工作须保留。清理前逐一检查开发分支可达性，预发布只删除本版已被正式版取代的 Release 条目。
 
 - 计划集归档：`docs/plans/<version>-dev-plans/` → `docs/archive/<version>-dev-plans/`
 - 合入 main：结项时先确认 develop CI 绿（`gh run list --branch develop --workflow=workbench-ci.yml --json conclusion` 判 `success`），红则先修再合；绿后 `git checkout main && git merge --no-ff develop && git push origin main`，使 main 反映本轮已发布版本
 - 清理 superseded 的 prerelease：`gh release delete <tag> --yes`（删 GitHub Release 条目，git tag 保留不删）
-- 清理开发分支：删当次产生的 `<version>-*` 分支（本地 `git branch -D` + 远端 `git push origin --delete`），保留 develop/main 与 tag
-- 回写反馈站状态：`Wifabric/aisc-issues-feedback`，改 `status`/`updated_at` + 追加「开发者回复」，索引不手改（自动同步）
+- 逐个核对本期分支与工作树，确认已合入、无未保存工作且获准清理后再删除。保留 develop、main 和标签。
+- 另获对外回复授权后回写反馈站状态：`Wifabric/aisc-issues-feedback`，改 `status`/`updated_at` + 追加「开发者回复」，索引不手改（自动同步）
 
-### 阶段 6 的 Docker 资源清理
+## 阶段 6 的 Docker 资源清理
 
 正式版验收完成且本期测试结束后，在执行过构建或验收的每台主机上核对 Docker 上下文。将结果记入本期归档的 `WRITEBACK.md`，先保存验收报告、构建日志和回滚所需信息。
 

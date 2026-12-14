@@ -10,13 +10,13 @@
 | [反馈 #52](https://github.com/Wifabric/aisc-issues-feedback/blob/42ee994aacdaad9b991f0f028685baa2756154d7/issues/20261201-codex官方直连和第三方Provide-Thomas/反馈.md) | 第一批覆盖模型获取、列表显示与默认选择。现有官方卡片仅提供启用或刷新，普通卡片才有编辑。模型名称、显示规则、上下文窗口与自动压缩阈值均纳入第一批。 | 用账号登录，无额外 API Key；读取实际可用模型，设置默认模型，重开会话后核对生效。同时验证字段持久化、有效范围和恢复默认。 |
 | [需求 #11](https://github.com/Wifabric/aisc-issues-feedback/blob/42ee994aacdaad9b991f0f028685baa2756154d7/issues/20261201-供应商标签利用cc-switch实现直连-Thomas/需求.md) | 已纳入第二批。提交者提出默认聚合，希望减少关标签切供应商、失败时人工切换、换模型必须回供应商页等操作。它会改变上一版已验收的切换规则。 | 先界定直连、路由和聚合各自的行为，以及哪些请求能发给哪些供应商。届时用两个供应商验证模型选择、其中一个不可用时的处理、已打开会话的去向。 |
 
-三条均为 submitted。反馈库共有 63 个条目，其中 59 个 resolved、1 个 replied。AISC 仓库核对时开放 PR 和开放 GitHub Issue 均为 0。项目内未找到已确认的新版本计划或另行立项的产品提议。聊天中提出的周内交接作为安排建议，未据此确定交付形态。[反馈索引](https://github.com/Wifabric/aisc-issues-feedback/blob/42ee994aacdaad9b991f0f028685baa2756154d7/索引.md) · [项目待办](../../todo.md)
+三条均为 submitted。反馈库共有 63 个条目，其中 59 个 resolved、1 个 replied。AISC 仓库核对时开放 PR 和开放 GitHub Issue 均为 0。项目内未找到已确认的新版本计划或另行立项的产品提议。聊天中提出的周内交接作为安排建议，未据此确定交付形态。[反馈索引](https://github.com/Wifabric/aisc-issues-feedback/blob/42ee994aacdaad9b991f0f028685baa2756154d7/索引.md) · [项目待办](../../TODO.md)
 
 ## 开发基线及上一版交付
 
 - 开发依据为 origin/develop 的 206e2798，origin/main 为 d0ed8538，两者均包含正式标签 v2.2.0 所指提交 138da61a。两分支已经分叉，树差异在 NSIS 工作流、项目规则和一份测试。源码标注 Workbench 2.2.0、CLI 0.3.2，各自定版。当前基线没有 GitHub check run 或 commit status；最近查到的 Workbench CI 成功属于 77146271。[项目规则](../../../AGENTS.md) · [最近一次成功运行](https://github.com/Wifabric/AISC/actions/runs/46590073382)
 - Workbench 2.2.0 已于 11 月 30 日正式发布，资产包含 Windows 安装包和 SHA-256。公开说明覆盖 10 项开题反馈、20 项预览期追加修复，历经 8 次预览。最后一次预览对策略组选择、终端闪烁、设置导航记录了 3/3 通过。[正式发布](https://github.com/Wifabric/AISC/releases/tag/v2.2.0) · [预览手测](../../archive/2.2.0-dev-plans/HANDTEST.md)
-- 归档 README 停在阶段 5；decisions 和 devlog 记录阶段 6 已归档，主开发裁定跳过发布后验证，归档目录没有单列 DELIVERY.md。这个对话另有官方包摘要校验、Windows 安装和打开窗口的实测，只覆盖该机器这一条路径。涉及登录与切换的反馈仍需重现。[结项裁定](../../archive/2.2.0-dev-plans/decisions.md) · [开发日志](../../devlog.md) · [复盘](../../../WRITEBACK.md)
+- 归档 README 停在阶段 5；decisions 和 devlog 记录阶段 6 已归档，主开发裁定跳过发布后验证，归档目录没有单列 DELIVERY.md。这个对话另有官方包摘要校验、Windows 安装和打开窗口的实测，只覆盖该机器这一条路径。涉及登录与切换的反馈仍需重现。[结项裁定](../../archive/2.2.0-dev-plans/decisions.md) · [开发日志](../../DEVLOG.md) · [复盘](../2.2.0-dev-plans/WRITEBACK.md)
 
 ## 上轮遗留及较早待办的建议去向
 
@@ -30,7 +30,7 @@
 | 真实多人 PR 交接、后续通用开发技能 | 如本轮有真实贡献者 PR，可留交接记录；通用技能提炼待有实际证据再议。 |
 | 上版复盘 | 依赖暂存与校验、终端测量回路、手测记录约定沿用已有工作；未见要求将其列为新用户功能。 |
 
-[上轮开题](../../archive/2.2.0-dev-plans/INTAKE.md) · [上轮裁定](../../archive/2.2.0-dev-plans/decisions.md) · [旧待办](../../todo.md)
+[上轮开题](../../archive/2.2.0-dev-plans/INTAKE.md) · [上轮裁定](../../archive/2.2.0-dev-plans/decisions.md) · [旧待办](../../TODO.md)
 
 ## 澄清结论
 

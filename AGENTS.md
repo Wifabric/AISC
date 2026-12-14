@@ -3,6 +3,8 @@
 > 本文件是任何实施者（含 /implement、/implement-spec、子代理）启动时都应遵守的不变量。
 > 只写「忘了就出事」的规则；需要判断的细节进工单，能机器检查的下沉到脚本或 hook。
 
+先读[项目地图](PROJECT_MAP.md)。新计划仅用 DECISION.md，旧归档保留 decisions.md。维护文档不启动版本。
+
 ## 身份
 
 - 主开发：wangyuncepu（收尾 = 收集贡献者 PR + 合并 + 推 preview/final 的 tag 与 Release）
@@ -16,9 +18,8 @@
 
 ## 环境前置
 
-- Docker 是运行时硬前置（Workbench 靠 `docker exec` 跑工作区）。本开发容器无 Docker（嵌套容器、无 `cap_sys_admin`）时，`PROJECT_MAP.md` §3 已标「必装」并如实记 `NOT RUN`；容器复现类批次（如 b22/b23）须在真机 Docker 环境验证，不得在本容器假跑。
-- **adapter 派发判据**：容器无 Docker → 路由/聚合 adapter 派发记 `NOT RUN` → 真机 HANDTEST 兜底；「活动供应商选择/派发」类改动验收必含真机字段级 HANDTEST 项（终端下一条请求由哪家处理），容器只能覆盖 `model_routes` 单元层。
-
+- Workbench 通过 Docker 运行工作区。执行前检查引擎可达性，缺少 Docker 时将容器验证记为 NOT RUN。
+- 供应商选择和派发改动须在真机核对终端下一条请求实际由哪家处理。Claude 和 Codex 分别验证直连与 cc-switch 路由，保留队列顺序、故障回退及实际派发证据。
 
 ## 隐藏依赖（导航指针）
 
@@ -34,7 +35,7 @@
 - 实现子代理跑 `bash scripts/local-gates.sh --scoped`（只测改动面）；merger 合入集成分支后跑一次全量 `bash scripts/local-gates.sh`。
 - 改 `container/`/`vendor/` 时，pre-commit 钩子自动跑 `tools/vendor-verify.sh`，checksum 漂移拦提交（`scripts/install-hooks.sh` 安装）。
 - 改 `.vue`/`.css` 必跑 `npx vitest run src/lib/__tests__/tokens.test.ts src/domain/__tests__/layerContract.test.ts`（token 契约 + 前端分层契约）；改 `src/aisc/`/`container/` 必跑对应 pytest 模块——这是子代理完成判据，不止靠全量门禁兜底。
-- Python 测试用 `.venv/bin/python -m pytest ...`（系统 `python3` 未装 pytest）；worktree 内也用主 checkout 的同一解释器。
+- Python 测试使用装有开发依赖的解释器运行 `python -m pytest`。跨工作树先按[环境自检](docs/agents/dev-test.md#环境自检)核对源码来源。
 
 ## 并行实施
 
@@ -47,7 +48,7 @@
 
 ## 可写范围
 
-- 实施可写已确认工单涉及的代码、脚本、测试与文档。流程制品可写：`docs/plans/`、`docs/todo.md`、`docs/devlog.md`、`docs/adr/`、`GLOSSARY.md`、`AGENTS.md`、`PROJECT_MAP.md`
+- 实施可写已确认工单涉及的代码、脚本、测试与文档。流程制品可写：`docs/plans/`、`docs/archive/`、`docs/releases/`、`docs/ARCHITECTURE.md`、`docs/TODO.md`、`docs/DEVLOG.md`、`docs/adr/`、`GLOSSARY.md`、`AGENTS.md`、`PROJECT_MAP.md`
 
 ## 证据
 

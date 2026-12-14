@@ -1,6 +1,6 @@
 # DEVELOP_WIKI 开发协作流程评审
 
-记录性质：以下校验数量和备份信息来自发布前的本地文档版本，不代表本次独立 PR 已执行相同检查；本次提交的验证范围见[交付计划](../plans/pr-intake-workflow.md)。
+记录性质：以下校验数量和备份信息来自发布前的本地文档版本，不代表本次独立 PR 已执行相同检查；本次提交的验证范围见[交付计划](../../plans/pr-intake-workflow.md)。
 
 当前范围：第一阶段主开发人员接收 PR 的流程，以及第二阶段职责分工和贡献者流程。以下先保留第一阶段记录，第二阶段走查见文末；两者均为文档静态自查，不是团队实际试用验收。
 
@@ -10,7 +10,7 @@
 
 第一阶段文档已具备评审条件：保留原版本开发流程，将贡献者 PR 接入 TODO 和既有批次体系，并提供批次模板、PR 记录模板、状态交接规则和示例。当前结论来自文档场景走查，不等于真实团队试用验收通过。
 
-入口：[DEVELOP_WIKI §1.5](../../DEVELOP_WIKI.md)；详细操作：[PR intake 工作流](../workflows/pr-intake.md)。
+入口：[DEVELOP_WIKI §1.5](../2.1.20-dev-plans/DEVELOP_WIKI.md)；详细操作：[PR intake 工作流](../../workflows/pr-intake.md)。
 
 ## 与原始要求的对应关系
 
@@ -68,7 +68,7 @@
 
 ## 第二阶段：职责分工与双向交接
 
-按用户“按照你给出的分工往前推进吧”的要求，将讨论稿分工整理为[开发职责](../workflows/development-roles.md)，补充[贡献者工作流](../workflows/contributor-workflow.md)，接入 WIKI §1.6。v0.1 讨论稿原样保留。
+按用户“按照你给出的分工往前推进吧”的要求，将讨论稿分工整理为[开发职责](../../workflows/development-roles.md)，补充[贡献者工作流](../../workflows/contributor-workflow.md)，接入 WIKI §1.6。v0.1 讨论稿原样保留。
 
 | 场景 | 贡献者侧输出／行动 | 主开发人员侧接续 | 自查结论 |
 | --- | --- | --- | --- |

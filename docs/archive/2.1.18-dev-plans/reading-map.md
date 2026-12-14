@@ -6,7 +6,7 @@
 
 | 范围 | 已核查入口/相关文件 | 结论/后续关注 |
 | --- | --- | --- |
-| 流程 | 根 `AISC-开发流程交接.md`、`DEVELOP_WIKI.md`；`docs/todo.md`、`docs/devlog.md`、`docs/plans/README.md`；2.1.17 两套归档计划 | 当前 wiki 的新阶段逐批门优先于旧交接快照；新 scope 先入 target |
+| 流程 | [历史交接](../2.1.20-dev-plans/AISC-开发流程交接.md)、`DEVELOP_WIKI.md`；`docs/todo.md`、`docs/devlog.md`、`docs/plans/README.md`；2.1.17 两套归档计划 | 当前 wiki 的新阶段逐批门优先于旧交接快照；新 scope 先入 target |
 | 历史约束 | `docs/archive/2.1.13-dev-plans/` 镜像管理；2.1.14 安全裁定；2.1.17 扩展 R2/R3、记录 R4、preview fixes b1–b6；`terminal-experience-intake.md` | 继承 ownership/不误删/长操作/恢复；历史 N5 不整项重开 |
 | 文件改名 | Rust `workspace.rs` 的 rename_entry/canonicalize_lenient/path_eq；`workspaceExplorer.ts`/`WorkspaceExplorer.vue`；IPC；Python `serve_fs.py` | Windows 最终大小写可能丢失；现测试断言不足；Remote 是独立路径 |
 | 菜单 | `WorkRecordsView.vue` openMemberMenu/Teleport/菜单 CSS；同目录 WorkspaceExplorer 菜单；workRecordsView tests | 固定 client 坐标缺少实际菜单尺寸避让；不能盲套 appZoom |

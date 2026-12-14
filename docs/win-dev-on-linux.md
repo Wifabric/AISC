@@ -278,7 +278,7 @@ virt-manager --show-domain-console aisc-win11    # 图形窗口；账户 aisc，
 - SPICE 剪贴板与宿主机互通、窗口拖动分辨率自适应（virtio guest tools 已装）；嫌不顺手
   可用 RDP（已启用）：Remmina / GNOME Connections 连 `vm.sh ip`。
 - 被测应用：开始菜单 "AISC Workbench" 或 `%LOCALAPPDATA%\AISC Workbench\workbench.exe`。
-- 手测清单跟着项目方法论：`docs/devlog.md` 的 r1–r11 轮次格式（操作 → 现象 → 判定）、
+- 手测清单跟着项目方法论：历史手测的轮次格式（操作 → 现象 → 判定）、
   `docs/archive/2.1.11-dev-plans/p1-manual-test.md`、`shell-redesign.md`。核心路径：
   选工作区 → preflight → Start → 四种 Session → 中文/emoji、resize、Ctrl+C、大段粘贴 →
   关 Session / 停 Runtime / 退出 → 任务管理器查残留（`tasklist | findstr /i workbench aisc`）。

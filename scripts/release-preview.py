@@ -126,8 +126,8 @@ def preflight(args, base, number):
         require(args.decision and args.decision.strip(), "Preview limit reached. Supply lead decision reference")
     if args.decision or getattr(args, "publish", False):
         path, _, ref = (args.decision or "").partition("#")
-        expected = f"docs/plans/{base}-dev-plans/decisions.md"
-        require(path == expected, "Expected project decisions.md#D-N")
+        expected = f"docs/plans/{base}-dev-plans/DECISION.md"
+        require(path == expected, "Expected project DECISION.md#D-N")
         validator = runpy.run_path(str(ROOT / "scripts/acceptance/decision.py"))["require_decision"]
         try:
             validator((ROOT / path).parent, ref, "publish", f"{base}-preview.{number}", "develop")

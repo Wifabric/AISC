@@ -2,7 +2,7 @@
 
 > **状态**：部分被取代——0.1.0 起分发与依赖立场见 [002-pypi-distribution.md](002-pypi-distribution.md)；本文的 stdlib-CLI 架构与 frozen 轨道仍有效
 > **日期**：2026-07-17
-> **决策者**：用户批准（来源：[PLAN-p3-unified-cli.md](../plans/PLAN-p3-unified-cli.md) §1.3 决策 D1/D2）
+> **决策者**：用户批准（来源：[PLAN-p3-unified-cli.md](../archive/completed/PLAN-p3-unified-cli.md) §1.3 决策 D1/D2）
 
 ---
 
@@ -188,5 +188,5 @@ Windows secrets 使用平台 ACL 策略，不以 POSIX `chmod`/`stat` 作为跨�
 
 ## 参考资料
 
-- [PLAN-p3-unified-cli.md](../plans/PLAN-p3-unified-cli.md) §1.3（已批准核心决策 D1/D2）、§1.4（否决容器内 Python）、§4（资源模型）、§8（配置/状态/密钥分离）
-- [RFC: AISC CLI v1](../rfc/aisc-cli-v1.md) — 机器消费协议
+- [PLAN-p3-unified-cli.md](../archive/completed/PLAN-p3-unified-cli.md) §1.3（已批准核心决策 D1/D2）、§1.4（否决容器内 Python）、§4（资源模型）、§8（配置/状态/密钥分离）
+- [RFC: AISC CLI v1](../archive/rfc/aisc-cli-v1.md) — 机器消费协议

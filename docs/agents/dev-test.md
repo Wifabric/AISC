@@ -1,5 +1,31 @@
 # AISC 开工与本地验证
 
+## 首次搭建
+
+1. 从仓库根目录开始。准备 Git、Python 3.12、Node 22 和 stable Rust。Windows 需要 Git for Windows、MSVC C++、Windows SDK、WebView2，Linux 桌面依赖见[项目地图](../../PROJECT_MAP.md#31-linux)。容器使用 Docker Linux 引擎。
+2. 在 Windows 运行 `py -3.12 -m venv .tools/win-env`，激活 `. ./.tools/win-env/Scripts/Activate.ps1`。Linux 可用 `python3 -m venv .venv` 和 `source .venv/bin/activate`。在已选环境运行 `python -m pip install -e ".[dev]"`。
+3. 运行 `npm --prefix workbench ci`。按[桌面说明](../../workbench/README.md)准备 CLI 和 bundle。前端命令在 workbench 运行，Cargo 命令在 workbench/src-tauri 运行。pytest 覆盖原生用例和 unittest 用例，单跑 unittest 无法替代全测。
+4. 新会话使用下方工作树环境脚本或自行激活，再确认实际命中的解释器。Windows 若 pytest 临时路径过长，优先运行 `./scripts/local-gates.ps1`，它会在 C:\pt 下分配独立短路径。手动运行时使用全新且独占的短目录作为 `--basetemp`，pytest 会清空指定目录，切勿复用已有目录。
+
+## 环境自检
+
+日常文档维护可直接检查当前工作树。只有已开批的新工单才执行下节的集成分支检查。
+
+在 Windows 仓库根目录执行以下只读检查。先运行 `. ./scripts/agent-env.ps1` 或激活独立环境。
+
+```powershell
+git status -sb
+Get-Command python,node,cargo,docker | Select-Object Name,Source
+python -m pytest --version
+node --version
+cargo --version
+docker version
+```
+
+- 如果已有 Linux 虚拟环境，保留它。在 Windows 单独创建虚拟环境并激活，核对 Python 来源后再安装开发依赖。跨工作树运行时确认 `python -c "import aisc; print(aisc.__file__)"` 指向当前源码。
+- Windows 检出若有大量变更，用 `git diff --summary` 检查权限，再用 `git -c core.filemode=false status -sb` 对照。仅有可执行位误报时可用 `git config --local core.filemode false`。此设置会忽略后续权限变化，需刻意跟踪脚本执行位时用 `git update-index --chmod=+x <文件>`。
+- Docker 需同时看到客户端和服务端版本。缺少引擎时，依赖容器的测试记录为 NOT RUN。
+
 ## 新工单
 
 运行 `bash scripts/setup-subagent-worktree.sh --check-only`。脚本从唯一活动计划匹配本地集成分支，显示版本、目标、HEAD、工作区和领先落后数。多个 owner 或只有远端跟踪分支时在命令后追加完整分支名，如 `origin/2.2.2-implementation-integration`。检查基于本地 Git 引用，远端有新进展时先更新引用。新工单起点不符时另建工作树。续做已有提交时核对工单起点与提交历史。
@@ -45,3 +71,9 @@ Linux 可用 `python3 scripts/dev-test.py smoke`、`scoped`、`full`，原生门
 在 Windows PowerShell 先加载 . ./scripts/agent-env.ps1。新工作树和本地集成工作树须同一基点。用 Git Bash 执行 bash scripts/setup-subagent-worktree.sh 初始化，再加 --check-only 验证。指定分支时使用本地集成分支名。脚本复用集成树的 node_modules、binaries 和 nsis/bundle，检查 Node 22+ 的原生 Rollup、esbuild、Vitest、Python 3.11+、pytest、MSVC Rust 和目标目录。仅验证不会建连接。拒绝与登记目标不符的连接。登记仅支持 ~/.codex/worktrees/工单名/AISC。
 
 合入并确认所有进程退出后，在集成树运行 python scripts/worktree-tools.py finish 工单名 预检。加 --apply 才会执行归档和清理。分支未合入、未知连接、未提交文件或未归类的忽略文件都会中止。核验 .tools/worktree-archive/工单名/提交/manifest.json，确认门禁与日志摘要。保留工单分支，不清理未登记的历史目录。遇到异常先保留现场，禁止强制删除。集成树退役前把归档迁出。
+
+## 本机维护检查
+
+2026-12-14 在 Windows 核对了单一 develop 工作树。已安装的 pre-commit 钩子用于 vendor 校验。根 .venv 留给 Linux，本机便携工具、测试证据和工单快照位于被忽略的 .tools。使用 agent-env.ps1 后先确认源码来自本树。构建、依赖与 Rust target 按仓库忽略规则处理，pytest 可用 `-p no:cacheprovider` 避免写入缓存。
+
+日常全量门禁不含 integration、浏览器布局矩阵、安装版交互或发布依赖探活。请按改动面另外核对。只读维护不触发 CI 发布。手动诊断、验收和旧版升级基线脚本即使没有直接调用者也可能是复验入口，清点时同时查工作流、包脚本和历史工单。

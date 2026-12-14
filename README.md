@@ -1,8 +1,8 @@
 # AISC 使用手册
 
-**Windows 正式版 Workbench 2.1.20** 内置 CLI 0.3.1。[下载安装包](https://github.com/Wifabric/AISC/releases/download/v2.1.20/AISC-Workbench-2.1.20-setup.exe)后可直接覆盖升级；[同名 SHA-256 文件](https://github.com/Wifabric/AISC/releases/download/v2.1.20/AISC-Workbench-2.1.20-setup.exe.sha256)可用于核对下载。[发布说明](docs/releases/v2.1.20.md) · [安装升级与交付记录](docs/archive/2.1.20-dev-plans/DELIVERY.md)
+**Windows 正式版 Workbench 2.2.2** 内置 CLI 0.3.2。[下载安装包](https://github.com/Wifabric/AISC/releases/download/v2.2.2/AISC-Workbench-2.2.2-setup.exe) · [SHA-256](https://github.com/Wifabric/AISC/releases/download/v2.2.2/AISC-Workbench-2.2.2-setup.exe.sha256) · [发布说明](docs/releases/v2.2.2.md) · [安装验证](docs/archive/2.2.2-dev-plans/final.md)
 
-从 2.1.19 升级时沿用原工作区和数据目录，以保留原 Provider 列表。重新构建工作区镜像后，在「扩展市场」搜索技能并点「加载更多」查看后续结果；网络与用量、工作记录和集合操作见[逐项操作](docs/archive/2.1.20-dev-plans/HANDTEST.md)。
+覆盖升级前请保存工作并退出 Workbench。旧聚合配置会迁移到路由，升级后请在供应商面板核对模式和顺序。
 
 AISC 是一个在 Docker 容器中运行 Claude Code、OpenAI Codex 和 cc-switch 的个人开发工作站，提供两种使用方式：
 
@@ -65,7 +65,7 @@ docker version
 
 从 [GitHub Releases](https://github.com/Wifabric/AISC/releases) 下载 Windows 安装器（`AISC-Workbench-<版本>-setup.exe`）及 `.sha256`，校验后运行。安装器默认写入 `%LOCALAPPDATA%\AISC Workbench`，并添加用户 `PATH`。
 
-AISC 当前正式安装包尚未代码签名。本机 Windows Sandbox 曾阻止安装程序启动；后续已在一次性 Windows runner 验证静默新装、升级及安装后的 CLI/PATH。该结果不解决强制应用控制环境对未签名包的拦截。SHA256 一致只能确认文件内容一致，不等于系统会允许执行；遇到拦截请记录系统提示及安装包版本，勿将拦截当作安装完成。本次升级的功能操作与复测见[2.1.20 手测清单](docs/archive/2.1.20-dev-plans/HANDTEST.md)。
+AISC 当前正式安装包尚未代码签名。本机 Windows Sandbox 曾阻止安装程序启动；后续已在一次性 Windows runner 验证静默新装、升级及安装后的 CLI/PATH。该结果不解决强制应用控制环境对未签名包的拦截。SHA256 一致只能确认文件内容一致，不等于系统会允许执行；遇到拦截请记录系统提示及安装包版本，勿将拦截当作安装完成。本次升级的功能操作与复测见[2.2.2 手测清单](docs/archive/2.2.2-dev-plans/HANDTEST.md)。
 
 ### 首次使用流程
 
@@ -127,6 +127,13 @@ AISC 当前正式安装包尚未代码签名。本机 Windows Sandbox 曾阻止�
 
 技能市场的仓库分组可“安装全部”，已安装分组可“更新全部”。本版修复嵌套子目录技能定位，保留已有启停状态；操作后刷新已安装列表核对结果，缺失、歧义或异常链接仍会报错。本轮实际通过 `mattpocock/skills` 的 20 项安装与更新，后续上游数量可能变化。
 
+### 供应商面板
+
+Claude 和 Codex 在新工作区默认直连。切换直连或路由前请关闭全部标签。
+
+- **直连**可使用官方登录或选定的第三方供应商。顶部「刷新」只更新列表。当前行的「刷新」会重新应用第三方配置，或在确认后刷新官方登录。首次刷新 Claude 官方登录若只完成选中，请再点一次该行的「刷新」并确认。
+- **路由**由 cc-switch 优先使用已启用且排序数值最小的第三方供应商。调整排序或启停会更新队列，连接失败时依次尝试下一家。
+
 ### Provider 模板清单
 
 「添加 provider」时镜像内置以下模板，用户只需填 API Key：
@@ -171,7 +178,7 @@ pipx install aisc-cli        # 首选：自动隔离 + 独立 bin 目录（Windo
 # 或 uv tool install aisc-cli / 裸 pip（请在 venv 内）
 ```
 
-三点须知：① 分发名是 `aisc-cli`，但命令仍是 `aisc`；② **需要自备 Docker**，装完先跑 `aisc doctor`；③ pip 安装**不含构建资源**。Workbench 正式 Release 提供 Windows 安装器和校验文件；独立 CLI 的配套资源请取自对应版本的完整 bundle。需要构建镜像时，使用配套 Workbench 的完整 bundle，或按 [开发手册](DEVELOP_WIKI.md) 准备对应源码及资源，并通过 `--aisc-root` 指定；纯 pip 环境的 `bundle_version=null` 表示尚未配置资源根。
+三点须知：① 分发名是 `aisc-cli`，但命令仍是 `aisc`；② **需要自备 Docker**，装完先跑 `aisc doctor`；③ pip 安装**不含构建资源**。Workbench 正式 Release 提供 Windows 安装器和校验文件；独立 CLI 的配套资源请取自对应版本的完整 bundle。需要构建镜像时，使用配套 Workbench 的完整 bundle，或按 [项目地图](PROJECT_MAP.md) 准备对应源码及资源，并通过 `--aisc-root` 指定；纯 pip 环境的 `bundle_version=null` 表示尚未配置资源根。
 
 安装陷阱 FAQ：
 
@@ -315,7 +322,7 @@ cc-switch -a codex provider list
 cc-switch proxy show
 ```
 
-启动时 AISC 会 detach 启动 cc-switch daemon。Claude 路由 best-effort 自动启用；Codex 默认官方直连，需要托管 Provider 时执行 `cc-switch proxy -a codex enable`。
+启动时 AISC 会启动 cc-switch daemon。日常切换请使用 Workbench 的[供应商面板](#供应商面板)。
 
 Skills 同步：镜像离线预装 13 个 `caveman-*` 技能及 `grill-me`、`grilling`、`karpathy-guidelines`，由 cc-switch 登记到 Claude/Codex。容器入口按 `AISC_SKILLS_SYNC=auto|always|off` 控制补装策略，只补缺少文件，保留已有内容及启停选择。用户主动运行 cc-switch 的全量 `skills sync` 属于单独操作。
 

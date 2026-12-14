@@ -40,7 +40,7 @@ python -B scripts/acceptance/lifecycle/run.py $install $exe --allow-test-socket 
 
 NSIS 工作流在一次性 Windows runner 上验证首次安装、重复安装、历史 2.1.19、当前稳定版和同版本号最近一次已发布的较低编号预览。升级脚本会覆盖安装并卸载，仅限 CI。每次核验候选版实际安装目录。preview.1 没有上一版，后续编号找不到历史预览时中止。已验证的 2.1.19 无需重复安装。
 
-在 previewN.md 的 acceptance 块登记首测、干预、自动化、桌面和手测结果。原始升级失败保留在 upgrade。全新安装指本机全流程。decision 取 PENDING、REJECTED 或 ACCEPTED，签收须有 decision_id 指向 decisions.md。计划首页只链接最新结果。下面的命令用本机报告复核汇总，未干预时用 first.json。
+在 previewN.md 的 acceptance 块登记首测、干预、自动化、桌面和手测结果。原始升级失败保留在 upgrade。全新安装指本机全流程。decision 取 PENDING、REJECTED 或 ACCEPTED，签收须有 decision_id 指向 DECISION.md。计划首页只链接最新结果。下面的命令用本机报告复核汇总，未干预时用 first.json。
 
 ```powershell
 python scripts/acceptance/status.py docs/plans/2.2.2-dev-plans --reports "$out/retest.json" "$out/dom/desktop.json" "$out/gl/desktop.json" "$out/recovery-dom/desktop.json" "$out/recovery-gl/desktop.json"
@@ -95,7 +95,7 @@ pwsh -File scripts/acceptance/vm/readiness.ps1 -Version $version > "$out/readine
 
 ## 预览单项豁免
 
-主开发须对具体验收差异明确裁定。每项在 decisions.md 独立记录原话、依据及补验去向，结构行为 `decision|D-N|waive|完整预览版本|主开发|安装器小写SHA256:字段:原结果|原话`，正文用「」引用原话。脚本只验证记录一致性，执行人仍须核对真实授权。
+主开发须对具体验收差异明确裁定。每项在 DECISION.md 独立记录原话、依据及补验去向，结构行为 `decision|D-N|waive|完整预览版本|主开发|安装器小写SHA256:字段:原结果|原话`，正文用「」引用原话。脚本只验证记录一致性，执行人仍须核对真实授权。
 
 在验收块增加 `"waivers":{"fresh":"D-N"}` 等引用。仅限 fresh、upgrade、automation、desktop、recovery 的 FAIL 或 NOT RUN。保留原字段、原报告和缺测子项。用 --reports 复核时，report_sha256 必须是本次全部输入文件的小写 SHA-256 升序列表。不同结果、不同证据或不同候选不能沿用。无报告的计划校验仅核对登记内容。
 

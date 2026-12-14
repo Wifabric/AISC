@@ -1,14 +1,17 @@
+> 历史手册，原始基线 8ff29b3e，归档前局部更新。当前入口见[项目地图](../../../PROJECT_MAP.md)，环境、发布与流程以现行分册为准。
+
 # AISC 开发者手册
 
-**2026-11-27 正式发布。** Workbench 2.1.20 可从[正式下载页](https://github.com/Wifabric/AISC/releases/tag/v2.1.20)获取，随包 CLI 0.3.1。CLI 0.3.1 已在 [PyPI](https://pypi.org/project/aisc-cli/0.3.1/) 上线，两个索引的实际安装均通过，公开 wheel 与源码包摘要一致。 安装升级、公开下载和 11 条反馈回读已完成。[本版交付记录](docs/archive/2.1.20-dev-plans/DELIVERY.md)
+开发基线为 `develop`。先看[项目地图](../../../PROJECT_MAP.md)了解各层职责和改动生效方式，再按任务选择入口。
 
-上一轮正式交付为 Workbench **2.1.19** / CLI **0.3.0**。[PR #106](https://github.com/Wifabric/AISC/pull/106) 已合入 main，发布源码为 `8d748eefa37b39baaf7563a556e1a7d0c74f43cc`；[正式下载](https://github.com/Wifabric/AISC/releases/tag/v2.1.19)已验证 Latest、安装包、校验文件与升级报告一致。独立 CLI **0.3.0** 已发布至 [PyPI](https://pypi.org/project/aisc-cli/0.3.0/)，TestPyPI 与正式 index 安装验证通过。用户已确认功能及全部安装交互手测通过，14 条已纳入反馈完成 final 回复及 resolved 回写，偶发卡死暂缓。完整来源及交付结果见[正式说明](docs/releases/v2.1.19.md)、[交付记录](docs/archive/2.1.19-dev-plans/DELIVERY.md)和[操作参考](docs/archive/2.1.19-dev-plans/HANDTEST.md)。
+| 任务 | 入口 |
+|---|---|
+| 配置环境、启动桌面端 | [环境自检](../../agents/dev-test.md#环境自检) · [Workbench](../../../workbench/README.md) |
+| 修改与验证 | [常驻规则](../../../AGENTS.md) · [隐藏依赖](../../agents/hidden-dependencies.md) · [本地门禁](../../agents/dev-test.md) |
+| 查进度与反馈 | [活动计划](../../plans/README.md) · [待办](../../TODO.md) · [开发日志](../../DEVLOG.md) |
+| 查发布与使用方式 | [发布与结项](../../agents/release-close.md) · [使用手册](../../../README.md) |
 
-> **开发基线：** `develop` 分支；当前产品版本分别读取 `src/aisc/VERSION`（CLI）与 `workbench/src-tauri/tauri.conf.json`（Workbench）。状态 Alpha。活动阶段见 `docs/plans/README.md`；用户安装与命令教程见 `README.md`。
-
-CLI 版本以所在分支的 `src/aisc/VERSION` 为准。develop 已在 [PR #120](https://github.com/Wifabric/AISC/pull/120) 开启 0.3.2.dev0；正式标签 `cli-v0.3.1` 和 `v2.1.20` 指向同一个发布提交。
-
-Workbench 2.1.20 的 11 条反馈集中到同一候选，开发证据与用户实测分别记录。见[阶段计划](docs/archive/2.1.20-dev-plans/README.md)及[验收清单](docs/archive/2.1.20-dev-plans/HANDTEST.md)。
+Workbench 版本取自 `workbench/src-tauri/tauri.conf.json`，CLI 取自 `src/aisc/VERSION`。[2.2.2 正式版验证](../2.2.2-dev-plans/final.md)覆盖 Windows 安装包和内嵌 CLI 0.3.2，本次未单独发布 PyPI 包。
 
 ## 1. 分支与发布角色
 
@@ -19,7 +22,7 @@ Workbench 2.1.20 的 11 条反馈集中到同一候选，开发证据与用户�
 | Workbench `v*` tag | 与 tauri.conf.json 和 Workbench Release Notes 一致的不可变标识 | NSIS 构建并发布 Workbench Release |
 | CLI `cli-vX.Y.Z` tag | 与 src/aisc/VERSION 一致的正式 CLI 标识 | 手动 dispatch pypi-publish；不创建 Workbench Release |
 
-不要把三者混成同一种工作流：开发基于 `develop`，发布候选通过 PR 进入 `main`，发布 tag 指向已审核的发布提交。普通 push 到 `main` 会触发适用的构建检查，但不会创建 Release。NSIS 在 Workbench tag 上发布；Artifact 是 dispatch-only，其 branch 构建与 CLI tag 发布必须区分。
+Workbench 从已审核且 CI 通过的 `develop` 提交打标签。正式发布需主开发单独裁定，结项时由主开发合入 `main`。普通分支推送不会创建 Release。
 
 当前开发环境无需也不应为了日常贡献切换到 `main`。开始工作前确认：
 
@@ -28,45 +31,20 @@ git branch --show-current
 git status --short
 ```
 
-### 1.1 阶段开发流程（2026-09-18 用户裁定，v2.1.12 阶段起生效）
+### 1.1 版本与批次
 
-每个大阶段（以 Workbench 版本号命名，见 §8.4 双轨约定）按以下流程运转：
+[活动计划](../../plans/README.md)记录当前阶段。未开题时，文档和环境维护不新建版本计划。版本流程使用 version-cycle，项目约束见 [AGENTS.md](../../../AGENTS.md)。
 
-阶段输入除既有反馈 Issue 和开发人员提议外，还应按 §1.5 收集贡献者 PR；已排期的 PR 进入审查与集成批次，与原任务共用验收条件。
+1. 收集反馈、PR 和主开发提出的需求，合并相关项后逐项确认。修复先在本机复现并用 diagnosing-bugs 定位根因，无法复现时由主开发裁定是否继续。新功能和修复均通过 grill-with-docs 澄清范围、实现方案及验收入口。
+2. 主开发明确宣布开批后再选择流程。采用 Matt 时分别确认规格与工单，再实施和评审。版本事实源由主开发管理，变更先记录决策。
+3. 主开发裁定进入预览阶段后，按 §1.4 验收。每轮反馈重新走诊断、澄清、开批裁定及流程选择。紧急程度不代替开批授权。
+4. 主开发裁定收尾，逐项记录遗留问题去向。主开发明确豁免某一项时，记录适用范围、依据和后续动作，保留原始 FAIL 或 NOT RUN，其他检查继续执行。
+5. 正式发布另行裁定，执行 §11.2。发布验证后按[发布与结项](../../agents/release-close.md)复盘、归档并清理本版临时资源。反馈站按实际交付逐项处理，发布对外回复前取得授权。
 
-1. **阶段启动**：用户与 Claude 讨论范围后在 `docs/plans/<workbench版本号>-dev-plans/` 建阶段计划文件夹（当前活动阶段见 `docs/plans/README.md`；已完成阶段归档于 `docs/archive/<版本>-dev-plans/`）。计划沿用已有 PRD / IMPLEMENTATION_PLAN / PROGRESS / LESSONS 等结构，小修复直接补充现有批次，复杂任务按需要使用 Full 结构。项目协作入口为[开发职责](docs/workflows/development-roles.md)与[贡献者流程](docs/workflows/contributor-workflow.md)。开发方法与试用材料在项目外维护。**后续开发永远以文档为准开展**：代码与文档漂移时先改文档再改码。
-2. **CLI 版本全权委托**：开发过程中用户不管控 CLI 版本号；Claude 全权管理——有必要时随时发布新版本、变更版本号（0.x 语义见 §8.4）；拿不准时可提请用户裁定。
-3. **收尾触发**：本阶段 plan 全部闭环（README 阶段表全部完成或显式转期并有裁决记录）后，**由用户宣布**开始收尾。
-4. **收尾清单（Claude 执行）**：
-   - 全部开发与远程同步：develop 已推送、工作树干净、推送后远程 CI 全绿（补充）；
-   - 本阶段成果发布为 **preview 版本**：CLI tag 用 `v<CLI版本>.devN`，Artifact workflow 在 tag 上手动 dispatch → 三平台 CLI archive/安装包 GitHub prerelease + TestPyPI；Workbench tag 用 `v<Workbench版本>-preview.N` → NSIS workflow 发布 Workbench prerelease。CLI/Workbench 保持双轨，pypi-publish 的 final-only 门使 dev 不触碰正式 PyPI；
-   - `docs/todo.md` 当前版本条目全部标记完成；未完成项显式转期，不强制打勾（补充）；
-   - `docs/devlog.md` 更新到位；
-   - 已完成的 plans 文件夹移入 `docs/archive/` 按版本归档；
-   - **最终 release 发布并验证后，清理 GitHub Release 页的试验痕迹（2026-10-15 用户裁定）**：
-     删除仓库内全部标记为 pre-release 的 GitHub Release 记录及其上传资产，逐项复核
-     Releases 页只剩正式 final release。`v*` git tag 仍是不可变发布标识，默认保留；
-     如需连 tag 一并删除，必须另行获得用户明确裁定。
-   - **最终 release 发布并验证后，反馈站条目补最终解决回复（2026-10-16 用户裁定）**：
-     对已纳入本阶段范围的反馈，在首轮 `replied` 基础上追加 final release 说明回复，
-     并把状态更新为 `resolved`；按反馈数据仓库 README 工作流提交推送，复核站点缓存
-     后显示 final 版本与 resolved 状态。未纳入本阶段的反馈不得伪装关闭，需转后续 intake。
-   - **最终 release 发布并验证后，清理本地和远端临时开发分支（2026-10-16 用户裁定）**：
-     删除本阶段产生且已并入长期线的本地/远端 feature、fix、preview、release-prep 分支；
-     仅保留 `main`、`develop` 及经用户明确裁定的同类长期分支。删除前必须确认分支已合并
-     或其历史已由 PR/merge commit/tag 保留；git tag 不随分支删除。
-5. **正式 final 发布不在收尾清单内**（补充，填补空档）：通常在 preview 验证通过后准备，流程仍走 §11.2 与 main 合并批准门；用户明确要求发布前单独确认时，以该最新要求为准，不把旧授权代替本次发布确认。
-6. **preview 迭代目的（2026-09-25 用户补充）**：preview 阶段是本版本的质量验证窗——用来确定本版本的开发是否有问题；有问题就在随后的 preview 版本中解决。期间突发的、target 未规划的**恶性 bug** 也允许在 preview 阶段直接修复（属 §1.2.2 计划外纪律的例外通道，仅限恶性 bug；修复仍走分支先行并记档）。2.1.14 的 b12 下载超时修复、b13 进度条即为此形态。
+### 1.2 开工纪律
 
-注（2026-10-31 发布验证补充）：CLI Artifact preview 用 `.devN`；Workbench 用既有
-`-preview.N`。Tauri 的 version 必须是 SemVer，Workbench 更新器也只识别 final / preview
-标签，不能把 CLI 的 `.devN` 直接套在 Workbench 上。CLI 的 v* tag 会额外匹配 NSIS 的
-宽泛 tag 触发器，独立发布 CLI Artifact 时须停止该重复 NSIS run，避免生成错误 Workbench
-版本或争用同一 Release。`-rc` 当前不会被 Artifact 正确标 prerelease，使用前须先补规则。
+1. **分支先行**。从 `develop` 建立版本集成分支，从集成分支当前提交建立工单工作树。按[开工检查](../../agents/dev-test.md#新工单)核对起点。批次进行中的计划改动留在集成分支。
 
-### 1.2 开工纪律（2026-09-19 用户裁定）
-
-1. **分支先行**：实施类工作（代码 / 测试 / CI 变更）开工前必须先从 `develop` 切出工作分支（命名如 `2.1.13-b1-<主题>`），在分支上提交，本地门禁 + 远程 CI 通过后并回 `develop`；纯 docs 账本更新（todo / plans / decisions / devlog）可直接落 develop。
 2. **计划外项入版纪律**：Claude 不得自行把未排期项拔高进当前版本范围。任何新工作项进入本版本前，先经用户确认排期落入 `docs/todo.md` 本版本 target 区，再补计划文档，然后才可实施。
 3. **小项同规**：小项（改动单点的修复 / 守卫）实施前同样要向用户汇报处理方案与文档依据（对应计划文档章节），无文档依据先补规格再动码。
 
@@ -108,9 +86,9 @@ agent 不得把自动化、数据面或注入测试冒充 CU PASS，也不得静
 1. 阶段计划登记全部分批；各 `b*` 仍按 §1.2 分支先行，完成实现、自动化回归、必要
    的真实数据面/构建/安装验证，并更新 HANDTEST 与证据记录。
 2. 贡献者完成必要测试后提交 PR，主开发人员检查范围、差异和远端 CI 并按授权合入 develop。审查的小问题由主开发人员直接修正并复验；跨范围或共享契约问题再协调。不得把发布材料当成已完成用户验收。
-3. 全部计划批次合入并完成发布准备后，发布新的 `preview.N`。
+3. 计划批次合入、CI 通过且主开发批准预览发布后，发布新的 `preview.N`。
 4. 用户直接从发布的 preview 更新/安装，然后按 HANDTEST 做整体实测；发现的问题
-   转入下一轮 preview 修复批次。
+   先回到 §1.1 做批次前诊断与澄清。
 5. 本模式下不需要逐批 CU PRETEST 记录；若某批已有普通脚本/自动化/真实环境证据，
    可记录为该批的实现验证，但不得写成 CU PASS。用户的整体实测结论才是进入下一轮
    或收尾的裁定依据。
@@ -120,8 +98,7 @@ agent 不得把自动化、数据面或注入测试冒充 CU PASS，也不得静
 - `HANDTEST.md` 仍必须写明操作、字段级理想结果、前置准备和异常判定。
 - 实施与验证证据必须可追溯：分支/PR、CI、本地门禁、产物标识、镜像/二进制标识、
   失败原始输出和 NOT RUN 原因都要回写计划或 PRETEST。
-- 任何验证失败先修复并重跑相关验证；不得把失败项伪装成通过，也不得未经用户裁定
-  将未测项转为通过。
+- 任何验证失败先修复并重跑相关验证；保留失败、缺测及复测记录。单项豁免不改变原始结果。
 - 用户手测是实际功能验收门；CU、自动化、数据面与打包验证只是前置证据。
 
 ### 1.5 贡献者 PR 纳入版本开发（2026-11-05 流程补充）
@@ -143,13 +120,13 @@ agent 不得把自动化、数据面或注入测试冒充 CU PASS，也不得静
 
 > 按 DEVELOP_WIKI 为下一阶段整理输入：先核对当前基线与活动计划，汇总反馈 Issue、开发人员提议和全仓候选 PR。输出去重清单、PR 依赖及建议批次；已有范围决定直接引用，未定项列出建议和理由。确认范围后，将自行开发项和 PR 审查集成项写入同一份 TODO 与阶段计划。
 
-操作步骤、状态和账本模板见 [PR intake 工作流](docs/workflows/pr-intake.md)。阶段启动时收集全仓 open PR（含草稿和依赖分支），批次推进及合并前刷新；按需求去重、记录依赖，经已有范围裁定映射到 TODO 和批次。候选收集不等于入版批准。
+操作步骤、状态和账本模板见 [PR intake 工作流](../../workflows/pr-intake.md)。阶段启动时收集全仓 open PR（含草稿和依赖分支），批次推进及合并前刷新；按需求去重、记录依赖，经已有范围裁定映射到 TODO 和批次。候选收集不等于入版批准。
 
 记录沿用现有层次：TODO 管需求，阶段计划管批次，`PR_INTAKE.md` 管 PR 审查与集成证据。批次条目直接写进现有阶段计划，注明主审、约定的修正责任人、验收条件和下一步；模板见工作流 §3.1。PR 仅覆盖部分需求或关闭未合并时，需求仍须明确后续去向。
 
 审查记录绑定 base/head SHA；作者自报、主审验证、CI、用户验收分别记账。合并后检查实际目标提交，再按当前阶段验收条件闭环；可自动合并、已合并或已发布不能代替验收。本文 §1.2 范围纪律、§1.4 验收模式及发布规则继续适用。
 
-修改前后对照与完整示例见[使用效果示例](docs/workflows/pr-intake.md#workflow-example)；本次[专题计划与演练](docs/plans/pr-intake-workflow.md)记录真实 PR 依赖和验证边界。贡献者的对应流程见 §1.6，真实多人使用效果继续记录。
+修改前后对照与完整示例见[使用效果示例](../../workflows/pr-intake.md#workflow-example)；本次[专题计划与演练](../../plans/pr-intake-workflow.md)记录真实 PR 依赖和验证边界。贡献者的对应流程见 §1.6，真实多人使用效果继续记录。
 
 ### 1.6 开发职责与贡献者流程
 
@@ -157,15 +134,15 @@ agent 不得把自动化、数据面或注入测试冒充 CU PASS，也不得静
 
 | 当前角色／工作 | 使用入口 | 应完成的交接 |
 | --- | --- | --- |
-| 确定各环节由谁负责 | [开发职责 v1.1](docs/workflows/development-roles.md) | 在阶段计划登记主开发人员、任务执行人和主审；人员兼任时仍区分执行与结论 |
-| 主开发人员接收、审查和集成贡献 | [PR intake 工作流](docs/workflows/pr-intake.md) | 关联 TODO／批次，说明审查结果、修正要求、集成与验收状态 |
-| 开发人员承接具体任务 | [贡献者工作流 v1.0](docs/workflows/contributor-workflow.md) | 任务方案、实现、自测、PR、修正及最终交付；无法继续时明确交接 |
+| 确定各环节由谁负责 | [开发职责 v1.1](../../workflows/development-roles.md) | 在阶段计划登记主开发人员、任务执行人和主审；人员兼任时仍区分执行与结论 |
+| 主开发人员接收、审查和集成贡献 | [PR intake 工作流](../../workflows/pr-intake.md) | 关联 TODO／批次，说明审查结果、修正要求、集成与验收状态 |
+| 开发人员承接具体任务 | [贡献者工作流 v1.0](../../workflows/contributor-workflow.md) | 任务方案、实现、自测、PR、修正及最终交付；无法继续时明确交接 |
 
 贡献者按“查已有任务和 PR → 确认承接范围 → 任务内方案 → 分支开发 → 自测与文档 → PR → 修正复审 → 配合集成验收 → 记录完成或交接”执行。已有实现直接走成果交付入口，不重复开发；新提议先走范围流程。批次并行、进入下一批与用户验收仍遵守 §1.2、§1.4 及当前有效阶段计划。
 
 任务进度、主审和修正责任人写入既有批次与 PR 记录，不另建平行管理体系。提交 PR 不等于任务完成，合并不等于用户验收。主开发人员直接处理范围内的小修正；较大或跨契约变更才明确约定返修责任，不为小团队增加反复审批与交接。
 
-协作文档 v1.0 已完成静态交接走查及一次[隔离仓库本地演练](docs/reviews/local-workflow-trial.md)：同一代理模拟角色，实际执行提交、返修、冲突处理和集成测试；真实多人试用与用户验收尚未完成。[评审记录](docs/reviews/develop-wiki-workflow.md)保留文档走查边界。原始职责讨论稿与修改前 WIKI 备份保留。
+协作文档 v1.0 已完成静态交接走查及一次[隔离仓库本地演练](../reviews/local-workflow-trial.md)：同一代理模拟角色，实际执行提交、返修、冲突处理和集成测试；真实多人试用与用户验收尚未完成。[评审记录](../reviews/develop-wiki-workflow.md)保留文档走查边界。原始职责讨论稿与修改前 WIKI 备份保留。
 
 ## 2. 开发环境
 
@@ -327,13 +304,11 @@ python3 -c "import aisc; print(aisc.__file__)"
 
 ## 3. 快速验证
 
-### 2.1.19 正式版接续
+### 核对测试对象
 
-本轮收尾回归前端 902 项、Rust 455 项、Python 1841 项及 220 子测试通过；原模型目录日志编码失败已修复。用户报告 Provider 账号手测通过，不重复账号测试；偶发卡死按要求暂缓。一次性 GitHub Windows runner 的静默新装、正式 2.1.18 升级、启动/CLI/PATH 与数据保留通过；Computer Use 导航及受控 Docker 提示检查通过。2026-11-19 用户进一步确认安装完成页、Docker 缺失/启动/重新检测，以及交互卸载保留和清理五轮全部手测无问题，记为用户报告 PASS，不改写开发者测试来源。本机临时沙盒/虚拟机已清理，不再搭建。
+记录实际提交和对应 CI，核对 Workbench、冻结 CLI、bundle 与镜像来源。仅启动 Vite 无法验证桌面桥接、远程 CLI 或容器行为。便携版同样会写入工作区和 Docker 资源，验收时使用隔离目录。历史安装验证见 [2.1.19 交付记录](../2.1.19-dev-plans/DELIVERY.md)。
 
-给 leader 验收时记录 PR #105 的实际 head 和对应 CI，并配对当前 Workbench、冻结 CLI 和完整 bundle。便携版可先验证功能；工作区文件和 Docker 资源依然真实可写。远程文件移动需要对应的远端 CLI，新节点控制、技能修复、Codex 内联滚动及 gh 需要本版资源构建的镜像。仅启动 Vite 网页或替换前端不能覆盖这些变化。
-
-当前新增接口为 `network nodes list/select/delay`（必填 workspace/runtime ID）、`session open --working-directory`（工作区相对子目录）和 serve `fs.move`。serve protocol 仍为 4；旧 CLI 同协议号不代表已实现这些接口。兼容性与错误边界见 [CLI Release Notes](docs/releases/v0.3.0.md)。文件移动不能降级为覆盖目标的操作；端口冲突清理仅作用于本次返回的完整容器 ID。
+CLI 0.3.0 新增接口包括 `network nodes list/select/delay`（必填 workspace/runtime ID）、`session open --working-directory`（工作区相对子目录）和 serve `fs.move`。serve protocol 仍为 4；旧 CLI 同协议号不代表已实现这些接口。兼容性与错误边界见 [CLI Release Notes](../../releases/v0.3.0.md)。文件移动不能降级为覆盖目标的操作；端口冲突清理仅作用于本次返回的完整容器 ID。
 
 ### 常用检查
 
@@ -503,9 +478,7 @@ docker run --rm -it \
 3. 初始化 `.claude`、`.codex` 和 `.cc-switch`，修正插件 bundle 中的作用域路径并确保可写。
 4. 从 Claude `settings.json` 注入环境变量。
 5. detach 启动 cc-switch daemon，最多等待约 10 秒可达。
-6. 初始化 Codex 当前 Provider、增量同步 Skills，并 best-effort 启用 Claude 路由；Codex 路由保持关闭。
-7. 若存在 `/etc/mihomo/config.yaml`，生成可写配置并以 root 启动 Mihomo TUN。
-8. 可选运行 AI brief，然后将 PID 1 `exec` 给用户选择的进程。
+6. 初始化 Codex 当前 Provider、增量同步 Skills，并按 §7.1 对账供应商状态。
 
 `container/claude-wrapper` 每次启动重新注入 Claude env，并默认绕过权限确认。`container/codex-wrapper` 注入 Codex env，并默认绕过 approvals/sandbox/hook trust。用户显式给出相应权限参数时 wrapper 不重复追加。`container/cc-switch-wrapper` 通过当前作用域设置 `HOME`，使 Skills 目标与 temporary/project 一致。
 
@@ -638,10 +611,9 @@ entrypoint 使用 `cc-switch daemon start --detach`，轮询 `daemon status`。d
 
 1. 若 Codex 没有当前 Provider，优先从 `$CODEX_CONFIG_DIR/config.toml` 执行 `provider import-live`。
 2. 仍没有时 best-effort 切换到无用户凭据的内置 `codex-official`。
-3. best-effort 执行 `cc-switch proxy -a claude enable`。
-4. 明确不自动执行 Codex proxy enable，使 Codex 默认走官方直连和原生认证。
+3. `container/entrypoint.sh` 调用 `cc_switch_preset_providers.py --reconcile --defer-routes` 对账，路由依据工作区保存的模式生效。
 
-Claude 路由失败不阻断容器启动。路由 enabled 只说明本地代理接管，不证明 Provider 上游、模型和凭据可用。诊断必须分别检查 daemon、current provider 和 proxy。
+Claude 和 Codex 在全新工作区默认直连。旧聚合模式迁移到路由。路由由 cc-switch 按启用的第三方供应商排序派发，排序数值小的优先，连接失败依次回退。调整排序或启停后，应检查队列和下一条请求的实际去向。仅凭代理处于 enabled 状态无法验证上游可用性。
 
 宿主 `aisc switch` 的普通模式通过 scope-preserving Bash wrapper 打开 cc-switch TUI；quick 模式从 `/proc/1/environ` 逐项读取 `CLAUDE_CONFIG_DIR`、`CC_SWITCH_CONFIG_DIR`、`CODEX_CONFIG_DIR`、`CODEX_HOME`，不使用 `eval`，然后把 Provider 作为独立 argv 传给 Claude provider switch。读取失败时以 101 fail closed。
 
@@ -849,13 +821,13 @@ CI 固定 `PyInstaller==6.21.0`，先构建 onedir 进行 executable smoke，再
 
 Workbench 正式 GitHub Release 提供 Windows x86_64 的 `AISC-Workbench-<Workbench版本>-setup.exe` 和同名 `.sha256`。安装器内的冻结 CLI 与完整 bundle 必须配对；独立 CLI 正式分发为 PyPI `aisc-cli`，Windows/Linux/macOS 使用 pip/pipx。
 
-依据 [D-8 最终修订](docs/archive/2.1.12-dev-plans/decisions.md)，不向 Workbench 正式 Release 附另一个 CLI 安装器、CLI archive 或 SBOM。CI 的 Linux/macOS 桌面 bundle、sidecar 和 Artifact 打包产物不自动成为正式支持平台或正式下载渠道；CLI preview 专用 Artifact 形态见 §11.1b，不能与正式渠道混用。
+依据 [D-8 最终修订](../2.1.12-dev-plans/decisions.md)，不向 Workbench 正式 Release 附另一个 CLI 安装器、CLI archive 或 SBOM。CI 的 Linux/macOS 桌面 bundle、sidecar 和 Artifact 打包产物不自动成为正式支持平台或正式下载渠道；CLI preview 专用 Artifact 形态见 §11.1b，不能与正式渠道混用。
 
 bundle 中 executable 与 `aisc-bundle/` 必须相邻，manifest 的 compatible CLI version 必须与实际程序一致。文件存在、CI artifact 上传和正式发布可下载分别检查。
 
 ### 10.4 Windows 签名与安装验收
 
-`scripts/build-installer.ps1 -SigningConfig <发布方的 Tauri 配置文件>` 接受 `bundle.windows.certificateThumbprint` 或 `bundle.windows.signCommand`。提供配置时，脚本仅选择本次构建生成的 NSIS 产物，要求 Authenticode 状态为 Valid；若指定证书指纹，还需与产物一致。不传该参数不代表已签名，当前 2.1.19 候选仍未签名。不要把私钥或签名凭据写进仓库。
+`scripts/build-installer.ps1 -SigningConfig <发布方的 Tauri 配置文件>` 接受 `bundle.windows.certificateThumbprint` 或 `bundle.windows.signCommand`。提供配置时，脚本仅选择本次构建生成的 NSIS 产物，要求 Authenticode 状态为 Valid；若指定证书指纹，还需与产物一致。未提供配置时应独立核验实际安装包签名。不要把私钥或签名凭据写进仓库。
 
 新装、正式旧版升级、安装后启动及 CLI/PATH、升级与卸载数据保留必须使用实际安装产物分别记账。源码构建、静态安装器检查或便携版启动不能替代这些结果。当前沙盒策略拦截保留为环境证据，不推断为宿主安全策略变化；详情见 DELIVERY。leader 先测功能与安装验收分开，不自动解除用户已明确停止的测试任务。
 
@@ -900,22 +872,13 @@ tag 名包含 `-dev` 或 `.dev` 时该 CLI GitHub Release 标为 Pre-release；�
 
 ### 11.2 发布步骤
 
-> **2026-10-31 当前双轨执行说明：** preview 从已验证 `develop` 提交发布，正式 final
-> 才走 main 合并批准门。Workbench `v2.1.x-preview.N` 由 NSIS workflow 发布；CLI
-> `v0.x.y.devN` 在该 tag 上 dispatch Artifact，再 dispatch PyPI publish 到 TestPyPI。
-> CLI SSOT 是 `src/aisc/VERSION`，Workbench 是 `workbench/src-tauri/tauri.conf.json`，
-> 下文旧的根 VERSION/共版本步骤不能直接套到 Workbench。既有 v* tag 不覆盖、不删除。
+1. 在 `develop` 核对候选提交、CI、发布门禁和验收记录。更新发布说明、待办和开发日志，标出未测项、已知限制及主开发裁定。
+2. 核对 `workbench/src-tauri/tauri.conf.json` 与对应的 Workbench 发布说明，单独核对 `src/aisc/VERSION`。Workbench 预览用 `v<版本>-preview.N`。正式发布需另行获得主开发确认。
+3. 在已审核的提交上创建 Workbench 正式标签 `v<版本>`，由 NSIS 工作流发布安装器和校验文件。核对标签提交、Latest、非草稿及非预发布状态。下载并验证摘要、安装与升级，记录各自的环境和结果。
+4. 独立 CLI 发布另行裁定。仅在获批时使用 `cli-v<CLI版本>` 标签按下节发布 PyPI 包。内嵌 CLI 的版本不能证明 PyPI 已更新。
+5. 结项后保留各渠道证据，按[结项归档](../../agents/release-close.md#结项归档)检查 CI，由主开发合入 `main`。仅处理本版已被取代的预发布条目，保留 Git 标签。
 
-**正式发布以 D-8 第 7 项最终修订为准**：Workbench 单安装器＋校验文件；CLI 通过 PyPI 独立发布。旧的双安装器方案、根 VERSION 和统一版本 tag 步骤已失效。2026-10-31 的 CLI Artifact preview 规则仍用于专用预发布，不要求给正式 Workbench 补发这些资产。
-
-1. develop 完成范围、验证和统一 Preview 验收；整理 README、devlog、TODO、阶段交付记录和发布说明。说明未测项及来源提交，不把用户验收当作所有开发者测试都 PASS。
-2. 经批准的 PR 将候选合入 main，核对实际 merge tree、适用 CI 与构建输入。main 构建成功只表示构建完成。
-3. 核对两条版本事实源：Workbench `tauri.conf.json` 对应 `docs/releases/v<Workbench版本>.md`；CLI `src/aisc/VERSION` 对应 `docs/releases/v<CLI版本>.md`。准备 tag、渠道、安装包、验证及遗留项供发布确认；存在用户要求的最后确认门时，取得同意前不推 tag、不创建 Release、不上传 PyPI。
-4. 批准后，在审核发布提交上创建并推送 annotated Workbench `v<Workbench版本>` tag，由 NSIS 发布正式 Release。核对非 draft/prerelease、Latest、安装器及 `.sha256`；实际下载校验、版本配对和旧版更新发现。
-5. 正式 CLI 用同一审核源码的 `cli-v<CLI版本>` tag，按下节 dispatch PyPI。不要把 Workbench `v2.*` tag 传给 CLI 版本校验，不为 CLI final 额外创建 Workbench Release。
-6. 两条渠道各自验证成功后回填账本；最终发布后按 §1.1 回写本版反馈、归档计划、修正链接、同步 develop，并逐项清理符合条件的 prerelease 及临时分支。未完成外部事项仍明确列出，不用归档隐去。
-
-**每次交付的统一标准（2026-11-09 用户要求）：** 按[完整版本交付清单](docs/workflows/development-roles.md#complete-version-delivery)在阶段 DELIVERY 汇总本版全部成果，供用户转交 leader 确认。包括所有需求/修复、版本与源码、正式渠道及资产、分项验证与用户验收、README/Release Notes、WIKI/交接/devlog/TODO/阶段文档、反馈回写及归档清理；不能只列最后补丁或补全文档。每项附事实证据和真实状态，权限或外部审批未完成时明确保留。leader 的发布后确认不自动替代现有发布授权，也不得提前记作已确认。
+**每次交付的统一标准（2026-11-09 用户要求）：** 按[完整版本交付清单](../../workflows/development-roles.md#complete-version-delivery)在阶段 DELIVERY 汇总本版全部成果，供用户转交 leader 确认。包括所有需求/修复、版本与源码、正式渠道及资产、分项验证与用户验收、README/Release Notes、WIKI/交接/devlog/TODO/阶段文档、反馈回写及归档清理；不能只列最后补丁或补全文档。每项附事实证据和真实状态，权限或外部审批未完成时明确保留。leader 的发布后确认不自动替代现有发布授权，也不得提前记作已确认。
 
 创建 tag 前至少运行：
 
@@ -941,7 +904,7 @@ dev 迭代仅 TestPyPI：使用新的 `.devN` 和对应 tag，每次上传前同
 
 不要覆盖已发布 tag 或 force-push 发布引用。正式发布前必须有完整发布说明，不能依赖自动生成 notes 掩盖遗漏；失败渠道单独保留未完成状态。
 
-发布说明参照相邻正式版本（如 [2.1.17](docs/releases/v2.1.17.md)）的清晰程度，按用户功能分组写触发场景、变化后的行为、使用入口和兼容限制；不要只罗列“修复若干问题”或链接到计划。测试证据、未执行项与渠道状态另列，完整原始记录放 DELIVERY。文件名必须与实际 tag 对应，修改名称时同步入口链接；候选文档不能写成 final 已上线。README 正文、WIKI、教程、devlog、TODO 与阶段状态一并核对，不以添加一个链接代替内容同步。
+发布说明参照相邻正式版本（如 [2.1.17](../../releases/v2.1.17.md)）的清晰程度，按用户功能分组写触发场景、变化后的行为、使用入口和兼容限制；不要只罗列“修复若干问题”或链接到计划。测试证据、未执行项与渠道状态另列，完整原始记录放 DELIVERY。文件名必须与实际 tag 对应，修改名称时同步入口链接；候选文档不能写成 final 已上线。README 正文、WIKI、教程、devlog、TODO 与阶段状态一并核对，不以添加一个链接代替内容同步。
 
 ## 12. 安全边界
 

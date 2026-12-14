@@ -14,4 +14,4 @@
 | 本机升级 | Windows 10 原位覆盖 E:/AISC Workbench，03:32 至 03:38，退出 0。程序、注册表 2.2.2，PATH 归属保留，镜像重建完成。未逐文件核验个人工作区。 |
 | 安装版验证 | first.json 首次 full 14/14 PASS，无干预。CLI 与 bundle 均为 0.3.2。镜像 `sha256:ef2baa4dbfbf528bf9a3a47d5e4c24b8d780db709287e871685ef1fbaa3ac03e`。 |
 
-原始安装证据保存在集成树 `.tools/checks/2.2.2-49149321183/`。first.json SHA-256 为 `95614836685a5f8a8a67debbf846678dd54e87f038f824da696a4f8c0455ee2f`。预览豁免未沿用。U-28 为已知限制，U-29 及隔离剪贴板等未在正式版另行复测，保留[待办](../../todo.md)。
+原始安装证据保存在集成树 `.tools/checks/2.2.2-49149321183/`。first.json SHA-256 为 `95614836685a5f8a8a67debbf846678dd54e87f038f824da696a4f8c0455ee2f`。预览豁免未沿用。U-28 为已知限制，U-29 及隔离剪贴板等未在正式版另行复测，保留[待办](../../TODO.md)。

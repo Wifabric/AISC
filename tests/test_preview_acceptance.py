@@ -298,10 +298,10 @@ def test_signoff_requires_the_actual_matching_decision(tmp_path):
     ok = f"### D-3 · 确认\n主开发「签收」\ndecision|D-3|accept|{version}|主开发|{digest}|签收\n"
     for text in ("", ok*2, ok.replace("accept","publish"), ok.replace(version,"2.2.1-preview.6"),
                  ok.replace(digest,"b"*64),ok.replace("「签收」","「未决定」")):
-        (plan/"decisions.md").write_text(prefix+text,encoding="utf8")
+        (plan/"DECISION.md").write_text(prefix+text,encoding="utf8")
         with pytest.raises(ValueError):
             status["check"](plan)
-    (plan/"decisions.md").write_text(prefix+ok,encoding="utf8")
+    (plan/"DECISION.md").write_text(prefix+ok,encoding="utf8")
     status["check"](plan)
 
     index = plan / "README.md"
@@ -311,7 +311,7 @@ def test_signoff_requires_the_actual_matching_decision(tmp_path):
     record.update(close_decision="D-4", fresh="NOT RUN", waivers={"fresh": "D-5"},
                   report_sha256=["a"*64,"b"*64])
     (plan/"preview6.md").write_text("<!-- acceptance\n"+json.dumps(record)+"\n-->", encoding="utf8")
-    (plan/"decisions.md").write_text(prefix + ok +
+    (plan/"DECISION.md").write_text(prefix + ok +
         f"### D-4 · 收尾\n主开发「收尾」\ndecision|D-4|close|2.2.2|主开发|{version}|收尾\n"
         f"### D-5 · 首装\n主开发「后补」\ndecision|D-5|waive|{version}|主开发|{digest}:fresh:NOT RUN|后补\n",
         encoding="utf8")
@@ -356,7 +356,7 @@ def test_waivers_are_individual_and_never_replace_signoff(tmp_path):
     record = dict.fromkeys(("source", "release", "upgrade", "automation", "desktop", "manual"), "PASS")
     record.update(version=version, sha256=digest, intervention="none", fresh="NOT RUN",
                   recovery="FAIL", decision="ACCEPTED", decision_id="D-1")
-    decisions = tmp_path / "decisions.md"
+    decisions = tmp_path / "DECISION.md"
     text = "".join(f"### D-{n} · 裁定\n主开发「{quote}」\ndecision|D-{n}|{kind}|{version}|主开发|{scope}|{quote}\n"
                    for n, kind, scope, quote in [
                        (1, "accept", digest, "签收"),
@@ -405,19 +405,20 @@ def test_close_and_batch_index(tmp_path):
     decisions = "".join(f"### D-{n} · 裁定\n「确认」\ndecision|D-{n}|{kind}|{v}|主开发|{scope}|确认\n"
                         for n,(kind,v,scope) in enumerate(items,1))
     files = {
-        "decisions.md": decisions,
+        "DECISION.md": decisions,
         "preview1.md": "<!-- acceptance\n"+json.dumps(record)+"\n-->",
         "README.md": "**状态：阶段 6**\n**最新验收** [preview.1 · ACCEPTED](preview1.md)\n| 1 | [图](batch-1-tickets.md) |",
         "batch-1-tickets.md": "# Batch",
-        "final.md": f"[正式发布裁定](decisions.md#D-5) [tag](https://github.com/Wifabric/AISC/releases/tag/v1.2.3) "
+        "final.md": f"[正式发布裁定](DECISION.md#D-5) [tag](https://github.com/Wifabric/AISC/releases/tag/v1.2.3) "
                     f"`v1.2.3` 指向 `{sha}` [sha](https://github.com/Wifabric/AISC/commit/{sha})",
     }
     for name,text in files.items():
         (plan/name).write_text(text, encoding="utf8")
     check(plan)
     for name, old, new in [
-        ("decisions.md","decision|D-4","removed"), ("decisions.md","decision|D-5","removed"),
-        ("decisions.md","decision|D-6","removed"), ("README.md","[图](batch-1-tickets.md)",""),
+        ("DECISION.md","decision|D-4","removed"), ("DECISION.md","decision|D-5","removed"),
+        ("DECISION.md","decision|D-6","removed"), ("README.md","[图](batch-1-tickets.md)",""),
+        ("final.md","DECISION.md","decisions.md"),
         ("final.md","/commit/"+sha,"/commit/"+"d"*40), ("final.md","v1.2.3","v1.2.4"),
         ("preview1.md","a"*64,"bad"), ("preview1.md","a"*64,digest),
     ]:
@@ -426,3 +427,21 @@ def test_close_and_batch_index(tmp_path):
         with pytest.raises(ValueError):
             check(plan)
         path.write_text(files[name],encoding="utf8")
+
+
+def test_legacy_decisions_are_archive_only(tmp_path):
+    import runpy
+    decision_file = runpy.run_path(str(HERE / "decision.py"))["decision_file"]
+    for directory in ("plans", "archive"):
+        plan = tmp_path / "docs" / directory / "1.2.3-dev-plans"
+        plan.mkdir(parents=True)
+        legacy = plan / "decisions.md"
+        legacy.touch()
+        if directory == "archive":
+            assert decision_file(plan) == legacy
+        else:
+            with pytest.raises(ValueError, match="outside archive"):
+                decision_file(plan)
+        (plan / "DECISION.md").touch()
+        with pytest.raises(ValueError, match="ambiguous"):
+            decision_file(plan)

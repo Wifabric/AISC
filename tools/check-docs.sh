@@ -243,16 +243,18 @@ if grep -q 'image/Dockerfile' README.md; then
   found_stale_img=1
 fi
 
-# Also check in active docs (exclude devlog.md, plans/, TODO/, _bundle/, vendor/; archive/completed = pre-restructure historical plans quoting image/ paths as fact)
+# Also check in active docs (exclude DEVLOG.md, plans/, TODO/, _bundle/, vendor/; archived plans and logs quote historical image/ paths)
 while IFS= read -r -d '' f; do
   if grep -q 'image/Dockerfile' "$f"; then
     _fail "Stale reference: 'image/Dockerfile' found in $f (should be 'container/Dockerfile')"
     found_stale_img=1
   fi
-done < <(find . -name '*.md' \
-  -not -path './docs/devlog.md' \
+done < <(find . \( -name .git -o -name .tools -o -name .venv -o -name node_modules -o -name target \) -prune -o -name '*.md' \
+  -not -path './docs/DEVLOG.md' \
   -not -path './docs/plans/*' \
   -not -path './docs/archive/completed/*' \
+  -not -path './docs/archive/early-history/*' \
+  -not -path './docs/archive/*/DEVLOG.md' \
   -not -path './docs/TODO/*' \
   -not -path './container/_bundle/*' \
   -not -path './vendor/*' \

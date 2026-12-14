@@ -8,7 +8,8 @@ import runpy
 
 HERE = Path(__file__).resolve().parent
 cases = runpy.run_path(str(HERE / "collect_evidence.py"))["cases"]
-require_decision = runpy.run_path(str(HERE / "decision.py"))["require_decision"]
+decisions = runpy.run_path(str(HERE / "decision.py"))
+require_decision = decisions["require_decision"]
 
 
 def summarize(record, plan=None):
@@ -181,10 +182,11 @@ def check_index(plan, index):
 def check_final(plan, version):
     # Offline consistency only. release-final.py verifies the remote tag.
     doc = (plan / "final.md").read_text(encoding="utf8")
-    refs = re.findall(r"\[正式发布裁定\]\(decisions.md#(D-\d+)\)", doc)
-    if len(refs) != 1:
+    name = decisions["decision_file"](plan).name
+    refs = re.findall(r"\[正式发布裁定\]\(([^)#]+)#(D-\d+)\)", doc)
+    if len(refs) != 1 or refs[0][0] != name:
         raise ValueError("expected one final publish decision")
-    require_decision(plan, refs[0], "publish", version, "develop")
+    require_decision(plan, refs[0][1], "publish", version, "develop")
     target = re.findall(r"`(v[\d.]+)` 指向 `([a-f0-9]{40})`", doc)
     if len(target) != 1 or target[0][0] != "v"+version:
         raise ValueError("invalid final tag or commit")

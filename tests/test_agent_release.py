@@ -113,7 +113,7 @@ def test_preview_limit_and_reuse(monkeypatch):
     for number in (3, 4):
         with pytest.raises(SystemExit, match="already used"):
             preview.preflight(args, "2.2.2", number)
-    with pytest.raises(SystemExit, match="decisions.md"):
+    with pytest.raises(SystemExit, match="DECISION.md"):
         preview.preflight(args, "2.2.2", 5)
     refs["refs/heads/develop"] = "b" * 40
     with pytest.raises(SystemExit, match="changed"):
@@ -170,7 +170,7 @@ def test_only_matching_published_decision_authorizes(monkeypatch,tmp_path):
     from shutil import copyfile
     (tmp_path/"scripts/acceptance").mkdir(parents=True)
     copyfile(Path(__file__).parents[1]/"scripts/acceptance/decision.py",tmp_path/"scripts/acceptance/decision.py")
-    path="docs/plans/2.2.2-dev-plans/decisions.md"
+    path="docs/plans/2.2.2-dev-plans/DECISION.md"
     (tmp_path/path).parent.mkdir(parents=True)
     args=SimpleNamespace(commit="c"*40,publish=True,decision=path+"#D-8")
     monkeypatch.setattr(preview,"product_version",lambda:"2.2.2")
@@ -183,6 +183,9 @@ def test_only_matching_published_decision_authorizes(monkeypatch,tmp_path):
             preview.preflight(args,"2.2.2",7)
     (tmp_path/path).write_text(good,encoding="utf8")
     preview.preflight(args,"2.2.2",7)
+    (tmp_path/path).with_name("decisions.md").write_text(good, encoding="utf8")
+    with pytest.raises(SystemExit, match="ambiguous"):
+        preview.preflight(args,"2.2.2",7)
 
 
 final = script("release-final")
@@ -217,7 +220,7 @@ def test_final_only_latest_matching_ci(monkeypatch, delta):
 def test_final_replay_never_pushes(monkeypatch, tmp_path):
     plan = tmp_path/"docs/plans/1.2.3-dev-plans"
     plan.mkdir(parents=True)
-    decision = plan/"decisions.md"
+    decision = plan/"DECISION.md"
     valid = "### D-9 · 发布\n主开发「正式发布」\ndecision|D-9|publish|1.2.3|主开发|develop|正式发布"
     decision.write_text(valid, encoding="utf8")
     monkeypatch.setattr(final.release, "ROOT", tmp_path)

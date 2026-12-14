@@ -407,7 +407,7 @@ echo "Environment ready!"
 
 ## 相关文档
 
-- [AISC 用户手册](../README.md)
+- [AISC 用户手册](../../README.md)
 - [Docker 官方文档](https://docs.docker.com/)
 - [Homebrew 官网](https://brew.sh/)
 - [Windows Package Manager](https://github.com/microsoft/winget-cli)

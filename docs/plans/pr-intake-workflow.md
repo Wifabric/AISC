@@ -2,7 +2,7 @@
 
 ## 目标与范围
 
-保留 DEVELOP_WIKI 已有的 Issue 收集、开发人员提议、版本计划、验收和发布方式，增加贡献者 PR → TODO／批次 → 审查 → 修正复审 → 合入验证的完整路径。已有实现进入审查和集成，不重复开发。
+保留 PROJECT_MAP 已有的 Issue 收集、开发人员提议、版本计划、验收和发布方式，增加贡献者 PR → TODO／批次 → 审查 → 修正复审 → 合入验证的完整路径。已有实现进入审查和集成，不重复开发。
 
 本次为独立文档 PR，基于 develop `1d26f237206ef27dd263df6725e27383b3848174`。仅增加流程正文、配套说明、历史自查／演练记录及文档索引与账本；不包含产品代码、README 改版、截图、安装产物、产品问题审查报告或本机 output 数据。没有合入 #62、#63、#64，也不替它们批准产品版本范围。
 
@@ -10,19 +10,19 @@
 
 | 内容 | 入口 | 作用 |
 | --- | --- | --- |
-| 开发手册 | [DEVELOP_WIKI §1.5–§1.6](../../DEVELOP_WIKI.md) | 接入版本循环和角色入口 |
+| 项目地图 | [PROJECT_MAP](../../PROJECT_MAP.md) | 接入版本循环和角色入口 |
 | 主开发人员流程 | [PR intake](../workflows/pr-intake.md) | 全仓收集、去重、依赖、批次、审查与集成证据 |
 | 职责划分 | [开发职责 v1.0](../workflows/development-roles.md) | 16 类开发工作及双方交接 |
 | 任务开发人员流程 | [贡献者工作流](../workflows/contributor-workflow.md) | 承接、方案、实现、自测、PR、返修与交接 |
-| 历史讨论 | [v0.1 讨论稿](../workflows/development-responsibilities-draft.md) | 保留分工形成过程；实际执行使用 v1.0 |
-| 规则自查 | [流程评审](../reviews/develop-wiki-workflow.md) | 静态场景和交接检查，非独立评审 |
-| 本地演练 | [隔离仓库记录](../reviews/local-workflow-trial.md) | 单代理角色模拟的实际返修、冲突处理与集成；非真实多人验收 |
+| 历史讨论 | [v0.1 讨论稿](../archive/workflows/development-responsibilities-draft.md) | 保留分工形成过程；实际执行使用 v1.0 |
+| 规则自查 | [流程评审](../archive/reviews/develop-wiki-workflow.md) | 静态场景和交接检查，非独立评审 |
+| 本地演练 | [隔离仓库记录](../archive/reviews/local-workflow-trial.md) | 单代理角色模拟的实际返修、冲突处理与集成；非真实多人验收 |
 
 ## 迁移约束
 
 - 以远端 develop 为底稿，只新增 §1.1 的 PR 输入说明和 §1.5–§1.6；保留原有 §1.1–§1.4 正文与第 2 节之后内容。
 - 尤其保留远端 2026-11-01 的两种验收模式：开发阶段逐批验收、preview 迭代整体实测。新增流程引用当前有效模式，不覆盖或豁免原门禁。
-- 保留 develop 上的活动计划、历史 TODO 和 devlog，仅增加独立文档专题，不恢复本地旧阶段状态。
+- 保留 develop 上的活动计划、历史 TODO 和 DEVLOG，仅增加独立文档专题，不恢复本地旧阶段状态。
 - AI 按既有授权推进收集、规划、检查与执行；有明确决定时直接引用，未决范围与真正影响行为的取舍才交有权负责人裁定。
 
 ## 验证与边界

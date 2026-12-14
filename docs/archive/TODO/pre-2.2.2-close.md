@@ -1,17 +1,19 @@
-# 2.2.2 正式发布后待办（2026-12-14，[发布验证](archive/2.2.2-dev-plans/final.md)）
+> 旧待办流水，仅作历史记录。[当前待办](../../TODO.md)
+
+# 2.2.2 正式发布后待办（2026-12-14，[发布验证](../2.2.2-dev-plans/final.md)）
 
 - [ ] 反馈 #23 的标签状态对账和诊断已交付。若再现单标签卡住，按时间和终端类型对照诊断，勿记录凭据。
-- [ ] [U-28](archive/2.2.2-dev-plans/decisions.md#U-28) [中英文安装版回归已覆盖](archive/2.2.2-dev-plans/WRITEBACK.md#retro-results)，下一版修复 Claude 官方首次刷新后重跑两种语言。
-- [ ] [U-29](archive/2.2.2-dev-plans/decisions.md#U-29) 恢复探针在持续输出时单次滚动未回底，新探针的动态推进和静态回底已通过，仍须[补验首装、剪贴板等场景](archive/2.2.2-dev-plans/BLOCKED.md)。
+- [ ] [U-28](../2.2.2-dev-plans/decisions.md#U-28) [中英文安装版回归已覆盖](../2.2.2-dev-plans/WRITEBACK.md#retro-results)，下一版修复 Claude 官方首次刷新后重跑两种语言。
+- [ ] [U-29](../2.2.2-dev-plans/decisions.md#U-29) 恢复探针在持续输出时单次滚动未回底，新探针的动态推进和静态回底已通过，仍须[补验首装、剪贴板等场景](../2.2.2-dev-plans/BLOCKED.md)。
 
-# 2.2.2 preview.6 手测（2026-12-13，已纳入第 15 批，见 [preview.7 结果](archive/2.2.2-dev-plans/preview7.md)）
+# 2.2.2 preview.6 手测（2026-12-13，已纳入第 15 批，见 [preview.7 结果](../2.2.2-dev-plans/preview7.md)）
 
-- [x] [U-26](archive/2.2.2-dev-plans/decisions.md#U-26) 路由模式直接报错 `cc-switch call failed (exit 1): Error: stop the claude proxy route before changing its listen port`，提示「路由队列尚未同步。以下设置可能与实际派发不同。请调整供应商或切回直连」。
-- [x] [U-27](archive/2.2.2-dev-plans/decisions.md#U-27) 供应商直连模式下，与「切换」对应的「当前」按钮改名为「刷新」。
+- [x] [U-26](../2.2.2-dev-plans/decisions.md#U-26) 路由模式直接报错 `cc-switch call failed (exit 1): Error: stop the claude proxy route before changing its listen port`，提示「路由队列尚未同步。以下设置可能与实际派发不同。请调整供应商或切回直连」。
+- [x] [U-27](../2.2.2-dev-plans/decisions.md#U-27) 供应商直连模式下，与「切换」对应的「当前」按钮改名为「刷新」。
 
 # Workbench 2.2.1 正式交付（2026-12-06）
 
-preview.4 → preview.7 四轮真机验证后正式发布：tag `v2.2.1`（final），安装器 sha256 `90bfbcf354b2b5729695246e7b29071ab5303c0d7cdd2f30843e8363c43a28ed`。preview.7 交付确认 P1–P24 全 PASS；转下一版 U-9（工作区身份区分 host）/ U-10（文件选择弹窗统一）/ U-11（cc-switch 官方订阅凭据托管）。详见 [HANDTEST](docs/plans/next-dev-plans/HANDTEST.md) 与 [decisions](docs/plans/next-dev-plans/decisions.md)。
+preview.4 → preview.7 四轮真机验证后正式发布：tag `v2.2.1`（final），安装器 sha256 `90bfbcf354b2b5729695246e7b29071ab5303c0d7cdd2f30843e8363c43a28ed`。preview.7 交付确认 P1–P24 全 PASS；转下一版 U-9（工作区身份区分 host）/ U-10（文件选择弹窗统一）/ U-11（cc-switch 官方订阅凭据托管）。详见 [HANDTEST]（历史路径 `docs/plans/next-dev-plans/HANDTEST.md`） 与 [decisions]（历史路径 `docs/plans/next-dev-plans/decisions.md`）。
 
 以下为 2.2.1 预览迭代中的用户实测反馈（均已当期修复或转下一版）。
 
@@ -23,9 +25,9 @@ preview.4 → preview.7 四轮真机验证后正式发布：tag `v2.2.1`（final
 
 # Workbench 2.1.20 正式交付（2026-11-27）
 
-用户确认纳入反馈站 11 月 19 日的 4 条和 11 月 23 日的 7 条，采用统一 Preview。来源、依赖、验收与开发进展见[阶段计划](archive/2.1.20-dev-plans/README.md)。
+用户确认纳入反馈站 11 月 19 日的 4 条和 11 月 23 日的 7 条，采用统一 Preview。来源、依赖、验收与开发进展见[阶段计划](../2.1.20-dev-plans/README.md)。
 
-以下勾选项记录用户对统一候选的验收。2026-11-27 用户已确认本轮功能全部通过，操作与预期见[手测清单](archive/2.1.20-dev-plans/HANDTEST.md)。
+以下勾选项记录用户对统一候选的验收。2026-11-27 用户已确认本轮功能全部通过，操作与预期见[手测清单](../2.1.20-dev-plans/HANDTEST.md)。
 
 - [x] 旧版升级后保留供应商配置，在原工作区可查看及使用。
 - [x] Claude / Codex 官方直连卡片身份清晰。
@@ -39,13 +41,13 @@ preview.4 → preview.7 四轮真机验证后正式发布：tag `v2.2.1`（final
 - [x] 新会话工作目录可输入，提示仅列匹配目录。
 - [x] 集合中新建会话可选择与标签栏一致的工作目录及会话类型。
 
-市场分页、Codex 升级启动、滚轮和标签切换已纳入统一复测。Windows 下载和升级、反馈站 11 项和阶段归档已核验。CLI 0.3.1 已在 [PyPI](https://pypi.org/project/aisc-cli/0.3.1/) 上线，两个索引的实际安装均通过，公开 wheel 与源码包摘要一致。 [整版记录](archive/2.1.20-dev-plans/DELIVERY.md)
+市场分页、Codex 升级启动、滚轮和标签切换已纳入统一复测。Windows 下载和升级、反馈站 11 项和阶段归档已核验。CLI 0.3.1 已在 [PyPI](https://pypi.org/project/aisc-cli/0.3.1/) 上线，两个索引的实际安装均通过，公开 wheel 与源码包摘要一致。 [整版记录](../2.1.20-dev-plans/DELIVERY.md)
 
 - [ ] Windows 升级验收脚本：关闭测试窗口时，进程可能在超时与强制结束之间自行退出。仅在进程已退出时视为清理成功，保留实际终止失败的报错。见[正式标签首次运行](https://github.com/Wifabric/AISC/actions/runs/45875247387/attempts/1)。
 
 # 2.1.19 正式发布收尾（2026-11-19）
 
-Workbench 2.1.19 正式版已发布，随包 CLI 0.3.0；[归档计划](archive/2.1.19-dev-plans/README.md)、[整版交付](archive/2.1.19-dev-plans/DELIVERY.md)记录全部来源、测试与渠道结果。PR #106 已合入 main，用户功能及安装手测通过。独立 CLI **0.3.0** 已发布至 [PyPI](https://pypi.org/project/aisc-cli/0.3.0/)，TestPyPI 与正式 index 安装验证通过。
+Workbench 2.1.19 正式版已发布，随包 CLI 0.3.0；[归档计划](../2.1.19-dev-plans/README.md)、[整版交付](../2.1.19-dev-plans/DELIVERY.md)记录全部来源、测试与渠道结果。PR #106 已合入 main，用户功能及安装手测通过。独立 CLI **0.3.0** 已发布至 [PyPI](https://pypi.org/project/aisc-cli/0.3.0/)，TestPyPI 与正式 index 安装验证通过。
 
 - [x] 嵌套技能 20 项安装与更新、本地/SSH 文件移动及冲突保护、拖入终端。
 - [x] 标签排序/编号定位、分屏目录、父子孙记录整体移动/删除、网络节点与订阅摘要。
@@ -406,14 +408,14 @@ Workbench 2.1.19 正式版已发布，随包 CLI 0.3.0；[归档计划](archive/
 
 # v2.1.18-target（2026-11-08，用户验收通过，正式发布准备中）
 
-- [x] S16：用户确认发布前个人能力与主题体验修正：普通对话默认独立、主题按单次会话关联、当前会话状态及异常去重、新手双入口与简化编辑；保留已有历史与成果。开发、本地门禁、真实进程/GUI、精确 head CI 与 PR #98 集成完成，已生成 Preview.13；用户已明确确认 Preview.13 验收通过。详见 [S16 计划](archive/2.1.18-dev-plans/s16-topic-experience.md)。
+- [x] S16：用户确认发布前个人能力与主题体验修正：普通对话默认独立、主题按单次会话关联、当前会话状态及异常去重、新手双入口与简化编辑；保留已有历史与成果。开发、本地门禁、真实进程/GUI、精确 head CI 与 PR #98 集成完成，已生成 Preview.13；用户已明确确认 Preview.13 验收通过。详见 [S16 计划](../2.1.18-dev-plans/s16-topic-experience.md)。
 
 - [x] S12 / D-17（已实现并开发者验证；用户验收通过）：按最新截图补齐离线预装通用基础（caveman、grilling、Karpathy），来源固定、全新环境可用且保护已有用户内容。
 - [x] S13 / D-17（已实现并开发者验证；用户验收通过）：落地科研/开发首发模块四项，定义随平台提供、成员在线安装；取代此前 U-4 等待状态。
 - [x] S14 / D-17（已实现；真实进程注入通过，用户已报告认证及使用验收通过）：初始模板市场、个人规则/技能编辑、反馈及版本迭代、Claude/Codex 会话注入形成完整流程；完成后统一 Preview 验证。
 
 D-11 已确认本版包含 F1–F8 八条反馈，共十批；后续 D-17 新增的个人能力范围以本节 S12–S14 为准，不扩展到其他未排期个人项目。D-12–D-14 确定按 b3→b10 连续推进，整合本次协作流程更新后统一 Preview 验收。
-计划见 [2.1.18-dev-plans](archive/2.1.18-dev-plans/README.md)。用户已授权按指南与计划开始更新；
+计划见 [2.1.18-dev-plans](../2.1.18-dev-plans/README.md)。用户已授权按指南与计划开始更新；
 每批完成必要测试与 PR/CI/集成，保留实际证据；按用户 D-12 授权连续实施，用户功能验收集中在统一 Preview。
 
 - [x] 完成反馈 intake、规格/六批方案、验收与证据模板；不代表功能已完成。
@@ -423,24 +425,24 @@ D-11 已确认本版包含 F1–F8 八条反馈，共十批；后续 D-17 新增
 - [x] b4 / F3.2–4：镜像行和启动摘要重建、容器预检查、缓存选项、流式进度与失败保护；PR #68 已合入，本地验证/真实 Docker/冻结 CLI/CI 通过；后续 GUI 发现的整合修正已合入，实测范围和环境阻塞见 PROGRESS，用户验收已报告通过。
 - [x] b5 / F4：保留单项推荐，新增可编辑基础模块及持久化；PR #69 已合入，三项 CI PASS；D-17 默认成员已随 #95 落地，复制/隐藏/恢复等 GUI 子集通过，用户验收已报告通过。
 - [x] b6 / F4：模块应用/卸载、共享/预装/用户修改保护与逐项恢复已实现；自动化、真实三类扩展与冻结 CLI 验证通过，PR #70 三项 CI PASS 并已合入；Preview.11 补充 MCP/插件保护、旧适配器和两运行目标交叠切换 GUI 通过，用户验收已报告通过。
-- [x] b7 / F5：插件安装超时与真实终态核对已实现，本地门禁、官方插件安装及慢进程恢复验证通过，PR #71 三项 CI PASS 并已合入；后续整合修正及真实 GUI 子集见 PROGRESS，用户验收已报告通过；[方案](archive/2.1.18-dev-plans/b7-plugin-install.md)，R-7/H7，D-11。
-- [x] b8 / F6：GitHub MCP 首次认证配置与双引擎状态已实现，本地门禁、真实配置与冻结 CLI 验证通过，PR #72 三项 CI PASS 并已合入；用户已报告真实授权和使用验收通过；[方案](archive/2.1.18-dev-plans/b8-github-mcp-auth.md)，R-8/H8，D-11。
-- [x] b9 / F7：grill 搜索结果简介与 grill-me 子技能详情读取/恢复已实现，本地门禁及真实容器读取通过，PR #73 三项 CI PASS 并已合入；真实 GUI 详情/恢复/受控迟到查询子集见 PROGRESS，用户验收已报告通过；[方案](archive/2.1.18-dev-plans/b9-skill-details.md)，R-9/H9，D-11。
-- [x] b10 / F8：关闭当前扩展失败提示、保留历史与新失败提醒已实现；前端全套 882、定向 48 与构建通过，PR #74 三项 CI PASS 并已合入；真实 GUI 关闭/焦点/新失败/切目标子集见 PROGRESS，用户验收已报告通过；[方案](archive/2.1.18-dev-plans/b10-failure-dismiss.md)，R-10/H10，D-11。
+- [x] b7 / F5：插件安装超时与真实终态核对已实现，本地门禁、官方插件安装及慢进程恢复验证通过，PR #71 三项 CI PASS 并已合入；后续整合修正及真实 GUI 子集见 PROGRESS，用户验收已报告通过；[方案](../2.1.18-dev-plans/b7-plugin-install.md)，R-7/H7，D-11。
+- [x] b8 / F6：GitHub MCP 首次认证配置与双引擎状态已实现，本地门禁、真实配置与冻结 CLI 验证通过，PR #72 三项 CI PASS 并已合入；用户已报告真实授权和使用验收通过；[方案](../2.1.18-dev-plans/b8-github-mcp-auth.md)，R-8/H8，D-11。
+- [x] b9 / F7：grill 搜索结果简介与 grill-me 子技能详情读取/恢复已实现，本地门禁及真实容器读取通过，PR #73 三项 CI PASS 并已合入；真实 GUI 详情/恢复/受控迟到查询子集见 PROGRESS，用户验收已报告通过；[方案](../2.1.18-dev-plans/b9-skill-details.md)，R-9/H9，D-11。
+- [x] b10 / F8：关闭当前扩展失败提示、保留历史与新失败提醒已实现；前端全套 882、定向 48 与构建通过，PR #74 三项 CI PASS 并已合入；真实 GUI 关闭/焦点/新失败/切目标子集见 PROGRESS，用户验收已报告通过；[方案](../2.1.18-dev-plans/b10-failure-dismiss.md)，R-10/H10，D-11。
 - [x] 本阶段用户功能验收：前轮完整清单与 Preview.13 增补体验均由用户明确报告通过；历史开发者 NOT RUN 不改写。
-- [x] Workbench 正式发布与验证：用户已批准，`v2.1.18` / 随包 CLI 0.2.0 已发布并核对 Latest、正式下载及校验、安装冒烟和更新发现；[整版交付清单](archive/2.1.18-dev-plans/DELIVERY.md)。
+- [x] Workbench 正式发布与验证：用户已批准，`v2.1.18` / 随包 CLI 0.2.0 已发布并核对 Latest、正式下载及校验、安装冒烟和更新发现；[整版交付清单](../2.1.18-dev-plans/DELIVERY.md)。
 - [x] 本版完整文档、以后每次交付标准、主体开发材料归档与安全分支清理；保留工作树占用/独有历史，不删除稳定 tag。
 - [ ] 历史暂缓：CLI 0.2.0 未上传正式 PyPI（TestPyPI 已通过）。2026-11-19 为本次已授权 CLI 0.3.0 发布取消旧等待任务 42590823276，旧任务不再等待审批；0.3.0 已正式发布。若仍需补发 0.2.0，另行安排，不能把 0.3.0 成功写作 0.2.0 已发布。
 - [x] 2026-11-09 用户确认权限已授予并要求完成回写；复核账号具有写权限后，以[反馈提交](https://github.com/Wifabric/aisc-issues-feedback/commit/d7a4592f39204d9ccb746ae59d046acab6ba4ed8)更新本版八条状态及最终回复。站点列表和八条详情均已回读：七条“已解决”、一条“已上线”，修复说明和 2.1.18 正式链接完整。只改 status/updated_at 并追加回复，原文、附件、投票和历史内容保留，自动索引未手改。
 - [ ] leader 对整版交付清单的确认：用户转交，尚未收到结论；不得把用户功能验收代替此确认。
 
-未决产品规则见 [decisions](archive/2.1.18-dev-plans/decisions.md)；实时终端扩展和无关工具升级不自动入版。
+未决产品规则见 [decisions](../2.1.18-dev-plans/decisions.md)；实时终端扩展和无关工具升级不自动入版。
 Workbench 正式发布及主体收尾已完成；反馈回写已完成；PyPI 单独跟踪，具体状态见发布记录，未标全渠道闭环。
 
 
 ## 开发协作文档专题（2026-11-05 起；本次更新按 D-12 整合进 2.1.18）
 
-范围与材料见[专题计划](plans/pr-intake-workflow.md)。
+范围与材料见[专题计划](../../plans/pr-intake-workflow.md)。
 
 - [x] 补充 WIKI 的 PR 输入与协作入口，明确 TODO／批次／PR 记录职责。
 - [x] 完成主开发人员 PR intake、开发职责与贡献者流程文档。
@@ -449,6 +451,6 @@ Workbench 正式发布及主体收尾已完成；反馈回写已完成；PyPI �
 - [ ] 使用真实 PR 试用多人交接，按实际问题完善流程；不以文档完成替代产品验收。
 - [ ] 实证后提炼通用小团队开发元 Skill。
 
-- [x] 2.1.18 协作流程与开发 Skill：#75 已集成，用于本轮自查、CI、整合与统一 Preview，用户已验收；仅代表规则/Skill 及单人执行完成，真实多人交接未实测，见 [team-workflow](archive/2.1.18-dev-plans/team-workflow.md)。
+- [x] 2.1.18 协作流程与开发 Skill：#75 已集成，用于本轮自查、CI、整合与统一 Preview，用户已验收；仅代表规则/Skill 及单人执行完成，真实多人交接未实测，见 [team-workflow](../2.1.18-dev-plans/team-workflow.md)。
 
-2026-11-09 当前交付：Workbench 2.1.18 / 随包 CLI 0.2.0 已正式发布并验证；用户验收和隔离交互安装完成，主体材料已归档。反馈回写已完成，正式 PyPI 沿用独立待办；以 [DELIVERY](archive/2.1.18-dev-plans/DELIVERY.md) 和 release-readiness 为当前结果，历史 Preview.12 状态不再作为未完成清单。
+2026-11-09 当前交付：Workbench 2.1.18 / 随包 CLI 0.2.0 已正式发布并验证；用户验收和隔离交互安装完成，主体材料已归档。反馈回写已完成，正式 PyPI 沿用独立待办；以 [DELIVERY](../2.1.18-dev-plans/DELIVERY.md) 和 release-readiness 为当前结果，历史 Preview.12 状态不再作为未完成清单。
