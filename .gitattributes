@@ -8,6 +8,9 @@ entrypoint.sh text eol=lf
 *.ps1 text eol=lf
 *.md text eol=lf
 *.json text eol=lf
+# Bash sources the pins and reads mirror URLs verbatim on Windows too.
+config/versions.env text eol=lf
+config/gh-mirrors.txt text eol=lf
 
 # vendor/checksums.txt hashes container files byte-for-byte. Keep text files
 # LF on every checkout while preserving binary files through auto detection.

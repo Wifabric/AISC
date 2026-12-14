@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="UTF-8">
+<div id="app" style="height:100vh;overflow-y:auto;font-size:var(--font-md)"></div>
+<script type="module">
+import { createApp } from "vue";
+import { createPinia } from "pinia";
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { i18n } from "../../../i18n";
+import { useCcSwitchUiStore } from "../../../stores/ccSwitchUi";
+import { useRuntimeStore } from "../../../stores/runtime";
+import "../../../styles.css";
+import CcSwitchUiTab from "../CcSwitchUiTab.vue";
+
+const query = new URLSearchParams(location.search);
+const agent = query.get("agent");
+const mode = query.get("mode");
+const locale = query.get("locale");
+const names = locale === "zh-CN" ? ["星河", "星光", "星辰"] : ["Aster", "Atlas", "Amber"];
+names.push(names[0].repeat(18) + "-east", names[0].repeat(18) + "-west");
+const providers = names.map((name, index) => ({
+  id: String(index), name, app_type: agent, base_url: "https://long-example.test/api/v1",
+  is_current: index === 0, enabled: index % 2 === 0, model: "example", models: ["example"],
+  has_api_key: true, api_key_mask: "", official: false,
+}));
+providers.push({
+  id: agent + "-official", name: agent === "codex" ? "Codex" : "Claude", app_type: agent,
+  base_url: "", is_current: false, enabled: false, model: "", models: [],
+  has_api_key: false, api_key_mask: "", official: true,
+});
+const faults = mode === "routing" ? [
+  { sync_state: "waiting_tabs", retries_left: 0, sync_detail: agent === "claude"
+    ? "cc-switch: migrate port 15721 to 15701" : "cc-switch: migrate port 15722 to 15702" },
+  { sync_state: "rolled_back", retries_left: 3, sync_detail: "cc-switch: " + agent + " proxy enable failed (exit 91)" },
+  { sync_state: "rollback_failed", retries_left: 0, sync_detail: "cc-switch: Cannot verify " + agent + " failover queue order" },
+] : [];
+mockIPC((cmd, args) => {
+  if (cmd === "cc_switch_routing") {
+    if (args.request.action === "retry") faults.shift();
+    return { mode, providers, active: true, sync_pending: faults.length > 0, ...faults[0] };
+  }
+  if (cmd === "cc_switch_providers") return { agent, providers, operation_id: "fixture" };
+  if (cmd === "cc_switch_templates") return { templates: [] };
+  throw new Error(cmd);
+});
+const app = createApp(CcSwitchUiTab, { visible: true });
+app.use(createPinia()).use(i18n);
+i18n.global.locale.value = locale;
+Object.assign(useRuntimeStore(), { status: "ready", workspace: "/fixture", runtimeId: "layout" });
+useCcSwitchUiStore().agent = agent;
+app.mount("#app");
+</script>

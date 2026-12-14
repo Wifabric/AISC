@@ -1688,7 +1688,7 @@ class ContainerProxyEnvTests(unittest.TestCase):
             state.write_text("on", encoding="utf-8")
             proc = subprocess.CompletedProcess(["git"], 0, "ok", "")
             with mock.patch.object(A, "SYSTEM_PROXY_STATE", str(state)), \
-                 mock.patch.dict(A.os.environ, {"http_proxy": "http://explicit:1"}, clear=True), \
+                 mock.patch.object(A.os, "environ", {"http_proxy": "http://explicit:1"}), \
                  mock.patch.object(A.subprocess, "run", return_value=proc) as run:
                 A._run_cli(["git", "ls-remote", "https://github.com/o/r"], download=True)
             env = run.call_args.kwargs["env"]

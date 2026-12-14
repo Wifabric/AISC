@@ -52,6 +52,13 @@ def _probe_script() -> str:
     return block[len("RUN "):]
 
 
+def _local_probe(script: str, root: Path, stub: Path) -> str:
+    # Git Bash needs POSIX path separators and LF even on Windows checkouts.
+    stub.write_bytes(stub.read_bytes().replace(b"\r\n", b"\n"))
+    script = 'curl() { sh "$PROBE_STUB" "$@"; }\n' + script
+    return script.replace("/opt/aisc", (root / "opt").as_posix())
+
+
 class BuildNetworkContracts(unittest.TestCase):
     """D-26/D-27 (b36), b37: one mirror pool, read by every consumer."""
 
@@ -119,13 +126,13 @@ class BuildNetworkContracts(unittest.TestCase):
             stub = bin_dir / "curl"
             stub.write_text(
                 "#!/bin/sh\n"
-                f'printf \'%s\\n\' "$*" >> "{requests}"\n'
+                f'printf \'%s\\n\' "$*" >> "{requests.as_posix()}"\n'
                 "exit 0\n",
                 encoding="utf-8",
             )
-            stub.chmod(0o755)
-            script = script.replace("/opt/aisc", str(root / "opt"))
+            script = _local_probe(script, root, stub)
             env = {
+                "PROBE_STUB": stub.as_posix(),
                 "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
                 "GH_PROXY": "https://ok.example/",
                 "USE_CN_MIRROR": "0",
@@ -163,12 +170,13 @@ class BuildNetworkContracts(unittest.TestCase):
                 "exit 22\n",
                 encoding="utf-8",
             )
-            stub.chmod(0o755)
-            script = script.replace("/opt/aisc", str(root / "opt"))
+            script = _local_probe(script, root, stub)
             env = {
+                "PROBE_STUB": stub.as_posix(),
                 "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
                 "GH_PROXY": "https://ok.example/ https://dead.example/",
                 "USE_CN_MIRROR": "0",
+                "TARGETARCH": "amd64",
                 "MIHOMO_VERSION": "v1.19.33",
             }
             subprocess.run(["sh", "-c", script], check=True, env=env,
@@ -186,12 +194,13 @@ class BuildNetworkContracts(unittest.TestCase):
             bin_dir.mkdir()
             stub = bin_dir / "curl"
             stub.write_text("#!/bin/sh\nexit 22\n", encoding="utf-8")
-            stub.chmod(0o755)
-            script = script.replace("/opt/aisc", str(root / "opt"))
+            script = _local_probe(script, root, stub)
             env = {
+                "PROBE_STUB": stub.as_posix(),
                 "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
                 "GH_PROXY": "",
                 "USE_CN_MIRROR": "0",
+                "TARGETARCH": "amd64",
                 "MIHOMO_VERSION": "v1.19.33",
             }
             subprocess.run(["sh", "-c", script], check=True, env=env,

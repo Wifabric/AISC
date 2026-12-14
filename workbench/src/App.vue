@@ -23,7 +23,6 @@ import { applyLocale } from "./i18n";
 import { applyTheme, createSystemListener } from "./theme";
 import { blockNativeContextMenu } from "./lib/contextMenu";
 import ToastHost from "./components/ToastHost.vue";
-import ModelRoutingQuestions from "./features/ccswitch/ModelRoutingQuestions.vue";
 import ImageRebuildDialog from "./features/startup/ImageRebuildDialog.vue";
 import { useImageRebuildStore } from "./stores/imageRebuild";
 import { layoutTierFor, type LayoutTier } from "./lib/layout";
@@ -34,6 +33,7 @@ import CommandPalette from "./components/CommandPalette.vue";
 import FloatingPane from "./components/FloatingPane.vue";
 import MenuBar from "./components/MenuBar.vue";
 import { computeWindowTitle } from "./lib/title";
+import { useCcSwitchUiStore } from "./stores/ccSwitchUi";
 import { useRuntimeStore } from "./stores/runtime";
 import { useWorkspacesStore } from "./stores/workspaces";
 import { useSettingsStore } from "./stores/settings";
@@ -53,6 +53,7 @@ import { useOnboardingStore } from "./stores/onboarding";
 const { t } = useI18n();
 const store = useRuntimeStore();
 const ws = useWorkspacesStore();
+useCcSwitchUiStore(); // Watch for pending route recovery before the panel opens.
 const settingsStore = useSettingsStore();
 const imageRebuild = useImageRebuildStore();
 const doctorStore = useDoctorStore();
@@ -461,6 +462,7 @@ onMounted(() => {
     await store.negotiate();
     try {
       await consumeBootParams();
+      if (getCurrentWindow().label === "main") void imageRebuild.offerUpgradeRetry();
     } finally {
       bootParamsSettled.value = true;
     }
@@ -638,7 +640,6 @@ onBeforeUnmount(() => {
     <!-- P2-1 (A2 反馈语法): the ONE global toast host — body-teleported,
          above every layer. Features push through useToastStore. -->
     <ToastHost />
-    <ModelRoutingQuestions v-if="store.status === 'ready'" />
     <ImageRebuildDialog v-if="imageRebuild.visible" />
 
     <!-- P2-4 (A1): the command palette (Ctrl+Shift+P). -->

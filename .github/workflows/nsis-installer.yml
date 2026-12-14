@@ -62,6 +62,12 @@ jobs:
           bash scripts/stage-npm.sh --yazi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python packaging/artifact.py stage --root . --output workbench/src-tauri/nsis/bundle
+          # b20: stage 已内建 pin 联动校验；显式再验一次并打印内嵌件版本，
+          # 旧 bundle（Dockerfile ARG 与 versions.env 不同 pin）会在此失败。
+          python packaging/artifact.py verify --bundle workbench/src-tauri/nsis/bundle/aisc-bundle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content workbench/src-tauri/nsis/bundle/aisc-bundle/config/versions.env |
+            Select-String -Pattern '^(CODEX_VERSION|CLAUDE_CODE_VERSION|ZSH_VERSION|YAZI_VERSION)='
           Get-ChildItem workbench/src-tauri/nsis/bundle/aisc-bundle | Select-Object -First 5 Name
 
       - name: Set up Node
@@ -136,6 +142,8 @@ jobs:
             Set-UserPath "$sentinel;$env:USERPROFILE\AppData\Roaming\aisc-smoke-test"
             $p1 = Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait -PassThru
             if ($p1.ExitCode -ne 0) { throw "silent install (conflict) failed with exit $($p1.ExitCode)" }
+            python packaging/artifact.py verify --bundle (Join-Path $appDir 'aisc-bundle')
+            if ($LASTEXITCODE) { throw "Installed bundle verification failed" }
             $after = Get-UserPath
             if ((Count-InstDirEntries $after) -ne 0) { throw "G-18 conflict: INSTDIR added to PATH despite sentinel aisc" }
             if (Test-Path "HKCU:\Software\aisc\AISC Workbench") {
@@ -252,6 +260,8 @@ jobs:
             # maintenance flow; see PageReinstall in installer.nsi).
             $proc2 = Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait -PassThru
             if ($proc2.ExitCode -ne 0) { throw "upgrade install failed with exit $($proc2.ExitCode)" }
+            python packaging/artifact.py verify --bundle (Join-Path $appDir 'aisc-bundle')
+            if ($LASTEXITCODE) { throw "Installed bundle verification failed" }
             if (-not (Test-Path $appDataMarker)) { throw "app-data marker lost after upgrade install" }
             if (-not (Test-Path $wsMarker)) { throw "workspace marker lost after upgrade install" }
             if (-not (Test-Path "$appDir\aisc-bundle\VERSION")) { throw "aisc-bundle lost after upgrade install" }
@@ -291,7 +301,15 @@ jobs:
           $setup = Get-ChildItem workbench/src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           $expected = (Get-Content workbench/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           if ($env:GITHUB_REF_NAME -like 'v*') { $expected = $env:GITHUB_REF_NAME.Substring(1) }
-          scripts/test-windows-upgrade.ps1 -CandidateInstaller $setup.FullName -ReportDirectory "$env:RUNNER_TEMP/aisc-upgrade-evidence" -ExpectedVersion $expected
+          scripts/test-windows-upgrade.ps1 -ExerciseRollback -CandidateInstaller $setup.FullName -ReportDirectory "$env:RUNNER_TEMP/aisc-upgrade-evidence" -ExpectedVersion $expected
+
+      - name: Upgrade from current stable and preceding published preview
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = Get-ChildItem workbench/src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          scripts/acceptance/upgrade/matrix.ps1 -Candidate $setup.FullName -Version $env:GITHUB_REF_NAME.Substring(1) -ReportDirectory "$env:RUNNER_TEMP/aisc-upgrade-evidence"
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -8,7 +8,7 @@ from aisc.domain.config import IssueSeverity, SchemaIssue
 
 
 ALLOWED_TOP_KEYS = frozenset({"schema_version", "defaults"})
-ALLOWED_DEFAULTS_KEYS = frozenset({"profile", "network"})
+ALLOWED_DEFAULTS_KEYS = frozenset({"profile", "network", "mount_docker_sock"})
 ALLOWED_PROFILES = frozenset({"safe", "unsafe"})
 ALLOWED_NETWORKS = frozenset({"direct", "proxy"})
 
@@ -143,3 +143,14 @@ def _validate_defaults(
                     message="Invalid network",
                 )
             )
+
+    mount_docker_sock = defaults.get("mount_docker_sock")
+    if mount_docker_sock is not None and not isinstance(mount_docker_sock, bool):
+        issues.append(
+            SchemaIssue(
+                severity=IssueSeverity.ERROR,
+                path="defaults.mount_docker_sock",
+                reason_code="mount_docker_sock_type",
+                message="mount_docker_sock must be boolean",
+            )
+        )

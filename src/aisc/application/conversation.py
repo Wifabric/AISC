@@ -713,23 +713,37 @@ def _skill_entry(text: str, ts: Any) -> Optional[Dict[str, Any]]:
 
 _COMMAND_NAME_RE = re.compile(r"^\s*<command-name>([^<]*)</command-name>")
 _COMMAND_ARGS_RE = re.compile(r"<command-args>([\s\S]*?)</command-args>")
+_COMMAND_ARGS_ONLY_RE = re.compile(r"^<command-args>([\s\S]*?)</command-args>$")
 
 
-def _command_entry(text: str, ts: Any) -> Optional[Dict[str, Any]]:
-    """A slash-command user line → the user's actual input. Providers record
-    the command as ``<command-name>`` plus the user's ``<command-args>``; the
-    command is what the user sent, so it becomes a question instead of being
-    dropped with the other injected-context blocks."""
+def _command_entry(text: str, ts: Any) -> List[Dict[str, Any]]:
+    """A slash-command user line → the entries it represents (D-13).
+
+    Providers record the command as ``<command-name>`` plus the user's
+    ``<command-args>``. The question keeps the slash command **exactly as
+    typed** — never the translated command name — while the argument (the
+    user's original prompt) becomes a separate ``prompt`` entry so the reader
+    folds it into "thinking & execution" instead of showing it as the
+    question. A standalone ``<command-args>`` line is the b29 rebuilt form of
+    that entry and parses back to the same ``prompt`` entry."""
     match = _COMMAND_NAME_RE.match(text.lstrip())
-    if not match:
-        return None
-    name = match.group(1).strip()
-    if not name.startswith("/"):
-        return None
-    args = _COMMAND_ARGS_RE.search(text)
-    provided = (args.group(1) if args else "").strip()
-    return {"role": "user", "kind": "command", "name": name,
-            "text": f"{name}\n{provided}" if provided else name, "ts": ts}
+    if match:
+        name = match.group(1).strip()
+        if not name.startswith("/"):
+            return []
+        args = _COMMAND_ARGS_RE.search(text)
+        provided = (args.group(1) if args else "").strip()
+        entries: List[Dict[str, Any]] = [
+            {"role": "user", "kind": "command", "name": name, "text": name, "ts": ts}]
+        if provided:
+            entries.append({"role": "user", "kind": "prompt",
+                            "text": provided, "ts": ts})
+        return entries
+    args_only = _COMMAND_ARGS_ONLY_RE.match(text.strip())
+    if args_only and args_only.group(1).strip():
+        return [{"role": "user", "kind": "prompt",
+                 "text": args_only.group(1).strip(), "ts": ts}]
+    return []
 
 
 def _read_compact_entry(text: Any, ts: Optional[str]) -> List[Dict[str, Any]]:
@@ -764,8 +778,12 @@ def _read_entries_codex(obj: Dict[str, Any]) -> List[Dict[str, Any]]:
             return []
         content = payload.get("content")
         text = _read_join_text(content, "input_text" if role == "user" else "output_text") or ""
-        if role == "user" and (skill := _skill_entry(text, ts)):
-            return [skill]
+        if role == "user":
+            commands = _command_entry(text, ts)
+            if commands:
+                return commands
+            if (skill := _skill_entry(text, ts)):
+                return [skill]
         if role == "user" and _CONTEXT_TITLE_RE.match(text.lstrip()):
             return []
         attachments = [_read_attachment(b) for b in content if isinstance(b, dict) and b.get("type") not in ("input_text", "output_text")] if isinstance(content, list) else []
@@ -833,9 +851,11 @@ def _read_entries_claude(obj: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     def _push_text(text: Any) -> None:
         if isinstance(text, str) and text.strip():
-            if role == "user" and (command := _command_entry(text, ts)):
-                out.append(command)
-                return
+            if role == "user":
+                commands = _command_entry(text, ts)
+                if commands:
+                    out.extend(commands)
+                    return
             if role == "user" and (skill := _skill_entry(text, ts)):
                 out.append(skill)
                 return
@@ -964,13 +984,34 @@ def _entry_marker(entry: Dict[str, Any]) -> str:
     return f"<!--aisc:entry {payload}-->"
 
 
-def _attachment_line(attachment: Dict[str, Any]) -> str:
-    """The user-visible ``label: url`` row b24 showed for each attachment."""
+def _attachment_path(url: str, workspace: str) -> str:
+    """Resolve an attachment's local path to an absolute, normalized path.
+
+    D-21: the exported/previewed link must stay clickable even when the agent
+    CLI printed only a bare filename. Real URLs and data URIs pass through."""
+    if not url:
+        return url
+    if re.match(r"^[a-zA-Z]:[\\/]", url):  # Windows drive, not a URL scheme
+        return os.path.normpath(url).replace("\\", "/")
+    if re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I):
+        return url
+    path = os.path.join(workspace, url.replace("\\", "/"))
+    return os.path.normpath(path).replace("\\", "/")
+
+
+def _attachment_line(attachment: Dict[str, Any], workspace: str = "") -> str:
+    """The user-visible ``label: url`` row b24 showed for each attachment.
+
+    Local paths are absolute and normalized (D-21) so the preview can open
+    them; web/data URLs are left untouched."""
     label = attachment.get("name") or attachment.get("kind") or "Attachment"
-    return f"{label}: {attachment.get('url') or ''}"
+    url = str(attachment.get("url") or "")
+    if workspace:
+        url = _attachment_path(url, workspace)
+    return f"{label}: {url}"
 
 
-def _markdown_line(raw: bytes, agent: str) -> str:
+def _markdown_line(raw: bytes, agent: str, workspace: str) -> str:
     if not raw.strip():
         return ""
     try:
@@ -989,7 +1030,7 @@ def _markdown_line(raw: bytes, agent: str) -> str:
         text = entry.get("text") or ""
         if text:
             body_parts.append(text)
-        body_parts.extend(_attachment_line(a) for a in entry.get("attachments") or [])
+        body_parts.extend(_attachment_line(a, workspace) for a in entry.get("attachments") or [])
         body = "\n\n".join(body_parts)
         parts.append(f"{_entry_marker(entry)}\n{body}\n\n")
     return "".join(parts)
@@ -1008,7 +1049,7 @@ def conversation_markdown(workspace: str, conversation_id: str, agent: str,
     with path.open("rb") as stream:
         size = os.fstat(stream.fileno()).st_size
         if cursor is None:
-            return {"markdown": "".join(_markdown_line(line, agent) for line in stream)}
+            return {"markdown": "".join(_markdown_line(line, agent, workspace) for line in stream)}
         if cursor == "start":
             offset, skip, end = 0, 0, size
             parts = []
@@ -1025,7 +1066,7 @@ def conversation_markdown(workspace: str, conversation_id: str, agent: str,
             raw = stream.readline(end - offset)
             if not raw:
                 raise CliError("Transcript changed during export", 3, ERROR_UNRESUMABLE)
-            line = _markdown_line(raw, agent)
+            line = _markdown_line(raw, agent, workspace)
             part = line[skip:skip + remaining]
             parts.append(part)
             remaining -= len(part)
@@ -1091,6 +1132,9 @@ def _claude_entry_line(entry: Dict[str, Any]) -> Dict[str, Any]:
         name, _, args = text.partition("\n")
         content.append({"type": "text", "text":
                         f"<command-name>{name}</command-name><command-args>{args}</command-args>"})
+    elif kind == "prompt":
+        line["type"] = line["message"]["role"] = "user"
+        content.append({"type": "text", "text": f"<command-args>{text}</command-args>"})
     else:  # message / skill — skill text is recognized again by the reader
         content.extend(_rebuilt_content(entry, text, "text"))
     return line
@@ -1123,6 +1167,10 @@ def _codex_entry_line(entry: Dict[str, Any]) -> Dict[str, Any]:
             output = raw
         line = {"type": "response_item", "payload": {"type": "function_call_output",
                 "call_id": entry.get("call_id") or "", "output": output}}
+    elif kind == "prompt":
+        line = {"type": "response_item", "payload": {"type": "message", "role": "user",
+                "content": [{"type": "input_text",
+                             "text": f"<command-args>{text}</command-args>"}]}}
     else:  # message (Claude-only command/skill degrade to plain text here)
         block_type = "input_text" if role == "user" else "output_text"
         payload: Dict[str, Any] = {"type": "message", "role": role,
@@ -1135,7 +1183,7 @@ def _codex_entry_line(entry: Dict[str, Any]) -> Dict[str, Any]:
     return line
 
 
-def _parse_exported_entries(markdown: str) -> Optional[List[Dict[str, Any]]]:
+def _parse_exported_entries(markdown: str, workspace: str = "") -> Optional[List[Dict[str, Any]]]:
     """Turn-marker stream → normalized entries, or None for a plain Markdown
     file (b17 external import keeps its single-user-turn fallback).
 
@@ -1174,7 +1222,7 @@ def _parse_exported_entries(markdown: str) -> Optional[List[Dict[str, Any]]]:
         # Drop the visible attachment rows emitted after the text; the marker
         # already carries the same attachments, so text stays body-only.
         visible = "\n\n".join(
-            _attachment_line(a) for a in meta.get("attachments") or []
+            _attachment_line(a, workspace) for a in meta.get("attachments") or []
             if isinstance(a, dict))
         if visible:
             if body == visible:
@@ -1226,7 +1274,7 @@ def import_conversation_markdown(workspace: str, markdown: str, *,
     conversation_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
     ts = now.isoformat()
-    entries = _parse_exported_entries(markdown)
+    entries = _parse_exported_entries(markdown, workspace)
     if entries is None:
         lines = [{
             "type": "user",

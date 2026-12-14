@@ -108,7 +108,8 @@ use work_record::{
     work_record_restore,
 };
 use workspace::{
-    remote_browse, workspace_copy_entries_to_system_clipboard, workspace_copy_entry,
+    open_cc_switch_folder, remote_browse,
+    workspace_copy_entries_to_system_clipboard, workspace_copy_entry,
     workspace_copy_path, workspace_create_dir, workspace_create_file, workspace_delete_entry,
     workspace_export_lifecycle, workspace_forget, workspace_forget_preview, workspace_git_diff,
     workspace_git_info, workspace_git_status, workspace_history_remove, workspace_import_lifecycle,
@@ -280,6 +281,7 @@ pub fn run(cli_arg: Option<String>) {
             remote_browse,
             remote_cli_info,
             workspace_reveal_data_file,
+            open_cc_switch_folder,
             workspace_copy_path,
             workspace_create_file,
             workspace_create_dir,

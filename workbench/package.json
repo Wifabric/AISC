@@ -9,6 +9,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run",
+    "test:layout": "node src/features/ccswitch/__tests__/providerLayout.mjs",
+    "test:protocol": "node src/features/terminal/__tests__/productionProtocol.mjs && node src/features/terminal/__tests__/recovery.mjs",
     "test:watch": "vitest"
   },
   "dependencies": {
@@ -41,6 +43,7 @@
     "@vue/test-utils": "^2.4.11",
     "@xterm/headless": "^6.1.0-beta.303",
     "jsdom": "^30.0.1",
+    "playwright": "^1.66.0",
     "typescript": "~5.6.2",
     "vite": "^6.0.3",
     "vitest": "^4.1.10",

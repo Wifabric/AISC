@@ -479,6 +479,69 @@ class AddTests(AdapterTestCase):
         self.assertEqual(self.cli.calls, [])
 
 
+class OfficialClaudeEditTests(AdapterTestCase):
+    def test_edit_updates_role_env_in_place_and_keeps_native_login(self):
+        seed_provider(self.dir, "claude-official", {
+            "ANTHROPIC_MODEL": "old-model",
+            "ANTHROPIC_AUTH_TOKEN": "sk-native-login",
+            "KEEP_ME": "yes",
+        })
+        A.op_edit("claude", "claude-official", {"patch": {
+            "env": {"ANTHROPIC_MODEL": "new-model",
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL": "opus-new"},
+            "compact_threshold": 120000,
+        }})
+        env = stored_settings(self.dir, "claude-official")["env"]
+        self.assertEqual(env["ANTHROPIC_MODEL"], "new-model")
+        self.assertEqual(env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "opus-new")
+        # The native subscription credential and unrelated settings survive.
+        self.assertEqual(env["ANTHROPIC_AUTH_TOKEN"], "sk-native-login")
+        self.assertEqual(env["KEEP_ME"], "yes")
+        self.assertEqual(env["CLAUDE_AUTO_COMPACT_ENABLED"], "true")
+        self.assertEqual(env["CLAUDE_AUTO_COMPACT_WINDOW"], "120000")
+        # No delete -> re-add dance: the row and its login stay put.
+        self.assertIn("claude-official", [r["id"] for r in A.read_snapshot("claude")])
+        self.assertFalse(any(
+            (" add" in " ".join(c.args)) or (" delete" in " ".join(c.args))
+            for c in self.cli.calls))
+        view = A.provider_view("claude", next(
+            r for r in A.read_snapshot("claude") if r["id"] == "claude-official"))
+        self.assertEqual(view["role_env"]["ANTHROPIC_MODEL"], "new-model")
+
+        # Clearing a role slot and the compact watermark writes them out.
+        A.op_edit("claude", "claude-official", {"patch": {
+            "env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": None},
+            "compact_threshold": 0,
+        }})
+        env = stored_settings(self.dir, "claude-official")["env"]
+        self.assertNotIn("ANTHROPIC_DEFAULT_OPUS_MODEL", env)
+        self.assertNotIn("CLAUDE_AUTO_COMPACT_ENABLED", env)
+        self.assertNotIn("CLAUDE_AUTO_COMPACT_WINDOW", env)
+
+    def test_edit_clears_role_slot_on_empty_string(self):
+        seed_provider(self.dir, "claude-official", {
+            "ANTHROPIC_MODEL": "old-model",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "opus-old",
+        })
+        # 空串与 None 同义：高级模式「留空」清除 role 键，而非写 ""。
+        A.op_edit("claude", "claude-official", {"patch": {
+            "env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": ""},
+        }})
+        env = stored_settings(self.dir, "claude-official")["env"]
+        self.assertNotIn("ANTHROPIC_DEFAULT_OPUS_MODEL", env)
+        view = A.provider_view("claude", next(
+            r for r in A.read_snapshot("claude") if r["id"] == "claude-official"))
+        self.assertNotIn("ANTHROPIC_DEFAULT_OPUS_MODEL", view["role_env"])
+
+    def test_merge_patch_clears_role_slot_on_empty_string(self):
+        settings = {"env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": "opus-old",
+                            "KEEP_ME": "yes"}}
+        merged = A._merge_patch("claude", settings, "deepseek",
+                                {"env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": ""}}, "")
+        self.assertNotIn("ANTHROPIC_DEFAULT_OPUS_MODEL", merged["env"])
+        self.assertEqual(merged["env"]["KEEP_ME"], "yes")
+
+
 class EditDanceTests(AdapterTestCase):
     def _seed_two(self):
         seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)
@@ -928,7 +991,7 @@ class SwitchTests(AdapterTestCase):
         # daemon teardown — live-probed 2026-09-02). The enable is followed
         # by a route liveness verify (`proxy show` for the port —
         # unparseable output skips the check).
-        # P3 shim (手测 r1): a topology config rides FIRST (worker → 1570x).
+        # Native proxy port config rides FIRST (worker → 1570x).
         self.assertEqual(len(argvs), 5)
         self.assertIn("proxy -a claude config", argvs[0])
         self.assertIn("15701", argvs[0])
@@ -949,7 +1012,7 @@ class SwitchTests(AdapterTestCase):
         seed_provider(self.dir, "zhipu", {"ANTHROPIC_BASE_URL": "https://z"})
         A.op_switch("claude", "zhipu")
         argvs = [" ".join(c.args) for c in self.cli.calls]
-        self.assertIn("proxy -a claude config", argvs[0])  # P3 shim topology
+        self.assertIn("proxy -a claude config", argvs[0])  # native proxy port
         self.assertIn("switch", argvs[1])  # O4 r2: switch first
         self.assertEqual(argvs[2], "proxy -a claude disable")
         self.assertEqual(argvs[3], "proxy -a claude enable")
@@ -984,7 +1047,7 @@ class SwitchTests(AdapterTestCase):
         A.op_switch("codex", "deepseek")
         argvs = [" ".join(c.args) for c in self.cli.calls]
         # O4 r2: switch first, disable second (see the claude twin above).
-        self.assertIn("proxy -a codex config", argvs[0])  # P3 shim topology
+        self.assertIn("proxy -a codex config", argvs[0])  # native proxy port
         self.assertIn("switch", argvs[1])
         self.assertIn("proxy -a codex disable", argvs[2])
         self.assertIn("proxy -a codex enable", argvs[3])
@@ -1351,14 +1414,11 @@ class SwitchTests(AdapterTestCase):
     def test_idempotent_switch_probes_the_route_once(self):
         # Fast path: a single TCP attempt (not the 4× retry ring) — a
         # healthy route answers in ~ms; a miss still heals via full recovery.
-        # P3 shim hook: only ROUTE-port probes count (the model-shim wiring
-        # probe rides the same mock but targets the shim port).
         attempts_seen = []
         orig = A._tcp_listening
         A._tcp_listening = (
             lambda port, attempts=4, delay=0.4:
-            (attempts_seen.append(attempts) if port != A.SHIM_WIRING["codex"][0]
-             else None) or True)
+            attempts_seen.append(attempts) or True)
         self.addCleanup(setattr, A, "_tcp_listening", orig)
         self._install_show_cli(
             lambda args: f"- Codex: enabled, configured 12345\n"
@@ -2117,7 +2177,10 @@ class OfficialCatalogTests(AdapterTestCase):
         self.assertEqual(self.config.read_text(), live)
         self.assertFalse(self.managed.exists())
 
-    def test_startup_codex_shim_repair_holds_catalog_write_lock(self):
+    def test_startup_codex_native_port_repair_holds_catalog_write_lock(self):
+        with catalog_test_db(self.dir / "aisc-model-routes.db") as db:
+            db.execute("CREATE TABLE mode(agent TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            db.execute("INSERT INTO mode VALUES('claude','direct'),('codex','direct')")
         self.config.write_text('model = "test"\n')
         seen = []
         def check_lock(agent):
@@ -2126,9 +2189,8 @@ class OfficialCatalogTests(AdapterTestCase):
                 with catalog_test_db(self.dir / ".aisc-catalog-lock.sqlite", timeout=0) as db:
                     with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
                         db.execute("BEGIN IMMEDIATE")
-        with mock.patch.object(A, "_wait_shim_up"), mock.patch.object(
-                A, "_point_stub_at_shim", side_effect=check_lock), redirect_stdout(io.StringIO()):
-            self.assertEqual(A.main(["shim-heal"]), 0)
+        with mock.patch.object(A, "_restore_native_port", side_effect=check_lock), redirect_stdout(io.StringIO()):
+            self.assertEqual(A.main(["restore-ports"]), 0)
         self.assertEqual(seen, ["claude", "codex"])
 
     def test_official_sync_respects_user_catalog_and_window(self):

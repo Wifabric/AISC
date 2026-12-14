@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # check-release-deps.sh — 发布前离线软件版本检查（D-28 / b37）
 #
-# 检查 3 件随镜像出厂的离线依赖：
-#   cc-switch（GitHub release）/ codex（npm）/ claude（npm）
+# 检查 4 件随镜像出厂的离线依赖：
+#   cc-switch（GitHub release）/ codex（npm）/ claude（npm）/ zsh（官方源码）
 # 当前版：config/versions.env（并与 container/Dockerfile ARG 交叉校验）
-# 最新版：GitHub releases/latest + npm registry latest（镜像兜底）
+# 最新版：GitHub releases/latest + npm registry latest + zsh.org 源码目录（镜像兜底）
 # 并逐个探活 config/gh-mirrors.txt 的备用镜像链 + 直连。
+# b20: 另核镜像内嵌 docker CLI（docker.io 必须在 apt 安装行）、Dockerfile
+#      ARG ↔ versions.env 全量 pin 一致、构建期 codex/docker 版本自检存在。
 #
 # 用法：
 #   bash scripts/check-release-deps.sh
 #
 # 退出码：
-#   0 = 3 件均为最新（versions.env 与 Dockerfile ARG 一致）+ 至少 1 个镜像源可达
+#   0 = 4 件均为最新（versions.env 与 Dockerfile ARG 一致）+ 至少 1 个镜像源可达
 #   1 = 存在版本差 或 版本事实源不一致 或 所有镜像源不可达（阻断发布）
 #   2 = 网络不可用，无法取得最新版（NOT RUN；不对版本下结论）
 #
@@ -98,6 +100,25 @@ resolve_cc_switch_latest() {
     return 1
 }
 
+resolve_zsh_latest() {
+    # 官方 zsh 只发布源码 tarball、无 GitHub release；从 zsh.org/pub 目录
+    # 列表解析 zsh-<ver>.tar.xz，取最大稳定版本（sourceforge 兜底）。
+    # 与 ZSH_VERSION（versions.env）同口径。
+    local urls=("https://www.zsh.org/pub/" \
+                "https://sourceforge.net/projects/zsh/files/zsh/")
+    local url body ver
+    for url in "${urls[@]}"; do
+        body="$(curl -fsSL --connect-timeout 8 --max-time 25 \
+            -H 'User-Agent: aisc-release-check' "$url" 2>/dev/null)" || continue
+        ver="$(printf '%s' "$body" | python3 -c 'import re, sys
+versions = re.findall(r"zsh-(\d+(?:\.\d+)+)\.tar\.xz", sys.stdin.read())
+keys = sorted({tuple(int(p) for p in v.split(".")) for v in versions})
+print(".".join(map(str, keys[-1])) if keys else "")' 2>/dev/null)"
+        [ -n "$ver" ] && { printf '%s' "$ver"; return 0; }
+    done
+    return 1
+}
+
 resolve_npm_latest() {
     local pkg="$1" registry="${AISC_NPM_REGISTRY:-https://registry.npmjs.org}"
     local registries=("$registry") reg body ver
@@ -164,6 +185,7 @@ check_item() {
 check_item "cc-switch" "CC_SWITCH_VERSION" "CC_SWITCH_VERSION" resolve_cc_switch_latest
 check_item "codex"     "CODEX_VERSION"      "CODEX_VERSION"      resolve_npm_latest "@openai/codex"
 check_item "claude"    "CLAUDE_CODE_VERSION" "CLAUDE_CODE_VERSION" resolve_npm_latest "@anthropic-ai/claude-code"
+check_item "zsh"       "ZSH_VERSION"       "ZSH_VERSION"       resolve_zsh_latest
 
 printf '\n=== pin ↔ downloads ↔ checksums 一致性 ===\n'
 # 只改 pin 不 stage 会让 CI 构建在 vendor-verify 报 checksums 指向旧版
@@ -186,6 +208,67 @@ check_download() {
 check_download "cc-switch" "cc-switch-cli-$(env_val CC_SWITCH_VERSION)-linux-x64-musl.tar.gz"
 check_download "claude"    "claude-code-$(env_val CLAUDE_CODE_VERSION).tgz"
 check_download "codex"     "codex-$(env_val CODEX_VERSION).tgz"
+
+printf '\n=== 内嵌件 pin ↔ Dockerfile ARG（b20） ===\n'
+check_arg_pair() {
+    local key="$1" cur dfv
+    cur="$(env_val "$key")"
+    dfv="$(docker_arg "$key")"
+    if [ -z "$cur" ]; then
+        red "[pin] config/versions.env 缺 $key"
+        drift=1
+        return
+    fi
+    if [ "$dfv" != "$cur" ]; then
+        red "[pin] $key 版本事实源不一致：versions.env=$cur Dockerfile=$dfv"
+        drift=1
+        return
+    fi
+    green "[pin] $key 一致"
+}
+for key in MIHOMO_VERSION GEODATA_VERSION GEODATA_COMMIT YAZI_VERSION \
+           ZSH_SRC_SHA256 ZSH_SRC_BYTES; do
+    check_arg_pair "$key"
+done
+
+printf '\n=== 内嵌 docker CLI（D-22 / T4，b20） ===\n'
+# 容器内 `docker --version`/`docker ps` 依赖镜像里的 docker CLI。docker.io
+# 必须在 apt 安装行，且不能被后续 remove/purge；构建期还要自检进最终镜像。
+# Dockerfile 是多行续行，先拼续行再判（行内 grep 看不到下一物理行）。
+dockerfile_flags="$(python3 - container/Dockerfile <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read().replace("\\\n", " ")
+install = bool(re.search(r"apt-get[^#]*install[^#]*docker\.io", text))
+removed = bool(re.search(r"apt-get[^#]*(remove|purge)[^#]*docker\.io", text))
+print(f"{int(install)} {int(removed)}")
+PY
+)"
+read -r docker_install docker_removed <<<"$dockerfile_flags"
+if [ "${docker_install:-0}" = 1 ]; then
+    green "[docker] Dockerfile apt 安装 docker.io"
+else
+    red "[docker] Dockerfile 未 apt 安装 docker.io（容器内 docker 命令会缺失）"
+    drift=1
+fi
+if [ "${docker_removed:-0}" = 1 ]; then
+    red "[docker] Dockerfile 后段会 remove/purge docker.io"
+    drift=1
+fi
+if grep -Fq 'docker --version' container/Dockerfile; then
+    green "[docker] 构建期 docker --version 自检存在"
+else
+    red "[docker] Dockerfile 缺构建期 docker --version 自检"
+    drift=1
+fi
+
+printf '\n=== 内嵌件构建期版本自检（b20 / T5） ===\n'
+# 只打印版本无法拦截旧 bundle；Dockerfile 必须用 pin 断言实际装出的版本。
+if grep -Fq 'codex --version | grep -F "${CODEX_VERSION}"' container/Dockerfile; then
+    green "[codex] 构建期版本自检 = versions.env pin"
+else
+    red "[codex] Dockerfile 缺 codex 构建期版本自检"
+    drift=1
+fi
 
 printf '\n=== 备用镜像联通探活（GH_MIRRORS + 直连） ===\n'
 probe() {
@@ -220,4 +303,4 @@ if [ "$mirror_ok" = 0 ]; then
     red "RELEASE DEPS: ALL MIRRORS DOWN（USE_CN_MIRROR=1 构建会失败）"
     exit 1
 fi
-green "RELEASE DEPS: OK（3 件均为最新；可达镜像源 $mirror_ok 个）"
+green "RELEASE DEPS: OK（离线依赖含 zsh 均为最新；可达镜像源 $mirror_ok 个）"

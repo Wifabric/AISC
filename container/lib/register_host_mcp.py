@@ -78,6 +78,7 @@ def register_codex(url: str | None) -> None:
     if url:
         text += (
             f"\n[mcp_servers.{SERVER_KEY}]\n"
+            f'type = "http"\n'
             f'url = "{url}"\n'
         )
     tmp = path + ".tmp"

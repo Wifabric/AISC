@@ -6,6 +6,7 @@ Implements aisc runtime subcommands: preflight, start, stop, list, inspect, etc.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -20,6 +21,8 @@ from aisc.application.runtime import (
     start_runtime,
     list_runtimes,
     inspect_runtime,
+    inspect_socket_mount,
+    resolve_mount_docker_sock as _resolve_mount_docker_sock,
     stop_runtime,
     restart_runtime,
     remove_runtime,
@@ -77,6 +80,9 @@ def cmd_runtime_preflight(
     # Resolve workspace
     ws_path = Path(workspace).resolve() if workspace else Path.cwd()
 
+    # D-22: preflight must fingerprint the same sock switch start will use.
+    mount_docker_sock = _resolve_mount_docker_sock(ws_path)
+
     # PERF P4 (D-13): SDK-backed default executor (AISC_DOCKER_EXECUTOR=cli rollback)
     exec_ = executor or default_executor()
 
@@ -93,6 +99,7 @@ def cmd_runtime_preflight(
         owner=owner,
         executor=exec_,
         registry_root=registry_root,
+        mount_docker_sock=mount_docker_sock,
     )
 
     # Convert to dict for JSON output
@@ -142,6 +149,7 @@ def cmd_runtime_start(
     host_mcp_url: Optional[str] = None,
     max_memory: Optional[str] = None,
     max_cpus: Optional[float] = None,
+    machine: Optional[str] = None,
     executor: Optional[DockerExecutor] = None,
 ) -> Dict[str, Any]:
     """Execute ``aisc runtime start`` per contract §5.2."""
@@ -160,6 +168,8 @@ def cmd_runtime_start(
         host_mcp_url=host_mcp_url,
         max_memory=max_memory,
         max_cpus=max_cpus,
+        machine=machine,
+        mount_docker_sock=_resolve_mount_docker_sock(Path(ws)),
     )
     return result.to_dict()
 
@@ -167,12 +177,13 @@ def cmd_runtime_start(
 def cmd_runtime_list(
     workspace: Optional[str] = None,
     owner: Optional[str] = None,
+    machine: Optional[str] = None,
     executor: Optional[DockerExecutor] = None,
 ) -> Dict[str, Any]:
     """Execute ``aisc runtime list`` per contract §5.3."""
     exec_ = executor or default_executor()
     ws, reg_root = _resolve_workspace_and_registry(workspace)
-    snapshots = list_runtimes(executor=exec_, registry_root=reg_root, owner=owner, workspace=ws)
+    snapshots = list_runtimes(executor=exec_, registry_root=reg_root, owner=owner, workspace=ws, machine=machine)
     return {"runtimes": [s.to_dict() for s in snapshots], "observed_at": iso_now()}
 
 
@@ -185,7 +196,14 @@ def cmd_runtime_inspect(
     exec_ = executor or default_executor()
     _ws, reg_root = _resolve_workspace_and_registry(workspace)
     snapshot = inspect_runtime(runtime_id=runtime_id, executor=exec_, registry_root=reg_root)
-    return snapshot.to_dict()
+    data = snapshot.to_dict()
+    if snapshot.state == "stopped" and snapshot.registry_state == "registered":
+        _, mounted = inspect_socket_mount(
+            exec_, snapshot.container_name, runtime_id, snapshot.container_id,
+        )
+        if mounted != _resolve_mount_docker_sock(Path(_ws)):
+            data["socket_rebuild_required"] = True
+    return data
 
 
 def cmd_runtime_status(
@@ -239,7 +257,13 @@ def cmd_runtime_restart(
     """Execute ``aisc runtime restart`` per contract §5.5."""
     exec_ = executor or default_executor()
     _ws, reg_root = _resolve_workspace_and_registry(workspace)
-    snapshot = restart_runtime(runtime_id=runtime_id, executor=exec_, registry_root=reg_root)
+
+    def warn_rebuild() -> None:
+        print("Warning: Docker socket mount changed. Rebuilding the container may lose "
+              "data in its writable layer.", file=sys.stderr, flush=True)
+
+    snapshot = restart_runtime(runtime_id=runtime_id, executor=exec_, registry_root=reg_root,
+                               workspace=_ws, on_rebuild=warn_rebuild)
     return snapshot.to_dict()
 
 
@@ -317,6 +341,7 @@ def cmd_runtime_reconcile(
     workspace: Optional[str] = None,
     instance_id: str = "",
     workspace_key: Optional[str] = None,
+    machine: Optional[str] = None,
     executor: Optional[DockerExecutor] = None,
 ) -> Dict[str, Any]:
     """Execute ``aisc runtime reconcile`` (runtime-lifecycle-ux 02 §3).
@@ -329,7 +354,7 @@ def cmd_runtime_reconcile(
 
     exec_ = executor or default_executor()
     ws, reg_root = _resolve_workspace_and_registry(workspace)
-    payload = reconcile_workspace(ws, instance_id, exec_, registry_root=reg_root)
+    payload = reconcile_workspace(ws, instance_id, exec_, registry_root=reg_root, machine=machine)
     if workspace_key and payload.get("workspace_key") != workspace_key:
         raise CliError(
             message=(
@@ -348,6 +373,7 @@ def cmd_runtime_lease(
     workspace: Optional[str] = None,
     instance_id: str = "",
     lease_id: Optional[str] = None,
+    machine: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Execute ``aisc runtime lease {claim,heartbeat,release,inspect}``.
 
@@ -367,12 +393,13 @@ def cmd_runtime_lease(
     resolved = DataRootResolver().resolve(Path(ws))
     store = DataRootStore(resolved)
     store.prepare()
-    leases = WorkspaceLeaseStore(store, workspace_key_for(ws))
+    ws_key = workspace_key_for(ws, machine)
+    leases = WorkspaceLeaseStore(store, ws_key)
 
     if action == "inspect":
         lease = leases.inspect()
         payload = lease.to_dict() if lease else {"lease": None}
-        return {"action": "inspect", "workspace_key": workspace_key_for(ws), **payload}
+        return {"action": "inspect", "workspace_key": ws_key, **payload}
     if action == "claim":
         if not instance_id:
             raise CliError(
@@ -383,20 +410,20 @@ def cmd_runtime_lease(
         lease, outcome = leases.claim(instance_id, lease_id=lease_id)
         return {
             "action": "claim", "outcome": outcome,
-            "workspace_key": workspace_key_for(ws), **lease.to_dict(),
+            "workspace_key": ws_key, **lease.to_dict(),
         }
     if action == "heartbeat":
         lease = leases.heartbeat(instance_id, lease_id or "")
         return {
             "action": "heartbeat",
-            "workspace_key": workspace_key_for(ws),
+            "workspace_key": ws_key,
             **(lease.to_dict() if lease else {"lease": None}),
         }
     if action == "release":
         released = leases.release(instance_id, lease_id or "")
         return {
             "action": "release", "released": released,
-            "workspace_key": workspace_key_for(ws),
+            "workspace_key": ws_key,
         }
     raise CliError(
         message=f"unknown lease action: {action}",

@@ -31,6 +31,7 @@ from aisc.domain.data_root import (
     canonical_workspace_path,
     hash_canonical_path,
     strip_verbatim,
+    workspace_key_from_canonical,
     workspace_dir_name,
     workspace_hash_v1,
 )
@@ -56,6 +57,16 @@ class HashContractTests(unittest.TestCase):
         for v in VECTORS["strip_vectors"]:
             with self.subTest(v["verbatim"]):
                 self.assertEqual(strip_verbatim(v["verbatim"]), v["stripped"])
+
+    def test_workspace_key_vectors(self) -> None:
+        # D-2: machine dimension is additive — local/absent is the legacy
+        # path-only digest; a remote identity prefixes machine\0path.
+        for v in VECTORS["workspace_key_vectors"]:
+            with self.subTest(v["name"]):
+                self.assertEqual(
+                    workspace_key_from_canonical(v["canonical"], v["machine"]),
+                    v["key"],
+                )
 
     def test_workspace_dir_name_is_windows_safe(self) -> None:
         # ':' is illegal in Windows directory names — swap for a dash.

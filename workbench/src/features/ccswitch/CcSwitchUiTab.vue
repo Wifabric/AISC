@@ -10,7 +10,7 @@
  * logged, or stored in browser storage (04 §Security, adapted to the Tauri
  * IPC channel per D8-13).
  */
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 import { confirm, message } from "@tauri-apps/plugin-dialog";
@@ -30,9 +30,6 @@ const ui = useCcSwitchUiStore();
 import ProviderEditPage from "./ProviderEditPage.vue";
 import ProviderCard from "./ProviderCard.vue";
 import ModelRoutingSettings from "./ModelRoutingSettings.vue";
-import LegacyCodexContext from "./LegacyCodexContext.vue";
-import type { LegacyCodexSource, LegacyCodexChoice } from "../../stores/workspaceRuntime";
-import { findLeaf } from "../../stores/paneTree";
 import type { ModelRoutingSettings as RoutingSettings } from "../../lib/ipc";
 const { agent, providers, loading, busyOp, error } = storeToRefs(ui);
 
@@ -60,7 +57,7 @@ async function resolveRoutingMode(): Promise<RoutingMode> {
   return routingSettings.value?.mode ?? "direct";
 }
 
-// R10-2: card order is the routing/aggregate fallback chain. The snapshot's
+// R10-2: card order is the routing fallback chain. The snapshot's
 // provider list is already in the backend's global order; dragging a card
 // persists that order through the panel (the snapshot owner).
 const dragId = ref<string | null>(null);
@@ -115,25 +112,26 @@ async function saveFromEditPage(
 // O4 (D-11): scoping — mutating ops (add/edit/switch/delete) stay mutually
 // exclusive; `fetch` is a read-only query and no longer freezes the panel.
 const activating = ref(false);
-const picker = shallowRef<{sources: LegacyCodexSource[]; destination: string; managedCount: number;
-  resolve: (choice: LegacyCodexChoice | null) => void} | null>(null);
-function finishChoice(choice: LegacyCodexChoice | null) {
-  const pending = picker.value;
-  picker.value = null;
-  pending?.resolve(choice);
-}
 let viewGeneration = 0;
 function invalidateView() {
   viewGeneration++;
-  finishChoice(null);
 }
 watch(() => [store.workspace, store.runtimeId, agent.value, props.visible], invalidateView, { flush: "sync" });
 onBeforeUnmount(invalidateView);
 const mutating = computed(() => activating.value || (busyOp.value !== "" && busyOp.value !== "fetch"));
-const hasLiveAgentPane = computed(() => store.tabs.some(tab =>
-  Object.entries(tab.panes).some(([id, pane]) =>
-    findLeaf(tab.tree, id)?.sessionType === agent.value &&
-    ["starting", "running", "closing"].includes(pane.sessionState))));
+// D-20: runtime.tabs contains only the active workspace's session tabs.
+// Background, split and exited tabs still count until the user closes them.
+function blockSwitch(title?: string): boolean {
+  if (!store.tabs.length) return false;
+  void message(t("ccswitch.closeTabsBeforeProviderSwitch"), {
+    title: title || t("ccswitch.modelRouting"),
+    kind: "warning",
+  });
+  return true;
+}
+async function canSwitchMode(): Promise<boolean> {
+  return !blockSwitch();
+}
 
 // O4: an honest switch progress read-out — the op is one docker exec with no
 // step events, so show a live elapsed counter instead of a fake stepper.
@@ -173,20 +171,8 @@ async function reload(): Promise<void> {
   await ui.list(store.workspace, store.runtimeId);
 }
 
-/** D-20 (2.2.0 #45): 刷新 on the official-direct route re-applies that row —
- * the adapter drops the local CLI login in place. The existing activate path
- * then reloads the provider status, whose login_required value drives the
- * EXISTING re-login guide (GuidePane reads providerStatuses[agent]). On a
- * third-party route 刷新 stays a plain, non-destructive list reload. */
-async function refresh(): Promise<void> {
-  if (!store.runtimeId || !store.workspace) return;
-  const current = providers.value.find((p) => p.is_current && isOfficialProvider(p));
-  if (current) {
-    await activate(current, true);
-    return;
-  }
-  await reload();
-}
+// D-26: toolbar refresh only reads the provider list, even with open tabs.
+defineExpose({ refresh: reload });
 
 // KI-7②: the pane is kept alive (v-show) so mounts never re-run; refetch
 // whenever it becomes visible again (e.g. returning from a bash tab where
@@ -212,7 +198,7 @@ function openAdd(): void {
   openAddPage();  // PP (D-12): dedicated page
 }
 
-// --- activate (IDEA-4 / PP r3 / R7): the dedicated 启用 button makes that
+// --- activate (IDEA-4 / PP r3 / R7): the direct switch button makes that
 // Provider current; the official subscription uses the same path (moving to
 // it cancels the active proxy). The current provider has no deactivate
 // button — to stop it, enable another entry (user ruling).
@@ -222,100 +208,68 @@ function openAdd(): void {
 const flashId = ref("");
 let rowFlashTimer: number | null = null;
 
-async function activate(p: CcSwitchProvider, refreshOfficial = false): Promise<void> {
+async function activate(p: CcSwitchProvider): Promise<void> {
   if (mutating.value) return;
-  // 误1 (#3): SPEC Q5b — 直连 = set the unique current; routing/aggregate =
-  // toggle this Provider's candidate-pool membership, never cc-switch current.
-  // The header 刷新 path (D-20) must stay on the direct activate.
-  if (!refreshOfficial) {
-    const selectedAgent = agent.value;
-    const mode = await resolveRoutingMode();
-    if (selectedAgent !== agent.value) return;
-    if (mode !== "direct") {
-      activating.value = true;
-      try {
-        await routingRef.value?.toggleCandidate(p.id);
-      } finally {
-        activating.value = false;
-      }
-      return;
-    }
-  }
+  const view = viewGeneration;
   activating.value = true;
   try {
-    await activateSelected(p, refreshOfficial);
+    const mode = await resolveRoutingMode();
+    if (view !== viewGeneration) return;
+    if (mode === "direct") {
+      if (!blockSwitch(p.name || p.id)) await activateSelected(p);
+      return;
+    }
+    const { ranks } = snapshotMeta.value;
+    if (store.tabs.length && ranks.size === 1 && ranks.has(p.id)) {
+      await message(t("ccswitch.closeTabsBeforeLastDisable"), {
+        title: p.name || p.id, kind: "warning",
+      });
+      return;
+    }
+    await routingRef.value?.toggleCandidate(p.id);
   } finally {
     activating.value = false;
   }
 }
 
-async function activateSelected(p: CcSwitchProvider, refreshOfficial: boolean): Promise<void> {
+async function activateSelected(p: CcSwitchProvider): Promise<void> {
   const ws = store.workspace;
   const rt = store.runtimeId;
   const selectedAgent = agent.value;
   const view = viewGeneration;
   const sameView = () => view === viewGeneration && ws === store.workspace && rt === store.runtimeId && selectedAgent === agent.value;
-  const direct = isOfficialProvider(p);
+  const direct = isOfficialRow(p);
   const crossing = direct
     ? !p.is_current
-    : providers.value.some((x) => x.is_current && isOfficialProvider(x));
-  const reconnect = crossing && hasLiveAgentPane.value;
-  if (hasLiveAgentPane.value && (crossing || refreshOfficial) && !reconnect) {
-    // Crossing the native login boundary changes the CLI transport at startup.
-    await message(t("ccswitch.closeTabsBeforeSwitch", { agent: agent.value === "codex" ? "Codex" : "Claude Code" }), {
-      title: p.name || p.id,
-      kind: "warning",
-    });
-    return;
-  }
+    : providers.value.some((x) => x.is_current && isOfficialRow(x));
   let target = p.id;
-  const confirmManaged = () => confirm(t("ccswitch.reconnectAgent", {
-    agent: selectedAgent === "codex" ? "Codex" : "Claude Code",
-  }));
-  const inspectLegacy = selectedAgent === "codex" && reconnect && !direct;
-  if (reconnect && !inspectLegacy && !await confirmManaged()) return;
   if (direct) {
-    // Enabling the official subscription cancels the active proxy (IDEA-4
-    // round 3 semantics). The current official row is idempotent like any
-    // current card; only the header 刷新 re-applies it (D-20).
-    const current = providers.value.find((x) => x.is_current);
-    if (current && !p.is_current && !reconnect) {
-      const ok = await confirm(
-        t("ccswitch.cancelProxyConfirm", { name: current.name || current.id }));
-      if (!ok) return;
+    // Only the special "official" target can reset a current login. Use
+    // the ordinary row id for a switch, even if another client raced us.
+    if (p.is_current) {
+      const agentName = t(`tabbar.menu.${selectedAgent}`);
+      if (!await confirm(t("ccswitch.reloginConfirm", { agent: agentName }))) return;
+      target = "official";
+    } else {
+      const current = providers.value.find((x) => x.is_current);
+      if (current && !await confirm(
+        t("ccswitch.cancelProxyConfirm", { name: current.name || current.id }))) return;
+      target = `${selectedAgent}-official`;
     }
-    // Only an explicit refresh may reset a native login. A stale list during
-    // reconnect must not turn a normal switch into a credential reset.
-    target = reconnect ? `${selectedAgent}-official`
-      : p.is_current && !refreshOfficial ? p.id : "official";
   } else if (!p.has_api_key) {
     const go = await confirm(t("ccswitch.noKeyConfirm", { name: p.name || p.id }));
     if (!go) return;
   }
-  if (!sameView()) return;
-  if (!reconnect && hasLiveAgentPane.value && (crossing || refreshOfficial)) return;
-  const change = () => sameView()
-    ? ui.activate(ws, rt, target, sameView) : Promise.resolve(false);
-  const legacySwitch = inspectLegacy ? {
-    provider: target, current: sameView, confirmManaged,
-    choose: async (sources: LegacyCodexSource[], managedCount: number) => {
-      if (!sameView()) return null;
-      const choice = await new Promise<LegacyCodexChoice | null>(resolve => {
-        picker.value = { sources, destination: p.name || p.id, managedCount, resolve };
-      });
-      if (!choice || !sameView()) return null;
-      // The destination or the current route may have changed while the user read history.
-      if (!await ui.verifyLegacyDestination(ws, rt,
-        providers.value.find(isOfficialProvider)?.id, p) || !sameView()) {
-        throw new Error(t("ccswitch.newStale"));
-      }
-      return choice;
-    },
-  } : undefined;
+  if (!sameView() || blockSwitch(p.name || p.id)) return;
+  // Confirmation and native session inspection can both yield to a newly opened tab.
+  const change = async () => {
+    if (!sameView() || blockSwitch(p.name || p.id)) return false;
+    return ui.activate(ws, rt, target, sameView);
+  };
   let ok: boolean;
   try {
     ok = direct || crossing
-      ? await store.switchAgentConnection(selectedAgent, change, Boolean(reconnect), legacySwitch)
+      ? await store.switchAgentConnection(selectedAgent, change, false)
       : await change();
   } catch (err) {
     if (sameView()) await message((err as {message?: string})?.message ?? String(err), { kind: "warning" });
@@ -369,6 +323,12 @@ const legacyOfficial = computed(() => {
 function isOfficialProvider(p: CcSwitchProvider): boolean {
   return p.id === `${agent.value}-official` || p === legacyOfficial.value;
 }
+/** b9's routing snapshot carries the authoritative official bit; the legacy
+ * alias detection above stays for rows the snapshot omits. */
+function isOfficialRow(p: CcSwitchProvider): boolean {
+  return isOfficialProvider(p) ||
+    Boolean(routingSettings.value?.providers.find((x) => x.id === p.id)?.official);
+}
 // R10-2: one traversal over the routing snapshot feeds the display order,
 // the id→index sort key and the fallback rank (enabled rows only).
 const snapshotMeta = computed(() => {
@@ -377,7 +337,8 @@ const snapshotMeta = computed(() => {
   const ranks = new Map<string, number>();
   let rank = 0;
   for (const p of routingSettings.value?.providers ?? []) {
-    index.set(p.id, order.length);
+    index.set(p.id, index.size);
+    if (p.official || p.id === `${agent.value}-official` || p.id === legacyOfficial.value?.id) continue;
     order.push(p.id);
     if (p.enabled) ranks.set(p.id, ++rank);
   }
@@ -405,16 +366,22 @@ const displayProviders = computed(() => {
     - (snapshotMeta.value.index.get(b.id) ?? Number.MAX_SAFE_INTEGER));
 });
 // R10-1: the list highlight follows the active connection mode. Direct marks
-// the unique current row; routing/aggregate mark candidate-pool membership
+// the unique current row; routing mark candidate-pool membership
 // and the fallback rank (= card order). Purely presentational.
 const routingMode = computed<RoutingMode>(
   () => routingSettings.value?.mode ?? "direct");
+const usageHint = computed(() => {
+  switch (routingMode.value) {
+    case "routing": return t("ccswitch.usageHint.routing");
+    case "direct": return t("ccswitch.usageHint.direct");
+  }
+});
 // The official credentials are still native CLI files (cc-switch hosting is a
 // tracked prerequisite): the row can be activated like any Provider, but its
 // delete would drop the login row and Claude's edit would run the generic
 // delete→re-add dance. Expose only the operations the backend supports today.
 function canEdit(p: CcSwitchProvider): boolean {
-  return !isOfficialProvider(p) || p.id === "codex-official";
+  return !isOfficialProvider(p) || p.id === "codex-official" || p.id === "claude-official";
 }
 function canRemove(p: CcSwitchProvider): boolean {
   return !isOfficialProvider(p);
@@ -449,10 +416,8 @@ onBeforeUnmount(() => {
 <template>
   <section class="ccswitch-tab">
     <!-- PP (D-12): the dedicated editor replaces the whole pane while open. -->
-    <LegacyCodexContext v-if="picker" :sources="picker.sources" :destination="picker.destination"
-      :managed-count="picker.managedCount" @done="finishChoice" />
     <ProviderEditPage
-      v-else-if="editTarget !== undefined"
+      v-if="editTarget !== undefined"
       :agent="agent"
       :provider="editTarget"
       :templates="ui.templates"
@@ -498,13 +463,11 @@ onBeforeUnmount(() => {
       <button class="primary" :disabled="!hasRuntime || mutating" @click="openAdd">
         {{ t("ccswitch.add") }}
       </button>
-      <button :disabled="!hasRuntime || loading || mutating" @click="refresh">
-        {{ loading ? t("ccswitch.loading") : t("ccswitch.refresh") }}
-      </button>
     </header>
 
     <ModelRoutingSettings v-if="hasRuntime" ref="routingRef" :key="[store.workspace, store.runtimeId, agent].join('|')"
       :workspace="store.workspace!" :runtime-id="store.runtimeId!" :agent="agent" :providers="providers"
+      :can-switch-mode="canSwitchMode"
       @settings="onRoutingSettings" />
     <p v-if="!hasRuntime" class="banner warn">{{ t("ccswitch.noRuntime") }}</p>
     <div v-if="error" class="banner err" role="alert">
@@ -526,7 +489,7 @@ onBeforeUnmount(() => {
         <!-- PP (D-12): the fully card-ified list — icon + name + endpoint +
              active badge; the action group is always visible (R10-1). R7: the
              native official subscription is a normal card too, with the same
-             启用 action (its credentials stay native until cc-switch hosts
+             switch action (its credentials stay native until cc-switch hosts
              them). -->
         <ProviderCard
           v-for="p in displayProviders"
@@ -538,7 +501,8 @@ onBeforeUnmount(() => {
           :mode="routingMode"
           :enabled="snapshotMeta.ranks.has(p.id)"
           :rank="snapshotMeta.ranks.get(p.id) ?? null"
-          :reorderable="routingMode !== 'direct'"
+          :reorderable="routingMode !== 'direct' && !isOfficialRow(p)"
+          :official="isOfficialRow(p)"
           :class="{ flash: p.id === flashId }"
           @activate="activate(p)"
           @edit="openEditPage(p)"
@@ -556,9 +520,7 @@ onBeforeUnmount(() => {
         {{ t("ccswitch.empty") }}
       </p>
     </Transition>
-    <!-- S8g-2 (user ruling 2026-08-29): the hidden-placeholder count note is
-         GONE; the footer is now a constant usage hint. -->
-    <p class="hidden-note">{{ t("ccswitch.usageHint") }}</p>
+    <p class="hidden-note">{{ usageHint }}</p>
 
     <!-- add form -->
     </template>
@@ -566,77 +528,108 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* b11 (D-5): shadcn-style provider pane — tokenized rhythm, one segmented
+ * agent toggle, rounded banners, and a shared header CTA. Visual only; the
+ * switch/activate/reorder wiring above is untouched. */
 .ccswitch-tab {
   flex: 1; min-height: 0; min-width: 0;
   display: flex; flex-direction: column;
+  gap: var(--space-2);
   background: var(--surface);
-  overflow: auto; padding: 12px 16px;
+  overflow: auto; padding: var(--space-4);
   outline: none;
 }
-.head { display: flex; align-items: center; gap: 8px; }
+.head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .spacer { flex: 1; }
-/* PP r2 (user ruling): cc-switch-style icon chip toggle (was text pills). */
+/* PP r2: cc-switch-style icon chip toggle (was text pills). b11: unified
+ * shadcn segmented track — muted surface, raised accent-ringed active chip. */
 .agent-toggle {
-  display: inline-flex; align-items: center; gap: 2px;
+  display: inline-flex; align-items: center; gap: var(--space-1);
   padding: 3px; background: var(--surface-2);
   border: var(--border-w) solid var(--border); border-radius: var(--radius-md);
+  box-shadow: var(--shadow-soft);
 }
 .agent-toggle button {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 30px; height: 26px; padding: 0;
+  width: var(--control-h-md); height: var(--control-h-sm); padding: 0;
   background: none; border: none; border-radius: var(--radius-sm);
-  color: var(--text-faint);
+  color: var(--text-faint); cursor: pointer;
+  transition: color var(--duration-fast) var(--ease),
+    background-color var(--duration-fast) var(--ease),
+    box-shadow var(--duration-fast) var(--ease);
 }
 .agent-toggle button:hover { color: var(--text-2); background: var(--surface-hover); }
-.agent-toggle button.active { background: var(--accent-soft); color: var(--accent); }
+.agent-toggle button.active {
+  background: var(--surface-3); color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent), var(--shadow-soft);
+}
+.agent-toggle button:disabled { opacity: 0.45; cursor: default; }
 .agent-toggle button svg { display: block; }
 
-.banner { padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); font-size: var(--font-sm); }
-.banner.warn { background: var(--warn-bg); color: var(--warn-fg); }
-.banner.err { background: var(--error-bg); color: var(--error-fg); }
+.banner {
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-md); font-size: var(--font-sm);
+}
+.banner.warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-fg); }
+.banner.err { background: var(--error-bg); border-color: var(--error-border); color: var(--error-fg); }
+.banner.ok { background: var(--success-bg); border-color: var(--success); color: var(--success); }
 /* Manual-test r5 #3: the mapped message alone hid the diagnosis — render
  * the WorkbenchError.technical_detail under it when they differ. */
 .banner .banner-detail {
-  margin: 4px 0 0;
+  margin: var(--space-1) 0 0;
   font-size: var(--font-xs);
   opacity: 0.85;
   word-break: break-all;
   user-select: text;
 }
-/* S1 (⑤/A-21715): ONE grid template shared by header and rows. The last
- * track is FIXED, not auto — an auto track sizes to its own content
- * (buttons in rows vs "操作" text in the header), which desynced the 1fr
- * column and shifted everything after it (user evidence @zoom 1.5). */
-.cards {
-  display: flex; flex-direction: column; gap: 8px;
-}
+.cards { display: flex; flex-direction: column; gap: var(--space-2); }
 .cards .flash { animation: row-flash 1.3s var(--ease); }
 @keyframes row-flash {
   0% { background: var(--accent-soft); }
   100% { background: var(--surface-2); }
 }
-/* PP (D-12): the old table styles (.row/.head-row/.cur…) went with the
- * card-ification; row-flash still animates the newly-current CARD. */
-.banner.ok { background: var(--success-bg); color: var(--success); }
-.empty { color: var(--text-muted); font-size: var(--font-md); }
-button {
-  background: var(--surface-3); color: var(--text-2); border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md); padding: 4px 12px; cursor: pointer;
+/* PP (D-12): the old table styles went with the card-ification; row-flash
+ * still animates the newly-current CARD. */
+.empty {
+  margin: var(--space-8) 0;
+  color: var(--text-muted); font-size: var(--font-md);
+  text-align: center;
 }
-button:disabled { opacity: 0.45; cursor: default; }
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
-button.danger { background: var(--error-bg); color: var(--error-fg); }
+.hidden-note {
+  margin: var(--space-3) 0 0;
+  font-size: var(--font-xs); color: var(--text-faint);
+  text-align: center;
+}
+/* Header-level actions follow the shared shadcn control sizing (scoped so the
+ * icon chip toggle above keeps its compact hit area). */
+.head > button {
+  min-height: var(--control-h-md); padding: 0 var(--space-4);
+  background: var(--surface-3); color: var(--text-2);
+  border: var(--border-w) solid var(--border-strong);
+  border-radius: var(--radius-md);
+  font-size: var(--font-sm); font-weight: 600; cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease),
+    border-color var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease);
+}
+.head > button:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.head > button:disabled { opacity: 0.45; cursor: default; }
+.head > button.primary {
+  background: var(--accent); border-color: var(--accent);
+  color: var(--accent-fg); box-shadow: var(--shadow-soft);
+}
+.head > button.primary:hover:not(:disabled) { background: var(--accent-hover); color: var(--accent-fg); }
+.head > button.danger { background: var(--error-bg); color: var(--error-fg); }
 
 /* [1m] toggle rides inline at the end of the three applicable slots. */
 
 /* --- IDEA-5 (5d): the mapping section --- */
-
 .roles-title { font-size: var(--font-sm); color: var(--text-2); font-weight: 600; }
 button.ghost { background: transparent; }
 
 /* 手测 r2: switch feedback styles live in the GLOBAL ToastHost now. */
-/* PP r3/r4: agent-toggle crossfade — soft 200ms fade, no stale dim (the
- * dimmed flash read as a broken middle state). */
+/* PP r3/r4: agent-toggle crossfade — soft 200ms fade, no stale dim. */
 .swap-enter-active, .swap-leave-active {
   transition: opacity var(--duration-normal) var(--ease),
               transform var(--duration-normal) var(--ease);

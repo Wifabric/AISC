@@ -502,17 +502,20 @@ class TestConversationRead:
         ]
         path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
         data = self._read(ws, CLAUDE_ID, "claude")
-        # Slash command carries the user input as a question; the injected skill
-        # body stays separate; the compact summary is a reply, not a user line.
+        # D-13: the question keeps the slash command exactly as typed; the
+        # argument / original prompt is a separate activity entry. The injected
+        # skill body stays separate; the compact summary is a reply, not input.
         assert [(m["role"], m["kind"]) for m in data["messages"]] == [
             ("user", "command"),
+            ("user", "prompt"),
             ("user", "skill"),
             ("user", "command"),
             ("assistant", "compact"),
         ]
-        assert data["messages"][0]["text"] == "/office-hours\n核对数据"
-        assert data["messages"][2]["text"] == "/compact"
-        assert data["messages"][3]["text"].startswith("This session is being continued")
+        assert data["messages"][0]["text"] == "/office-hours"
+        assert data["messages"][1]["text"] == "核对数据"
+        assert data["messages"][3]["text"] == "/compact"
+        assert data["messages"][4]["text"].startswith("This session is being continued")
 
     def test_codex_compacted_summary_is_not_a_user_message(self, ws_env):
         ws, ws_dir = ws_env
@@ -880,6 +883,48 @@ class TestMarkdownRoundTrip:
         assert self._stream_shape(after) == self._stream_shape(before)
         assert after[-1]["attachments"] == before[-1]["attachments"]
 
+    def test_export_attachment_path_is_absolute_normalized_and_roundtrips(self, ws_env):
+        """D-21: a bare filename becomes an absolute normalized link in the
+        visible Markdown, while the hidden marker keeps the original value."""
+        import os
+
+        from aisc.application.conversation import (
+            conversation_markdown,
+            read_conversation,
+        )
+        ws, ws_dir = ws_env
+        rows = [{"type": "user", "timestamp": "2026-08-29T08:40:00.000Z",
+                 "message": {"role": "user", "content": [
+                     {"type": "tool_result", "tool_use_id": "tool-1",
+                      "content": [{"type": "file", "path": "out/report.pdf",
+                                   "name": "报告"}]}]}}]
+        dest = ws_dir / "claude" / "projects" / "-"
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / f"{CLAUDE_ID}.jsonl").write_text(
+            "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+            encoding="utf-8",
+        )
+
+        exported = conversation_markdown(str(ws), CLAUDE_ID, "claude")["markdown"]
+        visible = self._strip_markers(exported)
+        absolute = os.path.normpath(os.path.join(str(ws), "out/report.pdf")).replace("\\", "/")
+        assert f"报告: {absolute}" in visible
+
+        before = read_conversation(str(ws), CLAUDE_ID, "claude")["messages"]
+        imported = import_conversation_markdown(str(ws), exported)
+        after = read_conversation(
+            str(ws), imported["conversation_id"], "claude")["messages"]
+        assert self._stream_shape(after) == self._stream_shape(before)
+        assert after[-1]["attachments"] == before[-1]["attachments"]
+
+    def test_attachment_line_leaves_urls_untouched(self, ws_env):
+        from aisc.application.conversation import _attachment_line
+        ws, _ = ws_env
+        assert _attachment_line({"name": "web", "url": "https://example.com/a"},
+                                str(ws)) == "web: https://example.com/a"
+        assert _attachment_line({"name": "img", "url": "data:image/png;base64,AA"},
+                                str(ws)) == "img: data:image/png;base64,AA"
+
     def test_roundtrip_preserves_multi_turn_user_assistant_boundaries(self, ws_env):
         from aisc.application.conversation import (
             conversation_markdown,
@@ -1049,6 +1094,25 @@ class TestEntryLineRoundTrip:
                  "attachments": [], "call_id": "call-1", "ts": None}
         assert _read_entries_claude(_claude_entry_line(claude)) == [claude]
         assert _read_entries_codex(_codex_entry_line(codex)) == [codex]
+
+    def test_claude_command_and_prompt_entries_roundtrip(self):
+        from aisc.application.conversation import (
+            _claude_entry_line,
+            _read_entries_claude,
+        )
+        command = {"role": "user", "kind": "command", "name": "/office-hours",
+                   "text": "/office-hours", "ts": None}
+        prompt = {"role": "user", "kind": "prompt", "text": "核对数据", "ts": None}
+        assert _read_entries_claude(_claude_entry_line(command)) == [command]
+        assert _read_entries_claude(_claude_entry_line(prompt)) == [prompt]
+
+    def test_codex_prompt_entry_roundtrips(self):
+        from aisc.application.conversation import (
+            _codex_entry_line,
+            _read_entries_codex,
+        )
+        prompt = {"role": "user", "kind": "prompt", "text": "核对数据", "ts": None}
+        assert _read_entries_codex(_codex_entry_line(prompt)) == [prompt]
 
     def test_tool_result_attachment_only_entry_roundtrips(self):
         from aisc.application.conversation import (

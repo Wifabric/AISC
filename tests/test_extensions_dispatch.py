@@ -27,6 +27,7 @@ class ExtensionsDispatchTests(unittest.TestCase):
             ("skill-update-group", "cmd_extensions_skill_update_group"),
             ("updates-check", "cmd_extensions_updates_check"),
             ("plugin-search", "cmd_extensions_plugin_search"),
+            ("sync-management", "cmd_extensions_sync_management"),
         ]
         for sub, command_name in cases:
             with self.subTest(sub=sub):

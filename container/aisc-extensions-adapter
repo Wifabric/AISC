@@ -909,6 +909,18 @@ def delete(kind: str, item_id: str) -> None:
         raise AdapterError(ERR_BAD_REQUEST, f"unknown kind: {kind}")
 
 
+def sync_management(item_id: str | None) -> dict[str, object]:
+    """Reconcile the cc-switch management folder into Claude/Codex (D-11)."""
+    if item_id and ("/" in item_id or "\\" in item_id):
+        raise AdapterError(ERR_BAD_REQUEST, f"invalid management item: {item_id}")
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    try:
+        import cc_switch_folder_sync
+        return cc_switch_folder_sync.reconcile(_db_path().parent, only=item_id)
+    except Exception as exc:  # import / cc-switch subprocess / sqlite failure
+        raise AdapterError(ERR_CLI, f"management sync failed: {exc}")
+
+
 def _skill_enable_states(directory: str) -> Optional[dict[str, bool]]:
     path = _db_path()
     if not path.is_file():
@@ -2129,6 +2141,7 @@ def _main(argv: list[str] | None = None) -> int:
                                        "plugin-market-add", "plugin-market-remove",
                                        "plugin-search",
                                        "mcp-search", "mcp-market-install",
+                                       "sync-management",
                                        "updates-check", "github-auth-status", "github-auth-save", "github-auth-check"])
     parser.add_argument("--query", help="marketplace query (skill/plugin/MCP)")
     parser.add_argument("--url", help="deeplink: ccswitch://… URL")
@@ -2188,6 +2201,12 @@ def _main(argv: list[str] | None = None) -> int:
                 raise AdapterError(ERR_BAD_REQUEST, "--kind/--id required")
             delete(args.kind, args.id)
             print(json.dumps(_envelope("delete", True)))
+            return 0
+        if args.op == "sync-management":
+            result = sync_management(args.id)
+            envelope = _envelope("sync-management", True)
+            envelope["detail"] = json.dumps(result, ensure_ascii=False)
+            print(json.dumps(envelope))
             return 0
         if args.op == "skill-install":
             if not args.spec:

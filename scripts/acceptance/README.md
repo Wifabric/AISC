@@ -1,0 +1,102 @@
+# Windows 安装版验收
+
+在仓库根目录用 PowerShell 7 运行。需要 Python 3.11+、项目测试依赖、Docker Desktop 的 Linux 容器模式和安装包旁的同名 .exe.sha256。桌面探针另需 Node 22 和 workbench 内的 npm ci。使用已安装版本构建的 super-claude:latest。每次使用新的输出目录。报告、截屏和原始日志仅留本地。
+
+```powershell
+$install = 'E:\AISC Workbench'
+$version = Read-Host '已核准的候选版本，如 2.2.2-preview.N'
+$exe = ".tools/previews/$version/AISC-Workbench-$version-setup.exe"
+$out = ".tools/checks/$version-$(Get-Date -Format yyyyMMdd-HHmmss)"
+New-Item -ItemType Directory $out -ErrorAction Stop
+pwsh -File scripts/acceptance/preview.ps1 -InstallDir $install -Installer $exe -Full > "$out/first.json"
+```
+
+首次失败先保存报告和原因。仅在获授权后干预。复测引用上次报告，按实际操作选择 files、config、dependency 或 none。报告保留首次结果和上一份报告的摘要。独立安装另一版本时另起记录。
+
+```powershell
+pwsh -File scripts/acceptance/preview.ps1 -InstallDir $install -Installer $exe -Full -Previous "$out/first.json" -Intervention files > "$out/retest.json"
+```
+
+## 桌面和生命周期
+
+退出 Workbench，在专用机器使用中文 UI、隔离测试账号和干净工作区，不带真实密钥。脚本核验安装目录与本地镜像，临时创建数据根、WebView2 配置和工作区，结束后删除。两次均保持原生窗口可见、无遮挡，确认 1580×960 WebView2 中实际显示完整画面。隐藏窗口仅供诊断。
+
+```powershell
+python -B scripts/acceptance/desktop/run.py $install $exe "$out/dom" --visible --renderer DOM
+python -B scripts/acceptance/desktop/run.py $install $exe "$out/gl" --visible --renderer WebGL
+```
+
+逐次保存 desktop.json 与截图。顶层 renderer 为目标，格内 renderer 来自当前 xterm 的活动 WebGL2 画布或 DOM 行。WebGL 未启用或回退则该格失败。readyMs、launchMs、firstScreenMs、responseMs 均为当次 Node 探针起点后的单调毫秒数。就绪后分别从点击新建普通 Bash、点击官方登录、在 Bash 提交 CLI 命令计时。启动至明确的按键反馈需 ≤30000 ms。探针仅导航登录页，不提交登录或真实请求。CLI 按方向键前后比较当前缓冲区文本与样式，Bash 使用两次 printf。缓冲区更新不能证明像素显示，须逐格核对窗口和截图，排除空白、异步重绘与无关键盘变化。
+
+在另一轮独立的手测中加入 `--recovery`。仅在临时窗口给当前 Bash 视图的 xterm.write 注入异常，无产品开关。按 [b55 手测步骤](../../docs/archive/2.2.2-dev-plans/HANDTEST-supplement.md#b55) 逐条操作，需专用剪贴板。手测流程完整也只记 PENDING。测试脚本本身可用 `node --test scripts/acceptance/desktop/screen.test.mjs` 复核，需已安装的 Playwright Chromium。
+
+仅在可信本机镜像上明确启用 socket 测试。用安装版 CLI 创建临时工作区，核对五轮挂载、ID、限制和持久标记。输出 checks 各列依次为策略、容器 ID 前缀、挂载、socket 检测退出码和 docker ps 退出码。故障注入仍由源码集成测试负责。
+
+```powershell
+python -B scripts/acceptance/lifecycle/run.py $install $exe --allow-test-socket > "$out/lifecycle.json"
+```
+
+## 升级和签收
+
+NSIS 工作流在一次性 Windows runner 上验证首次安装、重复安装、历史 2.1.19、当前稳定版和同版本号最近一次已发布的较低编号预览。升级脚本会覆盖安装并卸载，仅限 CI。每次核验候选版实际安装目录。preview.1 没有上一版，后续编号找不到历史预览时中止。已验证的 2.1.19 无需重复安装。
+
+在 previewN.md 的 acceptance 块登记首测、干预、自动化、桌面和手测结果。原始升级失败保留在 upgrade。全新安装指本机全流程。decision 取 PENDING、REJECTED 或 ACCEPTED，签收须有 decision_id 指向 decisions.md。计划首页只链接最新结果。下面的命令用本机报告复核汇总，未干预时用 first.json。
+
+```powershell
+python scripts/acceptance/status.py docs/plans/2.2.2-dev-plans --reports "$out/retest.json" "$out/dom/desktop.json" "$out/gl/desktop.json" "$out/recovery-dom/desktop.json" "$out/recovery-gl/desktop.json"
+bash scripts/check-plan-consistency.sh
+```
+
+只有同一安装器与镜像的完整、可见双报告才可能汇总为桌面通过。单份可复核历史失败。命令成功代表记录一致。BLOCKED 仍表示验收受阻，PENDING 等待裁定，ACCEPTED 需要主开发明确签收。
+
+## 首测证据和故障恢复
+
+安装包、同名 .sha256 和 candidate.json 由发布脚本生成。版本记录的 acceptance 块写入 version、commit、sha256、image_id、release_decision，实际覆盖通过时还需 upgrade_decision 和 upgrade_target。参见 preview6.md。legacy_reports 仅用于本次改造之前的 preview.6 原始报告，不要复制到新版本。无干预首测使用 first.json。按完整用例名单、版本、提交、安装器摘要、镜像和实际渲染器校验。默认不打印原始终端和剪贴板内容。
+
+在专用临时工作区执行下列命令。日常 Workbench 已运行时探针拒绝启动。两次使用不同的输出目录，保留先前结果。
+
+~~~powershell
+python -B scripts/acceptance/desktop/run.py $install $exe "$out/recovery-dom" --visible --renderer DOM --auto-recovery
+python -B scripts/acceptance/desktop/run.py $install $exe "$out/recovery-gl" --visible --renderer WebGL --auto-recovery
+~~~
+
+核对 exercise.json 和截图。持续任务、首尾滚动、实际页面缩放、故障计数、按键与应答、手动重载和主动关闭均需符合预期。未测试剪贴板的两份报告只计 PENDING。单一渲染器不构成完整证据。手动操作仍使用 --recovery。原始报告为本地材料，主开发签收单独记录。
+
+## 官方刷新回归
+
+关闭 Workbench 后运行以下命令。使用前文定义的安装路径和已核验安装器，正式版安装器在 .tools/releases/v版本 下。每个输出目录须为新目录。
+
+~~~powershell
+foreach ($locale in 'zh-CN','en-US') {
+    python -B scripts/acceptance/desktop/run.py $install $exe "$out/official-$locale" --visible --official-refresh $locale
+    if ($LASTEXITCODE) { Write-Warning "Inspect $out/official-$locale/desktop.json" }
+}
+~~~
+
+仅在临时数据根、临时工作区容器内设置合成标记和显式官方测试行。分别记录初始 default 和显式官方、两端、取消、列表刷新、确认及另一端标记。任一项失败则该语言进程返回非零。2.2.2 的 Claude 初始行已知失败须保留，不能以第二次确认为通过。此套件独立于普通桌面报告。
+
+自动恢复使用持续输出与暂停后的固定末行两段检查。exercise.json 的 scrollTrace 只记阶段和行号。未测隔离剪贴板的报告仍为 PENDING。
+
+<a id="preview-readiness"></a>
+## 预览前隔离环境清单
+
+~~~powershell
+pwsh -File scripts/acceptance/vm/readiness.ps1 -Version $version > "$out/readiness.json"
+~~~
+
+无独立基线时直接运行，四项记 MISSING_ENV。若已有专用快照，在来宾控制台加 -GuestUUID 和实际 -InstallDir。确认禁用宿主共享剪贴板后才加 -IsolatedClipboard。READY 仅表示只读环境预检成功，AUTH_REQUIRED 表示该场景仍需授权和安装包核验。每个快照分别记录。将当前版本、快照类别、四项状态、CI 可替代范围和待裁项记入本轮计划。预检不会安装或注入故障，缺环境时不转用日常机器。恢复场景实际执行也需 -IsolatedClipboard。
+
+## 一次性 Windows 来宾机
+
+1. 准备不含真实账号的 Windows 10/11 x64 VMware Workstation 快照，启用嵌套虚拟化与 3D。安装 Docker Desktop WSL2、WebView2、Git、PowerShell 7、Node 22 和 Python 3.11+。准备 AISC 测试依赖、workbench 内的 npm ci、已下载的标签和候选三件套。保存纯净快照和装有前版及合成工作区的快照。不得将日常安装或 XP 机器用作基线。
+2. 关闭基线，从宿主执行 pwsh -File scripts/acceptance/vm/clone.ps1 -Vmrun 路径 -Baseline 基线.vmx -Snapshot 快照名 -Destination 未使用的目录 -WhatIf。复核后去掉 -WhatIf 并按需加 -Start。每个场景创建全新克隆，禁用共享文件夹、复制、粘贴、拖放和 USB 自动连接。检查控制台剪贴板与宿主隔离。
+3. 在克隆的本地控制台核对 (Get-CimInstance Win32_ComputerSystemProduct).UUID。在项目根执行 pwsh -File scripts/acceptance/vm/guest.ps1 -Scenario Preflight -Installer 安装包 -GuestUUID 克隆UUID -OutputDir 新目录。默认只检查身份、引擎、版本、标签和摘要。预检失败时不执行。限制在本地 desktop-linux 引擎，禁止生产凭据、远程 Docker 和共享剪贴板。
+4. 单独授权后指定场景并加 -Execute。Fresh 使用空安装目录。ImageRetry 使用前版快照，按屏幕提示在来宾机中断 Docker、恢复、取消后重开并确认重试。LowSpace 指定独立限额卷，卷标 AISC-QA，剩余空间不超过 256 MiB。三个安装场景均用 -Decision D-N 指向匹配当前来宾机安装路径的授权。Recovery 在已装同一候选版本的克隆中运行两种渲染器并使用专用剪贴板。每轮另存 guest.json、安装和界面报告，保存原始失败。只将脱敏结果回写计划。人工核对原工作区和弹窗后由主开发签收。
+
+## 预览单项豁免
+
+主开发须对具体验收差异明确裁定。每项在 decisions.md 独立记录原话、依据及补验去向，结构行为 `decision|D-N|waive|完整预览版本|主开发|安装器小写SHA256:字段:原结果|原话`，正文用「」引用原话。脚本只验证记录一致性，执行人仍须核对真实授权。
+
+在验收块增加 `"waivers":{"fresh":"D-N"}` 等引用。仅限 fresh、upgrade、automation、desktop、recovery 的 FAIL 或 NOT RUN。保留原字段、原报告和缺测子项。用 --reports 复核时，report_sha256 必须是本次全部输入文件的小写 SHA-256 升序列表。不同结果、不同证据或不同候选不能沿用。无报告的计划校验仅核对登记内容。
+
+源码、发布、人工手测、干预、证据一致性和独立签收仍按原门禁执行。进入阶段 5 时另填 close_decision，引用本版本及已签收预览的 close 裁定。正式发布仍须另行授权。

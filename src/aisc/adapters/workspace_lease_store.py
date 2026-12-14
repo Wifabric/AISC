@@ -11,6 +11,10 @@ The lease file rides the frozen DataRootStore layout:
 No secrets: ids and timestamps only. Claim/heartbeat/release/inspect are
 the whole API; the Rust heartbeat task (D-RUNTIME-12) calls ``heartbeat``
 through the CLI on its interval — never via frontend timers.
+
+``workspace_key`` is the machine-aware identity from
+``runtime.workspace_key_for(workspace, machine)`` (D-2): the same path on two
+machines carries two different keys, so their leases cannot be confused.
 """
 
 from __future__ import annotations

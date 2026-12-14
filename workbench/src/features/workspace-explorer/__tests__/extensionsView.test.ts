@@ -8,7 +8,10 @@ import { i18n } from "../../../i18n";
 import ExtensionsView from "../ExtensionsView.vue";
 import * as ipc from "../../../lib/ipc";
 
-vi.mock("../../../lib/ipc", () => ({ extensionsCall: vi.fn() }));
+vi.mock("../../../lib/ipc", () => ({
+  extensionsCall: vi.fn(),
+  openCcSwitchFolder: vi.fn(),
+}));
 vi.mock("../../../stores/runtime", () => ({
   useRuntimeStore: () => ({
     workspace: "/ws",
@@ -387,4 +390,41 @@ it.each(["mcp", "plugins"])("keeps %s details inside their own card and collapse
   await header.trigger("click");
   expect(card.find("[data-testid=extension-detail-panel]").exists()).toBe(false);
   wrapper.unmount();
+});
+
+describe("D-11 cc-switch management folder entry", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    i18n.global.locale.value = "zh-CN";
+    vi.mocked(ipc.extensionsCall).mockReset();
+    vi.mocked(ipc.extensionsCall).mockImplementation(async (p: any) => ({ items: items(p.kind) }));
+  });
+
+  it("opens the cc-switch management folder for the active workspace", async () => {
+    vi.mocked(ipc.openCcSwitchFolder).mockResolvedValue("/data/cc-switch");
+    const wrapper = mount(ExtensionsView, { global: { plugins: [i18n] } });
+    await flushPromises();
+    const button = wrapper.get('[data-testid="open-cc-switch-folder"]');
+    expect(button.text()).toBe("打开文件夹");
+    await button.trigger("click");
+    await flushPromises();
+    expect(ipc.openCcSwitchFolder).toHaveBeenCalledWith("/ws");
+    wrapper.unmount();
+  });
+
+  it("full-syncs at startup and when opening the market", async () => {
+    const wrapper = mount(ExtensionsView, { global: { plugins: [i18n] } });
+    await flushPromises();
+    const synced = () => vi.mocked(ipc.extensionsCall).mock.calls
+      .map(([params]) => params as any)
+      .filter((params) => params.op === "sync-management");
+    expect(synced().length).toBeGreaterThan(0);
+    expect(synced()[0].id).toBeUndefined();
+
+    vi.mocked(ipc.extensionsCall).mockClear();
+    await wrapper.get('[data-testid="open-extension-market"]').trigger("click");
+    await flushPromises();
+    expect(synced().length).toBeGreaterThan(0);
+    wrapper.unmount();
+  });
 });

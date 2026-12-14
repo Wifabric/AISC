@@ -437,15 +437,14 @@ export const ccSwitchTemplates = (workspace: string, runtimeId: string, agent: s
     { workspace, runtimeId, agent });
 
 export interface ModelRoutingSettings {
-  mode: "aggregate" | "routing" | "direct";
+  sync_pending?: boolean;
+  sync_state?: "waiting_tabs" | "rolled_back" | "rollback_failed" | "failed";
+  sync_detail?: string;
+  retries_left?: number;
+  mode: "routing" | "direct";
   active: boolean;
   providers: { id: string; name: string; models: string[]; current: boolean; enabled: boolean;
-    queue_enabled: boolean; policy: "inherit" | "enabled" | "disabled" }[];
-  rules: Record<string, string[]>;
-}
-export interface ModelRoutingQuestion {
-  id: string; agent: "claude" | "codex"; model: string;
-  preferred: string; alternate: string; session: string; options?: string[];
+    official: boolean; queue_enabled: boolean; policy: "inherit" | "enabled" | "disabled" }[];
 }
 export const ccSwitchRouting = <T>(workspace: string, runtimeId: string, agent: string, request: object) =>
   invoke<T>("cc_switch_routing", { workspace, runtimeId, agent, request });
@@ -694,6 +693,10 @@ export const remoteBrowse = (path?: string, includeHidden?: boolean) =>
 export const workspaceRevealDataFile = (path: string) =>
   invoke<void>("workspace_reveal_data_file", { path });
 
+/** D-11: open the per-workspace cc-switch management folder (sync SSOT). */
+export const openCcSwitchFolder = (workspace: string) =>
+  invoke<string>("open_cc_switch_folder", { workspace });
+
 // --- Stage 5 (ONB-01): onboarding state (schema-versioned, no secrets) ---
 
 export const onboardingLoad = () => invoke<OnboardingState>("onboarding_load");
@@ -800,6 +803,8 @@ export interface ExtensionModuleDocument {
   revision: number;
   definitions: ExtensionModuleDefinition[];
   hidden_builtin_ids: string[];
+  // D-17: set once built-ins have migrated into `definitions` (persisted).
+  builtin_seed_version?: number;
 }
 export const loadExtensionModules = () => invoke<ExtensionModuleDocument>("load_extension_modules");
 export const saveExtensionModules = (expectedRevision: number, document: ExtensionModuleDocument) =>

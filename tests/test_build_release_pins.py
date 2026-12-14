@@ -1,5 +1,7 @@
 """Pinned build inputs must survive mirror fallback and local image reuse."""
 import json
+import re
+from pathlib import Path
 
 import pytest
 
@@ -81,6 +83,26 @@ def build_root(tmp_path, extra=""):
     return tmp_path
 
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_repo_dockerfile_pins_match_versions_env():
+    """b20: the shipped Dockerfile defaults must equal the factory pins."""
+    from aisc.application.bundle_fetch import _verify_dockerfile_pins
+
+    assert _verify_dockerfile_pins(REPO_ROOT) == []
+
+
+def test_dockerfile_enforces_embedded_docker_cli_and_pins():
+    """T4/T5: docker CLI is installed and CLI versions are asserted at build."""
+    text = (REPO_ROOT / "container" / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"apt-get[^#]*install[^#]*docker\.io", text)
+    assert "docker --version" in text
+    assert 'claude --version | grep -F "${CLAUDE_CODE_VERSION}"' in text
+    assert 'codex --version | grep -F "${CODEX_VERSION}"' in text
+    assert '/usr/local/bin/zsh --version | grep -F "${ZSH_VERSION}"' in text
+
+
 @pytest.mark.parametrize("value", [DIGEST, DIGEST.removeprefix("sha256:")])
 def test_separate_digest_pin_reaches_selected_image_and_every_pull_candidate(tmp_path, value):
     root = build_root(tmp_path, "NODE_IMAGE_DIGEST=" + value + "\nNODE_IMAGE_MIRRORS=fallback.example/library\n")
@@ -108,9 +130,14 @@ def test_conflicting_embedded_digest_fails_instead_of_silently_replacing_it(tmp_
 
 def test_all_non_npm_factory_pins_reach_build_argv(tmp_path):
     # Deliberately differ from defaults to catch hardcoded argv values.
-    root = build_root(tmp_path, "MIHOMO_VERSION=v1.19.34\nGEODATA_VERSION=20261028\nGEODATA_COMMIT=" + "c" * 40 + "\nYAZI_VERSION=26.9.2\n")
+    extra = ("MIHOMO_VERSION=v1.19.34\nGEODATA_VERSION=20261028\nGEODATA_COMMIT=" + "c" * 40
+             + "\nYAZI_VERSION=26.9.2\nZSH_VERSION=5.9"
+             + "\nZSH_SRC_SHA256=" + "a" * 64 + "\nZSH_SRC_BYTES=1\n")
+    root = build_root(tmp_path, extra)
     argv = plan_build(root, data_root=tmp_path / "user").docker_argv
-    for value in ("MIHOMO_VERSION=v1.19.34", "GEODATA_VERSION=20261028", "GEODATA_COMMIT=" + "c" * 40, "YAZI_VERSION=26.9.2"):
+    for value in ("MIHOMO_VERSION=v1.19.34", "GEODATA_VERSION=20261028", "GEODATA_COMMIT=" + "c" * 40,
+                  "YAZI_VERSION=26.9.2", "ZSH_VERSION=5.9",
+                  "ZSH_SRC_SHA256=" + "a" * 64, "ZSH_SRC_BYTES=1"):
         assert value in argv
 
 
@@ -119,7 +146,8 @@ def test_model_and_missing_env_defaults_agree(tmp_path):
     planned = plan_build(root, data_root=tmp_path / "user")
     default = BuildPlan()
     assert default.build_arg_node_image == "node:26.13.0-bookworm-slim"
-    for prefix in ("MIHOMO_VERSION=", "GEODATA_VERSION=", "GEODATA_COMMIT=", "YAZI_VERSION="):
+    for prefix in ("MIHOMO_VERSION=", "GEODATA_VERSION=", "GEODATA_COMMIT=", "YAZI_VERSION=",
+                   "ZSH_VERSION=", "ZSH_SRC_SHA256=", "ZSH_SRC_BYTES="):
         expected = next(arg for arg in default.docker_argv if arg.startswith(prefix))
         assert expected in planned.docker_argv
 

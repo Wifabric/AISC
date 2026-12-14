@@ -12,10 +12,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# python 解释器：优先 .venv（有 aisc 模块），fallback 系统 python3。
+py="$( [ -x .venv/bin/python ] && printf '%s' .venv/bin/python || printf '%s' python3 )"
+
 VERSION="${1:-}"
 if [ -z "$VERSION" ]; then
   echo "resolving latest stable cc-switch (resolver cache)..."
-  VERSION="$(python - <<'PY'
+  VERSION="$("$py" - <<'PY'
 from aisc.application.cc_switch_resolver import CcSwitchResolver
 from aisc.domain.cc_switch_release import ResolveError
 try:
@@ -29,7 +32,7 @@ fi
 echo "staging cc-switch ${VERSION}"
 
 # 资产名/URL/SHA256 直接复用仓库内同一实现（不复制粘贴清单逻辑）
-python - "$VERSION" <<'PY'
+"$py" - "$VERSION" <<'PY'
 import sys, urllib.request, hashlib, shutil
 from pathlib import Path
 

@@ -70,6 +70,14 @@ ${StrLoc}
 !define ESTIMATEDSIZE "{{estimated_size}}"
 !define STARTMENUFOLDER "{{start_menu_folder}}"
 
+; Shared with upgrade_install.py (test_installer_static.py).
+!define STAGE_FAILED 43
+!define REPLACEMENT_FAILED 44
+!define VERIFICATION_FAILED 45
+!define ROLLBACK_BLOCKED 46
+!define CLEANUP_PENDING 48
+
+Var PathAction
 Var PassiveMode
 Var UpdateMode
 Var NoShortcutMode
@@ -240,6 +248,17 @@ Function PageReinstall
 
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
+  ; NSIS upgrades must never invoke the old uninstaller before preflight.
+  ; Keep explicit same-version uninstall and the legacy MSI migration separate.
+  ${If} $WixMode != 1
+  ${AndIf} $R0 = 1
+    Abort
+  ${EndIf}
+  ${If} $WixMode != 1
+  ${AndIf} $PassiveMode = 1
+  ${AndIf} $R0 = 0
+    Abort
+  ${EndIf}
   ; Reinstalling the same version
   ${If} $R0 = 0
     StrCpy $R1 "$(alreadyInstalledLong)"
@@ -627,8 +646,10 @@ LangString UPGRADE_CLEAN_START ${LANG_ENGLISH} "Stopping AISC containers before 
 LangString UPGRADE_CLEAN_START ${LANG_SIMPCHINESE} "更新前停止 AISC 容器…"
 LangString UPGRADE_REBUILD_START ${LANG_ENGLISH} "Rebuilding the workstation image without cache (this can take several minutes)..."
 LangString UPGRADE_REBUILD_START ${LANG_SIMPCHINESE} "正在无缓存重建工作站镜像（可能需要几分钟）…"
-LangString REBUILD_PENDING ${LANG_ENGLISH} "The workstation image was not rebuilt (Docker unavailable or build failed). The Workbench will offer to build it on next start, or run the installer's bundled CLI: aisc maintenance docker-rebuild --root <install-dir>\aisc-bundle --tag super-claude:latest"
-LangString REBUILD_PENDING ${LANG_SIMPCHINESE} "工作站镜像未重建（Docker 不可用或构建失败）。Workbench 下次启动时会提示构建，或手动执行安装目录内 CLI：aisc maintenance docker-rebuild --root <安装目录>\aisc-bundle --tag super-claude:latest"
+LangString REBUILD_PENDING ${LANG_ENGLISH} "Workbench installed successfully. The Docker image rebuild did not finish. Start Docker and reopen Workbench to retry."
+LangString REBUILD_PENDING ${LANG_SIMPCHINESE} "Workbench 安装成功。Docker 镜像重建未完成。请启动 Docker，再打开 Workbench 重试。"
+LangString REBUILD_COMPLETE ${LANG_ENGLISH} "Workbench installed successfully. Docker image rebuilt."
+LangString REBUILD_COMPLETE ${LANG_SIMPCHINESE} "Workbench 安装成功。Docker 镜像已重建。"
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -697,6 +718,43 @@ Section EarlyChecks
   ${EndIf}
   !endif
 
+  ; The directory page and /D have resolved INSTDIR. Use the incoming
+  ; sidecar and catalog only, before touching the old install or WebView2.
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  {{#each binaries}}
+    !if "{{this}}" == "aisc.exe"
+      File "/oname=aisc.exe" "{{no-escape @key}}"
+    !endif
+  {{/each}}
+  {{#each resources}}
+    !if "{{this.[1]}}" == "aisc-bundle\config\upgrade-downloads.json"
+      File "/oname=upgrade-downloads.json" "{{no-escape @key}}"
+    !endif
+  {{/each}}
+  nsExec::ExecToLog '"$PLUGINSDIR\aisc.exe" maintenance upgrade-preflight --install-dir "$INSTDIR" --manifest "$PLUGINSDIR\upgrade-downloads.json" --report "$PLUGINSDIR\preflight.json"'
+  Pop $0
+  ${If} $0 != "0"
+    ${IfNot} ${Silent}
+    ${AndIf} $PassiveMode != 1
+      ClearErrors
+      FileOpen $1 "$PLUGINSDIR\preflight.json.txt" r
+      ${If} ${Errors}
+        MessageBox MB_ICONSTOP "无法完成升级预检。请检查安装目录权限和安装包完整性后重试。"
+      ${Else}
+        preflight_read:
+          ClearErrors
+          FileReadUTF16LE $1 $2
+          IfErrors preflight_done
+          MessageBox MB_ICONSTOP "无法确认文件归属，继续安装会覆盖文件或导致校验失败。请将下列文件备份并移出安装目录后重试。$\r$\n$2"
+          Goto preflight_read
+        preflight_done:
+        FileClose $1
+      ${EndIf}
+    ${EndIf}
+    SetErrorLevel 42
+    Abort
+  ${EndIf}
 SectionEnd
 
 Section WebView2
@@ -941,6 +999,12 @@ Function ${UN}RemovePathEntryExact
   ${If} $PathOk <> 1
     Return
   ${EndIf}
+  Call ${UN}ExcludePathEntry
+  Call ${UN}PathWrite
+FunctionEnd
+
+; Filter the probe copy only, using the same exact normalization as uninstall.
+Function ${UN}ExcludePathEntry
   StrCpy $2 $PathRaw
   StrCpy $3 ""
   ${Do}
@@ -973,27 +1037,13 @@ Function ${UN}RemovePathEntryExact
     ${EndIf}
   ${Loop}
   StrCpy $PathRaw $3
-  Call ${UN}PathWrite
 FunctionEnd
 
 ; Install: ensure $INSTDIR is a PATH entry (05 §5.2 algorithm).
 Function ${UN}AddInstDirToPath
-  ; Install dir moved? Remove the old owned entry first (exact match only).
-  ReadRegDWORD $0 HKCU "${MANUPRODUCTKEY}" "PathEntryOwned"
-  ${If} $0 = 1
-    ReadRegStr $1 HKCU "${MANUPRODUCTKEY}" "PathEntry"
-    ${If} $1 != ""
-      StrCpy $0 $1
-      Call ${UN}PathNormalizeDir
-      StrCpy $1 $0
-      StrCpy $0 $INSTDIR
-      Call ${UN}PathNormalizeDir
-      ${If} $1 != $0
-        Call ${UN}RemovePathEntryExact
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-
+  ; Probe only. The sidecar removes a moved owned entry and publishes
+  ; registration with the verified files, preserving the unexpanded PATH.
+  StrCpy $PathAction "skip"
   Call ${UN}PathRead
   ; Failed read: leave the PATH strictly untouched (see PathRead) - writing
   ; would replace the whole value with just $INSTDIR.
@@ -1004,6 +1054,19 @@ Function ${UN}AddInstDirToPath
   StrCpy $0 $INSTDIR
   Call ${UN}PathNormalizeDir
   StrCpy $PathNorm $0
+  ; In a silent move the old owned CLI must not shadow the incoming one.
+  ReadRegDWORD $0 HKCU "${MANUPRODUCTKEY}" "PathEntryOwned"
+  ${If} $0 = 1
+    ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "PathEntry"
+    Call ${UN}PathNormalizeDir
+    ${If} $0 != ""
+    ${AndIf} $0 != $PathNorm
+      StrCpy $1 $0
+      Call ${UN}ExcludePathEntry
+      ; A separate conflicting CLI can still prevent the new entry.
+      StrCpy $PathAction "remove"
+    ${EndIf}
+  ${EndIf}
   StrCpy $6 0                ; $INSTDIR already present?
   StrCpy $PathHit ""
   StrCpy $1 $PathRaw
@@ -1037,19 +1100,7 @@ Function ${UN}AddInstDirToPath
   ${Loop}
 
   ${If} $6 = 1
-    ; Already present: no duplicate append. Keep the marker (or leave a
-    ; manually-added entry untouched - only owned entries are removed later).
-    ReadRegDWORD $0 HKCU "${MANUPRODUCTKEY}" "PathEntryOwned"
-    ${If} $0 = 1
-      WriteRegStr HKCU "${MANUPRODUCTKEY}" "PathEntry" $INSTDIR
-    ${EndIf}
-    ; b1 (D-16): self-heal a legacy REG_SZ PATH. The upgrade chain keeps the
-    ; owned entry (un. /UPDATE), so this early-exit used to skip PathWrite
-    ; forever; normalize the type now that PathWrite is unconditional.
-    ${If} $PathOk = 1
-    ${AndIf} $PathType <> 2
-      Call ${UN}PathWrite
-    ${EndIf}
+    StrCpy $PathAction "existing"
     Return
   ${EndIf}
 
@@ -1076,14 +1127,7 @@ ki5_user_ask:
   StrCmp $PassiveMode 1 ki5_ask_quiet
   IfSilent ki5_ask_quiet
   MessageBox MB_ICONQUESTION|MB_YESNO "$(PATH_TAKEOVER_ASK)" IDNO ki5_declined
-  StrCmp $PathRaw "" 0 +3
-  StrCpy $PathRaw $INSTDIR
-  Goto +2
-  StrCpy $PathRaw "$INSTDIR;$PathRaw"
-  Call ${UN}PathWrite
-  WriteRegDWORD HKCU "${MANUPRODUCTKEY}" "PathEntryOwned" 1
-  WriteRegStr HKCU "${MANUPRODUCTKEY}" "PathEntry" $INSTDIR
-  DetailPrint "$(PATH_TAKEOVER_DONE)"
+  StrCpy $PathAction "prepend"
   Return
 ki5_ask_quiet:
   DetailPrint "PATH conflict: older same-origin aisc at $PathHit; not added (passive/silent)"
@@ -1114,15 +1158,7 @@ ki5_legacy:
     ${EndIf}
 ki5_append:
 
-  ; Append once.
-  ${If} $PathRaw == ""
-    StrCpy $PathRaw $INSTDIR
-  ${Else}
-    StrCpy $PathRaw "$PathRaw;$INSTDIR"
-  ${EndIf}
-  Call ${UN}PathWrite
-  WriteRegDWORD HKCU "${MANUPRODUCTKEY}" "PathEntryOwned" 1
-  WriteRegStr HKCU "${MANUPRODUCTKEY}" "PathEntry" $INSTDIR
+  StrCpy $PathAction "append"
 FunctionEnd
 
 ; Uninstall: remove the owned entry only when the marker path matches $INSTDIR
@@ -1376,7 +1412,6 @@ Function UserPathContainsHitDir
 FunctionEnd
 
 Section Install
-  SetOutPath $INSTDIR
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
     !insertmacro NSIS_HOOK_PREINSTALL
@@ -1391,12 +1426,16 @@ Section Install
   ; maintenance commands (scan fails -> empty id -> rebuild skips handoff).
   Call CaptureOldImageId
 
+  ; NSIS owns this private stage and cleans it on both exit paths.
+  ClearErrors
+  SetOutPath "$PLUGINSDIR\s"
+  IfErrors stage_failed
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
 
   ; Copy resources
   {{#each resources_dirs}}
-    CreateDirectory "$INSTDIR\\{{this}}"
+    CreateDirectory "$PLUGINSDIR\s\\{{this}}"
   {{/each}}
   {{#each resources}}
     File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
@@ -1406,6 +1445,46 @@ Section Install
   {{#each binaries}}
     File /a "/oname={{this}}" "{{no-escape @key}}"
   {{/each}}
+
+  WriteUninstaller "$PLUGINSDIR\s\uninstall.exe"
+  IfErrors stage_failed
+  SetOutPath "$PLUGINSDIR"
+  ; Current-user registration is part of the sidecar transaction.
+  ; Read the previous name before publishing, for shortcut matching only.
+  ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
+  Call AddInstDirToPath
+  nsExec::ExecToLog '"$PLUGINSDIR\aisc.exe" maintenance upgrade-install --install-dir "$INSTDIR" --stage "$PLUGINSDIR\s" --register "${VERSION}" $PathAction ${ESTIMATEDSIZE}'
+  Pop $0
+  Goto check_install
+  stage_failed:
+    StrCpy $0 ${STAGE_FAILED}
+  check_install:
+  ${If} $0 == ${CLEANUP_PENDING}
+    DetailPrint "Installation succeeded. Backup cleanup pending under $INSTDIR."
+    MessageBox MB_ICONEXCLAMATION "已安装新版，但无法清理临时备份。请关闭占用程序后清理安装目录下本次生成的 .aisc-rollback-*。" /SD IDOK
+    StrCpy $0 0
+  ${EndIf}
+  ${If} $0 != "0"
+    ${If} $0 == ${ROLLBACK_BLOCKED}
+      MessageBox MB_ICONSTOP "恢复安装文件或注册信息受阻，请保留安装目录下的 .aisc-rollback-* 备份并联系支持。" /SD IDOK
+    ${Else}
+      MessageBox MB_ICONSTOP "安装失败 ($0)。请关闭占用文件的程序，检查磁盘空间、注册表写入权限和安装包后重试。" /SD IDOK
+      ${If} $0 != ${STAGE_FAILED}
+      ${AndIf} $0 != ${REPLACEMENT_FAILED}
+      ${AndIf} $0 != ${VERIFICATION_FAILED}
+        StrCpy $0 47
+      ${EndIf}
+    ${EndIf}
+    SetErrorLevel $0
+    Abort
+  ${EndIf}
+  ${If} $PathAction != "skip"
+    System::Call 'user32::SendMessageTimeout(i 0xFFFF, i 0x1A, i 0, w "Environment", i 0x2, i 5000, *i .r0)'
+  ${EndIf}
+  ${If} $PathAction == "prepend"
+    DetailPrint "$(PATH_TAKEOVER_DONE)"
+  ${EndIf}
+  SetOutPath "$INSTDIR"
 
   ; Create file associations
   {{#each file_associations as |association| ~}}
@@ -1421,63 +1500,6 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
-
-  ; Create uninstaller
-  WriteUninstaller "$INSTDIR\uninstall.exe"
-
-  ; Save $INSTDIR in registry for future installations
-  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
-
-  ; Stage 5 (A-INS01/A-ONB08): installer → Workbench non-sensitive handoff.
-  ; Only facts the Workbench re-checks anyway (D5-07): source, installed
-  ; version, first-run marker, Docker hint. NEVER secrets or the installer
-  ; locale-dependent path beyond $INSTDIR. The Workbench reads these to decide
-  ; whether to show first-run onboarding and to surface dependency hints, but
-  ; re-queries CLI/Docker itself (handoff is not a fact).
-  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "InstallerSource" "nsis"
-  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "InstalledVersion" "${VERSION}"
-  WriteRegDWORD SHCTX "${MANUPRODUCTKEY}" "FirstRun" 1
-  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "DockerHint" "installer_checked"
-
-  ; G-18: expose the sidecar to user terminals via the user PATH (05 §5.2).
-  Call AddInstDirToPath
-
-  !if "${INSTALLMODE}" == "both"
-    ; Save install mode to be selected by default for the next installation such as updating
-    ; or when uninstalling
-    WriteRegStr SHCTX "${UNINSTKEY}" $MultiUser.InstallMode 1
-  !endif
-
-  ; Remove old main binary if it doesn't match new main binary name
-  ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
-  ${If} $OldMainBinaryName != ""
-  ${AndIf} $OldMainBinaryName != "${MAINBINARYNAME}.exe"
-    Delete "$INSTDIR\$OldMainBinaryName"
-  ${EndIf}
-
-  ; Save current MAINBINARYNAME for future updates
-  WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName" "${MAINBINARYNAME}.exe"
-
-  ; Registry information for add/remove programs
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
-  WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
-  WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
-
-  ${GetSize} "$INSTDIR" "/M=uninstall.exe /S=0K /G=0" $0 $1 $2
-  IntOp $0 $0 + ${ESTIMATEDSIZE}
-  IntFmt $0 "0x%08X" $0
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "EstimatedSize" "$0"
-
-  !if "${HOMEPAGE}" != ""
-    WriteRegStr SHCTX "${UNINSTKEY}" "URLInfoAbout" "${HOMEPAGE}"
-    WriteRegStr SHCTX "${UNINSTKEY}" "URLUpdateInfo" "${HOMEPAGE}"
-    WriteRegStr SHCTX "${UNINSTKEY}" "HelpLink" "${HOMEPAGE}"
-  !endif
 
   ; Create start menu shortcut
   !insertmacro MUI_STARTMENU_WRITE_BEGIN Application
@@ -1629,40 +1651,34 @@ Function UpgradeDockerLifecycle
   ${AndIf} $HadPreviousInstall <> 1
     Return
   ${EndIf}
+  ; Persist before invoking the sidecar, including silent upgrades and timeouts.
+  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "DockerHint" "rebuild_pending"
+  StrCpy $RebuildPending 1
   Call FindAiscCli
   ${If} $AiscCliExe == ""
-    StrCpy $RebuildPending 1
     Return
   ${EndIf}
-  ; 1) Upgrade-context cleanup = containers ONLY (02 §3 upgrade ordering:
-  ; the tagged image must survive a failed rebuild).
   DetailPrint "$(UPGRADE_CLEAN_START)"
   nsExec::ExecToLog /TIMEOUT=180000 '"$AiscCliExe" maintenance docker-cleanup --context upgrade --format json'
   Pop $0
-  Pop $1
-  ${If} $0 == 3
-    StrCpy $RebuildPending 1
+  ${If} $0 != 0
     Return
   ${EndIf}
-  ; 2) No-cache rebuild with the old-ID handoff (minutes; 30min budget).
-  ; 2026-08-26 R2 smoke: an EMPTY $OldImageId must be omitted entirely — a
-  ; bare --old-image-id is an argparse usage error that aborts the rebuild.
+  ; Build under a temporary tag. Even an empty ID is a guard: only publish
+  ; if the tag is still missing. A failed scan cannot replace an existing tag.
   DetailPrint "$(UPGRADE_REBUILD_START)"
-  ${If} $OldImageId == ""
-    nsExec::ExecToLog /TIMEOUT=1800000 '"$AiscCliExe" maintenance docker-rebuild --root "$INSTDIR\aisc-bundle" --tag super-claude:latest'
-  ${Else}
-    nsExec::ExecToLog /TIMEOUT=1800000 '"$AiscCliExe" maintenance docker-rebuild --root "$INSTDIR\aisc-bundle" --tag super-claude:latest --old-image-id $OldImageId'
-  ${EndIf}
+  nsExec::ExecToLog /TIMEOUT=1800000 '"$AiscCliExe" maintenance docker-rebuild --root "$INSTDIR\aisc-bundle" --tag super-claude:latest --guarded --expected-image-id "$OldImageId"'
   Pop $0
-  Pop $1
-  ${If} $0 != 0
-    StrCpy $RebuildPending 1
+  ${If} $0 == 0
+    StrCpy $RebuildPending 0
+    WriteRegStr SHCTX "${MANUPRODUCTKEY}" "DockerHint" "rebuild_complete"
+    DetailPrint "$(REBUILD_COMPLETE)"
   ${EndIf}
 FunctionEnd
 
 Function .onInstSuccess
   ; docker-resource C1: upgrade rebuild did not complete (Docker down or
-  ; build failed) — interactive finish note with the manual command.
+  ; build failed) — interactive finish note.
   ${If} $RebuildPending = 1
   ${AndIfNot} ${Silent}
   ${AndIf} $PassiveMode <> 1

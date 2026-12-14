@@ -1,6 +1,6 @@
 {
   "schema": "aisc.data-root/v1",
-  "description": "Cross-language contract vectors for the Stage 7 data-root workspace hash and verbatim-strip. Consumed by tests/test_data_root.py (Python) and workbench/src-tauri/src/data_root.rs (Rust). 'canonical' strings are already canonicalized (no verbatim prefix); hash is sha256-v1:<full sha256 hex> of the UTF-8 bytes.",
+  "description": "Cross-language contract vectors for the Stage 7 data-root workspace hash and verbatim-strip. Consumed by tests/test_data_root.py (Python) and workbench/src-tauri/src/data_root.rs (Rust). 'canonical' strings are already canonicalized (no verbatim prefix); hash is sha256-v1:<full sha256 hex> of the UTF-8 bytes. 'workspace_key_vectors' are the machine-aware plain-sha256 workspace key (no sha256-v1 prefix): local/absent machine is path-only (legacy), a remote profile identity hashes 'machine\\0canonical'.",
   "algo": "sha256-v1",
   "hash_vectors": [
     {
@@ -27,6 +27,44 @@
       "name": "unc",
       "canonical": "\\\\srv\\share\\proj",
       "hash": "sha256-v1:55b291da6077a40e9f8b138a30ca755aa6a834b909d24ccd865cdb64a597b23a"
+    }
+  ],
+  "workspace_key_vectors": [
+    {
+      "name": "local-default-posix",
+      "machine": null,
+      "canonical": "/home/dev/project-x",
+      "key": "b73b76c75f92d2a6bc6c55b26680f85054fdb52053b260d6b74234b500b3a1dd"
+    },
+    {
+      "name": "local-sentinel-posix",
+      "machine": "local",
+      "canonical": "/home/dev/project-x",
+      "key": "b73b76c75f92d2a6bc6c55b26680f85054fdb52053b260d6b74234b500b3a1dd"
+    },
+    {
+      "name": "remote-a-posix",
+      "machine": "machine-a",
+      "canonical": "/home/dev/project-x",
+      "key": "b9dcf1606fb065a18de1e6116b0a9dae93596c8bde8717b45a07e824f474da58"
+    },
+    {
+      "name": "remote-b-posix",
+      "machine": "machine-b",
+      "canonical": "/home/dev/project-x",
+      "key": "ca026655711bdd1517314d7dd90ad90050c1f8c7ad0f110ac5193d02cc452e7d"
+    },
+    {
+      "name": "local-win",
+      "machine": null,
+      "canonical": "E:\\projects",
+      "key": "16c56c4eeeb606541190a36f64a46c9f34fabaf9eafc36c0b047f58ab98b9b17"
+    },
+    {
+      "name": "remote-win-test",
+      "machine": "win-test",
+      "canonical": "E:\\projects",
+      "key": "cf6924abd9e7e3d59e465bc9b8ac50efdaad62c30bd9c27c727421fc26e95128"
     }
   ],
   "strip_vectors": [

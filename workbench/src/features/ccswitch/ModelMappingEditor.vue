@@ -169,9 +169,9 @@ function toggleOneM(key: string): void {
 </template>
 
 <style scoped>
+/* b11 (D-5): mapping rows/table under the shared shadcn control look. */
 .mapping { display: flex; flex-direction: column; gap: var(--space-3); }
-/* b3: the advanced block used to be a bare wrapper div that swallowed the
- * flex gap — MODEL/SUBAGENT rows rendered border-to-border (user report). */
+/* b3: the advanced block is its own flex column so its gap is not swallowed. */
 .adv { display: flex; flex-direction: column; gap: var(--space-2); }
 .hint { font-size: var(--font-xs); color: var(--text-faint); margin: 0; }
 .row { display: flex; align-items: center; gap: var(--space-2); }
@@ -179,8 +179,8 @@ function toggleOneM(key: string): void {
 input {
   flex: 1; min-width: 120px; box-sizing: border-box;
   background: var(--surface); color: var(--text);
-  border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-sm);
-  min-height: var(--control-h-md); padding: 0 var(--space-2); font-size: var(--font-sm);
+  border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-md);
+  min-height: var(--control-h-md); padding: 0 var(--space-3); font-size: var(--font-sm);
   transition: border-color var(--duration-fast) var(--ease),
     box-shadow var(--duration-fast) var(--ease);
 }
@@ -188,7 +188,7 @@ input:focus {
   outline: none; border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
-/* Codex catalog table: aligned boxed cells; the delete cell shares the field
+/* Codex catalog table: aligned boxed cells; delete cell shares the field
  * surface so the row reads as one unit, flipping to danger only on hover. */
 .cat-row input { box-sizing: border-box; min-width: 0; }
 .official .cat-head, .official .cat-row { grid-template-columns: 1fr 1fr 92px 30px; }
@@ -207,30 +207,32 @@ input[type="number"] { width: 100%; }
 }
 .cat-row select {
   background: var(--surface); color: var(--text);
-  border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-sm);
+  border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-md);
   min-height: var(--control-h-md); padding: 0 var(--space-1); font-size: var(--font-xs);
 }
-button.icon { min-width: 24px; min-height: 24px; padding: 0; background: none; border: none; color: var(--text-muted); cursor: pointer; font-size: var(--font-md); }
+button.icon {
+  min-width: 24px; min-height: 24px; padding: 0; background: none; border: none;
+  color: var(--text-muted); cursor: pointer; font-size: var(--font-md);
+}
 button.icon.del {
   box-sizing: border-box;
   width: 30px; min-height: var(--control-h-md); padding: 0;
   display: inline-flex; align-items: center; justify-content: center;
   background: var(--surface);
   border: var(--border-w) solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   color: var(--text-muted); font-weight: 600;
   transition: color var(--duration-normal) var(--ease),
     border-color var(--duration-normal) var(--ease),
     background-color var(--duration-normal) var(--ease);
 }
 button.icon.del:hover { color: var(--error-fg); border-color: var(--error-border); background: var(--error-bg); }
-/* PP r3 (user ruling): a proper toggle chip instead of the raw "[1m]" text
- * squished against the input — solid accent when on, quiet ghost when off. */
+/* PP r3: a proper toggle chip instead of raw "[1m]" text against the input. */
 button.icon.one-m {
-  flex: none; min-width: 38px; min-height: var(--control-h-md); padding: 0 8px;
+  flex: none; min-width: 38px; min-height: var(--control-h-md); padding: 0 var(--space-2);
   font-size: var(--font-xs); font-weight: 600; letter-spacing: 0.4px;
   color: var(--text-faint); background: none;
-  border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-sm);
+  border: var(--border-w) solid var(--border-strong); border-radius: var(--radius-md);
   transition: color var(--duration-fast) var(--ease),
     border-color var(--duration-fast) var(--ease),
     background-color var(--duration-fast) var(--ease);
@@ -242,7 +244,7 @@ button.link {
   display: inline-flex; align-items: center; justify-content: center;
   min-height: var(--control-h-md);
   background: none; color: var(--text-muted);
-  border: 1px dashed var(--border-strong); border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong); border-radius: var(--radius-md);
   cursor: pointer; padding: 0 var(--space-3);
   font-size: var(--font-sm); font-weight: 600;
   transition: color var(--duration-fast) var(--ease),

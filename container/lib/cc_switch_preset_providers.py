@@ -818,7 +818,7 @@ def _tcp_listening(port: int, attempts: int = 3, delay: float = 0.4) -> bool:
 
 
 def reconcile_runtime_state(
-    config_dir: Path, log: TextIO, runner=subprocess.run
+    config_dir: Path, log: TextIO, runner=subprocess.run, *, defer_routes=False
 ) -> list[str]:
     """Re-assert the proxy/default invariants at container start.
 
@@ -967,6 +967,19 @@ def reconcile_runtime_state(
 
     real_check = {"claude": _claude_row_real, "codex": _codex_row_real}
     for agent in SUPPORTED_AGENTS:
+        if (config_dir / "aisc-model-routes.db").is_file():
+            import model_routes
+            try:
+                model_routes.prepare_upgrade(agent)
+                if model_routes.policy(agent) == "routing":
+                    # Cold start applies queues once, in restore-ports.
+                    if not defer_routes and model_routes.restore_native_route(
+                            agent, has_open_tabs=True, retry="patrol"):
+                        actions.append(f"restored native {agent} queue")
+                    continue
+            except Exception as exc:
+                print(f"{agent} reconciliation failed ({type(exc).__name__})", file=log)
+                continue
         row = current.get(agent)
         real = row is not None and real_check[agent](row[1])
         verb = "enable" if real else "disable"
@@ -1031,6 +1044,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--config-dir", type=Path, required=True)
     parser.add_argument("--agent", choices=SUPPORTED_AGENTS + ("all",), default="claude")
     parser.add_argument("--log", type=Path, required=True)
+    parser.add_argument("--defer-routes", action="store_true")
     parser.add_argument(
         "--reconcile", action="store_true",
         help="post-init invariant pass only (official rows, pristine default "
@@ -1057,7 +1071,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.reconcile:
         with args.log.open("a", encoding="utf-8") as log:
             try:
-                actions = reconcile_runtime_state(args.config_dir, log)
+                actions = reconcile_runtime_state(args.config_dir, log, defer_routes=args.defer_routes)
             except Exception as exc:  # never fail container start
                 print(f"Runtime state reconcile failed: {exc}", file=log)
                 return 1

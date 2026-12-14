@@ -23,6 +23,23 @@ on:
       - 'tests/test_baseline.py'
       - 'tests/test_cli_fixtures.py'
       - 'tests/test_workflow_contract.py'
+      - 'config/versions.env'
+      - 'container/Dockerfile'
+      - 'container/codex-wrapper'
+      - 'container/lib/model_routes.py'
+      - 'tests/test_model*.py'
+      - 'tests/test_local_gates.py'
+      - 'scripts/local-gates.*'
+      - 'scripts/agent-*'
+      - 'scripts/gate-scope.sh'
+      - 'scripts/dev-test*'
+      - 'scripts/release-*'
+      - 'scripts/acceptance/**'
+      - 'tests/test_agent_release.py'
+      - 'tests/test_preview_acceptance.py'
+      - 'scripts/worktree-tools.py'
+      - 'tests/test_worktree_tools.py'
+      - 'scripts/setup-subagent-worktree.sh'
       - 'scripts/baseline/**'
       - 'scripts/verify-cli-install.py'
       - 'pyproject.toml'
@@ -41,6 +58,23 @@ on:
       - 'tests/test_baseline.py'
       - 'tests/test_cli_fixtures.py'
       - 'tests/test_workflow_contract.py'
+      - 'config/versions.env'
+      - 'container/Dockerfile'
+      - 'container/codex-wrapper'
+      - 'container/lib/model_routes.py'
+      - 'tests/test_model*.py'
+      - 'tests/test_local_gates.py'
+      - 'scripts/local-gates.*'
+      - 'scripts/agent-*'
+      - 'scripts/gate-scope.sh'
+      - 'scripts/dev-test*'
+      - 'scripts/release-*'
+      - 'scripts/acceptance/**'
+      - 'tests/test_agent_release.py'
+      - 'tests/test_preview_acceptance.py'
+      - 'scripts/worktree-tools.py'
+      - 'tests/test_worktree_tools.py'
+      - 'scripts/setup-subagent-worktree.sh'
       - 'scripts/baseline/**'
       - 'scripts/verify-cli-install.py'
       - 'pyproject.toml'
@@ -71,6 +105,19 @@ jobs:
       - name: Frontend tests
         working-directory: workbench
         run: npm test -- --run
+
+      - name: Provider layout in Chromium
+        working-directory: workbench
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          npm run test:layout
+
+      - name: Production terminal protocol in Chromium
+        working-directory: workbench
+        run: npm run test:protocol
+
+      - name: Installed desktop probe contracts
+        run: node --test scripts/acceptance/desktop/screen.test.mjs
 
   rust:
     # 2026-10-26/27: ubuntu-latest apt twice hung without output for hours.

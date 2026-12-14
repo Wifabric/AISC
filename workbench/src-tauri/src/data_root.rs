@@ -137,6 +137,38 @@ pub fn workspace_dir_name(workspace_hash: &str) -> String {
     workspace_hash.replacen(':', "-", 1)
 }
 
+/// Reserved identity of the machine the CLI runs on (Python `LOCAL_MACHINE`).
+/// Normalized to "no machine", i.e. the legacy path-only workspace key.
+pub const LOCAL_MACHINE: &str = "local";
+
+/// Trim a configured remote profile identity; empty/local mean "no machine".
+fn normalize_machine_identity(machine: Option<&str>) -> Option<&str> {
+    let value = machine?.trim();
+    if value.is_empty() || value == LOCAL_MACHINE {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+/// Machine-aware workspace key (plain sha256 hex) — mirrors Python
+/// `domain/data_root.py::workspace_key_from_canonical` and the history
+/// identity convention `machine_name + "\0" + path`. This is the
+/// reconcile/lease/registry key, not the `sha256-v1:` directory hash: the
+/// machine dimension is additive and local/absent stays byte-identical.
+pub fn workspace_identity_key(machine: Option<&str>, canonical: &str) -> String {
+    let material = match normalize_machine_identity(machine) {
+        Some(m) => format!("{m}\u{0}{canonical}"),
+        None => canonical.to_string(),
+    };
+    hex(&Sha256::digest(material.as_bytes()))
+}
+
+/// Canonicalize then hash (the Rust analogue of Python `workspace_key_for`).
+pub fn workspace_key_for(workspace: &Path, machine: Option<&str>) -> String {
+    workspace_identity_key(machine, &canonical_workspace_path(workspace))
+}
+
 fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -387,6 +419,39 @@ mod tests {
             let expected = v["hash"].as_str().unwrap();
             assert_eq!(hash_canonical_path(canonical), expected, "vector {canonical:?}");
         }
+    }
+
+    #[test]
+    fn workspace_key_vectors_match_python() {
+        // D-2: local/absent machine is the legacy path-only digest; a remote
+        // profile identity hashes `machine\0canonical`.
+        let doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(vectors_path()).unwrap()).unwrap();
+        for v in doc["workspace_key_vectors"].as_array().unwrap() {
+            let canonical = v["canonical"].as_str().unwrap();
+            let machine = v["machine"].as_str(); // null -> None
+            let expected = v["key"].as_str().unwrap();
+            assert_eq!(
+                workspace_identity_key(machine, canonical),
+                expected,
+                "vector {:?}",
+                v["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn local_machine_is_legacy_key() {
+        let canonical = "/home/dev/project-x";
+        let legacy = workspace_identity_key(None, canonical);
+        assert_eq!(workspace_identity_key(Some(""), canonical), legacy);
+        assert_eq!(workspace_identity_key(Some("  "), canonical), legacy);
+        assert_eq!(workspace_identity_key(Some(LOCAL_MACHINE), canonical), legacy);
+        assert_ne!(workspace_identity_key(Some("machine-a"), canonical), legacy);
+        assert_ne!(
+            workspace_identity_key(Some("machine-a"), canonical),
+            workspace_identity_key(Some("machine-b"), canonical)
+        );
     }
 
     #[test]

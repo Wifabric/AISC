@@ -105,6 +105,9 @@ class CcSwitchRuntimeTests(unittest.TestCase):
         )
 
         self.assertIn('[ -s "$CODEX_CONFIG_DIR/config.toml" ]', entrypoint)
+        self.assertLess(entrypoint.index("python3 /usr/local/bin/lib/model_routes.py"),
+                        entrypoint.index("cc-switch proxy -a claude config"))
+        self.assertIn('[ "$CODEX_PROVIDER_MODE" = "direct" ]', entrypoint[daemon_ready:current_check])
         self.assertLess(current_check, import_live)
         self.assertLess(import_live, official_fallback)
         codex_proxy_enable_commands = [
@@ -138,7 +141,7 @@ class CcSwitchRuntimeTests(unittest.TestCase):
         self.assertIn("--dangerously-bypass-approvals-and-sandbox", wrapper)
         self.assertIn("--dangerously-bypass-hook-trust", wrapper)
         self.assertIn("has_permission_flag", wrapper)
-        self.assertIn('exec codex-real "${full_access_flags[@]}" "$@"', wrapper)
+        self.assertIn('exec codex-real "$@"', wrapper)
 
     def test_cc_switch_wrapper_maps_temp_scope_and_defaults_project_to_root_app(self):
         wrapper = (ROOT / "container" / "cc-switch-wrapper").read_text(
@@ -1217,6 +1220,124 @@ class CcSwitchRevealTests(unittest.TestCase):
         main_src = (ROOT / "src/aisc/cli/main.py").read_text(encoding="utf-8")
         self.assertIn('"--reveal-id"', main_src)
 
+
+class CcSwitchProviderTransportTests(unittest.TestCase):
+    """b19 (HANDTEST T2): the host→container transport contract.
+
+    T2's ``cc-switch provider routing failed: usage: aisc-cc-provider ...``
+    came from a v2.2.0-era container adapter whose argparse ``op`` choices
+    lacked ``routing`` — NOT from the scope wrapper (the wrapper's
+    ``shift; shift`` hands the op/agent through verbatim). These seams pin
+    that shape and turn the stale-image rejection into an actionable error.
+    """
+
+    RUNTIME = "00000000-0000-4000-8000-000000000000"
+
+    @staticmethod
+    def _fake_executor(stdout="", stderr="", exit_code=0):
+        from aisc.domain.models import ProcessResult
+
+        class Fake:
+            def __init__(self):
+                self.calls = []
+
+            def run_captured(self, argv, *, timeout=None, input_text=None):
+                self.calls.append((list(argv), input_text))
+                return ProcessResult(stdout=stdout, stderr=stderr,
+                                     exit_code=exit_code)
+
+        return Fake()
+
+    def test_host_op_contract_is_a_subset_of_adapter_argparse_choices(self):
+        """Keeps host ``_OPS`` and the adapter's positional choices from
+        drifting apart again (the T2 failure mode)."""
+        import re
+        from aisc.application.cc_switch_provider import _OPS as host_ops
+
+        source = (ROOT / "container" / "aisc-cc-provider").read_text(encoding="utf-8")
+        match = re.search(
+            r'parser\.add_argument\("op", choices=\[(.*?)\]', source, re.S)
+        self.assertIsNotNone(match)
+        choices = set(re.findall(r'"([a-z-]+)"', match.group(1)))
+        self.assertLessEqual(set(host_ops), choices)
+
+    def test_routing_exec_argv_keeps_op_and_agent_after_the_adapter(self):
+        from aisc.application import cc_switch_provider as app
+
+        executor = self._fake_executor(
+            stdout='{"schema": "aisc.cc-switch-provider/v1", "ok": true, "routing": {}}')
+        request = {"action": "get", "api_key": "sk-must-stay-on-stdin"}
+        with patch.object(app, "resolve_running_container", return_value="ctr"):
+            result = app._exec_adapter(
+                self.RUNTIME, Path(tempfile.mkdtemp()), executor,
+                "routing", "claude", None, request)
+        self.assertEqual(result["routing"], {})
+        argv, stdin_text = executor.calls[0]
+        self.assertEqual(argv[:3], ["exec", "-i", "ctr"])
+        self.assertEqual(argv[3:6], ["bash", "-c", app._SCOPE_WRAPPER])
+        self.assertEqual(
+            argv[6:],
+            ["aisc-scope", "/proc/1/environ", "--",
+             "/usr/local/bin/aisc-cc-provider", "routing", "--agent", "claude"],
+        )
+        self.assertEqual(json.loads(stdin_text), request)
+        self.assertNotIn("sk-must-stay-on-stdin", " ".join(argv))
+
+    @unittest.skipUnless(os.name == "posix", "scope wrapper reads a NUL environ file")
+    def test_application_scope_wrapper_passes_routing_argv_verbatim(self):
+        """End-to-end proof that ``shift; shift`` does NOT eat the op: the
+        wrapper execs ``aisc-cc-provider routing --agent claude`` intact."""
+        from aisc.application.cc_switch_provider import _SCOPE_WRAPPER
+
+        values = {
+            "CLAUDE_CONFIG_DIR": "/tmp/claude config",
+            "CC_SWITCH_CONFIG_DIR": "/tmp/.aisc/.cc-switch",
+            "CODEX_CONFIG_DIR": "/tmp/codex config",
+            "CODEX_HOME": "/tmp/codex config",
+        }
+        environ = b"\0".join(
+            f"{key}={value}".encode() for key, value in values.items()
+        ) + b"\0"
+        with tempfile.NamedTemporaryFile() as source:
+            source.write(environ)
+            source.flush()
+            proc = subprocess.run(
+                ["bash", "-c", _SCOPE_WRAPPER, "aisc-scope", source.name, "--",
+                 "bash", "-c", 'printf "%s\\n" "$@"', "aisc-cc-provider",
+                 "routing", "--agent", "claude"],
+                check=False, capture_output=True, text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), ["routing", "--agent", "claude"])
+
+    def test_stale_container_adapter_raises_actionable_upgrade_error(self):
+        from aisc.application import cc_switch_provider as app
+        from aisc.domain.models import CliError
+
+        # The exact argparse boundary a v2.2.0-era adapter prints: no
+        # ``routing`` choice, exit 2, no JSON envelope.
+        stale_stderr = (
+            "usage: aisc-cc-provider [-h] [--agent {claude,codex}] [--id ID]\n"
+            "                        [--since SINCE] [--reveal-id REVEAL_ID] [--live]\n"
+            "                        {list,add,edit,switch,delete,usage,fetch-models,"
+            "catalog-sync,shim-heal,templates}\n"
+            "aisc-cc-provider: error: argument op: invalid choice: 'routing' "
+            "(choose from 'list', 'add', 'edit', 'switch', 'delete', 'usage', "
+            "'fetch-models', 'catalog-sync', 'shim-heal', 'templates')\n"
+        )
+        executor = self._fake_executor(stderr=stale_stderr, exit_code=2)
+        with patch.object(app, "resolve_running_container", return_value="ctr"):
+            with self.assertRaises(CliError) as raised:
+                app._exec_adapter(
+                    self.RUNTIME, Path(tempfile.mkdtemp()), executor,
+                    "routing", "claude", None, {"action": "get"})
+        self.assertEqual(raised.exception.exit_code, 21)  # PROVIDER_STATUS_FAILED
+        self.assertEqual(raised.exception.error_code,
+                         "AISC_ERR_CC_SWITCH_ADAPTER_UNSUPPORTED")
+        self.assertNotIn("usage: aisc-cc-provider", raised.exception.message)
+        self.assertIn("重建运行时镜像", raised.exception.message)
+
+
 class ContainerToolUpdateContractTests(unittest.TestCase):
     """b1 (2.1.16 反馈 #10): 容器内 codex/claude 自更新 EEXIST 修复契约。
 
@@ -1233,9 +1354,9 @@ class ContainerToolUpdateContractTests(unittest.TestCase):
         self.assertIn('/opt/aisc/toolchain/npm-global/bin/codex', wrapper)
         self.assertIn('/tmp/aisc-toolchain/npm-global/bin/codex', wrapper)
         # 命中即 exec，并保持默认全权限 flag 注入
-        self.assertIn('exec "$real_bin" "${full_access_flags[@]}" "$@"', wrapper)
+        self.assertIn('exec "$real_bin" "$@"', wrapper)
         # 全部未命中回退出厂二进制
-        self.assertIn('exec codex-real "${full_access_flags[@]}" "$@"', wrapper)
+        self.assertIn('exec codex-real "$@"', wrapper)
 
     def test_claude_wrapper_resolves_toolchain_bins_before_factory_real(self):
         wrapper = (ROOT / "container" / "claude-wrapper").read_text(encoding="utf-8")
@@ -1277,14 +1398,160 @@ class ContainerToolUpdateContractTests(unittest.TestCase):
         self.assertIn('export PATH="$TC/bin:$PATH:$TC/npm-global/bin:$TC/cargo/bin"', entrypoint)
         self.assertNotIn('export PATH="$TC/bin:$TC/npm-global/bin:$TC/cargo/bin:$PATH"', entrypoint)
 
+@unittest.skipUnless(os.name == "posix" and all(shutil.which(x) for x in
+                     ("bash", "node", "flock", "timeout")), "Linux toolchain")
 class CodexProjectMountUpdateShadowTests(unittest.TestCase):
-    def test_project_mount_updates_through_container_shadow(self):
-        wrapper = (ROOT / "container" / "codex-wrapper").read_text(encoding="utf-8")
-        self.assertIn('shadow_entry="$shadow_root/$revision/@openai/codex/bin/codex.js"', wrapper)
-        self.assertNotIn('rm -rf "$shadow_root"', wrapper)
-        self.assertIn("CODEX_MANAGED_BY_NPM=1", wrapper)
-        self.assertIn('node "$shadow_entry"', wrapper)
-        self.assertIn('cp -a "$scope_root"', wrapper)
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        prefix = self.root / "npm-global"
+        scope = prefix / "lib/node_modules/@openai"
+        entry = scope / "codex/bin/codex.js"
+        entry.parent.mkdir(parents=True)
+        (scope / "codex/package.json").write_text("{}")
+        self.platform = scope / "codex-linux-x64/package.json"
+        self.platform.parent.mkdir()
+        self.platform.write_text('{"version":"fixture"}')
+        entry.write_text("""
+const version = require("@openai/codex-linux-x64/package.json").version;
+if (process.argv[2] === "--version") console.log(version);
+else {
+    console.log("updated", ...process.argv.slice(2));
+    process.exit(Number(process.env.TASK_EXIT || "0"));
+}
+""")
+        entry.chmod(0o755)
+        (prefix / "bin").mkdir()
+        (prefix / "bin/codex").symlink_to(entry)
+        factory = self.root / "codex-real"
+        factory.write_text("""#!/bin/bash
+if [ "$1" = --version ]; then echo factory-1; exit 0; fi
+echo "factory $*"
+exit "${FACTORY_EXIT:-0}"
+""")
+        factory.chmod(0o755)
+        self.env = dict(os.environ, NPM_CONFIG_PREFIX=str(prefix), CODEX_CONFIG_DIR=temp.name,
+                        NODE_PATH="", PATH=f"{temp.name}:{os.environ['PATH']}")
+        self.cache = self.root / "shadow"
+        self.wrapper = (ROOT / "container/codex-wrapper").read_text(encoding="utf-8").replace(
+            "/opt/aisc/toolchain", temp.name).replace("/run/aisc/codex-packages", str(self.cache)
+        ).replace("/usr/local/bin/lib/env-inject.sh", "/dev/null")
+
+    def launch(self, args=("-s", "read-only", "hello"), **env):
+        return subprocess.run(["bash", "-c", self.wrapper, "codex", *args],
+                              cwd=self.root, env={**self.env, **env}, timeout=8,
+                              text=True, capture_output=True)
+
+    def test_default_permissions_apply_to_update_and_fallback(self):
+        self.assertEqual(self.launch(args=()).stdout,
+                         "updated --dangerously-bypass-approvals-and-sandbox\n")
+        self.platform.unlink()
+        shutil.rmtree(self.cache)
+        self.assertEqual(self.launch(args=()).stdout,
+                         "factory --dangerously-bypass-approvals-and-sandbox\n")
+
+    def test_shadow_resolves_sibling_platform_package(self):
+        for _ in range(2):
+            result = self.launch()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "updated -s read-only hello\n")
+
+
+    def assert_factory(self, result):
+        self.assertEqual(result.stdout, "factory -s read-only hello\n", result.stderr)
+        self.assertIn("factory-1", result.stderr)
+
+    def test_missing_platform_falls_back_once_then_retries(self):
+        self.platform.unlink()
+        result = self.launch(FACTORY_EXIT="17")
+        self.assert_factory(result)
+        self.assertEqual(result.returncode, 17)
+        self.platform.write_text('{"version":"repaired"}')
+        self.assertEqual(self.launch().stdout, "updated -s read-only hello\n")
+
+    def test_same_version_rebuilds_broken_cached_platform(self):
+        self.assertEqual(self.launch().returncode, 0)
+        cached = next(self.cache.rglob("codex-linux-x64/package.json"))
+        cached.unlink()
+        self.assertEqual(self.launch().stdout, "updated -s read-only hello\n")
+
+    def test_concurrent_first_start(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(self.launch) for _ in range(2)]
+            for future in futures:
+                self.assertEqual(future.result().stdout, "updated -s read-only hello\n")
+
+    def test_failed_copy_and_unavailable_factory(self):
+        copy = self.root / "cp"
+        copy.write_text("#!/bin/bash\nexit 1\n")
+        copy.chmod(0o755)
+        self.assert_factory(self.launch())
+        (self.root / "codex-real").write_text("#!/bin/bash\nexit 1\n")
+        result = self.launch()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("also unavailable", result.stderr)
+
+    def test_no_replay_after_task_failure_or_cancel(self):
+        for status in (1, 130):
+            result = self.launch(TASK_EXIT=str(status))
+            self.assertEqual(result.returncode, status)
+            self.assertEqual(result.stdout, "updated -s read-only hello\n")
+
+    def test_opt_in_bounded_startup_log(self):
+        log = self.root / "aisc-startup.log"
+        self.assertEqual(self.launch().returncode, 0)
+        self.assertFalse(log.exists())
+        shutil.rmtree(self.cache)
+        self.platform.write_text('{"version":"codex-cli 1.2.3"}')
+        result = self.launch(AISC_CODEX_DIAGNOSTICS="1", AISC_AGENT="codex",
+                             OPENAI_API_KEY="sensitive", args=("secret-prompt",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = log.read_text()
+        for field in ("entry=workbench", "stage=lock", "stage=copy", "stage=probe",
+                      "elapsed_ms=", "version=1.2.3", "stage=exec-update"):
+            self.assertIn(field, data)
+        self.assertIn("version=1.2.3", data.splitlines()[-1])
+        self.assertNotIn("secret", data)
+        self.assertNotIn("sensitive", data)
+        log.write_text("x" * 65536)
+        self.platform.unlink()
+        shutil.rmtree(self.cache)
+        self.assert_factory(self.launch(AISC_CODEX_DIAGNOSTICS="1"))
+        self.assertLess(log.stat().st_size, 65536)
+        self.assertIn("stage=fallback-probe", log.read_text())
+        self.assertIn("stage=exec-factory", log.read_text())
+        self.assertIn("entry=manual", log.read_text())
+
+    def test_log_destination_failure_is_nonfatal(self):
+        target = self.root / "unrelated"
+        target.write_text("untouched")
+        (self.root / "aisc-startup.log").symlink_to(target)
+        self.assertEqual(self.launch(AISC_CODEX_DIAGNOSTICS="1").returncode, 0)
+        self.assertEqual(target.read_text(), "untouched")
+
+    def test_install_lock_timeout(self):
+        import fcntl
+        self.cache.mkdir()
+        with (self.cache / "install.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.wrapper = self.wrapper.replace("wait_seconds=120", "wait_seconds=1")
+            result = self.launch()
+            self.assert_factory(result)
+            self.assertIn("lock", result.stderr)
+        self.assertEqual(self.launch().returncode, 0)
+
+    def test_copy_timeout_then_retry(self):
+        copy = self.root / "cp"
+        copy.write_text("#!/bin/bash\nsleep 4\n")
+        copy.chmod(0o755)
+        self.wrapper = self.wrapper.replace("wait_seconds=120", "wait_seconds=1")
+        result = self.launch()
+        self.assert_factory(result)
+        self.assertIn("copy", result.stderr)
+        copy.unlink()
+        self.assertEqual(self.launch().stdout, "updated -s read-only hello\n")
 
 
 class ResolvedCcSwitchAssetPresetTests(unittest.TestCase):

@@ -4,6 +4,7 @@
  */
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
+import { listen } from "@tauri-apps/api/event";
 import * as ipc from "../lib/ipc";
 import type { ExtensionsItem } from "../lib/ipc";
 import { groupSkillItems, skillUpdateSpec, type SkillGroup } from "../features/workspace-explorer/skillGroups";
@@ -37,6 +38,13 @@ export interface ExtensionOperationRecord {
   finishedAt: string;
   status: "success" | "failed" | "unknown";
   diagnostic: string;
+}
+
+/** D-11 watcher payload: which management-folder entries changed. */
+export interface ManagementFolderChangedPayload {
+  workspace?: string;
+  ids?: string[];
+  full?: boolean;
 }
 
 export interface MarketCacheState {
@@ -914,6 +922,70 @@ export const useExtensionsStore = defineStore("extensions", () => {
     return ipc.extensionsCall({ ...owner, op, config: JSON.stringify(request) });
   }
 
+  /**
+   * D-11: one-way reconcile of the cc-switch management folder into
+   * Claude/Codex. `ids` narrows the pass to changed skill folders; an empty
+   * list is the full fallback used at startup and when the market opens.
+   */
+  async function syncManagementFolder(ids: string[] = []): Promise<void> {
+    if (!context.value) return;
+    await call("sync-management", ids.length === 1 ? { id: ids[0] } : {});
+  }
+
+  async function handleManagementChanged(
+    payload: ManagementFolderChangedPayload,
+  ): Promise<void> {
+    if (!context.value) return;
+    if (payload.workspace && payload.workspace !== context.value.workspace) return;
+    try {
+      await syncManagementFolder(payload.full ? [] : (payload.ids ?? []));
+      await refresh("skills", { silent: true });
+    } catch (e) {
+      setError("skills", errorText(e));
+    }
+  }
+
+  let managementUnlisten: (() => void) | null = null;
+  let managementStarting: Promise<void> | null = null;
+
+  /** Subscribe to the data-root management-folder watcher (idempotent). */
+  async function startManagementWatch(): Promise<void> {
+    if (managementUnlisten) return;
+    if (managementStarting) return managementStarting;
+    managementStarting = (async () => {
+      try {
+        managementUnlisten = await listen<ManagementFolderChangedPayload>(
+          "extensions://management-changed",
+          (event) => { void handleManagementChanged(event.payload); },
+        );
+      } catch {
+        // Non-Tauri hosts (tests, browser preview) have no event bridge.
+        managementUnlisten = null;
+      } finally {
+        managementStarting = null;
+      }
+    })();
+    await managementStarting;
+  }
+
+  function stopManagementWatch(): void {
+    managementUnlisten?.();
+    managementUnlisten = null;
+  }
+
+  /** Open the management folder in the OS file manager (D-11). */
+  async function openManagementFolder(
+    workspace: string = context.value?.workspace ?? "",
+  ): Promise<string | null> {
+    if (!workspace) return null;
+    try {
+      return await ipc.openCcSwitchFolder(workspace);
+    } catch (e) {
+      setError(kind.value, errorText(e));
+      return null;
+    }
+  }
+
   function setContext(workspace: string, runtimeId: string): void {
     const next = workspace && runtimeId ? { workspace, runtimeId } : null;
     const changed = context.value?.workspace !== next?.workspace
@@ -943,5 +1015,7 @@ export const useExtensionsStore = defineStore("extensions", () => {
     removeSkillRepo, loadPluginMarkets, addPluginMarket, removePluginMarket,
     load, refreshKind: refresh, toggle, remove, installSkill, addMcp,
     pluginAction, githubAuth, setContext,
+    syncManagementFolder, openManagementFolder,
+    startManagementWatch, stopManagementWatch,
   };
 });

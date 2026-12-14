@@ -12,6 +12,19 @@ export default defineConfig(async () => ({
   // Rollup resolves index.html to its real path, including on Windows junctions.
   root: realpathSync(fileURLToPath(new URL(".", import.meta.url))),
   plugins: [vue()],
+  // Lowering logical assignments while minifying xterm 6's ESM drops a
+  // local binding in requestMode. WebView2 supports native ||=, &&= and ??=.
+  esbuild: { supported: { "logical-assignment": true } },
+  // Keep the terminal protocol directly importable from the shipped app.
+  build: {
+    rollupOptions: {
+      input: {
+        index: fileURLToPath(new URL("./index.html", import.meta.url)),
+        terminalProtocol: fileURLToPath(new URL("./src/features/terminal/terminalProtocol.ts", import.meta.url)),
+      },
+      preserveEntrySignatures: "allow-extension",
+    },
+  },
   test: {
     environment: "jsdom",
     include: ["src/**/*.test.ts"],

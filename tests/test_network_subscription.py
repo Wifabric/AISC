@@ -434,27 +434,41 @@ class LegacyAdoptionTests(unittest.TestCase):
 
 
 class FingerprintTests(unittest.TestCase):
-    """D1: direct fingerprints are byte-identical to the pre-IDEA-2 shape;
-    proxy fingerprints distinguish no-config / content / changed content."""
+    """D1: direct fingerprints ignore the proxy subscription hash; proxy
+    fingerprints distinguish no-config / content / changed content.
+    D-22: ``mount_docker_sock`` always participates so toggling it rebuilds."""
 
     IMG, SCOPE = "super-claude:latest", "project"
 
-    def _old_shape(self, network: str, ws: Path) -> str:
+    def _canonical_shape(self, network: str, ws: Path,
+                         mount_docker_sock: bool = True) -> str:
         canonical = json.dumps(
             {"image": self.IMG, "network": network, "scope": self.SCOPE,
-             "workspace": str(ws.resolve())},
+             "workspace": str(ws.resolve()),
+             "mount_docker_sock": mount_docker_sock},
             sort_keys=True, separators=(",", ":"))
         return f"sha256:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
 
-    def test_direct_ignores_sha_and_matches_legacy_shape(self):
+    def test_direct_ignores_sha_and_matches_canonical_shape(self):
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td)
             from aisc.application.runtime import compute_config_fingerprint as fp
-            expected = self._old_shape("direct", ws)
+            expected = self._canonical_shape("direct", ws)
             self.assertEqual(fp(self.IMG, "direct", self.SCOPE, str(ws)), expected)
             self.assertEqual(
                 fp(self.IMG, "direct", self.SCOPE, str(ws),
                    proxy_config_sha256="sha256:whatever"), expected)
+
+    def test_mount_docker_sock_toggle_changes_fingerprint(self):
+        with tempfile.TemporaryDirectory() as td:
+            ws = str(Path(td))
+            from aisc.application.runtime import compute_config_fingerprint as fp
+            on = fp(self.IMG, "direct", self.SCOPE, ws)
+            off = fp(self.IMG, "direct", self.SCOPE, ws, mount_docker_sock=False)
+            self.assertNotEqual(on, off)
+            self.assertEqual(
+                off, fp(self.IMG, "direct", self.SCOPE, ws,
+                        mount_docker_sock=False))
 
     def test_proxy_sha_variants_differ(self):
         with tempfile.TemporaryDirectory() as td:
@@ -464,7 +478,7 @@ class FingerprintTests(unittest.TestCase):
             sha1 = fp(self.IMG, "proxy", self.SCOPE, ws, proxy_config_sha256="sha256:a")
             sha2 = fp(self.IMG, "proxy", self.SCOPE, ws, proxy_config_sha256="sha256:b")
             self.assertEqual(len({no_cfg, sha1, sha2}), 3)
-            self.assertNotEqual(no_cfg, self._old_shape("proxy", Path(td)))
+            self.assertNotEqual(no_cfg, self._canonical_shape("proxy", Path(td)))
 
     def test_proxy_sha_helper_reads_resolved_file(self):
         from aisc.application.runtime import _proxy_config_sha256

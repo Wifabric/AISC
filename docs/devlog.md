@@ -1,5 +1,13 @@
 # AISC — 开发日志
 
+## Workbench 2.2.2 结项（2026-12-14）
+
+[计划归档](archive/2.2.2-dev-plans/README.md)与[复盘改进](archive/2.2.2-dev-plans/WRITEBACK.md#retro-results)已完成。共 15 批，六个 CI 预览标签，另有本地 preview.3。反馈站已更新 11 条，[后续输入](todo.md)保留未解决或未实测事项。正式版仍为 v2.2.2。
+
+## Workbench 2.2.2 正式发布（2026-12-14）
+
+[正式版](https://github.com/Wifabric/AISC/releases/tag/v2.2.2) 来自 `579f3c63`，CLI 0.3.2。Windows CI 首装通过，六份升级报告 62/62 步通过。本机从 preview.7 原位升级，镜像重建成功，安装版首次全量检查 14/14 通过。见[发布验证](archive/2.2.2-dev-plans/final.md)与[已知限制](releases/v2.2.2.md)。
+
 ## Workbench 2.2.1 正式发布（2026-12-06）
 
 2.2.1 经 preview.4 → preview.7 四轮真机验证后正式发布：tag `v2.2.1`（final，非 prerelease，`948bee43`），安装器 `AISC-Workbench-2.2.1-setup.exe` sha256 `90bfbcf354b2b5729695246e7b29071ab5303c0d7cdd2f30843e8363c43a28ed`。preview.7 交付确认 P1–P24 全 PASS（Provider 配置页重设计 / 路由-聚合回退链 / 远程 SSH 体验 / 工作记录静默刷新 / 文件侧边栏排序 / 镜像自动重建）。离线依赖刷新 codex 0.174.0 / claude 2.1.337。发布前门禁 `local-gates.sh --release` 全绿。见[发布说明](docs/releases/v2.2.1.md)。

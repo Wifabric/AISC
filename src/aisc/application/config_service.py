@@ -157,7 +157,7 @@ def _overlay(base: dict, overrides: dict) -> dict:
         cur = result.get("defaults", {})
         if not isinstance(cur, dict): cur = {}
         result["defaults"] = {**cur}
-        for k in ("profile", "network"):
+        for k in ("profile", "network", "mount_docker_sock"):
             if k in od: result["defaults"][k] = od[k]
     return result
 
@@ -409,9 +409,14 @@ def run_config_effective(*, explicit_config=None, workspace=None, home=None,
 
     effective = {
         "schema_version": 1,
-        "defaults": {"profile": "safe", "network": "direct"},
+        "defaults": {
+            "profile": "safe", "network": "direct", "mount_docker_sock": True,
+        },
     }
-    provenance: dict = {"defaults.profile": "default", "defaults.network": "default"}
+    provenance: dict = {
+        "defaults.profile": "default", "defaults.network": "default",
+        "defaults.mount_docker_sock": "default",
+    }
 
     if user_data is not None:
         effective = _overlay(effective, user_data)
@@ -419,13 +424,31 @@ def run_config_effective(*, explicit_config=None, workspace=None, home=None,
             ud = user_data["defaults"]
             if "profile" in ud: provenance["defaults.profile"] = "user"
             if "network" in ud: provenance["defaults.network"] = "user"
+            if "mount_docker_sock" in ud: provenance["defaults.mount_docker_sock"] = "user"
     if ws_data is not None:
         effective = _overlay(effective, ws_data)
         if "defaults" in ws_data and isinstance(ws_data["defaults"], dict):
             wd = ws_data["defaults"]
             if "profile" in wd: provenance["defaults.profile"] = "workspace"
             if "network" in wd: provenance["defaults.network"] = "workspace"
+            if "mount_docker_sock" in wd: provenance["defaults.mount_docker_sock"] = "workspace"
     return _finalize_classify(True, sources, issues, effective=effective, provenance=provenance)
+
+
+def effective_defaults(*, workspace=None, home=None, env=None,
+                       platform_name=None) -> Dict[str, Any]:
+    """Effective ``defaults`` for a call site (user layer → workspace overlay).
+
+    D-22: runtime start/preflight read ``mount_docker_sock`` here so the CLI
+    and Workbench agree on the switch without duplicating config parsing. An
+    unreadable/invalid config yields ``{}`` — callers fall back to the
+    built-in default (sock mounted).
+    """
+    result = run_config_effective(workspace=workspace, home=home, env=env,
+                                  platform_name=platform_name)
+    effective = result.data.get("effective") or {}
+    defaults = effective.get("defaults")
+    return defaults if isinstance(defaults, dict) else {}
 
 
 # ---------------------------------------------------------------------------

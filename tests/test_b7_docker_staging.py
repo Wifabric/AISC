@@ -105,11 +105,18 @@ def npm_install(root: Path, arch: str = "amd64", **overrides: str) -> subprocess
 dpkg() { echo "$AISC_TEST_ARCH"; }
 npm() { printf '%s\n' "$*" >> "$AISC_TEST_ROOT/npm.log"; }
 ln() { :; }
-claude() { :; }
-codex() { :; }
+claude() { test "$1" = --version && echo "${TEST_CLAUDE_ACTUAL:-$CLAUDE_CODE_VERSION} (Claude Code)"; }
+codex() { test "$1" = --version && echo "codex-cli ${TEST_CODEX_ACTUAL:-$CODEX_VERSION}"; }
 '''
     return shell(commands + remap(run_block("npm config set registry"), root), root,
                  AISC_TEST_ARCH=arch, **overrides)
+
+
+@pytest.mark.parametrize("cli", ["CLAUDE", "CODEX"])
+def test_npm_rejects_installed_version_drift(sandbox: Path, cli: str):
+    npm_family(sandbox, "claude-code", PINS["CLAUDE_CODE_VERSION"])
+    npm_family(sandbox, "codex", PINS["CODEX_VERSION"])
+    assert npm_install(sandbox, **{f"TEST_{cli}_ACTUAL": "0.0.1"}).returncode != 0
 
 
 def test_npm_uses_exact_pin_and_declared_codex_alias_despite_old_archives(sandbox: Path):
@@ -304,11 +311,12 @@ def test_docker_defaults_are_release_pins_and_preserve_resolver_receipt():
     # Dockerfile ARGs must equal config/versions.env (SSOT); NODE_IMAGE in the
     # Dockerfile is NODE_IMAGE@NODE_IMAGE_DIGEST from versions.env.
     expected = {"NODE_IMAGE": f"{env['NODE_IMAGE']}@{env['NODE_IMAGE_DIGEST']}"}
-    for key in ("CODEX_VERSION", "CLAUDE_CODE_VERSION", "CC_SWITCH_VERSION",
-                "MIHOMO_VERSION", "YAZI_VERSION", "GEODATA_VERSION", "GEODATA_COMMIT"):
+    pinned = ("CODEX_VERSION", "CLAUDE_CODE_VERSION", "CC_SWITCH_VERSION",
+              "MIHOMO_VERSION", "YAZI_VERSION", "GEODATA_VERSION", "GEODATA_COMMIT",
+              "ZSH_VERSION", "ZSH_SRC_SHA256", "ZSH_SRC_BYTES")
+    for key in pinned:
         expected[key] = env[key]
-    for key in ("NODE_IMAGE", "CODEX_VERSION", "CLAUDE_CODE_VERSION", "CC_SWITCH_VERSION",
-                "MIHOMO_VERSION", "YAZI_VERSION", "GEODATA_VERSION", "GEODATA_COMMIT"):
+    for key in ("NODE_IMAGE",) + pinned:
         assert f"ARG {key}={expected[key]}\n" in text
     assert 'org.aisc.cc-switch.asset-sha256="${CC_SWITCH_ASSET_SHA256}"' in text
 

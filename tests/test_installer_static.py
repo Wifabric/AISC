@@ -31,6 +31,46 @@ class NsisStaticTests(unittest.TestCase):
         self.lines = _lines(NSIS)
         self.text = "\n".join(self.lines)
 
+    def test_preflight_runs_before_webview_or_install_and_aborts_on_conflict(self):
+        checks = self.text.split("Section EarlyChecks", 1)[1].split("SectionEnd", 1)[0]
+        self.assertIn('maintenance upgrade-preflight --install-dir "$INSTDIR"', checks)
+        self.assertIn('SetErrorLevel 42', checks)
+        self.assertIn('Abort', checks.split('SetErrorLevel 42', 1)[1])
+        self.assertLess(self.text.index("Section EarlyChecks"), self.text.index("Section Install"))
+        install = self.text.split("Section Install\n", 1)[1].split("SectionEnd", 1)[0]
+        self.assertNotIn(r'Delete "$INSTDIR\aisc-bundle\container\downloads', install)
+
+    def test_transaction_owns_registration_and_exit_codes(self):
+        install = self.text.split("Section Install\n", 1)[1].split("SectionEnd", 1)[0]
+        staging, registration = install.split("maintenance upgrade-install", 1)
+        self.assertIn(r'SetOutPath "$PLUGINSDIR\s"', staging)
+        self.assertIn(r'WriteUninstaller "$PLUGINSDIR\s\uninstall.exe"', staging)
+        self.assertNotIn("WriteReg", staging)
+        self.assertIn('--register "${VERSION}" $PathAction ${ESTIMATEDSIZE}', registration)
+        self.assertNotIn('WriteRegStr SHCTX "${UNINSTKEY}"', registration)
+        self.assertLess(registration.index("Abort"), registration.index("CreateOrUpdateStartMenuShortcut"))
+        from aisc.application import upgrade_install
+        for number, name in enumerate(("STAGE_FAILED", "REPLACEMENT_FAILED",
+                                       "VERIFICATION_FAILED", "ROLLBACK_BLOCKED"), 43):
+            self.assertEqual(getattr(upgrade_install, name), number)
+            self.assertIn(f"!define {name} {number}", self.text)
+            self.assertIn("${" + name + "}", registration)
+        self.assertEqual(upgrade_install.CLEANUP_PENDING, 48)
+        self.assertIn("!define CLEANUP_PENDING 48", self.text)
+        warning = registration.split("$0 == ${CLEANUP_PENDING}", 1)[1].split("${EndIf}", 1)[0]
+        self.assertIn("DetailPrint", warning)
+        self.assertIn("MessageBox", warning)
+
+    def test_resource_directories_survive_handlebars_rendering(self):
+        # A single backslash escapes the placeholder in Tauri's renderer.
+        self.assertNotRegex(self.text, r"(?<!\\)\\\{\{")
+        self.assertIn(r'CreateDirectory "$PLUGINSDIR\s\\{{this}}"', self.text)
+
+    def test_uninstaller_has_no_install_stage_or_cross_section_jumps(self):
+        uninstall = self.text.split("Section Uninstall\n", 1)[1].split("SectionEnd", 1)[0]
+        self.assertNotIn("stage_failed", uninstall)
+        self.assertNotIn(r"$PLUGINSDIR\s", uninstall)
+
     def test_routes_cleanup_through_the_maintenance_service(self):
         self.assertIn("maintenance docker-cleanup --context uninstall", self.text)
         self.assertIn("maintenance docker-cleanup --context upgrade", self.text)
@@ -110,14 +150,16 @@ class NsisStaticTests(unittest.TestCase):
         self.assertNotIn('== "\\r"', body)
         self.assertNotIn('== "\\n"', body)
 
-    def test_rebuild_omits_old_image_id_when_capture_failed(self):
-        """A bare --old-image-id is an argparse usage error — the rebuild
-        must have a no-old-id variant (the branch without the flag)."""
-        self.assertIn(
-            'maintenance docker-rebuild --root "$INSTDIR\\aisc-bundle" '
-            "--tag super-claude:latest'",
-            self.text,
-        )
+    def test_upgrade_handoff_records_failure_even_for_silent_installs(self):
+        body = self.text.split("Function UpgradeDockerLifecycle", 1)[1].split("FunctionEnd", 1)[0]
+        pending = body.index('"DockerHint" "rebuild_pending"')
+        self.assertLess(body.index("$HadPreviousInstall"), pending)
+        self.assertLess(pending, body.index("Call FindAiscCli"))
+        self.assertNotIn("Silent", body)
+        self.assertIn('maintenance docker-rebuild', body)
+        self.assertIn('--guarded --expected-image-id "$OldImageId"', body)
+        self.assertLess(body.index("maintenance docker-rebuild"), body.index('"DockerHint" "rebuild_complete"'))
+        self.assertNotIn("--old-image-id", body)
 
     def test_uninstall_docker_checkbox_defaults_on(self):
         """README 卸载契约: Docker 资源默认清理(预勾选, 取消勾选或
@@ -140,6 +182,15 @@ class NsisStaticTests(unittest.TestCase):
         self.assertIn("(p r1,", body)
         self.assertNotIn("(i r1", body)
         self.assertNotIn("*i .r1", body)
+
+    def test_silent_move_probes_without_the_previous_owned_cli(self):
+        probe = self.text.split("Function ${UN}AddInstDirToPath", 1)[1].split("FunctionEnd", 1)[0]
+        self.assertIn('"PathEntryOwned"', probe)
+        self.assertIn('"PathEntry"', probe)
+        self.assertLess(probe.index("Call ${UN}ExcludePathEntry"), probe.index("Call WhereAiscProbe"))
+        self.assertNotIn("PathWrite", probe)
+        exclude = self.text.split("Function ${UN}ExcludePathEntry", 1)[1].split("FunctionEnd", 1)[0]
+        self.assertNotIn("PathWrite", exclude)
 
     def test_path_never_written_after_failed_read(self):
         """Defense in depth: both PATH mutation paths (add + remove) bail

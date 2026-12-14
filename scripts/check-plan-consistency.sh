@@ -10,14 +10,30 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 bad=0
+tauri_ver="$(grep -oE '"version": "[^"]+"' workbench/src-tauri/tauri.conf.json | sed 's/.*"version": "//; s/"$//')"
 
 # 1. 已完成批次 → 证据文件
 readme="$(find docs/plans -maxdepth 2 -name README.md -path '*dev-plans*' 2>/dev/null | grep -v '/archive/' | sort | tail -1)"
 if [ -z "$readme" ]; then
-  echo 'check-plan-consistency: 未找到 active plan README'
-  exit 1
+  # Between cycles validate the exact shipped version. Never hide a broken active plan.
+  archive="docs/archive/$tauri_ver-dev-plans"
+  if [[ ! "$tauri_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+     find docs/plans -maxdepth 2 -name HANDTEST.md -print -quit | grep -q . ||
+     ! grep -qF "](../archive/$tauri_ver-dev-plans/README.md)" docs/plans/README.md ||
+     ! grep -qE '^\*\*状态：阶段 6( |\*)' "$archive/README.md" ||
+     [[ ! -s "$archive/WRITEBACK.md" || ! -s "$archive/HANDTEST.md" || ! -s "$archive/final.md" ]]; then
+    echo 'check-plan-consistency: 缺活动计划或当前正式版的完整结项记录'
+    exit 1
+  fi
+  readme="$archive/README.md"
+  echo "check-plan-consistency: archived $tauri_ver"
 fi
 plan_dir="$(dirname "$readme")"
+
+if ! python3 scripts/acceptance/status.py "$plan_dir"; then
+  echo "DRIFT: preview 验收状态与计划入口不一致"
+  bad=$((bad + 1))
+fi
 
 # 1.5. plan README 必须有「状态：阶段 N」行（version-cycle 续跑固定点）
 if ! grep -qE '^\*\*状态：阶段 [1-6]' "$readme"; then
@@ -43,18 +59,17 @@ while IFS= read -r batch; do
 done < <(grep -E '^\| b[0-9]+ ' "$readme" | grep '| 已完成 |' | grep -oE 'b[0-9]+' | sort -u)
 
 # 2. HANDTEST 产物来源版本 == tauri 版本
-handtest="$(find docs/plans -maxdepth 2 -name HANDTEST.md -path '*dev-plans*' 2>/dev/null | grep -v '/archive/' | sort | tail -1)"
-tauri_ver="$(grep -oE '"version": "[^"]+"' workbench/src-tauri/tauri.conf.json | sed 's/.*"version": "//; s/"$//')"
+handtest="$plan_dir/HANDTEST.md"
 if [ -z "$tauri_ver" ]; then
   echo 'check-plan-consistency: 无法解析 tauri.conf.json 版本'
   bad=$((bad + 1))
-elif [ -n "$handtest" ] && ! grep -E '^\| 版本与测试范围 \|' "$handtest" | grep -qF "$tauri_ver"; then
+elif [ -f "$handtest" ] && ! grep -E '^\| 版本与测试范围 \|' "$handtest" | grep -qF "$tauri_ver"; then
   echo "DRIFT: HANDTEST「版本与测试范围」未等于当前版本 $tauri_ver"
   bad=$((bad + 1))
 fi
 
 # 2.5. HANDTEST P 编号不得重复（retro 落实：R1/R4 各自编 P11 冲突）
-if [ -n "$handtest" ]; then
+if [ -f "$handtest" ]; then
   dupes="$(grep -oE '\| P[0-9]+ ' "$handtest" | grep -oE 'P[0-9]+' | sort | uniq -d | tr '\n' ' ')"
   if [ -n "$dupes" ]; then
     echo "DUPLICATE: HANDTEST P 编号重复: $dupes"
@@ -62,18 +77,16 @@ if [ -n "$handtest" ]; then
   fi
 fi
 
-# 3. 残留/locked worktree 告警（不判红，仅提示 implement-spec 收尾清理）
-wt_dir="$root/.claude/worktrees"
-if [ -d "$wt_dir" ] && [ -n "$(find "$wt_dir" -mindepth 1 -maxdepth 1 2>/dev/null | head -1)" ]; then
-  wt_n="$(find "$wt_dir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
-  locked_n="$(git -C "$root" worktree list --porcelain 2>/dev/null | grep -c '^locked$' || true)"
-  echo "WARN: .claude/worktrees/ 残留 $wt_n 个 worktree（locked: $locked_n）——implement-spec 收尾应清理"
-fi
-
-# 4. 主 checkout 被并行子代理污染告警（停在 bNN 分支或有未提交改动，不判红）
-main_branch="$(git -C "$root" branch --show-current 2>/dev/null)"
-if [[ "$main_branch" =~ ^[0-9.]+-b[0-9]+ ]] || [ -n "$(git -C "$root" status --porcelain 2>/dev/null | head -1)" ]; then
-  echo "WARN: 主 checkout 停在 '$main_branch' 或有未提交改动——并行子代理应各自落在 .claude/worktrees/ 下，勿污染主 checkout"
+# Git 登记信息同时覆盖 Codex、Claude 和自定义 worktree 根目录。
+worktrees="$(git worktree list --porcelain 2>/dev/null)"
+locked_n=$(grep -cE '^locked( |$)' <<<"$worktrees" || true)
+if (( locked_n )); then echo "WARN: $locked_n locked worktrees, inspect git worktree list"; fi
+main_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/.."
+if [[ "$root" -ef "$main_dir" ]]; then
+  main_branch="$(git branch --show-current)"
+  if [[ "$main_branch" =~ ^[0-9.]+-b[0-9]+ ]] || [[ -n $(git status --porcelain) ]]; then
+    echo "WARN: 主 checkout 停在 '$main_branch' 或有未提交改动，核对并行工作树"
+  fi
 fi
 
 if [ "$bad" -eq 0 ]; then

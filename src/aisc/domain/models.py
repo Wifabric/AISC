@@ -329,6 +329,11 @@ class BuildPlan:
     build_arg_geodata_version: str = "20261030"
     build_arg_geodata_commit: str = "10f120b9f0cd1bcae8b8ff88b3f999237b919702"
     build_arg_yazi_version: str = "26.9.1"
+    # b17: zsh official-source pin (zsh.org source tarball; arch-independent).
+    # Checksum/size pins mirror versions.env.
+    build_arg_zsh_version: str = "5.9.2"
+    build_arg_zsh_src_sha256: str = "36fa734374b44783582cec09bcd67822e2f992c779ec1624ab5596df078d2f81"
+    build_arg_zsh_src_bytes: str = "3439480"
     # A5 (D-9): forwarded tool pins — factory default under the data-root
     # user overlay (D-27); "latest" keeps the pre-A5 behavior when the
     # factory file carries no pin.
@@ -371,6 +376,9 @@ class BuildPlan:
             "--build-arg", f"GEODATA_VERSION={self.build_arg_geodata_version}",
             "--build-arg", f"GEODATA_COMMIT={self.build_arg_geodata_commit}",
             "--build-arg", f"YAZI_VERSION={self.build_arg_yazi_version}",
+            "--build-arg", f"ZSH_VERSION={self.build_arg_zsh_version}",
+            "--build-arg", f"ZSH_SRC_SHA256={self.build_arg_zsh_src_sha256}",
+            "--build-arg", f"ZSH_SRC_BYTES={self.build_arg_zsh_src_bytes}",
         ])
         if self.build_arg_gh_proxy:
             argv.extend(["--build-arg", f"GH_PROXY={self.build_arg_gh_proxy}"])

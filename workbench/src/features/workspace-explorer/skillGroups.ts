@@ -9,7 +9,13 @@ export interface SkillGroup {
   expanded: boolean;
 }
 
-const LOCAL_GROUP_NAME = "本地/未记录仓库";
+const LOCAL_SOURCE_PREFIX = "本地/";
+
+/** D-18: repo-less rows come from the local/self-iteration space; label each
+ * one by its own skill name instead of a shared "未记录仓库" group. */
+function localSourceLabel(item: ExtensionsItem): string {
+  return `${LOCAL_SOURCE_PREFIX}${item.name?.trim() || item.id}`;
+}
 
 export function groupSkillItems(items: ExtensionsItem[]): SkillGroup[] {
   const groups = new Map<string, SkillGroup>();
@@ -20,7 +26,7 @@ export function groupSkillItems(items: ExtensionsItem[]): SkillGroup[] {
     if (!group) {
       group = {
         id,
-        name: repo || LOCAL_GROUP_NAME,
+        name: repo || localSourceLabel(item),
         repo,
         items: [],
         conflict: false,

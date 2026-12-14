@@ -4,10 +4,12 @@ import hashlib
 import json
 import re
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from aisc.domain.data_root import workspace_key_from_canonical
 from aisc.domain.models import (
     CliError,
     ImageInspectResult,
@@ -49,6 +51,7 @@ def compute_config_fingerprint(
     scope: str,
     workspace: str,
     proxy_config_sha256: Optional[str] = None,
+    mount_docker_sock: bool = True,
 ) -> str:
     """Compute canonical config fingerprint for runtime identity.
 
@@ -59,6 +62,12 @@ def compute_config_fingerprint(
     to the pre-IDEA-2 shape so existing direct containers never conflict.
     A refreshed subscription changes the hash, so the next start sees a
     fingerprint mismatch and the existing recreate guidance takes over.
+
+    D-22: ``mount_docker_sock`` always participates, so toggling the switch
+    changes the fingerprint and the existing recreate guidance rebuilds the
+    container with/without the host socket mount. It is always included
+    (not conditionally) so containers created before this field existed are
+    recreated once under the now-default-on behaviour.
     """
     canonical_workspace = str(Path(workspace).resolve())
     config = {
@@ -66,6 +75,7 @@ def compute_config_fingerprint(
         "network": network,
         "scope": scope,
         "workspace": canonical_workspace,
+        "mount_docker_sock": bool(mount_docker_sock),
     }
     if network == "proxy":
         config["proxy_config_sha256"] = proxy_config_sha256 or ""
@@ -133,6 +143,7 @@ def preflight_runtime(
     owner: str,
     executor: Any,
     registry_root: Optional[Path] = None,
+    mount_docker_sock: bool = True,
 ) -> PreflightResult:
     """Execute preflight checks for runtime start.
 
@@ -239,6 +250,8 @@ def preflight_runtime(
         registry_root=registry_root,
         docker_available=docker_available,
         executor=executor,
+        mount_docker_sock=mount_docker_sock,
+        allow_socket_restart=True,
     )
 
     # 容器随镜像同步更新 (KI-4): a conflict caused ONLY by a rebuilt
@@ -397,6 +410,8 @@ def _check_runtime_conflict(
     docker_available: bool,
     executor: Any,
     proxy_config: Optional[str] = None,
+    mount_docker_sock: bool = True,
+    allow_socket_restart: bool = False,
 ) -> tuple[PreflightCheck, Optional[str], List[Dict[str, Any]], Optional[str]]:
     """Check for runtime conflicts.
 
@@ -439,10 +454,11 @@ def _check_runtime_conflict(
             None
         )
 
-    # Compute config fingerprint for this request
+    proxy_hash = _proxy_config_sha256(network, proxy_config)
     fingerprint = compute_config_fingerprint(
         image, network, scope, workspace,
-        proxy_config_sha256=_proxy_config_sha256(network, proxy_config),
+        proxy_config_sha256=proxy_hash,
+        mount_docker_sock=mount_docker_sock,
     )
 
     # 容器随镜像同步更新 (KI-4 挂账): the current image's content-addressed
@@ -495,8 +511,17 @@ def _check_runtime_conflict(
             })
             continue
 
-        # Same runtime ID, same fingerprint -> can reuse or restart
-        if meta_runtime_id == runtime_id and meta_fingerprint == fingerprint:
+        # Only preflight can recommend a restart on a socket-only mismatch.
+        # Plain start cannot reuse a container with a different bind.
+        socket_only = (
+            allow_socket_restart and meta_runtime_id == runtime_id
+            and docker_state == "stopped"
+            and meta_fingerprint == compute_config_fingerprint(
+                image, network, scope, workspace, proxy_config_sha256=proxy_hash,
+                mount_docker_sock=not mount_docker_sock,
+            )
+        )
+        if meta_runtime_id == runtime_id and (meta_fingerprint == fingerprint or socket_only):
             if docker_state == "not_found":
                 # Stale registry record: the container was deleted (manually or
                 # otherwise) while the registry entry survived. Reusing it would
@@ -527,7 +552,7 @@ def _check_runtime_conflict(
                         "Runtime image updated (image ID changed) — "
                         "remove and start again to recreate on the new image"
                     ),
-                    "recreatable": True,
+                    "recreatable": not socket_only,
                 })
                 continue
             matching_runtime_id = meta_runtime_id
@@ -649,14 +674,21 @@ def container_name_for(runtime_id: str) -> str:
     return f"aisc-wb-{runtime_id.split('-', 1)[0]}"
 
 
-def workspace_key_for(workspace: str) -> str:
-    """Return ``sha256`` hex of the canonical workspace path.
+def workspace_key_for(workspace: str, machine: Optional[str] = None) -> str:
+    """Return ``sha256`` hex of the canonical workspace path (machine-aware).
 
-    Used as ``io.aisc.workspace-key`` label and the workspace-lock filename.
-    Never the raw host path.
+    Used as ``io.aisc.workspace-key`` label, registry/lease key and the
+    workspace-lock filename. Never the raw host path.
+
+    ``machine`` is the configured ``remoteMachines`` profile identity
+    (``machine_name``/``machine_host``) the workspace is driven on. It is an
+    ADDITIVE dimension: absent/empty or the reserved ``LOCAL_MACHINE``
+    sentinel keeps the legacy path-only digest byte-identical, so a
+    single-machine workspace never changes key. A remote machine token makes
+    the same path on two machines two distinct workspaces.
     """
     canonical = str(Path(workspace).resolve())
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return workspace_key_from_canonical(canonical, machine)
 
 
 def _docker_status_to_state(status: str) -> str:
@@ -962,6 +994,9 @@ def start_runtime(
     host_mcp_url: Optional[str] = None,
     max_memory: Optional[str] = None,
     max_cpus: Optional[float] = None,
+    machine: Optional[str] = None,
+    mount_docker_sock: bool = True,
+    _replacement: Optional[Dict[str, Any]] = None,
 ) -> RuntimeStartResult:
     """Start a Workbench runtime per contract §5.2.
 
@@ -1031,8 +1066,10 @@ def start_runtime(
     fingerprint = compute_config_fingerprint(
         image, network, scope, canonical_workspace,
         proxy_config_sha256=_proxy_config_sha256(network, resolved_proxy),
+        mount_docker_sock=mount_docker_sock,
     )
-    ws_key = workspace_key_for(canonical_workspace)
+    ws_key = (_replacement["workspace_key"] if _replacement else
+              workspace_key_for(canonical_workspace, machine))
     container_name = container_name_for(runtime_id)
     reg_root = _resolve_registry_root(canonical_workspace, registry_root)
 
@@ -1068,7 +1105,7 @@ def start_runtime(
         # Timeout must exceed ready_timeout so a concurrent project start on the same
         # workspace waits for the winner (then sees its registry entry -> conflict)
         # rather than spuriously failing with STATE_LOCK_TIMEOUT.
-        with workspace_lock(reg_root, ws_key, timeout=ready_timeout + 30.0):
+        with workspace_lock(reg_root, ws_key, timeout=ready_timeout + 30.0), ExitStack() as stack:
             # Re-validate inside the lock; do not trust client preflight.
             # conflict_check (PreflightCheck) is advisory only and unused here;
             # start decides from matching_runtime_id / conflicts / matching_state.
@@ -1083,8 +1120,20 @@ def start_runtime(
                     docker_available=True,
                     executor=executor,
                     proxy_config=resolved_proxy,
+                    mount_docker_sock=mount_docker_sock,
                 )
             )
+
+            if _replacement:
+                # The lock was acquired after inspect. Never replace a concurrent
+                # winner or suppress conflicts involving any other container.
+                current = list_containers_readonly(reg_root).get(container_name)
+                if current != _replacement or any(
+                    c.get("container_name") != container_name for c in conflicts
+                ):
+                    raise _restart_error("Runtime changed during restart; retry")
+                matching_runtime_id = None
+                conflicts = []
 
             # Idempotent reuse: same runtime_id + same fingerprint already registered.
             if matching_runtime_id == runtime_id:
@@ -1213,6 +1262,11 @@ def start_runtime(
                 *(["--memory", max_memory] if max_memory else []),
                 *(["--cpus", str(max_cpus)] if max_cpus is not None else []),
                 "-v", f"{canonical_workspace}:/root/app",
+                # D-22: pass the host Docker daemon into the workspace so
+                # agents can run `docker` there. Equivalent to host root —
+                # gated by config.json defaults.mount_docker_sock (default on).
+                *(["-v", "/var/run/docker.sock:/var/run/docker.sock"]
+                  if mount_docker_sock else []),
             ]
             # svc-2 (web gateway): allocate a loopback host port and publish the
             # container-side gateway. Bind conflicts retry with the next free
@@ -1274,6 +1328,11 @@ def start_runtime(
                     argv.extend(["-v", f"{resolved_proxy}:/etc/mihomo/config.yaml:ro"])
             argv.append(image)
 
+            if _replacement:
+                stack.enter_context(_stage_replacement(
+                    executor, container_name, _replacement["container_id"]
+                ))
+
             base_argv = argv[:-1]  # everything except the image; publish goes last
             proc = None
             for _attempt in range(5):
@@ -1282,10 +1341,10 @@ def start_runtime(
                 if proc.exit_code == 0 and (proc.stdout or "").strip():
                     break
                 stderr = (proc.stderr or "").strip()
-                if is_bind_conflict(stderr):
-                    # Docker can create the container before host-port binding
-                    # fails. Retrying its name without removing that object
-                    # masks the port error with a name conflict. Remove only
+                bind_conflict = is_bind_conflict(stderr)
+                if bind_conflict or _replacement:
+                    # Docker may reserve the name before a port or OCI failure.
+                    # Free it for a retry or restoration of the old runtime. Remove only
                     # the exact ID returned by THIS run, never a name lookup,
                     # and do not force-remove a container that became running.
                     created_id = (proc.stdout or "").strip()
@@ -1296,7 +1355,7 @@ def start_runtime(
                                 created_id, force=False).exit_code == 0
                         except Exception:
                             cleaned = False
-                    if cleaned and _attempt < 4:
+                    if bind_conflict and cleaned and _attempt < 4:
                         gw_exclude.add(gw_host_port)
                         gw_host_port = allocate_gateway_host_port(
                             exclude=gw_exclude, start_hint=gw_host_port + 1)
@@ -1365,7 +1424,10 @@ def start_runtime(
                         "persistent_toolchain" if scope == "project" else "ephemeral_toolchain"
                     ),
                     "toolchain_storage": toolchain_storage,
-                })
+                    **{k: _replacement[k] for k in (
+                        "label", "lifecycle", "retention", "workbench_instance_id",
+                    ) if _replacement and k in _replacement},
+                }, set_default=_replacement is None)
             except CliError:
                 # register raises CliError(STATE_LOCK_TIMEOUT) if the registry lock
                 # times out. Cleanup the just-created container but preserve the
@@ -1456,6 +1518,7 @@ def list_runtimes(
     registry_root: Path,
     owner: Optional[str] = None,
     workspace: Optional[str] = None,
+    machine: Optional[str] = None,
 ) -> List[RuntimeSnapshot]:
     """List runtimes with registry/Docker reconciliation per contract §5.3.
 
@@ -1468,7 +1531,7 @@ def list_runtimes(
     _require_docker(executor)
 
     canonical_workspace = str(Path(workspace).resolve()) if workspace else None
-    ws_key = workspace_key_for(canonical_workspace) if canonical_workspace else None
+    ws_key = workspace_key_for(canonical_workspace, machine) if canonical_workspace else None
     observed_at = iso_now()
 
     reg_entries = list_containers(registry_root)
@@ -1753,20 +1816,109 @@ def stop_runtime(
     )
 
 
+def _restart_error(message: str) -> CliError:
+    return CliError(message=message,
+                    exit_code=RuntimeExitCode.RUNTIME_OPERATION_FAILED,
+                    error_code=RuntimeErrorCode.RUNTIME_OPERATION_FAILED)
+
+
+@contextmanager
+def _stage_replacement(executor: Any, name: str, cid: str):
+    """Keep the stopped container until create, ready and register succeed."""
+    if _get_container_state(cid, executor) != "stopped":
+        raise _restart_error("Stop the runtime before changing its Docker socket mount")
+    if executor.run_captured(["rename", cid, f"{name}-old-{cid[:12]}"], timeout=30).exit_code:
+        raise _restart_error("Could not stage stopped runtime for replacement")
+    try:
+        yield
+    except BaseException:
+        if executor.run_captured(["rename", cid, name], timeout=30).exit_code:
+            raise _restart_error(f"Failed to restore stopped runtime {cid} as {name}")
+        raise
+    if executor.remove_container(cid, force=False).exit_code:
+        raise _restart_error(f"Replacement running; failed to remove stopped runtime {cid}")
+
+
+def resolve_mount_docker_sock(workspace: Optional[str | Path]) -> bool:
+    """D-22: read ``defaults.mount_docker_sock`` for this workspace.
+
+    Default-on: a missing or unreadable config never silently disables the
+    socket mount; only an explicit ``false`` in the user/workspace layer does.
+    """
+    from aisc.application.config_service import effective_defaults
+
+    value = effective_defaults(workspace=str(workspace) if workspace else None).get("mount_docker_sock")
+    return value if isinstance(value, bool) else True
+
+
+def inspect_socket_mount(executor: Any, name: str, runtime_id: str,
+                         container_id: str) -> Tuple[Dict[str, Any], bool]:
+    from aisc.domain.docker_ownership import LABEL_RUNTIME_ID
+
+    inspected = executor.inspect_container(name)
+    try:
+        info, = json.loads(inspected.stdout) if not inspected.exit_code else []
+        cid = info["Id"]
+        labels = info["Config"]["Labels"]
+        mounted = any(m["Destination"] == "/var/run/docker.sock" for m in info["Mounts"])
+        if (not container_id or not cid.startswith(container_id)
+                or labels.get(LABEL_RUNTIME_ID) != runtime_id):
+            raise ValueError
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise _restart_error("Cannot verify runtime identity and Docker socket mount") from None
+
+    return info, mounted
+
+
 def restart_runtime(
     runtime_id: str,
     executor: Any,
     registry_root: Path,
     ready_timeout: float = _READY_DEFAULT_TIMEOUT,
+    workspace: Optional[str] = None,
+    on_rebuild: Optional[Callable[[], None]] = None,
 ) -> RuntimeSnapshot:
-    """Restart the same container with its original config per §5.5.
+    """Reuse unchanged mounts; immutable Docker binds require replacement on drift."""
+    from aisc.domain.docker_ownership import runtime_labels
 
-    Waits for readiness before returning.
-    """
     name, container_id, meta, registry_state = _resolve_container_for_lifecycle(
         runtime_id, executor, registry_root
     )
-    result = executor.run_captured(["start", name], timeout=30.0)
+    ws = workspace or meta.get("workspace")
+    if workspace and meta.get("workspace") and Path(workspace) != Path(meta["workspace"]):
+        raise _restart_error("Runtime registry workspace mismatch")
+    enabled = resolve_mount_docker_sock(ws)
+    info, mounted = inspect_socket_mount(executor, name, runtime_id, container_id)
+    cid = info["Id"]
+    labels = info["Config"]["Labels"]
+
+    if mounted != enabled:
+        key = meta.get("workspace_key")
+        owner = meta.get("owner")
+        if (not re.fullmatch(r"[0-9a-f]{64}", key or "") or not owner or not ws
+                or cid != container_id
+                or name != container_name_for(runtime_id)
+                or not runtime_labels(runtime_id, owner, key).items() <= labels.items()):
+            raise _restart_error("Cannot safely replace an unverified runtime")
+        if on_rebuild:
+            on_rebuild()
+        # Recover creation-only options in memory. Never persist the MCP token.
+        host = info["HostConfig"]
+        mcp = next((v.partition("=")[2] for v in info["Config"]["Env"]
+                    if v.startswith("AISC_HOST_MCP_URL=")), None)
+        suffix = ":/etc/mihomo/config.yaml:ro"
+        proxy = next((b.removesuffix(suffix) for b in host.get("Binds") or []
+                      if b.endswith(suffix)), None)
+        start_runtime(
+            runtime_id, ws, meta["image"], meta["network"], meta["scope"], owner,
+            executor, registry_root, ready_timeout, proxy_config=proxy, host_mcp_url=mcp,
+            max_memory=str(host["Memory"]) if host["Memory"] else None,
+            max_cpus=host["NanoCpus"] / 1e9 if host["NanoCpus"] else None,
+            mount_docker_sock=enabled, _replacement=meta,
+        )
+        return inspect_runtime(runtime_id, executor, registry_root)
+
+    result = executor.run_captured(["start", cid], timeout=30.0)
     if result.exit_code != 0:
         raise CliError(
             message=f"Failed to restart runtime: {(result.stderr or '').strip()}",

@@ -3,7 +3,7 @@
  * R2: the main Extensions view owns installed assets. Discovery, categorized
  * recommendations, and source maintenance live in ExtensionMarketDialog.
  */
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useExtensionsStore, type ExtensionAction, type ExtensionsKind } from "../../stores/extensions";
 import { useRuntimeStore } from "../../stores/runtime";
@@ -33,13 +33,20 @@ const marketButtonRef = ref<HTMLButtonElement | null>(null);
 const selected = ref<ExtensionsItem | null>(null);
 
 onMounted(syncContext);
+onUnmounted(() => store.stopManagementWatch());
 watch([() => runtime.workspace, runtimeId], syncContext);
 function syncContext(): void {
   selected.value = null;
   expandedGroupId.value = null;
   if (runtime.workspace && runtimeId.value) store.setContext(runtime.workspace, runtimeId.value);
   else store.setContext("", "");
-  if (store.canLoad) void store.load();
+  if (store.canLoad) {
+    void store.load();
+    void store.startManagementWatch();
+    // Startup full-sync fallback (D-11): reconcile anything the watcher
+    // missed while the app was closed.
+    void store.syncManagementFolder().catch(() => {});
+  }
 }
 async function onTab(target: ExtensionsKind): Promise<void> {
   selected.value = null;
@@ -69,6 +76,11 @@ function updateCount(ids: string[]): number {
 }
 function openMarket(): void {
   marketOpen.value = true;
+  // Opening the market is the second full-sync fallback (D-11).
+  if (store.canLoad) void store.syncManagementFolder().catch(() => {});
+}
+async function openManagementFolder(): Promise<void> {
+  await store.openManagementFolder(runtime.workspace);
 }
 
 async function closeMarket(): Promise<void> {
@@ -100,6 +112,13 @@ async function closeMarket(): Promise<void> {
       >
         {{ store.updatesBusy ? t("extensions.updatesChecking") : t("extensions.checkUpdates") }}
       </button>
+      <button
+        type="button"
+        class="ui-button"
+        data-testid="open-cc-switch-folder"
+        :disabled="!runtime.workspace"
+        @click="openManagementFolder"
+      >{{ t("extensions.openFolder") }}</button>
       <button
         type="button"
         class="ui-button primary"

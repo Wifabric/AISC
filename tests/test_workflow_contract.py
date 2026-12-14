@@ -75,6 +75,12 @@ WORKBENCH_ONLY_PATHS = [
 ]
 
 
+def test_picker_upgrade_triggers_workbench_checks():
+    data = yaml.safe_load((WORKFLOW_DIR / "workbench-ci.yml").read_text(encoding="utf-8"))
+    for event in ("push", "pull_request"):
+        assert {"config/versions.env", "container/Dockerfile"} <= set((data.get("on") or data[True])[event]["paths"])
+
+
 def test_workbench_ci_covers_baseline_and_fixture_paths():
     """Changes to baseline tooling / contract fixtures must trigger CI."""
     paths = _push_paths("workbench-ci.yml")
@@ -171,3 +177,14 @@ def test_pypi_publish_is_dispatch_only_with_oidc_gates():
     assert "Final-only gate" in text
     # top-level permissions stay empty; jobs declare their own
     assert data.get("permissions") in ({}, None)
+
+
+def test_real_terminal_checks_are_wired():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    ci = (root / ".github/workflows/workbench-ci.yml").read_text(encoding="utf8")
+    release = (root / "scripts/local-gates.sh").read_text(encoding="utf8").split("# 发布前门禁（D-28）")[-1]
+    for text in (release, ci):
+        assert "run test:protocol" in text
+        assert "node --test scripts/acceptance/desktop/screen.test.mjs" in text
+        assert text.index("run build") < text.index("run test:protocol")

@@ -365,6 +365,13 @@ def _build_parser() -> _AiscArgumentParser:
     extd.add_argument("--kind", required=True, choices=["skills", "mcp", "plugins"])
     extd.add_argument("--id", required=True)
 
+    extsm = extsub.add_parser("sync-management",
+                              help="Reconcile the cc-switch management folder into Claude/Codex",
+                              allow_abbrev=False)
+    _extensions_common(extsm)
+    extsm.add_argument("--id", default=None,
+                       help="Only reconcile this skill folder (default: all)")
+
     extsi = extsub.add_parser("skill-install",
                               help="Install a skill (owner/name:directory)",
                               allow_abbrev=False)
@@ -674,6 +681,20 @@ def _build_parser() -> _AiscArgumentParser:
     mtsub = mtp.add_subparsers(dest="maintenance_command", title="maintenance commands",
                                parser_class=_AiscArgumentParser)
 
+    install = mtsub.add_parser("upgrade-install", help="Install a verified NSIS payload",
+                               allow_abbrev=False)
+    _add_global_args(install, is_subparser=True)
+    for option in ("--install-dir", "--stage"):
+        install.add_argument(option, type=Path, required=True)
+
+    install.add_argument("--register", nargs=3, metavar=("VERSION", "PATH_ACTION", "SIZE_KB"))
+
+    preflight = mtsub.add_parser("upgrade-preflight", help="Check installed offline packages",
+                                 allow_abbrev=False)
+    _add_global_args(preflight, is_subparser=True)
+    for option in ("--install-dir", "--manifest", "--report"):
+        preflight.add_argument(option, type=Path, required=True)
+
     mts = mtsub.add_parser("docker-scan", help="Read-only ownership classification",
                            allow_abbrev=False)
     _add_global_args(mts, is_subparser=True)
@@ -971,6 +992,8 @@ def _build_parser() -> _AiscArgumentParser:
                      help="Runtime ID (UUID v4, provided by Workbench)")
     rts.add_argument("--workspace", type=str, default=None,
                      help="Workspace path (default: current directory)")
+    rts.add_argument("--machine", type=str, default=None,
+                     help="Machine profile identity (remoteMachines name/host); omit for local")
     rts.add_argument("--image", type=str, default="super-claude:latest",
                      help="Docker image (default: super-claude:latest)")
     rts.add_argument("--network", type=str, choices=["direct", "proxy"],
@@ -996,6 +1019,8 @@ def _build_parser() -> _AiscArgumentParser:
     _add_global_args(rtl, is_subparser=True)
     rtl.add_argument("--workspace", type=str, default=None,
                      help="Workspace path (default: current directory)")
+    rtl.add_argument("--machine", type=str, default=None,
+                     help="Machine profile identity (remoteMachines name/host); omit for local")
     rtl.add_argument("--owner", type=str, default=None,
                      help="Filter by owner (e.g. workbench)")
 
@@ -1097,6 +1122,8 @@ def _build_parser() -> _AiscArgumentParser:
                       help="Workspace path (default: current directory)")
     rtrc.add_argument("--instance-id", type=str, required=True,
                       help="This Workbench instance's UUID v4")
+    rtrc.add_argument("--machine", type=str, default=None,
+                      help="Machine profile identity (remoteMachines name/host); omit for local")
     rtrc.add_argument("--workspace-key", type=str, default=None,
                       help="Optional cross-check: expected sha256 workspace key")
 
@@ -1111,6 +1138,8 @@ def _build_parser() -> _AiscArgumentParser:
                       help="Workspace path (default: current directory)")
     rtlg.add_argument("--instance-id", type=str, default=None,
                       help="This Workbench instance's UUID v4")
+    rtlg.add_argument("--machine", type=str, default=None,
+                      help="Machine profile identity (remoteMachines name/host); omit for local")
     rtlgsub = rtlg.add_subparsers(dest="runtime_lease_command",
                                   title="runtime lease commands",
                                   parser_class=_AiscArgumentParser)
@@ -1127,6 +1156,8 @@ def _build_parser() -> _AiscArgumentParser:
                         help="Workspace path (default: current directory)")
         _p.add_argument("--instance-id", type=str, required=_req,
                         help="This Workbench instance's UUID v4")
+        _p.add_argument("--machine", type=str, default=None,
+                        help="Machine profile identity (remoteMachines name/host); omit for local")
         _p.add_argument("--lease-id", type=str, default=None,
                         help="Lease ID (heartbeat/release match guard)")
 
@@ -2130,6 +2161,8 @@ def _cmd_extensions(
         data = ext_cmd.cmd_extensions_toggle(args)
     elif sub == "delete":
         data = ext_cmd.cmd_extensions_delete(args)
+    elif sub == "sync-management":
+        data = ext_cmd.cmd_extensions_sync_management(args)
     elif sub == "skill-install":
         data = ext_cmd.cmd_extensions_skill_install(args)
     elif sub == "skill-install-group":
@@ -2415,6 +2448,23 @@ def _cmd_maintenance(
     from aisc.domain.models import CliError
 
     sub = args.maintenance_command
+    if sub == "upgrade-install":
+        from aisc.application.upgrade_install import CLEANUP_PENDING, install_payload
+        from aisc.application.upgrade_registration import Registration, UserRegistry
+        registration = Registration(UserRegistry(), *args.register) if args.register else None
+        result, code, warnings = install_payload(args.stage, args.install_dir, registration)
+        if result.get("cleanup_pending"):
+            code = CLEANUP_PENDING
+        return result, code, warnings
+    if sub == "upgrade-preflight":
+        from aisc.application.upgrade_preflight import check_downloads
+        result = check_downloads(args.install_dir, args.manifest)
+        args.report.write_text(json.dumps(result), encoding="utf-8")
+        if result["conflicts"]:
+            # One relative path per NSIS FileReadUTF16LE, without ANSI conversion.
+            Path(str(args.report) + ".txt").write_text(
+                "\n".join(result["conflicts"]), encoding="utf-16-le")
+        return result, int(bool(result["conflicts"])), []
     executor = RealDockerExecutor()
     if sub == "docker-scan":
         data = docker_scan(executor, context=args.context,
@@ -2714,12 +2764,14 @@ def _cmd_runtime(
             host_mcp_url=getattr(args, "host_mcp_url", None),
             max_memory=getattr(args, "max_memory", None),
             max_cpus=getattr(args, "max_cpus", None),
+            machine=getattr(args, "machine", None),
         )
         return data, 0, []
     elif sub == "list":
         data = cmd_runtime_list(
             workspace=args.workspace,
             owner=args.owner,
+            machine=getattr(args, "machine", None),
         )
         return data, 0, []
     elif sub == "inspect":
@@ -2785,6 +2837,7 @@ def _cmd_runtime(
             workspace=args.workspace,
             instance_id=args.instance_id,
             workspace_key=args.workspace_key,
+            machine=getattr(args, "machine", None),
         )
         return data, 0, []
     elif sub == "lease":
@@ -2799,6 +2852,7 @@ def _cmd_runtime(
             workspace=args.workspace,
             instance_id=getattr(args, "instance_id", "") or "",
             lease_id=getattr(args, "lease_id", None),
+            machine=getattr(args, "machine", None),
         )
         return data, 0, []
     else:

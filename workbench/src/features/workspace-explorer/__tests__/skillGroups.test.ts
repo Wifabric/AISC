@@ -20,8 +20,21 @@ describe("b13 skill repository grouping", () => {
       "local",
     ]);
     expect(groups[0]?.items).toHaveLength(2);
-    expect(groups[2]?.name).toBe("本地/未记录仓库");
+    expect(groups[2]?.name).toBe("本地/local");
     expect(groups.every((group) => group.expanded !== undefined)).toBe(true);
+  });
+
+  it("labels each home-repo/local row 本地/<name> and keeps market labels (D-18)", () => {
+    const groups = groupSkillItems([
+      skill("grill-me", ""),
+      skill("caveman", ""),
+      skill("pdf", "anthropics/skills"),
+    ]);
+    expect(groups.map((group) => group.name)).toEqual([
+      "本地/grill-me",
+      "本地/caveman",
+      "anthropics/skills",
+    ]);
   });
 
   it("nests a repo's skills by the first directory segment (b16)", () => {

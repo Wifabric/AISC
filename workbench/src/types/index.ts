@@ -174,7 +174,7 @@ export interface ConversationRenameResult {
 export interface ConversationReadMessage {
   ordinal: number;
   role: "user" | "assistant" | "tool";
-  kind: "message" | "reasoning" | "tool_use" | "tool_result" | "skill" | "command" | "compact";
+  kind: "message" | "reasoning" | "tool_use" | "tool_result" | "skill" | "command" | "compact" | "prompt";
   text: string;
   name?: string | null;
   call_id?: string | null;
@@ -371,6 +371,7 @@ export interface PreflightReport {
  * Mirrors the CLI RuntimeSnapshot.to_dict(); no `ready` field (that is on the
  * start payload only). */
 export interface RuntimeSnapshot {
+  socket_rebuild_required?: boolean;
   runtime_id: string;
   state: RuntimeState;
   config: RuntimeConfig;
@@ -514,7 +515,7 @@ export interface ProviderStatus {
 
 /** R10 connection mode: one global single-select per agent. Shared by the
  * tab, the provider card and the routing settings panel. */
-export type RoutingMode = "direct" | "routing" | "aggregate";
+export type RoutingMode = "direct" | "routing";
 
 /** One provider row from the in-container adapter snapshot. The API key is
  * only ever represented as `api_key_mask` (**** + last 4). */
@@ -891,12 +892,12 @@ export interface OnboardingPatch {
 
 /** Installer handoff facts (NSIS → Workbench, non-sensitive, never a fact — D5-07). */
 export interface InstallerHandoff {
-  installer_source: string;
-  installed_version: string;
-  first_run: boolean;
-  docker_hint: string;
+  installerSource: string;
+  installedVersion: string;
+  firstRun: boolean;
+  dockerHint: string;
   present: boolean;
-  product_name: string;
+  productName: string;
 }
 
 // --- Stage 5 (A-ONB02): environment readiness (installed ≠ engine ready) ---

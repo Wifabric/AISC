@@ -42,6 +42,8 @@ const explorer = useWorkspaceExplorerStore();
 const runtime = useRuntimeStore();
 const settings = useSettingsStore();
 const wsStore = useWorkspacesStore();
+// D-20 subitem 4: the toolbar refresh drives the Provider pane.
+const providersTab = ref<InstanceType<typeof CcSwitchUiTab> | null>(null);
 
 const selectedPaths = ref<string[]>([]);
 const selectionAnchor = ref<string | null>(null);
@@ -899,6 +901,9 @@ function refreshFromMenu() {
   void explorer.refreshRoot();
 }
 
+const refreshLabel = computed(() =>
+  t(explorer.activeKind === "providers" ? "ccswitch.refreshList" : "explorer.refresh"));
+
 /** Toolbar refresh dispatches per active panel (2.2.0 b5 / D-4): the
  *  history tab rescans conversations, the Work Records tab reloads its
  *  collections + provider conversations, everything else refreshes the
@@ -916,6 +921,10 @@ function onToolbarRefresh() {
       void records.reload();
     });
     void explorer.loadConversations(true);
+    return;
+  }
+  if (explorer.activeKind === "providers") {
+    void providersTab.value?.refresh();
     return;
   }
   void explorer.refreshRoot();
@@ -1103,8 +1112,8 @@ function onTreeKeydown(e: KeyboardEvent) {
         <button
           class="ui-icon-button sm"
           type="button"
-          :aria-label="t('explorer.refresh')"
-          :title="t('explorer.refresh')"
+          :aria-label="refreshLabel"
+          :title="refreshLabel"
           :disabled="!runtime.workspace"
           @click="onToolbarRefresh()"
         >
@@ -1155,7 +1164,7 @@ function onTreeKeydown(e: KeyboardEvent) {
       class="explorer-body"
       :data-testid="explorer.activeKind === 'providers' ? 'providers-view' : 'extensions-view'"
     >
-      <CcSwitchUiTab v-if="explorer.activeKind === 'providers'" :visible="true" />
+      <CcSwitchUiTab v-if="explorer.activeKind === 'providers'" ref="providersTab" :visible="true" />
       <ExtensionsView v-else />
     </div>
     <!-- 10e: cross-fade between the tree and artifacts panels (out-in). -->
