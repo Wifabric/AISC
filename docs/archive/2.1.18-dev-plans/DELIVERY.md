@@ -37,9 +37,9 @@
 | 主开发/贡献者职责 | 主开发确定范围和整合，贡献者完成实现/必要自测后提 PR；小问题直接修正；统一 Preview 与最终验证 | 已完成；#75、[职责](../../workflows/development-roles.md)、[贡献者](../../workflows/contributor-workflow.md)、[PR intake](../../workflows/pr-intake.md) |
 | 仓库开发 Skill | 随仓库交付的开发流程入口，与 WIKI/职责一致；不要求每位贡献者各自发布 Preview | 已完成；[SKILL](https://github.com/Wifabric/AISC/blob/v2.1.19/skills/aisc-development/SKILL.md) |
 | 本次及以后完整交付标准 | 每次列整版成果、实际发布资产、源码与 PR、分项证据、全部文档、反馈、归档及遗留责任；供 leader 确认 | 已完成；[统一标准](../../workflows/development-roles.md#complete-version-delivery)，本清单首次执行 |
-| 用户手册与发布说明 | 安装包名称/路径、版本配对、升级步骤、模块及个人能力/主题教程；历史发布说明保留 | 已完成；[README](../../../README.md)、[Workbench Notes](../../releases/v2.1.18.md)、[CLI Notes](../../releases/v0.2.0.md) |
-| 开发手册与交接 | 当前分支、双轨版本、分发渠道、真实批准门和完整交付要求一致；历史快照明确标注 | 已完成；[WIKI](../../../DEVELOP_WIKI.md)、[交接](../../../AISC-开发流程交接.md) |
-| 日志与计划 | devlog、TODO、PRD、设计/架构、实现批次、测试、决定、PR 账本、来源与经验同步，保留历史真实结果 | 已完成；[devlog](../../devlog.md)、[TODO](../../todo.md)、[阶段索引](README.md)、[PR 账本](PR_INTAKE.md) |
+| 用户手册与发布说明 | 安装包名称/路径、版本配对、升级步骤、模块及个人能力/主题教程；历史发布说明保留 | 已完成；[README](../../../README.md)、[Workbench Notes](../releases/v2.1.18.md)、[CLI Notes](../releases/v0.2.0.md) |
+| 开发手册与交接 | 当前分支、双轨版本、分发渠道、真实批准门和完整交付要求一致；历史快照明确标注 | 已完成；[WIKI](../2.1.20-dev-plans/DEVELOP_WIKI.md)、[交接](../2.1.20-dev-plans/AISC-开发流程交接.md) |
+| 日志与计划 | devlog、TODO、PRD、设计/架构、实现批次、测试、决定、PR 账本、来源与经验同步，保留历史真实结果 | 已完成；[devlog](../../DEVLOG.md)、[TODO](../../TODO.md)、[阶段索引](README.md)、[PR 账本](PR_INTAKE.md) |
 | 随包说明 | 主题技能说明匹配普通会话独立/显式主题绑定，STATE 与技能版本 0.3.2 一致；新主题复制新版，用户旧副本不覆盖 | 已完成；#100；wheel/sdist 实际内容及副本行为检查 |
 
 真实多人协作效果尚未实测，本版只有单代理开发与自查，不能宣称独立评审或团队效率已验证。

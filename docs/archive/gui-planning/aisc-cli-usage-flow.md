@@ -762,12 +762,12 @@ Removed
 
 核心实现位置：
 
-- CLI 参数树与分发：[src/aisc/cli/main.py](../../src/aisc/cli/main.py)
-- JSON envelope 和 JSONL 事件：[src/aisc/cli/output.py](../../src/aisc/cli/output.py)
-- 传统构建与运行：[src/aisc/cli/commands/build.py](../../src/aisc/cli/commands/build.py)、[src/aisc/cli/commands/run.py](../../src/aisc/cli/commands/run.py)
-- Runtime 生命周期：[src/aisc/cli/commands/runtime.py](../../src/aisc/cli/commands/runtime.py)
-- Session 生命周期：[src/aisc/cli/commands/session.py](../../src/aisc/cli/commands/session.py)
-- Artifact 事实协议：[src/aisc/cli/commands/artifact.py](../../src/aisc/cli/commands/artifact.py)
-- Provider 与 cc-switch：[src/aisc/cli/commands/provider.py](../../src/aisc/cli/commands/provider.py)、[src/aisc/cli/commands/cc_switch.py](../../src/aisc/cli/commands/cc_switch.py)
-- 数据根和迁移：[src/aisc/cli/commands/data_root.py](../../src/aisc/cli/commands/data_root.py)
-- 面向用户的命令说明：[README.md](../../README.md)
+- CLI 参数树与分发：[src/aisc/cli/main.py](../../../src/aisc/cli/main.py)
+- JSON envelope 和 JSONL 事件：[src/aisc/cli/output.py](../../../src/aisc/cli/output.py)
+- 传统构建与运行：[src/aisc/cli/commands/build.py](../../../src/aisc/cli/commands/build.py)、[src/aisc/cli/commands/run.py](../../../src/aisc/cli/commands/run.py)
+- Runtime 生命周期：[src/aisc/cli/commands/runtime.py](../../../src/aisc/cli/commands/runtime.py)
+- Session 生命周期：[src/aisc/cli/commands/session.py](../../../src/aisc/cli/commands/session.py)
+- Artifact 事实协议：[src/aisc/cli/commands/artifact.py](../../../src/aisc/cli/commands/artifact.py)
+- Provider 与 cc-switch：[src/aisc/cli/commands/provider.py](../../../src/aisc/cli/commands/provider.py)、[src/aisc/cli/commands/cc_switch.py](../../../src/aisc/cli/commands/cc_switch.py)
+- 数据根和迁移：[src/aisc/cli/commands/data_root.py](../../../src/aisc/cli/commands/data_root.py)
+- 面向用户的命令说明：[README.md](../../../README.md)

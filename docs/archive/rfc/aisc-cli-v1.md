@@ -1,7 +1,7 @@
 # RFC: AISC CLI v1 机器消费协议
 
 > **协议标识**：`aisc.cli/v1`
-> **状态**：**S1 草案（draft）**—本版本用于契约讨论与特征测试录制。协议细节在 [S9](../plans/PLAN-p3-unified-cli.md#s9cli-机器协议稳定化p32) 之前可能发生兼容性变更；稳定化后本文档正式归档。**当前不声称 CLI 已实现或协议已冻结。**
+> **状态**：**S1 草案（draft）**—本版本用于契约讨论与特征测试录制。协议细节在 [S9](../completed/PLAN-p3-unified-cli.md#s9cli-机器协议稳定化p32) 之前可能发生兼容性变更；稳定化后本文档正式归档。**当前不声称 CLI 已实现或协议已冻结。**
 >
 > **动机**：为 CI/脚本/第三方调用提供可机器消费的稳定接口，不服务于 GUI（GUI 为远景规划，非实施目标）。
 >
@@ -370,10 +370,10 @@ S1 的 `tests/harness/test_runner.py` 可验证以下最小契约：
 
 ## 8. 参考资料
 
-- [PLAN-p3-unified-cli.md](../plans/PLAN-p3-unified-cli.md) — P3 统一 CLI 计划
+- [PLAN-p3-unified-cli.md](../completed/PLAN-p3-unified-cli.md) — P3 统一 CLI 计划
 - [ADR 001: Python stdlib CLI](../adr/001-python-stdlib-cli.md) — 运行时选型决策
-- [S1 切片说明](../plans/PLAN-p3-unified-cli.md#s1契约与特征测试p31) — 契约与特征测试范围
-- [S9 切片说明](../plans/PLAN-p3-unified-cli.md#s9cli-机器协议稳定化p32) — 协议正式稳定化
+- [S1 切片说明](../completed/PLAN-p3-unified-cli.md#s1契约与特征测试p31) — 契约与特征测试范围
+- [S9 切片说明](../completed/PLAN-p3-unified-cli.md#s9cli-机器协议稳定化p32) — 协议正式稳定化
 
 ---
 

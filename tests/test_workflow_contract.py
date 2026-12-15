@@ -5,6 +5,7 @@ changes. Parse the workflow YAML and assert the required path filters, so a
 missing `paths` entry fails the test instead of silently skipping CI.
 """
 
+import os
 from pathlib import Path
 import subprocess
 
@@ -135,11 +136,15 @@ def test_yazi_distribution_payload_is_staged_not_tracked():
     tracked = subprocess.run(
         ["git", "ls-files", "--", "container/downloads/yazi-*.zip"],
         cwd=REPO_ROOT,
-        check=True,
+        # Windows putenv drops empty Git config values after patch.dict restores
+        # the environment. Pass Python's intact mapping, including empty values.
+        env=os.environ.copy(),
+        check=False,
         capture_output=True,
         text=True,
-    ).stdout.strip()
-    assert tracked == ""
+    )
+    assert tracked.returncode == 0, tracked.stderr
+    assert tracked.stdout.strip() == ""
     versions = (REPO_ROOT / "config" / "versions.env").read_text(encoding="utf-8")
     assert "YAZI_X86_64_SHA256=" in versions
     assert "YAZI_ARM64_SHA256=" in versions

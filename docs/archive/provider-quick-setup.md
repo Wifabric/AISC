@@ -388,7 +388,7 @@ cc-switch -a claude provider list
 
 ## 相关文档
 
-- [AISC 用户手册](../README.md)
-- [AISC 开发者手册](../DEVELOP_WIKI.md)
+- [AISC 用户手册](../../README.md)
+- [AISC 开发者手册](2.1.20-dev-plans/DEVELOP_WIKI.md)
 - [cc-switch-cli 官方仓库](https://github.com/saladday/cc-switch-cli)
 - [Codesome 文档](https://doc.codesome.ai/)

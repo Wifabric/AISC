@@ -2,6 +2,16 @@
 import re
 
 
+def decision_file(plan):
+    current = plan / "DECISION.md"
+    legacy = plan / "decisions.md"
+    if current.exists() and legacy.exists():
+        raise ValueError("ambiguous decision files")
+    if legacy.exists() and plan.resolve().parent.parts[-2:] != ("docs", "archive"):
+        raise ValueError("legacy decision file outside archive")
+    return legacy if legacy.exists() else current
+
+
 def require_decision(plan, ref, kind, version, scope=None):
     if kind not in ("batch", "publish", "upgrade", "accept", "close", "waive"):
         raise ValueError("unknown decision type")
@@ -16,7 +26,7 @@ def require_decision(plan, ref, kind, version, scope=None):
         raise ValueError("invalid artifact digest")
     if not re.fullmatch(r"D-[1-9]\d*", ref or ""):
         raise ValueError("invalid decision ID")
-    text = (plan / "decisions.md").read_text(encoding="utf8")
+    text = decision_file(plan).read_text(encoding="utf8")
     sections = re.split(r"(?m)(?=^#{1,6} )", text)
     found = [s for s in sections if re.match(r"^#+ " + ref + r"\b", s)]
     if len(found) != 1:

@@ -9,6 +9,9 @@ set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
+# Reject orphan files before falling back to the last archived plan.
+python3 scripts/check-doc-layout.py || exit 1
+
 bad=0
 tauri_ver="$(grep -oE '"version": "[^"]+"' workbench/src-tauri/tauri.conf.json | sed 's/.*"version": "//; s/"$//')"
 
@@ -30,6 +33,15 @@ if [ -z "$readme" ]; then
 fi
 plan_dir="$(dirname "$readme")"
 
+dec="$plan_dir/DECISION.md"
+if [[ -f "$plan_dir/decisions.md" ]]; then
+  if [[ -e "$dec" || "$plan_dir" != docs/archive/* ]]; then
+    echo "DRIFT: 新计划只允许 DECISION.md，旧归档不得有两份裁定"
+    exit 1
+  fi
+  dec="$plan_dir/decisions.md"
+fi
+
 if ! python3 scripts/acceptance/status.py "$plan_dir"; then
   echo "DRIFT: preview 验收状态与计划入口不一致"
   bad=$((bad + 1))
@@ -43,9 +55,8 @@ fi
 
 # 1.6. 修复批次必须有「批次流程裁定」（retro 落实：漏选流程直接实现被主开发抓出）
 if grep -qE '^\*\*状态：阶段 [1-6].*修复批次' "$readme"; then
-  dec="$(find "$plan_dir" -maxdepth 1 -name decisions.md -print -quit 2>/dev/null)"
   if [ -z "$dec" ] || ! grep -qF '批次流程裁定' "$dec"; then
-    echo "MISSING flow-ruling: 状态行含「修复批次」但 decisions.md 缺「批次流程裁定」"
+    echo "MISSING flow-ruling: 状态行含「修复批次」但裁定文件缺「批次流程裁定」"
     bad=$((bad + 1))
   fi
 fi

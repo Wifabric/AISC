@@ -58,6 +58,24 @@ def test_changed_checkout_invalidates_gate(tmp_path, monkeypatch, marker):
     assert json.loads(report.read_text())["status"] == "UNKNOWN"
 
 
+def test_agent_preserves_child_exit_even_if_log_says_pass(tmp_path, monkeypatch):
+    monkeypatch.setattr(gates, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["gates"])
+    monkeypatch.setattr(gates, "state", lambda: dict(sha="head", dirty=[]))
+    monkeypatch.setattr(gates, "version", lambda _: "fixture")
+
+    def run(*args, stdout, **kwargs):
+        stdout.write(b"LOCAL GATES: PASS\\n")
+        return 7
+
+    monkeypatch.setattr(gates.subprocess, "call", run)
+    assert gates.main() == 1
+    report = next(tmp_path.rglob("gate-result.json"))
+    data = json.loads(report.read_text(encoding="utf8"))
+    assert (data["status"], data["exit_code"]) == ("FAIL", 7)
+    assert "exit 7" in report.with_name("evidence.md").read_text(encoding="utf8")
+
+
 def test_clean_evidence(tmp_path):
     path = tmp_path / "gate-result.json"
     log = tmp_path / "gate.log"
@@ -113,7 +131,7 @@ def test_preview_limit_and_reuse(monkeypatch):
     for number in (3, 4):
         with pytest.raises(SystemExit, match="already used"):
             preview.preflight(args, "2.2.2", number)
-    with pytest.raises(SystemExit, match="decisions.md"):
+    with pytest.raises(SystemExit, match="DECISION.md"):
         preview.preflight(args, "2.2.2", 5)
     refs["refs/heads/develop"] = "b" * 40
     with pytest.raises(SystemExit, match="changed"):
@@ -170,7 +188,7 @@ def test_only_matching_published_decision_authorizes(monkeypatch,tmp_path):
     from shutil import copyfile
     (tmp_path/"scripts/acceptance").mkdir(parents=True)
     copyfile(Path(__file__).parents[1]/"scripts/acceptance/decision.py",tmp_path/"scripts/acceptance/decision.py")
-    path="docs/plans/2.2.2-dev-plans/decisions.md"
+    path="docs/plans/2.2.2-dev-plans/DECISION.md"
     (tmp_path/path).parent.mkdir(parents=True)
     args=SimpleNamespace(commit="c"*40,publish=True,decision=path+"#D-8")
     monkeypatch.setattr(preview,"product_version",lambda:"2.2.2")
@@ -183,6 +201,9 @@ def test_only_matching_published_decision_authorizes(monkeypatch,tmp_path):
             preview.preflight(args,"2.2.2",7)
     (tmp_path/path).write_text(good,encoding="utf8")
     preview.preflight(args,"2.2.2",7)
+    (tmp_path/path).with_name("decisions.md").write_text(good, encoding="utf8")
+    with pytest.raises(SystemExit, match="ambiguous"):
+        preview.preflight(args,"2.2.2",7)
 
 
 final = script("release-final")
@@ -217,7 +238,7 @@ def test_final_only_latest_matching_ci(monkeypatch, delta):
 def test_final_replay_never_pushes(monkeypatch, tmp_path):
     plan = tmp_path/"docs/plans/1.2.3-dev-plans"
     plan.mkdir(parents=True)
-    decision = plan/"decisions.md"
+    decision = plan/"DECISION.md"
     valid = "### D-9 · 发布\n主开发「正式发布」\ndecision|D-9|publish|1.2.3|主开发|develop|正式发布"
     decision.write_text(valid, encoding="utf8")
     monkeypatch.setattr(final.release, "ROOT", tmp_path)
@@ -280,3 +301,10 @@ def test_vm_readiness_without_guest_never_authorizes(tmp_path):
         preview.check_readiness(version,path)
         with pytest.raises(SystemExit):
             preview.check_readiness("2.2.2-preview.8",path)
+
+
+@pytest.mark.parametrize("code,expected", [(0, "PASS"), (1, "FAIL")])
+def test_capture_bash_exit_independent_of_wrapper(code, expected):
+    actual, output = gates.gate_output(0, f"LOCAL GATES: PASS\r\nAISC_GATE_EXIT={code}\r\n")
+    assert actual == code
+    assert gates.verdict(actual, output) == expected

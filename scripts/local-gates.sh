@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # local-gates.sh — 一键本地全门禁（local-gates.ps1 的 Linux 对等版，2026-09-14
 # 为 Arch Linux 开发机补齐；覆盖面与 ps1 一致）：
-#   1. Python 全测（忽略 integration；PROJECT_MAP §5 登记的预存失败判绿）
+#   1. Python 全测（忽略 integration；预存失败清单当前为空）
 #   2. cargo test --lib（docker-gated 自动跳过）
 #   3. vitest run
 #   4. vue-tsc --noEmit
@@ -29,7 +29,13 @@ set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root" || exit 1
 
-trap 'rc=$?; if ((rc != 0 && rc != 3)); then echo "LOCAL GATES: FAIL" >&2; fi' EXIT
+gate_finished() {
+    local rc=$?
+    if ((rc != 0 && rc != 3)); then echo "LOCAL GATES: FAIL" >&2; fi
+    if [[ ${AISC_GATE_CAPTURE:-} == 1 ]]; then printf 'AISC_GATE_EXIT=%d\n' "$rc"; fi
+    exit "$rc"
+}
+trap gate_finished EXIT
 partial=()
 SCOPED=false
 RELEASE=false
@@ -93,7 +99,7 @@ step() {
     fi
 }
 
-# 已知预存失败（与 PROJECT_MAP §5 基线一致）：pytest 失败集合 ⊆ 本清单时判绿。
+# 已知预存失败（当前为空）：pytest 失败集合 ⊆ 本清单时判绿。
 # 当前无预存失败（2.2.0 已修复 2 个基线失败）；再出现预存失败时把 node id 加进来。
 KNOWN_PYTHON_FAILURES=''
 
@@ -153,7 +159,7 @@ if [ "$run_python" = yes ]; then
             rm -f "$py_log"
             exit 1
         fi
-        printf '\033[33m[已知预存失败] PROJECT_MAP §5 基线，判绿：\033[0m\n' >&2
+        printf '\033[33m[已知预存失败] KNOWN_PYTHON_FAILURES，判绿：\033[0m\n' >&2
         printf '%s\n' "$failed" | sed 's/^/  /' >&2
     fi
     rm -f "$py_log"

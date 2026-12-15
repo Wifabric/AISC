@@ -12,6 +12,6 @@
 | 桌面桥 | Tauri Rust lock 2.11.5、JS API lock 2.11.1；Rust stable | Cargo.lock 保留；记录实施时 `rustc -V`，仓库未锁到具体 rustc 补丁号 |
 | 运行层 | sidecar Python CLI + bundle + Docker/SSH executor | 同目标执行、已有锁/ownership/取消语义保留 |
 
-首次调研时 clone 尚无工具/依赖与构建产物；个人功能整合期间的环境准备另记整合记录。实施前按 [开发环境](../../../DEVELOP_WIKI.md) 配置，明确工具路径、Docker/WebView2 与编译器版本。
+首次调研时 clone 尚无工具/依赖与构建产物；个人功能整合期间的环境准备另记整合记录。实施前按 [开发环境](../2.1.20-dev-plans/DEVELOP_WIKI.md) 配置，明确工具路径、Docker/WebView2 与编译器版本。
 
 不拷贝原目录的凭据、真实工作区、未审核依赖或安装产物来冒充可重现构建。先运行所需批次的定向验证，再完成手册及 CI 要求的门禁；具体命令按该批最终文件调整。

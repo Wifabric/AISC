@@ -3,7 +3,7 @@
 > 状态：Accepted planning / 实施中（自 10a-baseline 起）
 > 规划日期：2026-08-21
 > 规划基线：当前 `develop`，计划参考提交 `172b291`
-> 来源分析：[`docs/plan/ui-visual-polish-upgrade.md`](../../../plan/ui-visual-polish-upgrade.md)
+> 来源分析：[`docs/plan/ui-visual-polish-upgrade.md`]（历史路径 `../../../plan/ui-visual-polish-upgrade.md`）
 > 正式主线：现有 Tauri 2 + Vue 3 + TypeScript Workbench
 
 ## 1. 阶段目标

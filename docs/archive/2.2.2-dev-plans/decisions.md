@@ -474,7 +474,7 @@ decision|D-46|upgrade|2.2.2-preview.6|主开发|E:/AISC Workbench|允许直接�
 <a id="U-26"></a>
 ### U-26 · 已运行的代理阻断路由队列同步
 
-来源为 2026-12-13 [主开发手测](../../todo.md)。路由故障已复现，建议优先纳入本期，待裁定。使用 [preview.6](preview6.md) 同一镜像、cc-switch 5.13.0，无网络、无挂载。以下脚本在一次性容器内连续两次独立复现（每次新建容器）。未读取用户工作区端口或配置。
+来源为 2026-12-13 [主开发手测](../TODO/pre-2.2.2-close.md)。路由故障已复现，建议优先纳入本期，待裁定。使用 [preview.6](preview6.md) 同一镜像、cc-switch 5.13.0，无网络、无挂载。以下脚本在一次性容器内连续两次独立复现（每次新建容器）。未读取用户工作区端口或配置。
 
 ```sh
 export CC_SWITCH_CONFIG_DIR=/root/.cc-switch CLAUDE_CONFIG_DIR=/root/.claude
@@ -603,7 +603,7 @@ decision|D-55|close|2.2.2|主开发|2.2.2-preview.7|进入下一个阶段
 <a id="D-56"></a>
 ### D-56 · 2026-12-14 · U-28 转下一版
 
-主开发答「作为已知限制写入发布说明，转下一版修复」。已列入[发布说明草稿](../../releases/v2.2.2.md)及[待办](../../todo.md)，未开新批。
+主开发答「作为已知限制写入发布说明，转下一版修复」。已列入[发布说明草稿](../../releases/v2.2.2.md)及[待办](../../TODO.md)，未开新批。
 
 <a id="D-57"></a>
 ### D-57 · 2026-12-14 · U-29 与缺测项
@@ -658,6 +658,6 @@ decision|D-61|upgrade|2.2.2|主开发|E:/AISC Workbench|允许覆盖本机 previ
 | D-1 至 D-22 | 版本和范围见 [INTAKE](INTAKE.md) 与[批次表](README.md)。D-9 家目录仓的 check-git-auth.sh 已有 --fix，D-10 环境表已分列。D-12 的偶发卡住继续观察，D-20 的聚合方案由 D-27 取代。未覆盖实测不作通过声明。 |
 | D-23 至 D-53 | 保留预览来源、三轮修复范围、授权和验收差异。preview.3 为本地包，正式 CI 预览标签共六个。 |
 | D-54 至 D-61 | [签收](preview7.md)、[正式发布和验证](final.md)完成。U-28 转期，U-25、U-29 的隔离补验保留。 |
-| D-62 至 D-64 | [复盘六项](WRITEBACK.md#retro-results)已落实。后续输入见[待办](../../todo.md)。 |
+| D-62 至 D-64 | [复盘六项](WRITEBACK.md#retro-results)已落实。后续输入见[待办](../../TODO.md)。 |
 
 [反馈站回写](https://github.com/Wifabric/aisc-issues-feedback/commit/a1d0aef0126aa74e5c7dea2b5ee00feaecdc5035)共 11 条。需求 #12 和反馈 #53–59、#61 已上线或解决。#23、#60 已回复，分别保留偶发卡顿观察和 Claude 首次刷新限制。未改同号的反馈 #12 或自动索引。

@@ -6,7 +6,7 @@
 
 2026-11-09：用户明确批准发布，Workbench [2.1.18 正式 Release](https://github.com/Wifabric/AISC/releases/tag/v2.1.18) 已上线并设为 Latest，源码 `52a5de6ed4fe47fb44b6caedfa14e80624122bc6`，随包 CLI 0.2.0。正式下载、SHA-256、发布说明和安装构建验证通过，真实公开更新数据经旧版与本版生产解析逻辑验证通过。产品与 Preview.13 用户验收已完成；本轮为单代理开发/自查，不称独立评审。
 
-CLI 0.2.0 的正式 PyPI 渠道继续单独跟踪，本轮未操作该渠道。2026-11-09 用户确认权限已授予并要求完成回写；复核账号具有写权限后，以[反馈提交](https://github.com/Wifabric/aisc-issues-feedback/commit/d7a4592f39204d9ccb746ae59d046acab6ba4ed8)更新本版八条状态及最终回复。站点列表和八条详情均已回读：七条“已解决”、一条“已上线”，修复说明和 2.1.18 正式链接完整。只改 status/updated_at 并追加回复，原文、附件、投票和历史内容保留，自动索引未手改。功能开发及已完成交付材料归档，外部待办继续在 [TODO](../../todo.md) 和本目录 [发布记录](release-readiness.md) 中保留；归档不代表整版外部闭环完成。整版成果及 leader 确认入口见 [DELIVERY](DELIVERY.md)。
+CLI 0.2.0 的正式 PyPI 渠道继续单独跟踪，本轮未操作该渠道。2026-11-09 用户确认权限已授予并要求完成回写；复核账号具有写权限后，以[反馈提交](https://github.com/Wifabric/aisc-issues-feedback/commit/d7a4592f39204d9ccb746ae59d046acab6ba4ed8)更新本版八条状态及最终回复。站点列表和八条详情均已回读：七条“已解决”、一条“已上线”，修复说明和 2.1.18 正式链接完整。只改 status/updated_at 并追加回复，原文、附件、投票和历史内容保留，自动索引未手改。功能开发及已完成交付材料归档，外部待办继续在 [TODO](../../TODO.md) 和本目录 [发布记录](release-readiness.md) 中保留；归档不代表整版外部闭环完成。整版成果及 leader 确认入口见 [DELIVERY](DELIVERY.md)。
 
 已验收候选为 **Preview.13**；S16 经 #98 集成，随后用户确认通过。正式版本配对与发布准备见 [release-readiness](release-readiness.md)。
 
@@ -67,7 +67,7 @@ b3 → b10 的连续实施顺序已执行完成。隔离安装与本人验收已
 
 PLANNED 只表示计划落档；按已确认方案实施，不把计划或自动化通过写成用户验收通过。
 
-范围的总账是 [todo](../../todo.md)，方案以本目录为准；[devlog](../../devlog.md) 只记录实际完成的工作。历史阶段的通过或免测结论均不继承为本阶段 PASS。
+范围的总账是 [todo](../../TODO.md)，方案以本目录为准；[devlog](../../DEVLOG.md) 只记录实际完成的工作。历史阶段的通过或免测结论均不继承为本阶段 PASS。
 
 
 本版流程整合与角色安排见 [team-workflow](team-workflow.md)；本轮由同一代理兼任执行与技术自查，用户已完成统一 Preview 验收，真实多人协作试用未执行。

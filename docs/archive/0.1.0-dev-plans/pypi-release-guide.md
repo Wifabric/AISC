@@ -73,7 +73,7 @@
 - `compatible_cli_versions` 匹配语义首版取**精确匹配**(见 3.3.2),与承诺一页写死。
 
 ### D-4 PyPI 长描述内容(readme = README.md 即项目首页)
-- 两处相对链接在 PyPI 必然 404:README.md:10 `[VERSION](VERSION)`、:328 `[LICENSE](LICENSE)` → 改绝对 URL。
+- 两处相对链接在 PyPI 必然 404:README.md:10 `[VERSION](../../../src/aisc/VERSION)`、:328 `[LICENSE](../../../LICENSE)` → 改绝对 URL。
 - `## 推荐服务`(:330-363)含返佣/邀请推广链接,**将原样出现在公开 PyPI 包首页**。**推荐:面向 PyPI 的 readme 去掉该小节**(独立 README-PYPI.md 或发布 checklist 注明);这是观感与信任问题,twine check 不会发现。
 - metadata description 是英文而正文纯中文且以 Workbench 为主线 → 首发时确认语言一致性与 CLI 场景落地页适配。
 
@@ -358,7 +358,7 @@ fetch 流程:按当前 `__version__` 在 GitHub Releases(`wangyuncepu/AISC`)找 
 | 4 | 从 sdist 提取目录重建 wheel → `aisc-2.1.11.dev0-py3-none-any.whl`(动态版本不退化) | 提取到临时目录后 `python -m build --wheel` |
 | 5 | wheel 元数据:Name=aisc, Version=2.1.11.dev0, Requires-Python>=3.11, deps 三项+dev extra;VERSION 落 `.data/data/aisc/VERSION`(即 sys.prefix/aisc/,site-packages 外) | 解包 METADATA 与文件清单 |
 | 6 | setuptools 84 构建告警:license TOML table 弃用(2027-02-18 大限)+ License classifier 弃用 | `python -m build` stderr |
-| 7 | README 推广小节含返佣/邀请链接(:330-363);相对链接 :10 `[VERSION](VERSION)`、:328 `[LICENSE](LICENSE)`;"安装 AISC 本身不需要 Python"( :46) | sed/grep |
+| 7 | README 推广小节含返佣/邀请链接(:330-363);相对链接 :10 `[VERSION](../../../src/aisc/VERSION)`、:328 `[LICENSE](../../../LICENSE)`;"安装 AISC 本身不需要 Python"( :46) | sed/grep |
 | 8 | `__init__.py:35` 硬编码 `metadata.version("aisc")`;tauri.conf.json:4 `"2.1.11-dev"` | sed |
 
 其余代码级行为断言(解析链、降级行为、硬编码位置、CI 结构等)均由分析-核实双 agent 对照源码逐条确认,证据随 finding 保留(58/58 confirmed)。

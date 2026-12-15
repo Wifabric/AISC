@@ -8,7 +8,7 @@ The three-piece contract, mechanically checked:
      publish pipeline's pre-build guard)
 
 The Workbench app version (workbench/src-tauri/tauri.conf.json) left this
-contract on 2026-09-18 (dual-track ruling, DEVELOP_WIKI §8.4): it follows
+contract on 2026-09-18 (dual-track ruling, PROJECT_MAP §9): it follows
 the Workbench 2.1.x stage line, not the CLI version.
 
 Exits 1 with a per-check report on any mismatch.

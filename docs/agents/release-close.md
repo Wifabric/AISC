@@ -1,19 +1,51 @@
 # 发布与结项
 
-- **发布后验证**：全新安装 + 覆盖升级由主开发在 Windows 执行、或明确裁定跳过（容器无 Windows，不可做）。
-- 发布前门禁：`bash scripts/local-gates.sh --release`（全量门禁 + `scripts/check-release-deps.sh`：3 件离线依赖当前版 vs 最新版 + 备用镜像探活；红即停）
+- **发布后验证**：全新安装和覆盖升级由主开发在 Windows 核验。缺测或采用 CI 证据需单独记录主开发裁定，保留实际结果。
+- 发布前门禁：Windows 用 `pwsh -File scripts/agent-gates.ps1 -Release`，Linux 用 `bash scripts/local-gates.sh --release`（全量门禁 + `scripts/check-release-deps.sh`：3 件离线依赖当前版 vs 最新版 + 备用镜像探活；红即停）
 - 监听 CI 构建：轮询 `gh run view <id> --json conclusion` 判 `success/failure`；别用 `gh run watch --exit-status | tail`（管道退出码被 tail 吞掉，误判成败）
 - **任何判断成败的命令都别接 `| tail`**：`bash scripts/local-gates.sh 2>&1 | tail` 同理，门禁 `exit 1` 被 `tail` 的 `exit 0` 吞掉；要判成败就 `set -o pipefail` 或直接看 `PASS`/`PARTIAL`/`FAIL` 标记。
 
-### 结项归档
+## 打包与渠道
+
+| 工作流 | 触发和用途 |
+|---|---|
+| [Documentation](../../.github/workflows/documentation.yml) | develop、main 的 push 和 PR 及手动运行，检查文档归档、版本说明与计划证据。 |
+| [Workbench CI](../../.github/workflows/workbench-ci.yml) | 手动或匹配路径的 push、PR。核对提交及具体作业，含浏览器布局矩阵。 |
+| [Tests](../../.github/workflows/tests.yml) | 手动触发 Python 检查。 |
+| [CLI sidecar](../../.github/workflows/cli-sidecar.yml) | 手动或 develop、main 指定路径变更，检查随包 CLI。 |
+| [Bundle Linux/macOS](../../.github/workflows/bundle-linux-macos.yml) | 手动或匹配 push，构建跨平台包。 |
+| [Artifact](../../.github/workflows/artifact.yml) | 手动构建独立产物。 |
+| [NSIS](../../.github/workflows/nsis-installer.yml) | 手动或匹配标签，检查首装、升级矩阵和版本对应的资产。 |
+| [PyPI](../../.github/workflows/pypi-publish.yml) | 手动选择 CLI 发布渠道。随包版本不能证明已上传。 |
+
+本地从根目录运行 `python packaging/artifact.py --help`。stage 按清单收集 bundle，verify 核验清单、vendor 和禁入路径，build-onefile 构建 CLI，archive 打包独立产物。Windows 正式安装器使用 [Tauri NSIS 模板](../../workbench/src-tauri/nsis/)。构建网络与运行时代理分别检查，宿主代理不保证 BuildKit 可联网。
+
+预览与正式版分别核对主开发授权、目标 develop 提交、CI 结果和版本事实源。按 [验收流程](../../scripts/acceptance/README.md) 使用 release-preview.py 或 release-final.py，禁止重打标签。发布后核对 Release 类型、安装器与 SHA256、实际下载及安装证据。保留首测结果、干预、缺测和单项豁免。覆盖安装必须逐版授权。
+
+## 结项归档
+
+按[文档归档检查](dev-test.md#文档归档检查)逐目录核对现行文件、归档与例外，记录每项去向和依据。按两条产品线分别核对版本事实源。保留当前 CLI 和 Workbench 的发布说明，以及尚在验证的候选文件。已被取代的说明移至 [历史发布说明](../archive/releases/)，更新相对链接。不要改动已发布标签。计划目录只留索引与活动版本，专题记录和旧环境手册随交付归档。
+
+
+将正式版摘要与证据链接写入 [DEVLOG](../DEVLOG.md)，逐项核对 [TODO](../TODO.md)，保留转期原因和补验条件。归档后检查路径大小写、锚点及脚本引用。
 
 归档后在 docs/plans/README.md 链接归档首页。尚无下一版活动计划时，check-plan-consistency.sh 核对当前 Workbench 版本的归档、阶段 6 授权、正式标签与提交引用。历史验收材料和未提交工作须保留。清理前逐一检查开发分支可达性，预发布只删除本版已被正式版取代的 Release 条目。
 
 - 计划集归档：`docs/plans/<version>-dev-plans/` → `docs/archive/<version>-dev-plans/`
 - 合入 main：结项时先确认 develop CI 绿（`gh run list --branch develop --workflow=workbench-ci.yml --json conclusion` 判 `success`），红则先修再合；绿后 `git checkout main && git merge --no-ff develop && git push origin main`，使 main 反映本轮已发布版本
 - 清理 superseded 的 prerelease：`gh release delete <tag> --yes`（删 GitHub Release 条目，git tag 保留不删）
-- 清理开发分支：删当次产生的 `<version>-*` 分支（本地 `git branch -D` + 远端 `git push origin --delete`），保留 develop/main 与 tag
-- 回写反馈站状态：`Wifabric/aisc-issues-feedback`，改 `status`/`updated_at` + 追加「开发者回复」，索引不手改（自动同步）
+- 逐个核对本期分支与工作树，确认已合入、无未保存工作且获准清理后再删除。保留 develop、main 和标签。
+- 另获对外回复授权后回写反馈站状态：`Wifabric/aisc-issues-feedback`，改 `status`/`updated_at` + 追加「开发者回复」，索引不手改（自动同步）
+
+## 阶段 6 的 Docker 资源清理
+
+正式版验收完成且本期测试结束后，在执行过构建或验收的每台主机上核对 Docker 上下文。将结果记入本期归档的 `WRITEBACK.md`，先保存验收报告、构建日志和回滚所需信息。
+
+1. **清点**。用 `docker context show`、`docker image ls --no-trunc`、`docker ps -a --no-trunc` 和 `docker system df` 记录上下文、镜像标签与 ID、容器和缓存占用。对照本期工单、构建和验收记录确认归属。用 `docker inspect --format '{{.Image}}' <容器ID>` 核对实际引用，包含已停止的容器。
+2. **逐个处理**。检查 `aisc-dev-test:local`、`aisc-dev-test:rollback-*`、`aisc-qa:*`、临时检查镜像及工单专用的 `:base`、`:qa`。名称只用于筛选。确认属于本期、无容器引用、后续测试和回滚均不再需要后，复核标签仍指向清点时的 ID，再用 `docker image rm --no-prune <仓库:精确标签>` 逐个删除。共享、仍在用或归属不清的资源保留。
+3. **保护运行环境**。保留正式版 `super-claude:latest`、在用的其他正式版镜像和可复用的 `aisc-node-base:*`。不得强制删除、全局清扫、停止或移除用户容器，也不得删除卷、挂载目录或工作区数据。
+4. **单独核对构建缓存**。用 `docker buildx ls` 和 `docker buildx du --builder <构建器>` 核对范围。共享缓存默认保留。仅在明确授权覆盖目标构建器及清理范围、确认没有活跃构建后，才可用 `docker buildx prune --builder <构建器>` 按授权范围清理。不得将结项视为清空共享缓存的授权。
+5. **复查**。重跑清点命令，对照正式版镜像 ID、容器状态及缓存占用。记录已删标签、保留原因、失败或未检查项及后续负责人。没有本期资源也要记录。正式版或工作区异常时停止清理并报告。
 
 ## 正式版发布与只读回放
 

@@ -1,6 +1,6 @@
 # 2.2.0 切片（owner: wangyuncepu）
 
-主开发：wangyuncepu（单人开发，兼任全部切片 owner）。范围以阶段 [SPEC.md](../SPEC.md) 为唯一事实源；本文件只做切片划分，不复制范围。
+主开发：wangyuncepu（单人开发，兼任全部切片 owner）。范围以阶段 [SPEC.md](../../SPEC.md) 为唯一事实源；本文件只做切片划分，不复制范围。
 
 ## 切片
 
