@@ -144,15 +144,17 @@ class NsisStaticTests(unittest.TestCase):
         cleanup_block = self.text[self.text.index("StrCpy $DockerCleanupSkipped 0"):]
         self.assertIn("${AndIf} $UpdateMode <> 1", cleanup_block[:600])
 
-    def test_toolchain_option_is_independent(self):
-        self.assertIn("TOOLCHAIN_CLEANUP_CHECKBOX", self.text)
-        self.assertIn("$ToolchainCheckboxState", self.text)
-        self.assertIn("Call un.DeleteToolchains", self.text)
-        # never folded into the container/image cleanup path: the cleanup
-        # function BODY (to its FunctionEnd) never calls the toolchain path
-        body = self.text[self.text.index("Function un.CleanDockerResources"):]
-        body = body[: body.index("FunctionEnd")]
-        self.assertNotIn("DeleteToolchains", body)
+    def test_selected_data_requires_sidecar_confirmation_before_removals(self):
+        section = self.text.split("Section Uninstall\n", 1)[1].split("SectionEnd", 1)[0]
+        before, after = section.split("maintenance uninstall-data", 1)
+        self.assertIn("--personal", before)
+        self.assertIn("--toolchains", before)
+        self.assertIn("Abort", after.split("Call un.CleanDockerResources", 1)[0])
+        self.assertNotIn("Delete ", before)
+        self.assertNotIn("rmdir /r ", section.lower())
+        self.assertIn('DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "InstalledVersion"', after)
+        self.assertIn("Call un.RemoveInstDirFromPath", after)
+        self.assertIn("GetFileAttributesW", self.text.split("Function un.onInit", 1)[1])
 
     def test_upgrade_capture_precedes_file_overwrite(self):
         capture = self.text.index("Call CaptureOldImageId")
@@ -199,13 +201,18 @@ class NsisStaticTests(unittest.TestCase):
         self.assertLess(body.index("maintenance docker-rebuild"), body.index('"DockerHint" "rebuild_complete"'))
         self.assertNotIn("--old-image-id", body)
 
-    def test_uninstall_docker_checkbox_defaults_on(self):
-        """README 卸载契约: Docker 资源默认清理(预勾选, 取消勾选或
-        /KEEPDOCKER 才保留); toolchain 与 app-data 默认保留。2026-08-26
-        R3 smoke: 无 BM_SETCHECK 时全部默认未勾选, 与文档相反。"""
-        self.assertIn("${NSD_Check} $DeleteDockerCheckbox", self.text)
-        self.assertNotIn("${NSD_Check} $ToolchainCheckbox", self.text)
-        self.assertNotIn("${NSD_Check} $DeleteAppDataCheckbox", self.text)
+    def test_all_uninstall_cleanup_is_opt_in(self):
+        show = self.text.split("Function un.ConfirmShow", 1)[1].split("FunctionEnd", 1)[0]
+        self.assertNotIn("${NSD_Check}", show)
+        for control in ("DeleteAppDataCheckbox", "DeleteDockerCheckbox", "ToolchainCheckbox"):
+            self.assertIn("${NSD_Uncheck} $" + control, show)
+
+    def test_uninstall_preserves_unowned_path_text(self):
+        read = self.text.split("Function ${UN}PathRead", 1)[1].split("FunctionEnd", 1)[0]
+        self.assertIn("IfErrors", read.split("ReadRegStr $PathRaw", 1)[1])
+        remove = self.text.split("Function ${UN}RemovePathEntryExact", 1)[1].split("FunctionEnd", 1)[0]
+        self.assertNotIn("ExcludePathEntry", remove)
+        self.assertIn("StrCmpS", remove)
 
     def test_path_handles_are_pointer_sized(self):
         """2026-08-26 R4 smoke (critical): `i` System::Call slots truncate

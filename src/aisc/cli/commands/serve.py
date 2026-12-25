@@ -45,7 +45,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from aisc.application.cc_switch_provider import _OPS as _CC_SWITCH_PROVIDER_OPS
 from aisc.cli.output import build_envelope
-from aisc.domain.models import CliError
+from aisc.domain.models import CliError, WORKBENCH_CAPABILITIES
 
 #: Wire protocol version. Human labels v1.1 (PTY) / v1.2 (fs.*) were additive
 #: while the field stayed 1; v1.4 (PTY stream timeout/EINTR fix + session fork semantics)
@@ -602,6 +602,7 @@ def _serve_loop(stdin: Any, stdout: Any) -> int:
     runtime._emit({
         "type": "ready",
         "serve_protocol": SERVE_PROTOCOL,
+        "capabilities": WORKBENCH_CAPABILITIES,
         "cli_version": __version__,
         "home": os.path.expanduser("~"),
     })

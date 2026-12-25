@@ -1,0 +1,177 @@
+"""Replay anonymized reports at the same boundary used by release-final."""
+import json
+from pathlib import Path
+import runpy
+
+import pytest
+
+status = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/acceptance/status.py"))
+STEPS = ("build", "fresh", "reject_overwrite", "cancel_unchanged", "confirm_uninstall",
+         "separate_install", "data_restore", "file_conflict", "rollback")
+
+
+def candidate(version):
+    return dict(preview=1, version=version, commit="a"*40, sha256="b"*64, image_id="sha256:"+"c"*64,
+                decision="PENDING", intervention="none", **dict.fromkeys(
+                    ("source", "release", "fresh", "upgrade", "automation", "desktop", "manual", "recovery"), "PASS"))
+
+
+@pytest.mark.parametrize("version,expected", [
+    ("2.2.2-preview.1", "PENDING"), ("2.2.2", "PENDING"),
+    ("2.2.3-preview.1", "BLOCKED"), ("2.2.3", "BLOCKED"), ("2.10.0-preview.1", "BLOCKED"),
+])
+def test_overwrite_only_counts_for_old_target(version, expected):
+    assert status["summarize"](candidate(version)) == expected
+
+
+@pytest.fixture
+def replay():
+    record = candidate("2.2.3-preview.1")
+    del record["upgrade"]
+    identity = dict(commit=record["commit"], install=dict(version=record["version"], sha256=record["sha256"]))
+    full = dict(identity, suite="full", status="PASS", intervention="none", first_status="PASS",
+                intervened=False, unmodified_pass=True, image={"id": record["image_id"]},
+                checks=[dict(case=c, status="PASS") for c in status["cases"](True)])
+    migration = dict(identity, suite="migration", status="PASS",
+                     checks=[dict(case=c, status="PASS") for c in STEPS])
+    manual = dict(identity, suite="manual", status="PASS", checks=[dict(case="maintainer", status="PASS")])
+    return record, full, migration, manual
+
+
+def test_partial_reports_do_not_inherit_manual_or_desktop_pass(replay):
+    record, full, migration, manual = replay
+    result = status["from_reports"](record, full, migration)
+    assert result["migration"] == dict.fromkeys(STEPS, "PASS")
+    assert result["desktop"] == result["manual"] == "NOT RUN"
+    assert status["summarize"](result) == "BLOCKED"
+    assert status["from_reports"](*replay)["manual"] == "PASS"
+    assert status["from_reports"](record, full)["migration"] == dict.fromkeys(STEPS, "NOT RUN")
+
+
+@pytest.mark.parametrize("case", STEPS)
+def test_missing_step_cannot_be_replaced_by_overwrite(replay, case):
+    record, full, migration, manual = replay
+    record["upgrade"] = "PASS"
+    migration["checks"] = [c for c in migration["checks"] if c["case"] != case]
+    with pytest.raises(ValueError):
+        status["from_reports"](*replay)
+
+
+
+@pytest.mark.parametrize("suite_index", [1, 2, 3])
+def test_mixed_installer(replay, suite_index):
+    report = replay[suite_index]
+    report["install"] = dict(report["install"], sha256="d"*64)
+    with pytest.raises(ValueError, match="identity"):
+        status["from_reports"](*replay)
+
+
+@pytest.mark.parametrize("outcome", ["FAIL", "NOT RUN"])
+@pytest.mark.parametrize("case", STEPS)
+def test_required_result_survives_replay(replay, outcome, case):
+    migration = replay[2]
+    migration["status"] = outcome
+    next(c for c in migration["checks"] if c["case"] == case)["status"] = outcome
+    merged = status["from_reports"](*replay)
+    assert merged["migration"][case] == outcome
+    assert status["summarize"](dict(merged, desktop="PASS", recovery="PASS")) == "BLOCKED"
+
+
+@pytest.mark.parametrize("intervention", ["none", "files"])
+def test_retest_preserves_first_failure(replay, intervention):
+    record, full, migration, manual = replay
+    full.update(first_status="FAIL", previous_sha256="e"*64, intervention=intervention,
+                intervened=intervention != "none", unmodified_pass=False)
+    merged = status["from_reports"](*replay)
+    assert merged["first_status"] == "FAIL" and merged["automation"] == "PASS"
+    assert merged["intervention"] == intervention and merged["previous_sha256"] == "e"*64
+    assert status["summarize"](dict(merged, desktop="PASS", recovery="PASS")) == "BLOCKED"
+    del full["previous_sha256"]
+    with pytest.raises(ValueError):
+        status["from_reports"](*replay)
+
+
+
+def desktop(record, renderer, recovery=False):
+    checks = [dict(case=name, renderer=renderer, status="PASS", readyMs=1, launchMs=2,
+                   firstScreenMs=3, responseMs=4, inputResponse=True)
+              for name in ("bash-codex", "tab-codex", "bash-claude", "tab-claude", "bash", "providers")]
+    report = dict(suite="desktop", renderer=renderer, status="PASS", checks=checks,
+                  install=dict(version=record["version"], sha256=record["sha256"]),
+                  commit=record["commit"], image={"id": record["image_id"]},
+                  requested_window="visible", visible_at_end=True)
+    if recovery:
+        points = [dict(name=name, keys=keys, step=i, ansi=1, private=1, session="abcd1234",
+                       pid="1", sid="2", renderer=renderer)
+                  for i, (name, keys) in enumerate(zip(
+                      ("start", "auto", "repeatBefore", "manual", "end"), (1, 1, 2, 3, 3)))]
+        report.update(suite="recovery", status="PENDING", faultHits=dict(once=1, repeat=2, close=2),
+                      exercise=dict(samples=points, scales=[1.2, 1], closed=True, ended=True,
+                                    scroll=True, bottom=True, clipboard="PASS"))
+    return report
+
+
+def test_release_replays_all_seven_reports_and_requires_signoff(tmp_path, replay):
+    record, *reports = replay
+    version = record["version"]
+    record.update(release_decision="D-1", migration=dict.fromkeys(STEPS, "PASS"),
+                  first_status="PASS", intervened=False)
+    reports.extend(desktop(record, r, recovery) for r in ("DOM", "WebGL") for recovery in (False, True))
+    paths = []
+    for i, report in enumerate(reports):
+        path = tmp_path / f"report{i}.json"
+        path.write_text(json.dumps(report), encoding="utf8")
+        paths.append(path)
+    plan = tmp_path / "2.2.3-dev-plans"
+    plan.mkdir()
+    (plan / "DECISION.md").write_text(
+        f"### D-1\n「发布」\ndecision|D-1|publish|{version}|主开发|develop|发布\n"
+        f"### D-2\n「签收」\ndecision|D-2|accept|{version}|主开发|{record['sha256']}|签收\n",
+        encoding="utf8")
+
+    def register(expected):
+        (plan / "README.md").write_text(
+            f"**状态：阶段 4**\n**最新验收** [preview.1 · {expected}](preview1.md)", encoding="utf8")
+        (plan / "preview1.md").write_text(f"<!-- acceptance\n{json.dumps(record)}\n-->", encoding="utf8")
+
+    register("PENDING")
+    assert status["check"](plan, paths) == "PENDING"
+    record.update(decision="ACCEPTED", decision_id="D-2")
+    register("ACCEPTED")
+    assert status["check"](plan, paths) == "ACCEPTED"
+    for i in range(len(paths)):
+        with pytest.raises(ValueError):
+            status["check"](plan, paths[:i] + paths[i+1:])
+    record.pop("version")
+    record["decision"] = "PENDING"
+    register("PENDING")
+    with pytest.raises(ValueError, match="manifest"):
+        status["check"](plan)
+
+
+
+@pytest.mark.parametrize("key", ["sha256", "commit"])
+def test_blank_identity_cannot_bind_reports(replay, key):
+    record, *reports = replay
+    record[key] = ""
+    for report in reports:
+        target = report["install"] if key == "sha256" else report
+        target[key] = ""
+    with pytest.raises(ValueError):
+        status["from_reports"](*replay)
+
+
+@pytest.mark.parametrize("duplicate", ["migration", "manual"])
+def test_duplicate_reports_and_steps(replay, duplicate):
+    report = next(r for r in replay[1:] if r["suite"] == duplicate)
+    with pytest.raises(ValueError):
+        status["from_reports"](*replay, report)
+    report["checks"].append(report["checks"][0])
+    with pytest.raises(ValueError):
+        status["from_reports"](*replay)
+
+
+def test_first_failure_cannot_be_hidden_by_supporting_retest(replay):
+    replay[2].update(first_status="FAIL", intervention="files", intervened=True, previous_sha256="e"*64)
+    with pytest.raises(ValueError):
+        status["from_reports"](*replay)

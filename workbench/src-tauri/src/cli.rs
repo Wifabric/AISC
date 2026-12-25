@@ -6,7 +6,6 @@
 //! - 02-startup-flow.md §四.3 (discovery candidate order + selection rules)
 //! - 03-lifecycle-contract.md §十 (domain API + Workbench error shape)
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -157,6 +156,13 @@ pub struct VersionInfo {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CapabilityReport {
+    #[serde(skip)]
+    cli_error: Option<String>,
+    pub path: String,
+    pub source: Option<CandidateSource>,
+    pub serve_protocol: Option<u64>,
+    pub resources: &'static str,
+    pub capabilities: Value,
     pub required_ok: bool,
     pub runtime: bool,
     pub session: bool,
@@ -165,6 +171,7 @@ pub struct CapabilityReport {
     pub runtime_services: bool,
     pub missing_required: Vec<String>,
     pub missing_optional: Vec<String>,
+    pub restricted: Vec<&'static str>,
     pub version_info: Option<VersionInfo>,
     pub error: Option<WorkbenchError>,
 }
@@ -201,11 +208,14 @@ pub fn classify(caps: &Capabilities) -> (bool, Vec<String>, Vec<String>) {
 fn report_from_envelope(env: Envelope) -> CapabilityReport {
     if let Some(err) = env.errors.first() {
         let e = WorkbenchError::map_aisc(&err.code).with_detail(err.message.clone());
-        return failed_report(Some(e));
+        let mut report = failed_report(Some(e));
+        report.cli_error = Some(err.code.clone());
+        return report;
     }
     let data = env.data.unwrap_or(Value::Null);
     let caps: Capabilities = serde_json::from_value(data.get("capabilities").cloned().unwrap_or(Value::Null))
         .unwrap_or_default();
+    let capabilities = data["capabilities"].clone();
     let vi: VersionInfo = serde_json::from_value(data).unwrap_or_default();
     let (required_ok, missing_required, missing_optional) = classify(&caps);
     let error = if !required_ok {
@@ -214,6 +224,12 @@ fn report_from_envelope(env: Envelope) -> CapabilityReport {
         None
     };
     CapabilityReport {
+        cli_error: None,
+        path: String::new(),
+        source: None,
+        serve_protocol: None,
+        resources: "unchecked",
+        capabilities,
         required_ok,
         runtime: caps.runtime.as_deref() == Some(EXPECTED_RUNTIME),
         session: caps.session.as_deref() == Some(EXPECTED_SESSION),
@@ -222,6 +238,7 @@ fn report_from_envelope(env: Envelope) -> CapabilityReport {
         runtime_services: caps.runtime_services.as_deref() == Some(EXPECTED_RUNTIME_SERVICES),
         missing_required,
         missing_optional,
+        restricted: vec![],
         version_info: Some(vi),
         error,
     }
@@ -229,6 +246,12 @@ fn report_from_envelope(env: Envelope) -> CapabilityReport {
 
 fn failed_report(error: Option<WorkbenchError>) -> CapabilityReport {
     CapabilityReport {
+        cli_error: None,
+        path: String::new(),
+        source: None,
+        serve_protocol: None,
+        resources: "unchecked",
+        capabilities: Value::Null,
         required_ok: false,
         runtime: false,
         session: false,
@@ -237,6 +260,7 @@ fn failed_report(error: Option<WorkbenchError>) -> CapabilityReport {
         runtime_services: false,
         missing_required: vec!["runtime".into(), "session".into()],
         missing_optional: vec!["providerStatus".into(), "buildEvents".into(), "runtimeServices".into()],
+        restricted: vec![],
         version_info: None,
         error,
     }
@@ -246,9 +270,27 @@ fn failed_report(error: Option<WorkbenchError>) -> CapabilityReport {
 /// or protocol failure is returned as a structured `CapabilityReport` (never
 /// panics) so the UI can render a blocking page instead of crashing.
 pub async fn negotiate(executable: &Path, cancel: CancellationToken) -> CapabilityReport {
-    let argv = vec!["version".into(), "--format".into(), "json".into()];
-    match run_control(executable, argv, VERSION_TIMEOUT, cancel).await {
-        Ok(env) => report_from_envelope(env),
+    let argv = ["version", "--format", "json"];
+    let session = match crate::serve::pooled_local_session(crate::serve::global_pool(), executable).await {
+        Ok(session) => session,
+        Err(e) => return failed_report(Some(e)),
+    };
+    if let Some(report) = session.cli_report.get() { return report.clone(); }
+    match session.request("cli", &serde_json::json!({"argv": argv, "run_id": uuid::Uuid::new_v4().to_string()}), VERSION_TIMEOUT, &cancel).await {
+        Ok(env) => {
+            let mut report = report_from_envelope(env);
+            report.restricted = session.banner().restricted();
+            report.serve_protocol = Some(session.banner().serve_protocol);
+            if report.required_ok && report.version_info.as_ref().and_then(|v| v.cli_version.as_deref())
+                != Some(session.banner().cli_version.as_str()) {
+                report.required_ok = false;
+                report.error = Some(WorkbenchError::cli_protocol().with_detail("serve ready / version mismatch"));
+            }
+            if report.required_ok {
+                let _ = session.cli_report.set(report.clone());
+            }
+            report
+        },
         Err(e) => failed_report(Some(e)),
     }
 }
@@ -262,9 +304,6 @@ pub async fn negotiate(executable: &Path, cancel: CancellationToken) -> Capabili
 pub enum CandidateSource {
     Explicit,
     Saved,
-    #[serde(rename = "path")]
-    PathEnv,
-    Platform,
     /// Bundled CLI shipped with the Workbench (S4.1.a).
     Sidecar,
 }
@@ -275,7 +314,9 @@ pub struct Candidate {
     pub source: CandidateSource,
     pub valid: bool,
     pub version_info: Option<VersionInfo>,
-    pub capabilities: Option<Capabilities>,
+    pub capabilities: Value,
+    pub serve_protocol: Option<u64>,
+    pub resources: &'static str,
     pub error: Option<String>,
 }
 
@@ -287,140 +328,184 @@ pub struct DiscoveryReport {
     pub error: Option<WorkbenchError>,
 }
 
-/// Enumerate candidate CLI paths in priority order (02 §四.3 + S4.1.a):
-/// explicit arg > saved pin > bundled sidecar > process PATH > platform known
-/// locations. Dedups by canonical path. Pure (does not validate
-/// executability/version).
-pub fn enumerate_candidates(explicit: Option<&Path>, saved: Option<&Path>) -> Vec<(PathBuf, CandidateSource)> {
-    let mut extra: Vec<(PathBuf, CandidateSource)> = Vec::new();
-    if let Some(p) = sidecar_candidate() {
-        extra.push((p, CandidateSource::Sidecar));
-    }
-    if let Some(p) = path_candidate() {
-        extra.push((p, CandidateSource::PathEnv));
-    }
-    for p in platform_candidates() {
-        extra.push((p, CandidateSource::Platform));
-    }
-    enumerate_with(explicit, saved, &extra)
+/// Only a deliberate override may select an external program. Old releases
+/// persisted their own sidecar as a pin, so recognize it by file identity.
+#[derive(Debug)]
+pub struct CliSelection {
+    pub path: PathBuf,
+    pub source: CandidateSource,
+    bundled: bool,
 }
 
-/// Bundled CLI sidecar path (S4.1.a). Tauri `bundle.externalBin` places the
-/// sidecar next to the main binary under its **base name** (target triple
-/// stripped, e.g. `aisc.exe` on Windows — tauri-bundler 2.9.x NSIS layout);
-/// dev builds have no sidecar (None).
-pub(crate) fn sidecar_candidate() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    sidecar_candidate_in(exe.parent()?)
-}
-
-/// Pure lookup for tests: sidecar next to *exe_dir*. Accepts both the
-/// target-triple name (older layouts / manually staged resources) and the
-/// base name tauri-bundler 2.9.x actually installs.
-fn sidecar_candidate_in(exe_dir: &Path) -> Option<PathBuf> {
-    let name = format!("aisc-{}", target_triple());
-    let base = "aisc";
-    let candidates = [
-        exe_dir.join(&name),
-        exe_dir.join(format!("{name}.exe")),
-        exe_dir.join(base),
-        exe_dir.join(format!("{base}.exe")),
-    ];
-    candidates.into_iter().find(|p| p.is_file())
-}
-
-/// Target triple of this Workbench build (matches the sidecar name suffix).
-fn target_triple() -> &'static str {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    { return "x86_64-unknown-linux-gnu"; }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    { return "aarch64-unknown-linux-gnu"; }
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    { return "aarch64-apple-darwin"; }
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    { return "x86_64-apple-darwin"; }
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    { return "x86_64-pc-windows-msvc"; }
-    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
-    { return "aarch64-pc-windows-msvc"; }
-    #[allow(unreachable_code)]
-    "unknown-unknown"
-}
-
-fn enumerate_with(
-    explicit: Option<&Path>,
-    saved: Option<&Path>,
-    extra: &[(PathBuf, CandidateSource)],
-) -> Vec<(PathBuf, CandidateSource)> {
-    let mut out: Vec<(PathBuf, CandidateSource)> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut push = |path: PathBuf, src: CandidateSource| {
-        let key = dedup_key(&path);
-        if seen.insert(key) {
-            out.push((path, src));
+impl CliSelection {
+    pub fn select(explicit: Option<PathBuf>, saved: Option<PathBuf>, sidecar: PathBuf) -> Self {
+        let (raw, mut source) = if let Some(path) = explicit {
+            (path, CandidateSource::Explicit)
+        } else if let Some(path) = saved {
+            (path, CandidateSource::Saved)
+        } else {
+            (sidecar.clone(), CandidateSource::Sidecar)
+        };
+        let bundled = same_path(&raw.to_string_lossy(), &sidecar);
+        if bundled && source == CandidateSource::Saved {
+            source = CandidateSource::Sidecar;
         }
-    };
-    if let Some(p) = explicit {
-        push(p.to_path_buf(), CandidateSource::Explicit);
+        // Never pass a bare executable name to Command (implicit PATH search).
+        let path = std::fs::canonicalize(&raw).unwrap_or(raw);
+        Self { path, source, bundled }
     }
-    if let Some(p) = saved {
-        push(p.to_path_buf(), CandidateSource::Saved);
-    }
-    for (p, s) in extra {
-        push(p.clone(), *s);
-    }
-    out
 }
 
-fn dedup_key(path: &Path) -> String {
-    std::fs::canonicalize(path)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| path.to_string_lossy().into_owned())
+fn sidecar_candidate_in(dir: &Path) -> Option<PathBuf> {
+    let base = dir.join(if cfg!(windows) { "aisc.exe" } else { "aisc" });
+    if base.is_file() { return Some(base); }
+    // Development staging keeps the target suffix. An installed candidate
+    // must never fall through to an unsealed sibling when aisc.exe is lost.
+    if dir.join("wg-transcode.ps1").exists() {
+        return None;
+    }
+    let staged = dir.join(format!("aisc-{}{}", env!("AISC_TARGET_TRIPLE"), std::env::consts::EXE_SUFFIX));
+    staged.is_file().then_some(staged)
 }
 
-fn path_candidate() -> Option<PathBuf> {
-    path_candidate_in(std::env::var("PATH").ok().as_deref())
+fn bundled_path() -> Result<PathBuf, WorkbenchError> {
+    let exe = std::env::current_exe().map_err(|_| WorkbenchError::cli_not_found())?;
+    let dir = exe.parent().ok_or_else(WorkbenchError::cli_not_found)?;
+    let installed = dir.join(if cfg!(windows) { "aisc.exe" } else { "aisc" });
+    if !include_str!(concat!(env!("OUT_DIR"), "/cli-resources.json")).is_empty() {
+        return Ok(installed);
+    }
+    Ok(sidecar_candidate_in(dir).unwrap_or(installed))
 }
 
-fn path_candidate_in(path_var: Option<&str>) -> Option<PathBuf> {
-    let path = path_var?;
-    let sep = if cfg!(windows) { ';' } else { ':' };
-    let exe = if cfg!(windows) { "aisc.exe" } else { "aisc" };
-    for dir in path.split(sep) {
-        if dir.is_empty() {
-            continue;
-        }
-        let p = Path::new(dir).join(exe);
-        if p.exists() {
-            return Some(p);
+pub(crate) fn selected_cli(app: &AppHandle, path: Option<String>) -> Result<CliSelection, WorkbenchError> {
+    let explicit = explicit_cli_path(app, path);
+    let saved = if explicit.is_none() {
+        Settings::load(&config_dir(app)?)
+            .map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?
+            .aisc_cli_path().map(PathBuf::from)
+    } else { None };
+    Ok(CliSelection::select(explicit, saved, bundled_path()?))
+}
+
+#[derive(Deserialize)]
+struct BundleManifest {
+    schema_version: u64,
+    compatible_cli_versions: Vec<String>,
+}
+
+// Check every sealed resource once before the first bundled spawn. Do not cache
+// failures: retry after repair must work within the same Workbench process.
+fn verify_inventory(dir: &Path, inventory: &str) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let record: Value = serde_json::from_str(inventory).map_err(|e| e.to_string())?;
+    let files = record["resources"].as_object().ok_or("missing resources")?;
+    for (name, expected) in files {
+        let mut file = std::fs::File::open(dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash).map_err(|e| format!("{name}: {e}"))?;
+        if expected != &format!("{:x}", hash.finalize()) {
+            return Err(format!("{name}: SHA256 mismatch"));
         }
     }
-    None
+    Ok(())
 }
 
-fn platform_candidates() -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
-    if cfg!(target_os = "linux") {
-        let xdg = std::env::var("XDG_BIN_HOME").ok().filter(|s| !s.is_empty());
-        let base = xdg
-            .map(PathBuf::from)
-            .or_else(|| dirs::home_dir().map(|h| h.join(".local/bin")));
-        if let Some(b) = base {
-            out.push(b.join("aisc"));
+impl CliSelection {
+    fn check_bundle(&self) -> Result<Option<(String, BundleManifest)>, String> {
+        let dir = self.path.parent().ok_or("invalid CLI path")?;
+        let root = dir.join("aisc-bundle");
+        if self.bundled {
+            if let Some(override_root) = std::env::var_os("AISC_ROOT").filter(|s| !s.is_empty()) {
+                if !same_path(&override_root.to_string_lossy(), &root) {
+                    return Err("AISC_ROOT overrides the installed bundle. Clear AISC_ROOT and restart.".into());
+                }
+            }
         }
-    } else if cfg!(target_os = "macos") {
-        out.push(PathBuf::from("/usr/local/bin/aisc"));
-        if let Some(h) = dirs::home_dir() {
-            out.push(h.join(".local/bin/aisc"));
+        if !self.bundled && !root.exists() {
+            return Ok(None);
         }
-    } else if cfg!(target_os = "windows") {
-        if let Some(la) = std::env::var("LOCALAPPDATA").ok().filter(|s| !s.is_empty()) {
-            let la = PathBuf::from(la);
-            out.push(la.join("Programs/AISC/aisc.exe"));
-            out.push(la.join("AISC/aisc.exe"));
+        let manifest = std::fs::read(root.join("manifest.json"))
+            .map_err(|e| format!("manifest.json: {e}"))?;
+        let manifest: BundleManifest = serde_json::from_slice(&manifest)
+            .map_err(|e| format!("manifest.json: {e}"))?;
+        let version = std::fs::read_to_string(root.join("VERSION"))
+            .map_err(|e| format!("VERSION: {e}"))?.trim().to_owned();
+        if manifest.schema_version != 1 || version.is_empty()
+            || !manifest.compatible_cli_versions.contains(&version) {
+            return Err("manifest.json / VERSION mismatch".into());
         }
+        for marker in ["config/versions.env", "container/Dockerfile"] {
+            if !root.join(marker).is_file() { return Err(format!("missing {marker}")); }
+        }
+        if self.bundled {
+            const INVENTORY: &str = include_str!(concat!(env!("OUT_DIR"), "/cli-resources.json"));
+            static VERIFIED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+            if !INVENTORY.is_empty() && VERIFIED.get().is_none() {
+                verify_inventory(dir, INVENTORY)?;
+                let _ = VERIFIED.set(());
+            }
+        }
+        Ok(Some((version, manifest)))
     }
-    out.into_iter().filter(|p| p.exists()).collect()
+
+    pub(crate) fn installed_executable() -> Option<PathBuf> {
+        let selected = Self::select(None, None, bundled_path().ok()?);
+        selected.check_bundle().ok()??;
+        Some(selected.path)
+    }
+
+    pub async fn probe(&self) -> CapabilityReport {
+        let mut report = self.check().await;
+        report.path = self.path.to_string_lossy().into_owned();
+        report.source = Some(self.source);
+        if let Some(error) = report.error.as_mut() {
+            let detail = error.technical_detail.as_deref().unwrap_or("");
+            error.technical_detail = Some(format!("{} [{}] {detail}", report.path, source_label(self.source)));
+            error.message.push_str(if self.bundled {
+                "。请用 Workbench 安装器修复随包 CLI 与资源，或选择外部 CLI。"
+            } else if self.source == CandidateSource::Explicit {
+                "。请修复 --aisc-cli 路径，或移除该参数并重新启动。"
+            } else {
+                "。请修复外部 CLI 或切换至随包 CLI。"
+            });
+        }
+        report
+    }
+
+    async fn check(&self) -> CapabilityReport {
+        if !self.path.is_absolute() || !is_executable(&self.path) {
+            return failed_report(Some(WorkbenchError::cli_not_found()));
+        }
+        let bundle = match self.check_bundle() {
+            Ok(value) => value,
+            Err(reason) => {
+                let mut report = failed_report(Some(WorkbenchError::cli_not_found().with_detail(reason)));
+                report.resources = "mismatch";
+                return report;
+            }
+        };
+        let mut report = negotiate(&self.path, CancellationToken::new()).await;
+        if report.error.as_ref().is_some_and(|e| e.code == "WB_ERR_CLI_TIMEOUT") {
+            report = negotiate(&self.path, CancellationToken::new()).await;
+        }
+        let Some(info) = &report.version_info else { return report };
+        let cli = info.cli_version.as_deref().unwrap_or("");
+        let actual = info.bundle_version.as_deref().unwrap_or("");
+        let compatible = !cli.is_empty() && match bundle {
+            Some((version, manifest)) => actual == version
+                && manifest.compatible_cli_versions.iter().any(|v| v == cli)
+                && (!self.bundled || cli == include_str!("../../../src/aisc/VERSION").trim()),
+            None => actual == cli,
+        };
+        report.resources = if compatible { "matched" } else { "mismatch" };
+        if !compatible {
+            report.required_ok = false;
+            report.error = Some(WorkbenchError::cli_not_found()
+                .with_detail(format!("CLI {cli} / bundle {actual}: missing or incompatible resources")));
+        }
+        report
+    }
 }
 
 pub fn is_executable(path: &Path) -> bool {
@@ -438,70 +523,6 @@ pub fn is_executable(path: &Path) -> bool {
             Ok(m) => m.is_file(),
             Err(_) => false,
         }
-    }
-}
-
-/// Extract a validated `Candidate` from a `version --format json` envelope.
-/// Pure (no IO) so discovery result semantics are unit-testable without
-/// spawning a real CLI (CLI-A04: source / absolute path / version / caps).
-fn candidate_from_envelope(path: String, source: CandidateSource, env: Envelope) -> Candidate {
-    if let Some(err) = env.errors.first() {
-        return Candidate {
-            path,
-            source,
-            valid: false,
-            version_info: None,
-            capabilities: None,
-            error: Some(err.code.clone()),
-        };
-    }
-    let data = env.data.unwrap_or(Value::Null);
-    let caps: Capabilities = serde_json::from_value(data.get("capabilities").cloned().unwrap_or(Value::Null))
-        .unwrap_or_default();
-    let vi: VersionInfo = serde_json::from_value(data).unwrap_or_default();
-    Candidate {
-        path,
-        source,
-        valid: true,
-        version_info: Some(vi),
-        capabilities: Some(caps),
-        error: None,
-    }
-}
-
-/// Validate a candidate: executable check + `version --format json`. IO.
-/// KI-3: a TIMEOUT gets exactly one retry — the timed-out cold spawn has
-/// already triggered the AV scan/unpack, so the retry is warm in practice;
-/// genuinely broken candidates still fail on the second probe.
-pub async fn validate_candidate(path: PathBuf, source: CandidateSource) -> Candidate {
-    let path_str = path.to_string_lossy().into_owned();
-    if !is_executable(&path) {
-        return Candidate {
-            path: path_str,
-            source,
-            valid: false,
-            version_info: None,
-            capabilities: None,
-            error: Some("not executable".into()),
-        };
-    }
-    let argv = vec!["version".into(), "--format".into(), "json".into()];
-    let mut attempt = run_control(&path, argv.clone(), VERSION_TIMEOUT, CancellationToken::new()).await;
-    if let Err(e) = &attempt {
-        if e.code == "WB_ERR_CLI_TIMEOUT" {
-            attempt = run_control(&path, argv, VERSION_TIMEOUT, CancellationToken::new()).await;
-        }
-    }
-    match attempt {
-        Ok(env) => candidate_from_envelope(path_str, source, env),
-        Err(e) => Candidate {
-            path: path_str,
-            source,
-            valid: false,
-            version_info: None,
-            capabilities: None,
-            error: Some(e.code),
-        },
     }
 }
 
@@ -720,7 +741,10 @@ enum ControlTransport {
 fn control_transport_for(target: &CliTarget, argv: &[String]) -> ControlTransport {
     if is_long_extension_group_op(argv) {
         ControlTransport::Direct
-    } else if matches!(target, CliTarget::Local(_)) && argv.iter().any(|a| a == "--events") {
+    } else if matches!(target, CliTarget::Local(_))
+        && matches!(argv.first().map(String::as_str), Some("build" | "version"))
+        && argv.iter().any(|a| a == "--events")
+    {
         // Preserve the pre-R1 exception: Local streaming argv bypassed the
         // serve gate, while Remote control calls remained pooled.
         ControlTransport::Direct
@@ -729,33 +753,7 @@ fn control_transport_for(target: &CliTarget, argv: &[String]) -> ControlTranspor
     }
 }
 
-/// D-2 compatibility shim: a remote CLI installed BEFORE the machine
-/// dimension existed rejects `--machine` at argparse even though it reports
-/// the same VERSION (0.3.2 covers both sides of the D-2 commit), so the
-/// version hint cannot catch it. The error arrives as a usage envelope:
-/// `unrecognized arguments: --machine <name>`, localized to
-/// `无法识别的参数: …` under zh. Detect it and retry once without the pair —
-/// the pre-D-2 path-only identity.
-fn machine_flag_unrecognized(env: &Envelope) -> bool {
-    env.errors.iter().any(|e| {
-        e.code == "AISC_ERR_USAGE"
-            && e.message.contains("--machine")
-            && (e.message.contains("unrecognized") || e.message.contains("无法识别"))
-    })
-}
-
-/// Drop the `--machine <value>` pair. The value is ONE argv element no
-/// matter how many spaces the machine profile name contains.
-fn strip_machine_args(argv: &[String]) -> Option<Vec<String>> {
-    let idx = argv.iter().position(|a| a == "--machine")?;
-    let end = (idx + 2).min(argv.len());
-    let mut out = argv.to_vec();
-    out.drain(idx..end);
-    Some(out)
-}
-
-/// One control-plane dispatch over the classified transport. Split out so
-/// the D-2 `--machine` compatibility retry can re-run the exact same call.
+/// Dispatch the original arguments without downgrading workspace identity.
 async fn dispatch_control(
     target: &CliTarget,
     argv: Vec<String>,
@@ -791,27 +789,7 @@ pub async fn run_control_target(
     let run_id = uuid::Uuid::new_v4().to_string();
     let started_op = std::time::Instant::now();
     let result = crate::trace::timed("cli", &phase, async {
-        let mut result =
-            dispatch_control(target, argv.clone(), None, timeout, cancel.clone(), &run_id).await;
-        if let Ok(env) = &result {
-            if machine_flag_unrecognized(env) {
-                if let Some(stripped) = strip_machine_args(&argv) {
-                    crate::logging::append_event(
-                        "warn",
-                        "app",
-                        "cli_machine_flag_fallback",
-                        Some(&run_id),
-                        serde_json::json!({
-                            "phase": phase,
-                            "reason": "machine-flag-unrecognized",
-                        }),
-                    );
-                    result =
-                        dispatch_control(target, stripped, None, timeout, cancel, &run_id).await;
-                }
-            }
-        }
-        result
+        dispatch_control(target, argv, None, timeout, cancel, &run_id).await
     })
     .await;
     log_cli_op(&phase, &run_id, started_op, &result);
@@ -1273,82 +1251,41 @@ pub async fn cli_discover(
     app: AppHandle,
     explicit_path: Option<String>,
 ) -> Result<DiscoveryReport, WorkbenchError> {
-    let dir = config_dir(&app)?;
-    let settings = Settings::load(&dir).map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?;
-    let saved = settings.aisc_cli_path().map(PathBuf::from);
-    let explicit = explicit_cli_path(&app, explicit_path);
+    let choice = selected_cli(&app, explicit_path)?;
+    let report = choice.probe().await;
+    Ok(DiscoveryReport::from_probe(choice.source, report))
+}
 
-    let raw = enumerate_candidates(explicit.as_deref(), saved.as_deref());
-    let mut candidates = Vec::with_capacity(raw.len());
-    for (p, s) in raw {
-        candidates.push(validate_candidate(p, s).await);
+impl DiscoveryReport {
+    fn from_probe(source: CandidateSource, report: CapabilityReport) -> Self {
+        Self {
+            selected: report.required_ok.then(|| report.path.clone()),
+            candidates: vec![Candidate {
+                path: report.path,
+                source,
+                valid: report.required_ok,
+                version_info: report.version_info,
+                capabilities: report.capabilities,
+                serve_protocol: report.serve_protocol,
+                resources: report.resources,
+                error: report.cli_error.or_else(|| report.error.as_ref().map(|e| e.code.clone())),
+            }],
+            needs_confirm: false,
+            error: report.error,
+        }
     }
-
-    let valid_count = candidates.iter().filter(|c| c.valid).count();
-    let (selected, needs_confirm, error) = match (&saved, valid_count) {
-        (Some(pin), _) => {
-            let pin_valid = candidates
-                .iter()
-                .any(|c| c.valid && same_path(&c.path, pin));
-            if pin_valid {
-                (Some(pin.to_string_lossy().into_owned()), false, None)
-            } else {
-                (
-                    None,
-                    false,
-                    Some(
-                        WorkbenchError::cli_not_found()
-                            .with_detail(format!("pinned CLI invalid: {}", pin.display())),
-                    ),
-                )
-            }
-        }
-        (None, 1) => (
-            candidates.iter().find(|c| c.valid).map(|c| c.path.clone()),
-            false,
-            None,
-        ),
-        // KI-3: carry per-candidate probe results so "CLI not found" is
-        // diagnosable from the gate (which candidate, which error code).
-        (None, 0) => {
-            let mut err = WorkbenchError::cli_not_found();
-            let detail = candidates
-                .iter()
-                .map(|c| format!("{} [{}] -> {}", c.path, source_label(c.source), c.error.as_deref().unwrap_or("?")))
-                .collect::<Vec<_>>()
-                .join("; ");
-            if !detail.is_empty() {
-                err = err.with_detail(detail);
-            }
-            (None, false, Some(err))
-        }
-        (None, _) => (None, true, None), // >1 valid, no pin -> user must confirm
-    };
-
-    Ok(DiscoveryReport {
-        candidates,
-        selected,
-        needs_confirm,
-        error,
-    })
 }
 
 #[tauri::command]
 pub async fn cli_pin(app: AppHandle, path: String) -> Result<CapabilityReport, WorkbenchError> {
-    let raw = PathBuf::from(&path);
-    let canon = std::fs::canonicalize(&raw)
-        .map_err(|e| WorkbenchError::cli_not_found().with_detail(format!("canonicalize: {e}")))?;
-    if !is_executable(&canon) {
-        return Err(WorkbenchError::cli_not_found().with_detail("not executable"));
+    let choice = CliSelection::select(explicit_cli_path(&app, None), Some(path.into()), bundled_path()?);
+    let report = choice.probe().await;
+    if report.required_ok && choice.source != CandidateSource::Explicit {
+        let dir = config_dir(&app)?;
+        let mut settings = Settings::load(&dir).map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?;
+        settings.set_aisc_cli_path((!choice.bundled).then_some(report.path.as_str()));
+        settings.save(&dir).map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?;
     }
-    let report = negotiate(&canon, CancellationToken::new()).await;
-    if !report.required_ok {
-        return Ok(report); // surface the unsupported report, do not pin
-    }
-    let dir = config_dir(&app)?;
-    let mut settings = Settings::load(&dir).map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?;
-    settings.set_aisc_cli_path(Some(&canon.to_string_lossy()));
-    settings.save(&dir).map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?;
     Ok(report)
 }
 
@@ -1361,82 +1298,9 @@ pub async fn cli_clear_pin(app: AppHandle) -> Result<(), WorkbenchError> {
     Ok(())
 }
 
-/// Auto-select the highest-priority valid CLI candidate (S4.1.a sidecar >
-/// PATH > platform) and PERSIST it as the pin. Returns the selected path
-/// (already capability-checked) or an enriched cli_not_found.
-///
-/// KI-3 round 2 (2026-08-18): the REAL recurrence was `session::resolve_pin`
-/// racing negotiate — during the onboarding wizard negotiate is deferred, so
-/// the wizard env probe and the post-wizard preflight saw "no pin" and failed
-/// with a BARE cli_not_found (technical_detail: null); the manual re-detect
-/// passed because negotiate had by then written the pin. `session::resolve_cli`
-/// now delegates here whenever the pin is absent, so every CLI consumer
-/// converges on the same auto-selection instead of failing the race.
-pub async fn auto_select_and_pin(app: &AppHandle) -> Result<PathBuf, WorkbenchError> {
-    let dir = config_dir(app)?;
-    let mut settings = Settings::load(&dir).map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?;
-    let raw = enumerate_candidates(None, None);
-    let mut valid: Vec<PathBuf> = Vec::new();
-    let mut probed: Vec<Candidate> = Vec::new();
-    for (p, _) in raw {
-        let candidate = validate_candidate(p.clone(), CandidateSource::PathEnv).await;
-        if candidate.valid {
-            valid.push(p);
-        }
-        probed.push(candidate);
-    }
-    if let Some(first) = valid.first() {
-        // Pin only a COMPATIBLE CLI (same contract as negotiate below).
-        let report = negotiate(&first, CancellationToken::new()).await;
-        if !report.required_ok {
-            return Err(WorkbenchError::cli_not_found().with_detail(format!(
-                "candidate lacks required capabilities: {}",
-                first.display()
-            )));
-        }
-        settings.set_aisc_cli_path(Some(&first.to_string_lossy()));
-        settings.save(&dir).map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?;
-        return Ok(first.clone());
-    }
-    // KI-3: no valid candidate — say WHY each probe failed (path + error
-    // code), so a recurrence is diagnosable from the blocked gate instead of
-    // a bare "CLI not found". Empty candidate list stays a plain error.
-    let mut err = WorkbenchError::cli_not_found();
-    if !probed.is_empty() {
-        let detail = probed
-            .iter()
-            .map(|c| format!("{} [{}] -> {}", c.path, source_label(c.source), c.error.as_deref().unwrap_or("?")))
-            .collect::<Vec<_>>()
-            .join("; ");
-        err = err.with_detail(detail);
-    }
-    // lifecycle-logging: the zero-candidate / all-invalid state never reaches
-    // run_control, so without this line the timeline stays silent exactly
-    // when the UI reports「没有找到 aisc cli」.
-    crate::logging::append_event(
-        "error", "app", "cli_discovery_failed", None,
-        serde_json::json!({
-            "candidates": probed.len(),
-            "detail": err.technical_detail.as_deref().unwrap_or("no candidates enumerated"),
-        }),
-    );
-    Err(err)
-}
-
 #[tauri::command]
 pub async fn negotiate_capabilities(app: AppHandle) -> Result<CapabilityReport, WorkbenchError> {
-    let cancel = CancellationToken::new();
-    // `--aisc-cli` process arg outranks the saved pin (S4.1.a).
-    if let Some(explicit) = explicit_cli_path(&app, None) {
-        return Ok(negotiate(&explicit, cancel).await);
-    }
-    if let Ok(pin) = crate::session::resolve_pin(&app) {
-        return Ok(negotiate(&pin, cancel).await);
-    }
-    // No pin — or a STALE one (pinned file deleted by uninstall/upgrade;
-    // resolve_pin errs on it, KI-3 round 3): auto-select + persist, then report.
-    let first = auto_select_and_pin(&app).await?;
-    Ok(negotiate(&first, cancel).await)
+    Ok(selected_cli(&app, None)?.probe().await)
 }
 
 /// Short human label for a candidate source (diagnostic detail only). */
@@ -1444,8 +1308,6 @@ fn source_label(source: CandidateSource) -> &'static str {
     match source {
         CandidateSource::Explicit => "explicit",
         CandidateSource::Saved => "saved",
-        CandidateSource::PathEnv => "path",
-        CandidateSource::Platform => "platform",
         CandidateSource::Sidecar => "sidecar",
     }
 }
@@ -1454,7 +1316,6 @@ fn source_label(source: CandidateSource) -> &'static str {
 mod tests {
     use super::*;
     use serde_json::json;
-    use tempfile::tempdir;
 
     // -- 2.1.10 R1: CliTarget / SshTarget argv shapes ------------------------
 
@@ -1589,6 +1450,16 @@ mod tests {
             ControlTransport::Pooled
         );
 
+        assert_eq!(
+            control_transport_for(&local, &["version".into(), "--events".into()]),
+            ControlTransport::Direct
+        );
+        // A value that happens to look like a flag cannot bypass capability checks.
+        assert_eq!(
+            control_transport_for(&local, &["cc-switch".into(), "switch".into(), "--events".into()]),
+            ControlTransport::Pooled
+        );
+
         // Ordinary short control-plane calls remain pooled on both targets.
         let services = vec![
             "runtime".into(),
@@ -1673,57 +1544,6 @@ mod tests {
         assert_eq!(shell_quote("~x"), "'~x'");
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
         assert_eq!(shell_quote("*"), "'*'");
-    }
-
-    #[test]
-    fn machine_flag_usage_error_is_detected_and_stripped() {
-        let env = |message: &str| -> Envelope {
-            serde_json::from_value(serde_json::json!({
-                "meta": {"protocol": PROTOCOL, "command": "runtime", "exit_code": 2},
-                "errors": [{"code": "AISC_ERR_USAGE", "message": message}],
-            }))
-            .unwrap()
-        };
-        // Pre-D-2 CLI: argparse does not know the flag (both locales).
-        assert!(machine_flag_unrecognized(&env(
-            "unrecognized arguments: --machine 工位电脑"
-        )));
-        assert!(machine_flag_unrecognized(&env(
-            "无法识别的参数: --machine 工位电脑"
-        )));
-        // Unrelated usage errors keep their hard-fail path.
-        assert!(!machine_flag_unrecognized(&env(
-            "unrecognized arguments: --bogus"
-        )));
-        assert!(!machine_flag_unrecognized(&env("无法识别的参数: --bogus")));
-
-        // The value rides as one element; only the pair is dropped.
-        assert_eq!(
-            strip_machine_args(&[
-                "runtime".into(),
-                "list".into(),
-                "--machine".into(),
-                "工位电脑".into(),
-                "--format".into(),
-                "json".into(),
-            ]),
-            Some(vec![
-                "runtime".into(),
-                "list".into(),
-                "--format".into(),
-                "json".into(),
-            ])
-        );
-        assert_eq!(
-            strip_machine_args(&[
-                "runtime".into(),
-                "list".into(),
-                "--machine".into(),
-                "工位电脑".into(),
-            ]),
-            Some(vec!["runtime".into(), "list".into()])
-        );
-        assert_eq!(strip_machine_args(&["version".into()]), None);
     }
 
     #[test]
@@ -1938,69 +1758,7 @@ mod tests {
     }
 
     #[test]
-    fn enumerate_priority_and_dedup() {
-        let a = PathBuf::from("/x/aisc");
-        let b = PathBuf::from("/y/aisc");
-        let extra = vec![(PathBuf::from("/z/aisc"), CandidateSource::PathEnv)];
-
-        let r = enumerate_with(Some(&a), Some(&b), &extra);
-        assert_eq!(r.len(), 3);
-        assert_eq!(r[0].1, CandidateSource::Explicit);
-        assert_eq!(r[1].1, CandidateSource::Saved);
-        assert_eq!(r[2].1, CandidateSource::PathEnv);
-    }
-
-    #[test]
-    fn enumerate_dedups_same_path() {
-        let a = PathBuf::from("/x/aisc");
-        let r = enumerate_with(Some(&a), Some(&a), &[]);
-        assert_eq!(r.len(), 1);
-    }
-
-    #[test]
-    fn sidecar_priority_over_path_env() {
-        // S4.1.a: explicit > saved > sidecar > PATH > platform. enumerate_with
-        // takes the extras in order, so feeding sidecar first proves the order.
-        let explicit = PathBuf::from("/explicit/aisc");
-        let saved = PathBuf::from("/saved/aisc");
-        let extra = vec![
-            (PathBuf::from("/sidecar/aisc"), CandidateSource::Sidecar),
-            (PathBuf::from("/path/aisc"), CandidateSource::PathEnv),
-        ];
-        let r = enumerate_with(Some(&explicit), Some(&saved), &extra);
-        assert_eq!(r.len(), 4);
-        assert_eq!(r[0].1, CandidateSource::Explicit);
-        assert_eq!(r[1].1, CandidateSource::Saved);
-        assert_eq!(r[2].1, CandidateSource::Sidecar);
-        assert_eq!(r[3].1, CandidateSource::PathEnv);
-    }
-
-    #[test]
-    fn five_source_priority_is_strict_and_deduped() {
-        // CLI-A04: explicit > saved > sidecar > PATH > platform, dedup by path.
-        let explicit = PathBuf::from("/explicit/aisc");
-        let saved = PathBuf::from("/saved/aisc");
-        let extra = vec![
-            (PathBuf::from("/sidecar/aisc"), CandidateSource::Sidecar),
-            (PathBuf::from("/path/aisc"), CandidateSource::PathEnv),
-            (PathBuf::from("/platform/aisc"), CandidateSource::Platform),
-        ];
-        let r = enumerate_with(Some(&explicit), Some(&saved), &extra);
-        assert_eq!(r.len(), 5);
-        assert_eq!(r[0].1, CandidateSource::Explicit);
-        assert_eq!(r[1].1, CandidateSource::Saved);
-        assert_eq!(r[2].1, CandidateSource::Sidecar);
-        assert_eq!(r[3].1, CandidateSource::PathEnv);
-        assert_eq!(r[4].1, CandidateSource::Platform);
-        // Same path offered as both explicit and saved collapses to the
-        // higher-priority source (Explicit) — dedup keeps the first.
-        let r2 = enumerate_with(Some(&explicit), Some(&explicit), &extra);
-        assert_eq!(r2.len(), 4); // explicit (+3 extras), saved deduped away
-        assert_eq!(r2[0].1, CandidateSource::Explicit);
-    }
-
-    #[test]
-    fn candidate_from_envelope_carries_source_path_version_caps() {
+    fn discovery_report_carries_source_path_version_caps() {
         // CLI-A04: the discovery result exposes absolute path, source, version
         // and capabilities so the UI can render where the CLI came from.
         let body = json!({
@@ -2014,18 +1772,21 @@ mod tests {
             "errors": []
         });
         let env: Envelope = serde_json::from_value(body).unwrap();
-        let c = candidate_from_envelope("/abs/aisc".into(), CandidateSource::Explicit, env);
+        let mut probe = report_from_envelope(env);
+        probe.path = "/abs/aisc".into();
+        let report = DiscoveryReport::from_probe(CandidateSource::Explicit, probe);
+        assert_eq!(report.selected.as_deref(), Some("/abs/aisc"));
+        let c = report.candidates.into_iter().next().unwrap();
         assert!(c.valid);
         assert_eq!(c.path, "/abs/aisc");
         assert_eq!(c.source, CandidateSource::Explicit);
         assert_eq!(c.version_info.unwrap().cli_version.as_deref(), Some("2.1.5.dev0"));
-        let caps = c.capabilities.unwrap();
-        assert_eq!(caps.runtime.as_deref(), Some(EXPECTED_RUNTIME));
+        assert_eq!(c.capabilities["runtime"], EXPECTED_RUNTIME);
         assert_eq!(c.error, None);
     }
 
     #[test]
-    fn candidate_from_envelope_surfaces_error_code() {
+    fn discovery_report_surfaces_error_code() {
         // A CLI that answers with a stable error code is invalid + surfaced,
         // never silently treated as OK (fail closed).
         let body = json!({
@@ -2034,29 +1795,34 @@ mod tests {
             "errors": [{"code": "AISC_ERR_CAPABILITY_UNSUPPORTED", "message": "x"}]
         });
         let env: Envelope = serde_json::from_value(body).unwrap();
-        let c = candidate_from_envelope("/abs/aisc".into(), CandidateSource::PathEnv, env);
+        let report = DiscoveryReport::from_probe(CandidateSource::Saved, report_from_envelope(env));
+        assert!(report.selected.is_none());
+        assert!(report.error.is_some());
+        let c = report.candidates.into_iter().next().unwrap();
         assert!(!c.valid);
         assert_eq!(c.error.as_deref(), Some("AISC_ERR_CAPABILITY_UNSUPPORTED"));
         assert!(c.version_info.is_none());
-        assert!(c.capabilities.is_none());
+        assert!(c.capabilities.is_null());
     }
 
     #[test]
     fn sidecar_lookup_finds_file_named_with_triple() {
-        let dir = tempdir().unwrap();
-        let triple = target_triple();
+        let dir = tempfile::tempdir().unwrap();
+        let triple = env!("AISC_TARGET_TRIPLE");
         let name = format!("aisc-{triple}");
         let file = dir.path().join(if cfg!(windows) { format!("{name}.exe") } else { name.clone() });
         std::fs::write(&file, b"x").unwrap();
         let found = sidecar_candidate_in(dir.path());
         assert_eq!(found.as_deref(), Some(file.as_path()));
+        std::fs::write(dir.path().join("wg-transcode.ps1"), b"").unwrap();
+        assert!(sidecar_candidate_in(dir.path()).is_none());
     }
 
     #[test]
     fn sidecar_lookup_finds_base_name() {
         // tauri-bundler 2.9.x installs the externalBin sidecar under its base
         // name (triple stripped): `aisc` / `aisc.exe` next to the main binary.
-        let dir = tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(if cfg!(windows) { "aisc.exe" } else { "aisc" });
         std::fs::write(&file, b"x").unwrap();
         let found = sidecar_candidate_in(dir.path());
@@ -2065,33 +1831,73 @@ mod tests {
 
     #[test]
     fn sidecar_lookup_none_when_absent() {
-        let dir = tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
         assert!(sidecar_candidate_in(dir.path()).is_none());
     }
 
     #[test]
-    fn path_lookup_finds_first_match() {
-        let dir = std::env::temp_dir();
-        let exe = if cfg!(windows) { "aisc.exe" } else { "aisc" };
-        let fake = dir.join(exe);
-        std::fs::write(&fake, b"#!/bin/sh\n").ok();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755));
+    fn selection_keeps_missing_override_and_never_scans_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let explicit = dir.path().join("missing.exe");
+        let saved = dir.path().join("external.exe");
+        let bundled = dir.path().join("aisc.exe");
+        let choice = CliSelection::select(Some(explicit.clone()), Some(saved.clone()), bundled.clone());
+        assert_eq!(choice.path, explicit);
+        assert_eq!(choice.source, CandidateSource::Explicit);
+        let choice = CliSelection::select(None, Some(saved.clone()), bundled.clone());
+        assert_eq!(choice.path, saved);
+        assert_eq!(choice.source, CandidateSource::Saved);
+        for pin in [None, Some(bundled.clone())] {
+            let choice = CliSelection::select(None, pin, bundled.clone());
+            assert_eq!(choice.path, bundled);
+            assert_eq!(choice.source, CandidateSource::Sidecar);
         }
+    }
 
-        let path_var = dir.to_string_lossy().to_string();
-        let found = path_candidate_in(Some(&path_var));
-        assert_eq!(found, Some(fake.clone()));
-
-        let _ = std::fs::remove_file(&fake);
+    #[tokio::test]
+    async fn selected_cli_reports_broken_resources_before_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("aisc.exe");
+        let choice = CliSelection::select(None, None, exe.clone());
+        let report = choice.probe().await;
+        assert!(!report.required_ok);
+        assert!(report.error.unwrap().message.contains("修复"));
+        let choice = CliSelection::select(None, Some(exe.clone()), dir.path().join("other.exe"));
+        std::fs::write(&exe, b"not a CLI").unwrap();
+        let root = dir.path().join("aisc-bundle");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("manifest.json"), b"{}").unwrap();
+        let report = choice.probe().await;
+        assert_eq!(report.resources, "mismatch");
+        assert!(report.error.unwrap().technical_detail.unwrap().contains("manifest.json"));
     }
 
     #[test]
-    fn path_lookup_empty_returns_none() {
-        assert_eq!(path_candidate_in(Some("")), None);
-        assert_eq!(path_candidate_in(None), None);
+    fn candidate_inventory_detects_corruption_with_unchanged_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let inventory = r#"{"resources":{"aisc.exe":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}"#;
+        let file = dir.path().join("aisc.exe");
+        std::fs::write(&file, b"abc").unwrap();
+        verify_inventory(dir.path(), inventory).unwrap();
+        std::fs::write(&file, b"abd").unwrap();
+        assert!(verify_inventory(dir.path(), inventory).unwrap_err().contains("aisc.exe"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated AISC_TEST_CLI from this checkout"]
+    async fn selected_cli_uses_real_serve_and_reports_matching_resources() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from(std::env::var_os("AISC_TEST_CLI").unwrap());
+        let choice = CliSelection::select(Some(exe.clone()), Some(dir.path().join("absent.exe")), dir.path().join("aisc.exe"));
+        let report = choice.probe().await;
+        assert!(report.required_ok, "{:?}", report.error);
+        assert_eq!(report.source, Some(CandidateSource::Explicit));
+        assert_eq!(Path::new(&report.path), exe.canonicalize().unwrap());
+        assert_eq!(report.resources, "matched");
+        assert_eq!(report.serve_protocol, Some(4));
+        assert_eq!(report.capabilities["runtime"], "aisc.runtime/v1");
+        assert_eq!(report.version_info.unwrap().cli_version.unwrap(), include_str!("../../../src/aisc/VERSION").trim());
+        crate::serve::drain_pool().await;
     }
 
     // --- Stage 0 (S0.4, B-R04): resource budgets and truncation semantics ---

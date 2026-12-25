@@ -16,8 +16,10 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useDoctorStore } from "../../stores/doctor";
 import { useSettingsStore } from "../../stores/settings";
 import { useDialogA11y } from "../../composables/useDialogA11y";
-import type { DoctorStatus, LogEvent } from "../../types";
+import CliDiagnosis from "../../components/CliDiagnosis.vue";
+import type { CapabilityReport, DoctorStatus, LogEvent } from "../../types";
 
+defineProps<{ cli?: CapabilityReport | null }>();
 const { t } = useI18n();
 const store = useDoctorStore();
 const settings = useSettingsStore();
@@ -121,6 +123,7 @@ function onOverlayDown(e: MouseEvent) {
         <h2>{{ t("doctor.title") }}</h2>
       </header>
 
+      <CliDiagnosis v-if="cli" :report="cli" />
       <!-- running -->
       <div v-if="store.status === 'running'" class="body">
         <p class="running">{{ t("doctor.running") }}</p>
