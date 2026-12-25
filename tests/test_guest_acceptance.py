@@ -151,8 +151,11 @@ def test_internal_guest_decision_is_scoped_to_scenario_and_target(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows guest only")
-@pytest.mark.parametrize("removed", [False, True])
-def test_image_retry_requires_separate_install_after_verified_removal(tmp_path, internal, removed):
+@pytest.mark.parametrize("prior,removed", [
+    ("2.2.2", False), ("2.2.2", True), ("2.2.3-internal.537", True),
+    ("2.2.4", True), ("", True), ("invalid", True),
+])
+def test_image_retry_requires_separate_install_after_verified_removal(tmp_path, internal, prior, removed):
     plan = tmp_path / "docs/plans/2.2.3-dev-plans"
     plan.mkdir(parents=True)
     (plan / "DECISION.md").write_text(
@@ -164,6 +167,7 @@ def test_image_retry_requires_separate_install_after_verified_removal(tmp_path, 
         $global:launches = 0
         function Test-Path {
             param([string]$LiteralPath)
+            if ($LiteralPath -eq 'C:\') { return $true }
             if ($LiteralPath -like 'HKCU:*') { return $global:launches -eq 0 }
             if ($LiteralPath -like '*workbench.exe') {
                 return ($global:launches -ne 1 -or $env:REMOVED -eq 'False')
@@ -176,7 +180,10 @@ def test_image_retry_requires_separate_install_after_verified_removal(tmp_path, 
             $global:launches++
             @{ExitCode=0}
         }
-        function Get-Item { @{VersionInfo=@{ProductVersion='2.2.3-internal.537'}} }
+        function Get-Item {
+            $product = if ($global:launches) { '2.2.3-internal.537' } else { $env:PRIOR }
+            @{VersionInfo=@{ProductVersion=$product}}
+        }
         function Read-Host {
             if ("$args" -match 'INSTALL') { return 'INSTALL' }
             if ("$args" -match 'FAILED') { return 'FAILED' }
@@ -196,7 +203,11 @@ def test_image_retry_requires_separate_install_after_verified_removal(tmp_path, 
         } finally {
             Write-Output "launches=$global:launches"
         }
-    """, REMOVED=str(removed), **internal)
+    """, REMOVED=str(removed), PRIOR=prior, **internal)
+    if prior != "2.2.2":
+        assert result.returncode != 0 and "launches=0" in result.stdout, result.stderr
+        assert not Path(internal["QA_OUT"]).exists()
+        return
     assert f"launches={2 if removed else 1}" in result.stdout, result.stderr
     assert (result.returncode == 0) == removed, result.stderr
     record = json.loads((Path(internal["QA_OUT"]) / "guest.json").read_bytes())
@@ -241,23 +252,35 @@ def test_preview_pin_and_missing_internal_trust_remain_mandatory(tmp_path, inter
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows guest only")
-def test_fresh_run_rejects_an_existing_registration_before_launch(tmp_path, internal):
+@pytest.mark.parametrize("mode", ["registered", "low", "unreadable", "unknown", "reserved"])
+def test_fresh_run_rejects_unsafe_targets_before_launch(tmp_path, internal, mode):
     plan = tmp_path / "docs/plans/2.2.3-dev-plans"
     plan.mkdir(parents=True)
     (plan / "DECISION.md").write_text(
         "### D-1\n主开发「测试」\ndecision|D-1|guest|2.2.3-internal.537|主开发|Fresh:C:/AISC Workbench|测试\n",
         encoding="utf8"
     )
-    result = powershell(GUEST + """
-        function Test-Path { param([string]$LiteralPath) $LiteralPath -like 'HKCU:*' }
+    result = powershell(GUEST + r"""
+        function Test-Path {
+            param([string]$LiteralPath)
+            $LiteralPath -eq 'C:\' -or ($env:MODE -eq 'registered' -and $LiteralPath -like 'HKCU:*')
+        }
+        function Get-Volume {
+            switch ($env:MODE) {
+                'low' { @{FileSystemLabel='AISC-QA'; SizeRemaining=100MB} }
+                'unreadable' { throw 'No volume' }
+                'unknown' { return }
+                'reserved' { @{FileSystemLabel='AISC-QA'; SizeRemaining=10GB} }
+            }
+        }
         function Start-Process { throw 'Unexpected installer invocation' }
         $entry=(Resolve-Path ./scripts/acceptance/vm/guest.ps1).Path
         Set-Location (Split-Path $env:EXE_PATH)
         $params.Scenario='Fresh'
         & $entry @params @trust -Decision D-1 -Execute
-    """, **internal)
+    """, MODE=mode, **internal)
     assert result.returncode != 0
-    assert "registration" in result.stderr, result.stderr
+    assert "Unexpected installer invocation" not in result.stderr, result.stderr
     assert not Path(internal["QA_OUT"]).exists()
 
 
@@ -288,3 +311,81 @@ def test_readiness_distinguishes_installed_candidate_from_missing_image_baseline
     assert current["ImageRetry"] == "MISSING_ENV"
     assert baseline["Recovery"] == "MISSING_ENV"
     assert baseline["ImageRetry"] == "AUTH_REQUIRED"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows guest only")
+def test_internal_recovery_pins_fresh_installation_before_desktop_launch(tmp_path, internal):
+    plan = tmp_path / "docs/plans/2.2.3-dev-plans"
+    plan.mkdir(parents=True)
+    (plan / "DECISION.md").write_text(
+        "### D-1\n主开发「测试」\ndecision|D-1|guest|2.2.3-internal.537|主开发|Fresh:C:/AISC Workbench|测试\n",
+        encoding="utf8"
+    )
+    script = GUEST.replace("'ps -q' { }", "'ps -q' { }\n 'image ls -q super-claude:latest' { 'tag' }")
+    result = powershell(script + r"""
+        $global:installed = $false
+        $global:probes = 0
+        $global:binary = 'c'*64
+        $global:resource = 'b'*64
+        function Test-Path {
+            param([string]$LiteralPath)
+            if ($LiteralPath -eq 'C:\') { return $true }
+            return $global:installed -and ($LiteralPath -like 'HKCU:*' -or $LiteralPath -like '*workbench.exe')
+        }
+        function Get-Volume { @{FileSystemLabel='System'; SizeRemaining=30GB} }
+        function Get-ItemProperty { @{InstallLocation='C:\AISC Workbench'} }
+        function Get-Item { @{VersionInfo=@{ProductVersion='2.2.3-internal.537'}} }
+        function Get-FileHash {
+            param($LiteralPath, $Algorithm)
+            if ($LiteralPath -like '*workbench.exe') { return @{Hash=$global:binary} }
+            if ($LiteralPath -like '*aisc.exe') { return @{Hash=$global:resource} }
+            if ($LiteralPath -like '*AISC Workbench\*') { return @{Hash='b'*64} }
+            Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $LiteralPath
+        }
+        function Start-Process {
+            if ($global:installed) { throw 'Unexpected restart' }
+            $global:installed = $true
+            @{ExitCode=0}
+        }
+        function pwsh { $global:LASTEXITCODE=0; '{}' }
+        $realPython=(Get-Command python).Source
+        function python {
+            if ($args -contains 'scripts/acceptance/desktop/run.py') {
+                $global:probes++
+                $global:LASTEXITCODE=0
+            } else { & $realPython @args }
+        }
+        $entry = (Resolve-Path ./scripts/acceptance/vm/guest.ps1).Path
+        Set-Location (Split-Path $env:EXE_PATH)
+        $params.Scenario='Fresh'
+        & $entry @params @trust -Decision D-1 -Execute
+        $params.Scenario='Recovery'
+        $params.OutputDir += '-recovery'
+        function reject {
+            try { & $entry @params @trust -IsolatedClipboard -Execute }
+            catch { if ($global:probes -eq 0) { return }; throw }
+            throw 'Unverified recovery started'
+        }
+        reject
+        $fresh = Get-Content "$env:QA_OUT/guest.json" -Raw | ConvertFrom-Json
+        $params.FreshReport = "$env:QA_OUT/altered.json"
+        foreach ($field in 'scenario','status','exitCode','installer','run_id','run_attempt','version',
+                             'sha256','manifest_sha256','commit','workbench_sha256') {
+            $old = $fresh.$field
+            $fresh.$field = 'changed'
+            $fresh | ConvertTo-Json | Set-Content $params.FreshReport
+            reject
+            $fresh.$field = $old
+        }
+        $params.FreshReport = "$env:QA_OUT/guest.json"
+        $global:binary = 'e'*64
+        reject
+        $global:binary = 'c'*64
+        $global:resource = 'e'*64
+        reject
+        $global:resource = 'b'*64
+        & $entry @params @trust -IsolatedClipboard -Execute
+        Write-Output "probes=$global:probes"
+    """, **internal)
+    assert result.returncode == 0, result.stderr
+    assert "probes=2" in result.stdout

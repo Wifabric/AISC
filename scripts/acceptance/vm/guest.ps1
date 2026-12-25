@@ -11,6 +11,7 @@ param(
     [string]$RunId,
     [string]$RunAttempt,
     [string]$ManifestSha256,
+    [string]$FreshReport,
     [switch]$IsolatedClipboard,
     [switch]$Execute
 )
@@ -43,14 +44,8 @@ $plan = "docs/plans/$($Matches[1])-dev-plans"
 $migration = [version]$Matches[1] -ge [version]'2.2.3'
 if ($Scenario -eq 'Preflight' -or !$Execute) { Write-Output "Preflight OK $version $Scenario. No changes."; return }
 . "$PSScriptRoot/registration.ps1"
-if ($InstallDir -notmatch '^[A-Z]:\\AISC Workbench$') { throw 'Dedicated guest location required' }
-if ($Scenario -in 'Fresh','LowSpace') {
-    if (Get-RegisteredInstallation) { throw 'Existing registration prevents a clean install' }
-    if (Test-Path -LiteralPath $InstallDir) { throw 'Empty guest required' }
-}
-if ($Scenario -eq 'ImageRetry' -and !(Test-Path "$InstallDir/workbench.exe")) { throw 'Install baseline first' }
-if ($Scenario -eq 'Recovery' -and !$IsolatedClipboard) {
-    throw 'Confirm host clipboard isolation before Recovery'
+if ((Get-GuestScenario $version $InstallDir $IsolatedClipboard) -ne $Scenario) {
+    throw 'Guest drive, registration, installed version, clipboard or image does not match scenario'
 }
 if ($Scenario -ne 'Recovery') {
     if (!$Decision) { throw 'Explicit guest installation decision required' }
@@ -63,10 +58,42 @@ if ($Scenario -ne 'Recovery') {
     python "$PSScriptRoot/../decision.py" $plan $Decision $kind $version $scope
     if ($LASTEXITCODE) { throw 'Unauthorized guest target' }
 }
-if ($Scenario -eq 'LowSpace') {
-    $vol = Get-Volume -DriveLetter $InstallDir[0]
-    if ($vol.FileSystemLabel -ne 'AISC-QA' -or $vol.SizeRemaining -gt 256MB -or $InstallDir.StartsWith($env:SystemDrive)) {
-        throw 'Provide a separate capped test drive labelled AISC-QA'
+$record = [ordered]@{scenario=$Scenario;version=$version;commit=$manifest.commit;sha256=$digest;status='FAIL'}
+if ($RunId) {
+    $record.installer = $manifest.installer
+    $record.install_dir = $InstallDir
+    $record.run_id = $RunId
+    $record.run_attempt = $RunAttempt
+    $record.manifest_sha256 = $ManifestSha256
+}
+
+function Get-VerifiedWorkbenchDigest {
+    # Same staged resource table as the isolated Windows migration job.
+    foreach ($file in $manifest.resources.PSObject.Properties) {
+        $path = Join-Path $InstallDir $file.Name
+        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $file.Value) {
+            throw "Installed resource mismatch: $($file.Name)"
+        }
+    }
+    $hash = (Get-FileHash -LiteralPath "$InstallDir\workbench.exe" -Algorithm SHA256).Hash
+    if ($hash -notmatch '^[a-f0-9]{64}$') { throw 'Installed program digest unavailable' }
+    return $hash.ToLowerInvariant()
+}
+
+if ($RunId -and $Scenario -eq 'Recovery') {
+    if (!$FreshReport) { throw 'Internal recovery requires the Fresh guest.json' }
+    $fresh = Get-Content -LiteralPath $FreshReport -Raw | ConvertFrom-Json -AsHashtable
+    # Fresh is PENDING only after the installer and full installed checks finish.
+    if ($fresh.scenario -cne 'Fresh' -or $fresh.status -cne 'PENDING' -or
+        $fresh.exitCode -isnot [long] -or $fresh.exitCode -ne 0) {
+        throw 'Missing successful Fresh installation'
+    }
+    $record.workbench_sha256 = Get-VerifiedWorkbenchDigest
+    foreach ($field in 'version','sha256','commit','installer','install_dir','run_id','run_attempt',
+                       'manifest_sha256','workbench_sha256') {
+        if ($fresh[$field] -isnot [string] -or $fresh[$field] -cne $record[$field]) {
+            throw "Fresh identity mismatch: $field"
+        }
     }
 }
 New-Item -ItemType Directory -Path $OutputDir -ErrorAction Stop | Out-Null
@@ -74,12 +101,6 @@ $oldFlag=$env:AISC_DISPOSABLE_GUEST
 $oldId=$env:AISC_GUEST_UUID
 $env:AISC_DISPOSABLE_GUEST='YES'
 $env:AISC_GUEST_UUID=$GuestUUID
-$record = [ordered]@{scenario=$Scenario;version=$version;commit=$manifest.commit;sha256=$digest;status='FAIL'}
-if ($RunId) {
-    $record.run_id = $RunId
-    $record.run_attempt = $RunAttempt
-    $record.manifest_sha256 = $ManifestSha256
-}
 try {
     if ($Scenario -eq 'Recovery') {
         foreach ($renderer in 'DOM','WebGL') {
@@ -90,12 +111,6 @@ try {
         if ($Scenario -eq 'ImageRetry' -and $migration) {
             # The new installer never rebuilds a retained image. Start with a missing
             # test tag so the app can exercise the initial build and Rebuild action.
-            $keys = @(Get-RegisteredInstallation)
-            if ($keys.Count -ne 1 -or (Get-ItemProperty -LiteralPath $keys[0]).InstallLocation.Trim('"').TrimEnd('\') -ne $InstallDir) {
-                throw 'Baseline registration does not match the authorized installation'
-            }
-            $existing = docker image ls -q super-claude:latest
-            if ($LASTEXITCODE -or $existing) { throw 'Use a baseline without super-claude:latest' }
             Write-Output 'Confirm removal of the previous installation. Keep data and toolchains.'
             $remove = Start-Process -FilePath $exe -PassThru -Wait -ArgumentList "/D=$InstallDir"
             $record.uninstallExitCode = $remove.ExitCode
@@ -120,6 +135,9 @@ try {
             if (!$proc.ExitCode -or (Test-Path "$InstallDir/workbench.exe")) { throw 'Unexpected low-space result' }
         } else {
             if ($proc.ExitCode -or (Get-Item "$InstallDir/workbench.exe").VersionInfo.ProductVersion -ne $version) { throw 'Unexpected installation result' }
+            if ($RunId -and $Scenario -eq 'Fresh') {
+                $record.workbench_sha256 = Get-VerifiedWorkbenchDigest
+            }
             if ($Scenario -eq 'ImageRetry' -and $migration) {
                 Write-Output 'Open the installed Workbench. Start the missing image build, interrupt Docker in this disposable VM during the build and capture the failure and Rebuild action.'
                 if ((Read-Host 'Type FAILED only after observing the build failure and Rebuild action') -cne 'FAILED') {
