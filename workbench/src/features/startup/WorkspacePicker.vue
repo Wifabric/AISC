@@ -28,6 +28,9 @@ const wsStore = useWorkspacesStore();
 const settings = useSettingsStore();
 void settings.load();
 const target = computed(() => settings.target);
+const restricted = computed(() => target.value?.kind === "remote"
+  ? settings.remoteVersions[target.value.machine?.name ?? ""]?.restricted
+  : store.capability?.restricted);
 const targetError = computed(() => settings.targetError);
 const switchTarget = (name: string | null) => settings.switchTarget(name);
 
@@ -380,6 +383,9 @@ async function confirmForget(): Promise<void> {
         class="target-badge needs-update"
       >{{ t("picker.target.needsUpdate") }}</span>
     </div>
+    <p v-if="restricted?.length" role="status" class="hint">
+      {{ t("picker.target.restricted", { missing: restricted.join(", ") }) }}
+    </p>
     <p v-if="targetError" class="forget-error" role="alert">{{ targetError }}</p>
 
     <p class="hint">{{ t("picker.hint") }}</p>
