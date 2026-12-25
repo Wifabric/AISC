@@ -557,14 +557,58 @@ class TestManifestValidation(unittest.TestCase):
         for name in ("workbench.exe", "aisc.exe", "uninstall.exe", "uninstall-ui.exe", "wg-transcode.ps1"):
             (stage / name).write_bytes(b"new")
         target = self.td / "installed"
-        def install():
+        def install(*options):
             return subprocess.run(
                 [sys.executable, "-m", "aisc", "maintenance", "upgrade-install",
-                 "--stage", str(stage), "--install-dir", str(target)],
+                 "--stage", str(stage), "--install-dir", str(target), *options],
                 env={**os.environ, "PYTHONPATH": str(_PROJECT_ROOT / "src")},
                 capture_output=True,
             )
         return stage, target, install
+
+    def test_fresh_install_rechecks_new_conflicts_and_keeps_unrelated_files(self):
+        stage, target, install = self._transaction()
+        target.mkdir()
+        other = target / "aisc-other.exe"
+        other.write_bytes(b"independent")
+        for name in ("aisc.exe", "aisc-bundle/manifest.json"):
+            with self.subTest(name=name):
+                collision = target / name
+                collision.parent.mkdir(exist_ok=True)
+                collision.write_bytes(b"user")
+                before = set(target.rglob("*"))
+                self.assertEqual(install("--fresh").returncode, 43)
+                self.assertEqual(set(target.rglob("*")), before)
+                self.assertEqual(collision.read_bytes(), b"user")
+                collision.unlink()
+        self.assertEqual(install("--fresh").returncode, 0)
+        self.assertEqual(other.read_bytes(), b"independent")
+
+    def test_new_cli_during_fresh_publish_preserves_file_and_blocked_rollback_log(self):
+        from unittest.mock import patch
+        from aisc.application import upgrade_install
+
+        stage, target, _ = self._transaction()
+        cli = target / "aisc.exe"
+        move = upgrade_install._move_exclusive
+
+        def concurrent_write(source, destination):
+            if destination == cli:
+                with cli.open("xb") as stream:
+                    stream.write(b"independent")
+            move(source, destination)
+
+        with patch.object(upgrade_install, "_move_exclusive", concurrent_write):
+            result, code, _ = upgrade_install.install_payload(stage, target, fresh=True)
+        self.assertEqual(code, 46)
+        self.assertEqual(cli.read_bytes(), b"independent")
+        self.assertEqual(result["rollback_blocked"], ["cleanup"])
+        logs = list(target.glob(".aisc-rollback-*/failure.json"))
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(json.loads(logs[0].read_bytes()), {
+            "failed_step": "files", "rollback_blocked": ["cleanup"], "exit_code": 46,
+        })
+        self.assertEqual(set(target.iterdir()), {cli, logs[0].parent})
 
     def test_transaction_rejects_bad_stage_then_installs_twice(self):
         stage, target, install = self._transaction()

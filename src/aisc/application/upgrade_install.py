@@ -82,7 +82,8 @@ def _directory(path: Path, created: list[Path]) -> None:
 class _Replacement:
     """Keep originals on the destination volume. Never remove an entire user tree."""
 
-    def __init__(self, target: Path):
+    def __init__(self, target: Path, *, fresh: bool):
+        self.fresh = fresh
         self.target = target
         self.created: list[Path] = []
         self.saved: dict[Path, tuple[Path, str]] = {}
@@ -127,7 +128,10 @@ class _Replacement:
         for directory in reversed(relative.parents):
             if directory != Path("."):
                 _directory(self.target / directory, self.created)
-        self.save(relative, catalog)
+        # Never displace an unowned file that appeared after preflight.
+        # _move_exclusive rejects races, even after the initial inventory.
+        if not self.fresh or relative.parent == DOWNLOADS:
+            self.save(relative, catalog)
         # Publish only complete copies. A short write stays in private storage.
         assert self.backup is not None
         pending = self.backup / "pending"
@@ -187,7 +191,13 @@ class _Replacement:
             blocked.add("verification")
         for directory in reversed(self.created):
             if directory == self.target and self.backup is not None and not blocked:
-                if not _cleanup(self.backup):
+                # An unexpected entry prevents rmdir. Keep the backup for
+                # failure.json instead of discarding it before that failure.
+                try:
+                    occupied = any(entry != self.backup for entry in directory.iterdir())
+                except OSError:
+                    occupied = True
+                if occupied or not _cleanup(self.backup):
                     blocked.add("cleanup")
             if blocked and (directory == self.target or directory in self.target.parents):
                 break
@@ -200,8 +210,8 @@ class _Replacement:
                 blocked.add("cleanup")
 
 
-def install_payload(stage: Path, target: Path, registration=None):
-    transaction = _Replacement(target)
+def install_payload(stage: Path, target: Path, registration=None, *, fresh: bool = False):
+    transaction = _Replacement(target, fresh=fresh)
     step = "stage"
     code = STAGE_FAILED
     try:
@@ -215,6 +225,15 @@ def install_payload(stage: Path, target: Path, registration=None):
         plan = classify_downloads(target, catalog)
         if plan["conflicts"]:
             raise ValueError("download conflict")
+        if fresh:
+            for relative in files:
+                if relative.parent == DOWNLOADS:
+                    continue  # Verified against the incoming catalog, rechecked on move.
+                try:
+                    (target / relative).lstat()
+                except FileNotFoundError:
+                    continue
+                raise ValueError("occupied payload destination")
         if registration:
             step = "registration"
             registration.snapshot(stage, target)

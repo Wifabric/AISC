@@ -310,3 +310,55 @@ def test_docker_derivative_may_inherit_aisc_labels(profile):
     assert clean_user_data(False, False, lambda _: True, docker=docker, notify=messages.append)
     assert CID not in docker.containers
     assert IID in docker.images and "third-party:latest" in messages[0]
+
+
+@pytest.mark.parametrize("marker", [".git", ".aisc", "aisc.exe"])
+@pytest.mark.parametrize("during_confirmation", [False, True])
+def test_unregistered_project_in_toolchain_is_protected(profile, marker, during_confirmation):
+    tool = prepare_toolchain(profile / "workspaces" / ("sha256-v1-" + "a" * 64))
+    project = tool / "packages/project"
+    project.mkdir(parents=True)
+    source = project / "main.py"
+    source.write_text("keep")
+    if not during_confirmation:
+        (project / marker).touch()
+
+    def approve(message):
+        assert during_confirmation
+        (project / marker).touch()
+        return True
+
+    with pytest.raises(ValueError):
+        clean_user_data(True, True, approve)
+    assert source.read_text() == "keep"
+    assert (profile / "config/history.json").exists()
+
+
+def test_personal_cleanup_only_removes_owned_backups_and_spools(profile):
+    uid = "b55691d4-03e1-420d-ab90-d2be669633bb"
+    (profile / "sessions").mkdir()
+    owned = [profile / f"config/history-{label}-{uid}.json" for label in ("v1", "original")]
+    owned.append(profile / f"sessions/{uid}.spool")
+    unknown = [profile / "config/history-v1-old.json", profile / "sessions/notes.spool",
+               profile / f"sessions/{uid}.spool.old", profile / f"config/history-v2-{uid}.json"]
+    for path in owned + unknown:
+        path.write_text("private")
+    messages = []
+    assert not clean_user_data(True, False, lambda _: False, notify=messages.append)
+    assert all(path.exists() for path in owned) and not messages
+    assert clean_user_data(True, False, lambda _: True, notify=messages.append)
+    assert not any(path.exists() for path in owned)
+    assert all(path.read_text() == "private" for path in unknown)
+    assert all(str(path) in "\n".join(messages) for path in unknown)
+    assert "private" not in "\n".join(messages)
+
+
+def test_default_root_with_only_generic_directories_is_not_cleaned(profile, monkeypatch):
+    root = profile.parent / "LOCALAPPDATA/AISC/data"
+    monkeypatch.setenv("AISC_DATA_ROOT", str(root))
+    project = root / "cache/main.py"
+    project.parent.mkdir(parents=True)
+    project.write_text("keep")
+    with pytest.raises(ValueError):
+        clean_user_data(True, False, lambda _: True)
+    assert project.read_text() == "keep"

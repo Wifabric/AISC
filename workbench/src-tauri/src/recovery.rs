@@ -70,19 +70,26 @@ fn persist(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 // Check without invoking loaders that isolate corrupt JSON on disk.
 fn inspect(root: &Path) -> io::Result<()> {
-    inspect_except_history(root)?;
+    let owned = inspect_except_history(root)?;
     if let Some(doc) = read(&root.join("config/history.json"))? {
+        if !doc["workspaces"].is_array() {
+            return Err(invalid("Missing workspace list"));
+        }
         let history = serde_json::from_value::<crate::history::WorkbenchHistory>(doc)?;
         if !matches!(history.schema_version, 1 | 2) {
             return Err(invalid("Unsupported history format / 历史文件版本不兼容"));
         }
+    } else if !owned {
+        return Err(invalid("Not an AISC data directory / 无法识别数据目录"));
     }
     Ok(())
 }
 
-fn inspect_except_history(root: &Path) -> io::Result<()> {
+// Generic directories such as cache and logs do not establish ownership.
+fn inspect_except_history(root: &Path) -> io::Result<bool> {
+    let mut owned = false;
     safe(root)?;
-    if !root.is_dir() || !SHARED_SUBDIRS.iter().any(|name| root.join(name).is_dir()) {
+    if !root.is_dir() || root.join(".git").try_exists()? || root.join(".aisc").try_exists()? {
         return Err(invalid("Not an AISC data directory / 无法识别数据目录"));
     }
     for name in SHARED_SUBDIRS {
@@ -103,12 +110,16 @@ fn inspect_except_history(root: &Path) -> io::Result<()> {
                     "Unsupported format / 不兼容的格式 {name}"
                 )));
             }
+            if name == "config/settings.json" {
+                owned |= doc.get("aisc_cli_path").is_some() || doc["hostProxy"]["enabled"].is_boolean();
+            }
             if name == "config/onboarding.json" {
+                owned |= doc["flow_version"].is_u64() && doc["completed_steps"].is_array();
                 serde_json::from_value::<crate::onboarding::OnboardingState>(doc)?;
             }
         }
     }
-    Ok(())
+    Ok(owned)
 }
 
 fn activate(default: &Path, root: &Path) -> io::Result<()> {
@@ -273,6 +284,10 @@ fn fresh(default: &Path, parent: &Path) -> io::Result<PathBuf> {
     let root = parent.join(format!("AISC-data-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root)?;
     fs::create_dir(root.join("config"))?;
+    persist(
+        &root.join("config/history.json"),
+        &serde_json::to_vec(&crate::history::WorkbenchHistory::empty())?,
+    )?;
     activate(default, &root)?;
     Ok(root)
 }
@@ -348,6 +363,11 @@ mod tests {
         let default = tmp.path().join("data");
         let custom = tmp.path().join("custom");
         fs::create_dir_all(custom.join("config")).unwrap();
+        fs::write(
+            custom.join("config/history.json"),
+            r#"{"schema_version":2,"workspaces":[]}"#,
+        )
+        .unwrap();
         fs::write(
             tmp.path().join("data-root.json"),
             json!({"root":custom}).to_string(),
@@ -448,4 +468,20 @@ fn startup_keeps_only_enable_preference_and_fresh_start_is_disjoint() {
     assert_ne!(new, default);
     assert!(!startup(&default, None).unwrap().proxy_enabled);
     assert_eq!(fs::read_to_string(&settings).unwrap(), original);
+}
+
+#[test]
+fn project_directories_cannot_be_adopted_as_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let default = tmp.path().join("data");
+    let project = tmp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    assert!(startup(&default, Some(&project)).is_ok());
+    for name in ["cache", "logs", "config"] {
+        fs::create_dir(project.join(name)).unwrap();
+        assert!(activate(&default, &project).is_err());
+        assert!(startup(&default, Some(&project)).is_err());
+        assert!(!tmp.path().join("data-root.json").exists());
+        fs::remove_dir(project.join(name)).unwrap();
+    }
 }

@@ -156,9 +156,6 @@ class NsisStaticTests(unittest.TestCase):
         self.assertIn('maintenance uninstall-data $0', self.text)
         self.assertNotIn("docker rm -f", self.text)
         self.assertNotIn("docker rmi -f", self.text)
-        self.assertIn("maintenance docker-cleanup --context upgrade", self.text)
-        self.assertIn("maintenance docker-rebuild", self.text)
-        self.assertIn("maintenance docker-scan --context upgrade --format text", self.text)
 
     def test_no_direct_docker_mutation_commands(self):
         """The KI-4 duplicate discovery/ps/rm/rmi chain is gone. Manual
@@ -203,50 +200,20 @@ class NsisStaticTests(unittest.TestCase):
         self.assertIn("Call un.RemoveInstDirFromPath", after)
         self.assertIn("GetFileAttributesW", self.text.split("Function un.onInit", 1)[1])
 
-    def test_upgrade_capture_precedes_file_overwrite(self):
-        capture = self.text.index("Call CaptureOldImageId")
-        first_file = self.text.index('File "${MAINBINARYSRCPATH}')
-        self.assertLess(capture, first_file)
-
-    def test_upgrade_rebuild_after_install(self):
-        rebuild = self.text.index("Call UpgradeDockerLifecycle")
-        post_hook = self.text.index("NSIS_HOOK_POSTINSTALL")
-        self.assertGreater(rebuild, post_hook)
-
-    def test_manual_reinstall_counts_as_upgrade(self):
-        """2026-08-26 smoke finding: the maintenance page's reinstall path
-        never sets /UPDATE — the lifecycle must also fire when a previous
-        install existed (fresh installs still skip)."""
-        self.assertIn("$HadPreviousInstall", self.text)
-
-    def test_sidecar_referenced_by_pattern_not_hardcoded_name(self):
-        # aisc*.exe matches the observed plain aisc.exe install name AND
-        # any arch-suffixed variant (2026-08-26 smoke finding).
-        self.assertIn('FindFirst $0 $1 "$INSTDIR\\aisc*.exe"', self.text)
-        self.assertNotIn("aisc-x86_64-pc-windows-msvc", self.text)
-
-    def test_scan_parser_compares_real_control_chars(self):
-        """2026-08-26 R2 smoke: "\\r"/"\\n" are literal backslash+letter in
-        NSIS and never match a real line break — the whole scan collapsed
-        into one unparsed line and the old-image id came back empty. The
-        real chars are $-prefixed ($\r / $\n)."""
-        body = self.text[self.text.index("Function ExtractDefaultImageId"):]
-        body = body[: body.index("FunctionEnd")]
-        self.assertIn('== "$\\r"', body)
-        self.assertIn('== "$\\n"', body)
-        self.assertNotIn('== "\\r"', body)
-        self.assertNotIn('== "\\n"', body)
-
-    def test_upgrade_handoff_records_failure_even_for_silent_installs(self):
-        body = self.text.split("Function UpgradeDockerLifecycle", 1)[1].split("FunctionEnd", 1)[0]
-        pending = body.index('"DockerHint" "rebuild_pending"')
-        self.assertLess(body.index("$HadPreviousInstall"), pending)
-        self.assertLess(pending, body.index("Call FindAiscCli"))
-        self.assertNotIn("Silent", body)
-        self.assertIn('maintenance docker-rebuild', body)
-        self.assertIn('--guarded --expected-image-id "$OldImageId"', body)
-        self.assertLess(body.index("maintenance docker-rebuild"), body.index('"DockerHint" "rebuild_complete"'))
-        self.assertNotIn("--old-image-id", body)
+    def test_install_never_executes_a_previous_sidecar_or_rebuilds_retained_images(self):
+        # Applies equally to /UPDATE and a second invocation after uninstall.
+        install = self.text.split("Function un.onInit", 1)[0]
+        for forbidden in ("aisc*.exe", "$AiscCliExe", "$HadPreviousInstall",
+                          "CaptureOldImageId", "ExtractDefaultImageId", "UpgradeDockerLifecycle",
+                          "maintenance docker-", "rebuild_pending", "rebuild_complete"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, install)
+        commands = [line.strip() for line in install.splitlines() if " maintenance " in line
+                    and "nsExec::" in line]
+        self.assertEqual(len(commands), 2)
+        self.assertIn(" --fresh", commands[1])
+        for command in commands:
+            self.assertIn(r'"$PLUGINSDIR\aisc.exe" maintenance upgrade-', command)
 
     def test_all_uninstall_cleanup_is_opt_in(self):
         show = self.text.split("Function un.ConfirmShow", 1)[1].split("FunctionEnd", 1)[0]
@@ -274,6 +241,14 @@ class NsisStaticTests(unittest.TestCase):
         self.assertIn("(p r1,", body)
         self.assertNotIn("(i r1", body)
         self.assertNotIn("*i .r1", body)
+
+    def test_path_conflict_leaves_independent_cli_and_precedence_alone(self):
+        self.assertNotRegex(self.text, r"(?m)^\s*(?:nsExec::|Exec).*\$PathHit")
+        self.assertNotIn('StrCpy $PathAction "prepend"', self.text)
+        probe = self.text.split("Function ${UN}AddInstDirToPath", 1)[1].split("FunctionEnd", 1)[0]
+        conflict = probe.split("Call WhereAiscProbe", 1)[1].split('StrCpy $PathAction "append"', 1)[0]
+        self.assertIn("$(PATH_CONFLICT)", conflict)
+        self.assertIn("Return", conflict.split("$(PATH_CONFLICT)", 1)[1])
 
     def test_silent_move_probes_without_the_previous_owned_cli(self):
         probe = self.text.split("Function ${UN}AddInstDirToPath", 1)[1].split("FunctionEnd", 1)[0]
