@@ -263,6 +263,7 @@ export const zhCN = {
   "changes.source.watcher": "会话变更 · {n}",
   "changes.diff.binary": "二进制文件，无文本差异（双击用系统应用打开）",
   "picker.exportLifecycle": "先导出（zip）",
+  "picker.target.restricted": "目标 CLI 缺少 {missing}。相关操作受限，已验证的只读查询仍可用。请升级目标 CLI 或切换兼容版本。",
   "picker.target.needsUpdate": "CLI 需更新",
   "settings.machines.versionTitle": "远程机器 CLI 版本（软提示，不阻断任何操作；比较对象为本机 CLI，不含 Workbench 版本）",
   "settings.machines.versionDetail": "远程 {remote} · 本机 {local}",

@@ -89,6 +89,7 @@ export interface CapabilityReport {
   runtime_services: boolean;
   missing_required: string[];
   missing_optional: string[];
+  restricted?: string[];
   version_info: VersionInfo | null;
   error: WorkbenchError | null;
 }

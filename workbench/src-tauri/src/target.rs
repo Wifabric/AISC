@@ -271,6 +271,8 @@ pub async fn target_set(
     workspace: Option<String>,
 ) -> Result<TargetInfo, WorkbenchError> {
     let machine = machine_by_name(&app, &name)?;
+    // Reject incompatible peers before changing workspace bindings or tunnels.
+    crate::serve::pooled_session(crate::serve::global_pool(), &machine.to_ssh_target()).await?;
     // W3: the switch is THIS window's only — other windows keep driving
     // their machines (see WindowTargets).
     set_window_target(&app, &window, Some(machine.clone()))?;

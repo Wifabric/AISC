@@ -450,6 +450,16 @@ pub async fn open_session(
         return Err(session_failed("shutdown in progress: new sessions rejected"));
     }
 
+    let target = crate::target::resolve_target_for_workspace(&app, &window, &ws).await?;
+    // Local PTYs keep their dedicated interactive pipe. Verify the same
+    // executable before reserving a session or passing it a resume ID.
+    if let crate::cli::CliTarget::Local(pin) = &target {
+        let peer = crate::serve::pooled_local_session(crate::serve::global_pool(), pin).await?;
+        peer.banner().check_operation("session.open", &serde_json::json!({
+            "agent": agent, "resume_conversation_id": resume_conversation_id, "fork_session": fork_session
+        }))?;
+    }
+
     // Reserve BEFORE spawn (03 §2.3.1): duplicate session_id fails pre-spawn.
     let generation = {
         let mut g = reg.lock()?;
@@ -476,7 +486,6 @@ pub async fn open_session(
         gen
     };
 
-    let target = crate::target::resolve_target_for_workspace(&app, &window, &ws).await?;
     crate::logging::append_event(
         "info", "app", "target_route", None, serde_json::json!({
             "command": "session.open",

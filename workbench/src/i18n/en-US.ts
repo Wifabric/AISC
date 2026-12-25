@@ -263,6 +263,7 @@ export const enUS: Record<string, string> = {
   "changes.source.watcher": "session changes · {n}",
   "changes.diff.binary": "Binary file - no text diff (double-click to open with the system app).",
   "picker.exportLifecycle": "Export first (zip)",
+  "picker.target.restricted": "Target CLI lacks {missing}. Affected operations are restricted. Verified read-only queries remain available. Upgrade the target CLI or switch to a compatible one.",
   "picker.target.needsUpdate": "CLI update",
   "settings.machines.versionTitle": "Remote CLI versions (soft hint, blocks nothing; compared against the local CLI, never the Workbench version)",
   "settings.machines.versionDetail": "remote {remote} · local {local}",
