@@ -21,6 +21,7 @@ AISC_ERR_DATA_ROOT_REPARSE_POINT, AISC_ERR_DATA_ROOT_WORKSPACE_OVERLAP.
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 from pathlib import Path
@@ -155,8 +156,63 @@ class DataRootResolver:
                          f"the platform default ({ENV_OVERRIDE} is a "
                          "dev/test/enterprise override).",
                 )
-            return Path(override), "env"
-        return _default_root(self._env, os.name == "nt"), "default"
+            root, origin = Path(override), "env"
+        else:
+            root, origin = _default_root(self._env, os.name == "nt"), "default"
+        if os.name != "nt":
+            return root, origin
+
+        # Windows reinstall selection is committed by Workbench before launch.
+        # Never fall back to a different tree on an invalid pointer.
+        try:
+            if origin == "default":
+                selection = self._read_document(root.with_name("data-root.json"))
+                if selection is not None:
+                    raw = selection["root"]
+                    if not isinstance(raw, str) or raw != raw.strip():
+                        raise ValueError
+                    default, root = root, Path(raw)
+                    if (
+                        selection.get("selected") is not True
+                        and root != default
+                        and default.exists()
+                        and any(default.iterdir())
+                    ):
+                        raise ValueError
+                    if not root.is_absolute() or ".." in root.parts or not root.is_dir():
+                        raise ValueError
+                    if not any((root / name).is_dir() for name in SHARED_SUBDIRS):
+                        raise ValueError
+                    origin = "saved"
+            self._check_reparse_segments(root)
+            for name, versions in (
+                ("data-root.json", (DATA_ROOT_SCHEMA_VERSION,)),
+                ("config/settings.json", (1,)),
+                ("config/history.json", (1, 2)),
+                ("config/onboarding.json", (1,)),
+            ):
+                doc = self._read_document(root / name)
+                if doc is not None:
+                    version = doc.get("schema_version")
+                    if type(version) is not int or version not in versions:
+                        raise ValueError
+            return root, origin
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            raise CliError(
+                "Invalid or incompatible AISC data root. Open Workbench to recover.",
+                exit_code=1,
+                error_code="AISC_ERR_DATA_ROOT_RECOVERY",
+            ) from exc
+
+    def _read_document(self, path: Path) -> dict | None:
+        self._check_reparse_segments(path)
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        if not isinstance(doc, dict):
+            raise ValueError
+        return doc
 
     # -- containment (fail closed, D7-04) ---------------------------------
 

@@ -10,6 +10,8 @@ pub mod cli;
 pub mod conversation;
 pub mod topic;
 pub mod data_root;
+#[cfg(windows)]
+mod recovery;
 pub mod docker_admin;
 pub mod docker_api;
 pub mod docker_ownership;
@@ -128,6 +130,10 @@ pub fn run(cli_arg: Option<String>) {
     // for every sidecar spawn — env is set before any thread that might
     // race a child spawn, and it is inherited by all aisc.exe children.
     ensure_sidecar_utf8();
+    #[cfg(windows)]
+    if !recovery::initialize() {
+        return;
+    }
 
     let cli_arg_state = CliArg(std::sync::Arc::new(std::sync::Mutex::new(cli_arg)));
     tauri::Builder::default()

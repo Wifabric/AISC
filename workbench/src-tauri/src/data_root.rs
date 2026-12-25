@@ -202,6 +202,10 @@ pub fn default_root_from(
 }
 
 pub fn default_data_root() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(active) = crate::recovery::ACTIVE.get() {
+        return active.root.clone();
+    }
     default_root_from(
         std::env::var("LOCALAPPDATA").ok().as_deref(),
         std::env::var("XDG_DATA_HOME").ok().as_deref(),
@@ -232,6 +236,10 @@ pub fn app_state_dir(legacy: Option<&Path>) -> PathBuf {
             return legacy.map(|p| p.to_path_buf()).unwrap_or(default_data_root().join("config"))
         }
     };
+    #[cfg(windows)]
+    if crate::recovery::ACTIVE.get().is_some_and(|active| !active.adopt_legacy) {
+        return dir;
+    }
     if let Some(legacy) = legacy {
         for name in ["settings.json", "history.json", "onboarding.json", "artifacts.json"] {
             adopt_file(&legacy.join(name), &dir.join(name));
