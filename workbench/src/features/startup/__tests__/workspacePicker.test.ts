@@ -9,6 +9,8 @@ import { createPinia, setActivePinia } from "pinia";
 import { flushPromises, mount } from "@vue/test-utils";
 import { i18n } from "../../../i18n";
 import { useWorkspacesStore } from "../../../stores/workspaces";
+import { useRuntimeStore } from "../../../stores/runtime";
+import { useSettingsStore } from "../../../stores/settings";
 import WorkspacePicker from "../WorkspacePicker.vue";
 import type { ForgetPreview, WorkbenchHistory } from "../../../types";
 
@@ -25,6 +27,7 @@ const mockIpc = vi.hoisted(() => ({
   // F2-B: remote browse + target plumbing
   remoteBrowse: vi.fn(),
   targetGet: vi.fn().mockResolvedValue(null),
+  remoteCliInfo: vi.fn(),
   targetSet: vi.fn(),
   targetClear: vi.fn().mockResolvedValue(null),
   // facade wiring (not exercised here, but imported at module load)
@@ -88,6 +91,26 @@ beforeEach(() => {
   i18n.global.locale.value = "zh-CN";
 });
 afterEach(() => vi.clearAllMocks());
+
+it("labels only the selected peer's restricted operations even at equal versions", async () => {
+  useRuntimeStore().capability = { restricted: ["networkConfig"] } as never;
+  const w = mountPicker();
+  await flushPromises();
+  expect(w.text()).toContain("networkConfig");
+  expect(w.text()).toContain("只读");
+  const settings = useSettingsStore();
+  settings.remoteVersions.nas = {
+    machine: "nas", remoteVersion: "0.3.2", localVersion: "0.3.2",
+    verdict: "equal", serveProtocol: 4, restricted: ["providerConfig"],
+  };
+  mockIpc.targetSet.mockResolvedValueOnce({ kind: "remote", machine: { name: "nas" } });
+  mockIpc.remoteCliInfo.mockResolvedValueOnce(settings.remoteVersions.nas);
+  await settings.switchTarget("nas");
+  await flushPromises();
+  expect(w.text()).toContain("providerConfig");
+  expect(w.text()).not.toContain("networkConfig");
+  w.unmount();
+});
 
 describe("recents cap + inline expand (⑦)", () => {
   it("restores the confirmed image when entering a known directory manually", async () => {

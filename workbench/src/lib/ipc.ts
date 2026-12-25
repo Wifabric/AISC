@@ -500,6 +500,7 @@ export interface RemoteCliInfo {
   localVersion: string;
   verdict: string;
   serveProtocol: number;
+  restricted?: string[];
 }
 export const remoteCliInfo = (machine: string) =>
   invoke<RemoteCliInfo>("remote_cli_info", { machine });

@@ -84,6 +84,10 @@ class CliEnvelopeFixturesTests(unittest.TestCase):
         self.assertEqual(
             caps,
             {
+                "providerConfig": "aisc.provider-config/v1",
+                "networkConfig": "aisc.network-config/v1",
+                "sessionResume": "aisc.session-resume/v1",
+                "workspaceMachine": "aisc.workspace-machine/v1",
                 "runtime": "aisc.runtime/v1",
                 "session": "aisc.session/v1",
                 "providerStatus": "aisc.provider-status/v1",

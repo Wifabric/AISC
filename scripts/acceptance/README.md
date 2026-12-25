@@ -100,3 +100,19 @@ pwsh -File scripts/acceptance/vm/readiness.ps1 -Version $version > "$out/readine
 在验收块增加 `"waivers":{"fresh":"D-N"}` 等引用。仅限 fresh、upgrade、automation、desktop、recovery 的 FAIL 或 NOT RUN。保留原字段、原报告和缺测子项。用 --reports 复核时，report_sha256 必须是本次全部输入文件的小写 SHA-256 升序列表。不同结果、不同证据或不同候选不能沿用。无报告的计划校验仅核对登记内容。
 
 源码、发布、人工手测、干预、证据一致性和独立签收仍按原门禁执行。进入正式发布阶段（新版 4，旧版 5）时另填 close_decision，引用本版本及已签收预览的 close 裁定。正式发布仍须另行授权。
+
+## 从 2.2.3 起回放迁移
+
+以上覆盖安装示例仅适用于 2.2.2 及以前的目标。新目标在隔离环境分别保留 full、migration、manual、可见窗口 DOM 与 WebGL 各一份 desktop 和 recovery。首份必须是 full，其余顺序不限。发布前由 release-final.py 直接使用同一检查入口和原始报告。
+
+~~~powershell
+python scripts/acceptance/status.py docs/plans/2.2.3-dev-plans --reports "$out/first.json" "$out/migration.json" "$out/manual.json" "$out/dom/desktop.json" "$out/gl/desktop.json" "$out/recovery-dom/desktop.json" "$out/recovery-gl/desktop.json"
+~~~
+
+migration 与 manual 各用一个 JSON 对象。suite 为对应名称，commit 为完整提交，install.version 与 install.sha256 对应同一目标和安装器。checks 是含 case、status 的数组。每个 case 恰好一次，结果取 PASS、FAIL 或 NOT RUN。顶层 status 有失败取 FAIL，否则有未测取 NOT RUN，否则取 PASS。
+
+- migration 逐项填写 build、fresh、reject_overwrite、cancel_unchanged、confirm_uninstall、separate_install、data_restore、file_conflict、rollback。
+- manual 单独填写 maintainer，记录主开发手测结果。另行签收仍需 decision_id。
+- 支持报告使用原始结果。保留干预复测作为附加记录，不能以其覆盖首测。full 复测沿用 -Previous 和 -Intervention。
+
+acceptance 块删除 upgrade 及其覆盖授权字段，改为 migration 对象，键为上述九项，值为各自结果。fresh 同步取 migration.fresh。automation 记录 full 当次结果，另抄 first_status、intervention、intervened，复测附 previous_sha256。缺项、失败、干预或首测未通过均阻止签收。缺整份支持报告时对应结果记 NOT RUN。旧版豁免不得沿用。记录一致不等于已获发布授权。

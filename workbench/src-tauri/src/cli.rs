@@ -165,6 +165,7 @@ pub struct CapabilityReport {
     pub runtime_services: bool,
     pub missing_required: Vec<String>,
     pub missing_optional: Vec<String>,
+    pub restricted: Vec<&'static str>,
     pub version_info: Option<VersionInfo>,
     pub error: Option<WorkbenchError>,
 }
@@ -222,6 +223,7 @@ fn report_from_envelope(env: Envelope) -> CapabilityReport {
         runtime_services: caps.runtime_services.as_deref() == Some(EXPECTED_RUNTIME_SERVICES),
         missing_required,
         missing_optional,
+        restricted: vec![],
         version_info: Some(vi),
         error,
     }
@@ -237,6 +239,7 @@ fn failed_report(error: Option<WorkbenchError>) -> CapabilityReport {
         runtime_services: false,
         missing_required: vec!["runtime".into(), "session".into()],
         missing_optional: vec!["providerStatus".into(), "buildEvents".into(), "runtimeServices".into()],
+        restricted: vec![],
         version_info: None,
         error,
     }
@@ -246,9 +249,17 @@ fn failed_report(error: Option<WorkbenchError>) -> CapabilityReport {
 /// or protocol failure is returned as a structured `CapabilityReport` (never
 /// panics) so the UI can render a blocking page instead of crashing.
 pub async fn negotiate(executable: &Path, cancel: CancellationToken) -> CapabilityReport {
-    let argv = vec!["version".into(), "--format".into(), "json".into()];
-    match run_control(executable, argv, VERSION_TIMEOUT, cancel).await {
-        Ok(env) => report_from_envelope(env),
+    let argv = ["version", "--format", "json"];
+    let session = match crate::serve::pooled_local_session(crate::serve::global_pool(), executable).await {
+        Ok(session) => session,
+        Err(e) => return failed_report(Some(e)),
+    };
+    match session.request("cli", &serde_json::json!({"argv": argv, "run_id": uuid::Uuid::new_v4().to_string()}), VERSION_TIMEOUT, &cancel).await {
+        Ok(env) => {
+            let mut report = report_from_envelope(env);
+            report.restricted = session.banner().restricted();
+            report
+        },
         Err(e) => failed_report(Some(e)),
     }
 }
@@ -720,7 +731,10 @@ enum ControlTransport {
 fn control_transport_for(target: &CliTarget, argv: &[String]) -> ControlTransport {
     if is_long_extension_group_op(argv) {
         ControlTransport::Direct
-    } else if matches!(target, CliTarget::Local(_)) && argv.iter().any(|a| a == "--events") {
+    } else if matches!(target, CliTarget::Local(_))
+        && matches!(argv.first().map(String::as_str), Some("build" | "version"))
+        && argv.iter().any(|a| a == "--events")
+    {
         // Preserve the pre-R1 exception: Local streaming argv bypassed the
         // serve gate, while Remote control calls remained pooled.
         ControlTransport::Direct
@@ -729,33 +743,7 @@ fn control_transport_for(target: &CliTarget, argv: &[String]) -> ControlTranspor
     }
 }
 
-/// D-2 compatibility shim: a remote CLI installed BEFORE the machine
-/// dimension existed rejects `--machine` at argparse even though it reports
-/// the same VERSION (0.3.2 covers both sides of the D-2 commit), so the
-/// version hint cannot catch it. The error arrives as a usage envelope:
-/// `unrecognized arguments: --machine <name>`, localized to
-/// `无法识别的参数: …` under zh. Detect it and retry once without the pair —
-/// the pre-D-2 path-only identity.
-fn machine_flag_unrecognized(env: &Envelope) -> bool {
-    env.errors.iter().any(|e| {
-        e.code == "AISC_ERR_USAGE"
-            && e.message.contains("--machine")
-            && (e.message.contains("unrecognized") || e.message.contains("无法识别"))
-    })
-}
-
-/// Drop the `--machine <value>` pair. The value is ONE argv element no
-/// matter how many spaces the machine profile name contains.
-fn strip_machine_args(argv: &[String]) -> Option<Vec<String>> {
-    let idx = argv.iter().position(|a| a == "--machine")?;
-    let end = (idx + 2).min(argv.len());
-    let mut out = argv.to_vec();
-    out.drain(idx..end);
-    Some(out)
-}
-
-/// One control-plane dispatch over the classified transport. Split out so
-/// the D-2 `--machine` compatibility retry can re-run the exact same call.
+/// Dispatch the original arguments without downgrading workspace identity.
 async fn dispatch_control(
     target: &CliTarget,
     argv: Vec<String>,
@@ -791,27 +779,7 @@ pub async fn run_control_target(
     let run_id = uuid::Uuid::new_v4().to_string();
     let started_op = std::time::Instant::now();
     let result = crate::trace::timed("cli", &phase, async {
-        let mut result =
-            dispatch_control(target, argv.clone(), None, timeout, cancel.clone(), &run_id).await;
-        if let Ok(env) = &result {
-            if machine_flag_unrecognized(env) {
-                if let Some(stripped) = strip_machine_args(&argv) {
-                    crate::logging::append_event(
-                        "warn",
-                        "app",
-                        "cli_machine_flag_fallback",
-                        Some(&run_id),
-                        serde_json::json!({
-                            "phase": phase,
-                            "reason": "machine-flag-unrecognized",
-                        }),
-                    );
-                    result =
-                        dispatch_control(target, stripped, None, timeout, cancel, &run_id).await;
-                }
-            }
-        }
-        result
+        dispatch_control(target, argv, None, timeout, cancel, &run_id).await
     })
     .await;
     log_cli_op(&phase, &run_id, started_op, &result);
@@ -1589,6 +1557,16 @@ mod tests {
             ControlTransport::Pooled
         );
 
+        assert_eq!(
+            control_transport_for(&local, &["version".into(), "--events".into()]),
+            ControlTransport::Direct
+        );
+        // A value that happens to look like a flag cannot bypass capability checks.
+        assert_eq!(
+            control_transport_for(&local, &["cc-switch".into(), "switch".into(), "--events".into()]),
+            ControlTransport::Pooled
+        );
+
         // Ordinary short control-plane calls remain pooled on both targets.
         let services = vec![
             "runtime".into(),
@@ -1673,57 +1651,6 @@ mod tests {
         assert_eq!(shell_quote("~x"), "'~x'");
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
         assert_eq!(shell_quote("*"), "'*'");
-    }
-
-    #[test]
-    fn machine_flag_usage_error_is_detected_and_stripped() {
-        let env = |message: &str| -> Envelope {
-            serde_json::from_value(serde_json::json!({
-                "meta": {"protocol": PROTOCOL, "command": "runtime", "exit_code": 2},
-                "errors": [{"code": "AISC_ERR_USAGE", "message": message}],
-            }))
-            .unwrap()
-        };
-        // Pre-D-2 CLI: argparse does not know the flag (both locales).
-        assert!(machine_flag_unrecognized(&env(
-            "unrecognized arguments: --machine 工位电脑"
-        )));
-        assert!(machine_flag_unrecognized(&env(
-            "无法识别的参数: --machine 工位电脑"
-        )));
-        // Unrelated usage errors keep their hard-fail path.
-        assert!(!machine_flag_unrecognized(&env(
-            "unrecognized arguments: --bogus"
-        )));
-        assert!(!machine_flag_unrecognized(&env("无法识别的参数: --bogus")));
-
-        // The value rides as one element; only the pair is dropped.
-        assert_eq!(
-            strip_machine_args(&[
-                "runtime".into(),
-                "list".into(),
-                "--machine".into(),
-                "工位电脑".into(),
-                "--format".into(),
-                "json".into(),
-            ]),
-            Some(vec![
-                "runtime".into(),
-                "list".into(),
-                "--format".into(),
-                "json".into(),
-            ])
-        );
-        assert_eq!(
-            strip_machine_args(&[
-                "runtime".into(),
-                "list".into(),
-                "--machine".into(),
-                "工位电脑".into(),
-            ]),
-            Some(vec!["runtime".into(), "list".into()])
-        );
-        assert_eq!(strip_machine_args(&["version".into()]), None);
     }
 
     #[test]

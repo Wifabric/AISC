@@ -275,14 +275,20 @@ class CliOpSubprocessTests(unittest.TestCase):
 
     def test_cli_op_over_real_pipes(self) -> None:
         proc = self._spawn()
-        self._readline(proc)  # banner
+        banner = self._readline(proc)
         proc.stdin.write('{"id":"c1","op":"cli","args":{"argv":["version","--format","json"]}}\n')
         proc.stdin.flush()
         frame = self._readline(proc)
         self.assertEqual(frame["id"], "c1")
         self.assertTrue(frame["ok"])
         self.assertEqual(frame["envelope"]["meta"]["exit_code"], 0)
-        self.assertIn("cli_version", frame["envelope"]["data"])
+        data = frame["envelope"]["data"]
+        self.assertIn("cli_version", data)
+        self.assertEqual(banner["capabilities"], data["capabilities"])
+        self.assertEqual(data["capabilities"]["providerConfig"], "aisc.provider-config/v1")
+        self.assertEqual(data["capabilities"]["networkConfig"], "aisc.network-config/v1")
+        self.assertEqual(data["capabilities"]["sessionResume"], "aisc.session-resume/v1")
+        self.assertEqual(data["capabilities"]["workspaceMachine"], "aisc.workspace-machine/v1")
         proc.stdin.close()
 
 
