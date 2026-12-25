@@ -96,6 +96,7 @@ class Registration:
         self._set(PRODUCT, "", str(target))
         self._set(PRODUCT, "InstallerSource", "nsis")
         self._set(PRODUCT, "InstalledVersion", self.version)
+        self._set(PRODUCT, "InteractiveUninstaller", 1, DWORD)
         self._set(PRODUCT, "FirstRun", 1, DWORD)
         self._set(PRODUCT, "DockerHint", "installer_checked")
         self._plan_path(str(target))
@@ -108,7 +109,9 @@ class Registration:
         self._set(UNINSTALL, "UninstallString", f'"{target / "uninstall.exe"}"')
         self._set(UNINSTALL, "NoModify", 1, DWORD)
         self._set(UNINSTALL, "NoRepair", 1, DWORD)
-        self._set(UNINSTALL, "EstimatedSize", self.size + (stage / "uninstall.exe").stat().st_size // 1024, DWORD)
+        uninstall_size = sum((stage / name).stat().st_size
+                             for name in ("uninstall.exe", "uninstall-ui.exe"))
+        self._set(UNINSTALL, "EstimatedSize", self.size + uninstall_size // 1024, DWORD)
 
     def publish(self):
         if any(self.registry.read(*key) != value for key, value in self.baseline.items()):

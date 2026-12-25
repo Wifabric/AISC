@@ -554,7 +554,7 @@ class TestManifestValidation(unittest.TestCase):
         stage = self.td / "stage"
         stage.mkdir()
         bundle.rename(stage / bundle.name)
-        for name in ("workbench.exe", "aisc.exe", "uninstall.exe", "wg-transcode.ps1"):
+        for name in ("workbench.exe", "aisc.exe", "uninstall.exe", "uninstall-ui.exe", "wg-transcode.ps1"):
             (stage / name).write_bytes(b"new")
         target = self.td / "installed"
         def install():
@@ -698,6 +698,7 @@ class TestManifestValidation(unittest.TestCase):
             else:
                 self.assertEqual(code, 0)
                 self.assertEqual(values["Environment", "Path"], (rf"%HOME%\中文;{target}", 2))
+                self.assertEqual(values[product, "InteractiveUninstaller"], (1, 4))
                 self.assertEqual(values[product, "InstalledVersion"], ("2.2.2-preview.6", 1))
                 self.assertEqual(values[product, "PathEntryOwned"], (1, 4))
             self.assertFalse(list(target.glob(".aisc-rollback-*")))
