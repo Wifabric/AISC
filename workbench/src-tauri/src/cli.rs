@@ -1864,6 +1864,11 @@ mod tests {
         assert!(report.error.unwrap().message.contains("修复"));
         let choice = CliSelection::select(None, Some(exe.clone()), dir.path().join("other.exe"));
         std::fs::write(&exe, b"not a CLI").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let root = dir.path().join("aisc-bundle");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("manifest.json"), b"{}").unwrap();

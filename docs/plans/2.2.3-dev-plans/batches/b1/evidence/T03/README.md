@@ -27,3 +27,13 @@
 ## 待验
 
 P03 主开发在隔离桌面用同一候选核对已安装路径冲突、真实窗口切换、文件缺失与资源损坏、卸载前后独立 CLI 和非自有 PATH，均 NOT RUN。未改动真实安装、个人配置或 PATH。
+
+## Linux CI 回归
+
+[运行 51793264930](https://github.com/Wifabric/AISC/actions/runs/51793264930) 首测失败。Rust 用例 `selected_cli_reports_broken_resources_before_spawn` 在 `cli.rs:1871` 期望 `mismatch`，实际为 `unchecked`。Windows 修复前单跑通过。
+
+WSL Ubuntu 两次用 Python 在临时目录核对 Unix 权限条件，绝对路径及相邻清单都存在。新建文件权限为 0644，执行位检查失败，改为 0700 后通过。探测先检查可执行性，再读取清单。仅在 Unix 给测试文件设 0700，保留清单损坏断言与生产逻辑。
+
+Windows 在 `workbench/src-tauri` 运行 `cargo test --lib cli::tests::`，33 passed，1 ignored。WSL 缺少 Rust 与 WebKit 开发工具，Linux Rust 整例待 CI 复验。
+
+范围门禁 a7fddee48339 在 df764f79 上 PASS，103.91 秒。Rust 437 passed、3 ignored，Vitest 1107 passed，vue-tsc 与计划一致性通过。
