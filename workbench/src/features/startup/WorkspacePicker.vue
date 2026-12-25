@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CliDiagnosis from "../../components/CliDiagnosis.vue";
 /**
  * IDEA-3 (3c): the workspace picker, extracted from App.vue's inline block.
  * Renders inside the launcher's WorkspaceView — typed path / browse / recents
@@ -383,6 +384,7 @@ async function confirmForget(): Promise<void> {
         class="target-badge needs-update"
       >{{ t("picker.target.needsUpdate") }}</span>
     </div>
+    <CliDiagnosis v-if="target?.kind !== 'remote'" :report="store.capability" allow-switch @bundled="store.useBundledCli()" @pick="store.pickAndPinCli()" />
     <p v-if="restricted?.length" role="status" class="hint">
       {{ t("picker.target.restricted", { missing: restricted.join(", ") }) }}
     </p>

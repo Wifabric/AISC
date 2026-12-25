@@ -80,6 +80,11 @@ export interface Capabilities {
 }
 
 export interface CapabilityReport {
+  path?: string;
+  source?: CandidateSource;
+  serve_protocol?: number | null;
+  resources?: "matched" | "mismatch" | "unchecked";
+  capabilities?: Record<string, unknown> | null;
   required_ok: boolean;
   runtime: boolean;
   session: boolean;
@@ -94,7 +99,7 @@ export interface CapabilityReport {
   error: WorkbenchError | null;
 }
 
-export type CandidateSource = "explicit" | "saved" | "path" | "platform" | "sidecar";
+export type CandidateSource = "explicit" | "saved" | "sidecar";
 
 export interface Candidate {
   path: string;
@@ -102,6 +107,8 @@ export interface Candidate {
   valid: boolean;
   version_info: VersionInfo | null;
   capabilities: Capabilities | null;
+  serve_protocol: number | null;
+  resources: "matched" | "mismatch" | "unchecked";
   error: string | null;
 }
 

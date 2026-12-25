@@ -681,6 +681,11 @@ def _build_parser() -> _AiscArgumentParser:
     mtsub = mtp.add_subparsers(dest="maintenance_command", title="maintenance commands",
                                parser_class=_AiscArgumentParser)
 
+    cleanup = mtsub.add_parser("uninstall-data", help="Confirm selected NSIS data removal",
+                               allow_abbrev=False)
+    cleanup.add_argument("--personal", action="store_true")
+    cleanup.add_argument("--toolchains", action="store_true")
+
     install = mtsub.add_parser("upgrade-install", help="Install a verified NSIS payload",
                                allow_abbrev=False)
     _add_global_args(install, is_subparser=True)
@@ -2448,6 +2453,21 @@ def _cmd_maintenance(
     from aisc.domain.models import CliError
 
     sub = args.maintenance_command
+    if sub == "uninstall-data":
+        from aisc.application.uninstall_data import clean_user_data
+        import ctypes
+
+        def confirm(message):
+            # YES/NO, warning, default NO, foreground. Any dialog error cancels.
+            return ctypes.windll.user32.MessageBoxW(None, message, "AISC Workbench", 0x10134) == 6
+
+        if sys.platform != "win32" or not (args.personal or args.toolchains):
+            return {}, 2, []
+        try:
+            accepted = clean_user_data(args.personal, args.toolchains, confirm)
+        except (OSError, ValueError, CliError, TypeError):
+            return {}, 1, []
+        return {}, 0 if accepted else 2, []
     if sub == "upgrade-install":
         from aisc.application.upgrade_install import CLEANUP_PENDING, install_payload
         from aisc.application.upgrade_registration import Registration, UserRegistry

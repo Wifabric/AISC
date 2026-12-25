@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CliDiagnosis from "./components/CliDiagnosis.vue";
 /**
  * S2.1.a startup shell. IDEA-3 (3c): App is now the app-level shell only —
  * topbar, onboarding gate, boot/blocked gates, the workspace strip
@@ -592,8 +593,9 @@ onBeforeUnmount(() => {
         <h2>{{ t("app.blocked.title") }}</h2>
         <p class="err">{{ store.error?.message ?? t("app.blocked.cli") }}</p>
         <p class="detail">{{ store.error?.technical_detail }}</p>
+        <CliDiagnosis :report="store.capability" allow-switch @bundled="store.useBundledCli()" @pick="store.pickAndPinCli()" />
         <div class="actions">
-          <button class="ui-button" @click="store.pickAndPinCli()">{{ t("app.blocked.pickCli") }}</button>
+          <button v-if="!store.capability?.source" class="ui-button" @click="store.pickAndPinCli()">{{ t("app.blocked.pickCli") }}</button>
           <button class="ui-button diagnose" @click="doctorStore.openDialog()">{{ t("doctor.run") }}</button>
         </div>
       </div>
@@ -620,7 +622,7 @@ onBeforeUnmount(() => {
     <!-- G-13: diagnosis dialog, shared by blocked/error/ready entry points.
          10e: unified fade motion (D10-09). -->
     <Transition name="fade">
-      <DoctorDialog v-if="doctorStore.open" />
+      <DoctorDialog v-if="doctorStore.open" :cli="store.capability" />
     </Transition>
 
     <!-- W3 手测 r11: dead-recent remediation floats over ANY state. -->

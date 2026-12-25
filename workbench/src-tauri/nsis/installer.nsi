@@ -677,11 +677,12 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
   System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(TOOLCHAIN_CLEANUP_CHECKBOX)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
   Pop $ToolchainCheckbox
   SendMessage $ToolchainCheckbox ${WM_SETFONT} $8 1
-  ; docker-resource C1: README uninstall contract — Docker resources are
-  ; cleaned BY DEFAULT (opt-out: uncheck or /KEEPDOCKER); toolchain and
-  ; app-data remain opt-in. 2026-08-26 R3 smoke finding: with no BM_SETCHECK
-  ; every checkbox shipped unchecked, contradicting the documented default.
-  ${NSD_Check} $DeleteDockerCheckbox
+  ${NSD_Uncheck} $DeleteAppDataCheckbox
+  ${NSD_Uncheck} $DeleteDockerCheckbox
+  ${NSD_Uncheck} $ToolchainCheckbox
+  ${If} $KeepDockerMode = 1
+    EnableWindow $DeleteDockerCheckbox 0
+  ${EndIf}
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 Function un.ConfirmLeave
@@ -716,6 +717,8 @@ LangString DOCKER_MISSING_LAUNCH ${LANG_SIMPCHINESE} "AISC Workbench 需要 Dock
 ; docker CLI calls never use --format.
 LangString DOCKER_CLEANUP_CHECKBOX ${LANG_ENGLISH} "Also delete AISC Docker containers and image (about 2 GB+, needs Docker running)"
 LangString DOCKER_CLEANUP_CHECKBOX ${LANG_SIMPCHINESE} "同时删除 AISC 的 Docker 容器与镜像（约 2GB+，需 Docker 正在运行）"
+LangString UNSAFE_CLEANUP ${LANG_ENGLISH} "Cleanup could not finish safely. Check for links, unrecognized data or locked files. Retry without optional cleanup to keep remaining data."
+LangString UNSAFE_CLEANUP ${LANG_SIMPCHINESE} "无法安全完成清理。请检查目录链接、未知数据或占用文件。可取消勾选清理项后重试，保留剩余数据。"
 LangString TOOLCHAIN_CLEANUP_CHECKBOX ${LANG_ENGLISH} "Also delete persistent project toolchains (user-level npm/pip/cargo tools installed by agents)"
 LangString TOOLCHAIN_CLEANUP_CHECKBOX ${LANG_SIMPCHINESE} "同时删除各工作区的持久工具链（Agent 安装的 npm/pip/cargo 用户级工具）"
 LangString DOCKER_CLEAN_START ${LANG_ENGLISH} "Cleaning AISC Docker resources..."
@@ -1069,8 +1072,10 @@ Function ${UN}PathRead
     System::Call 'advapi32::RegQueryValueExW(p r1, w "Path", i 0, *i .r3, p 0, p 0) i .r5'
     ${If} $5 = 0
       StrCpy $PathType $3
-      StrCpy $PathOk 1
+      ClearErrors
       ReadRegStr $PathRaw HKCU "Environment" "Path"
+      IfErrors +2
+      StrCpy $PathOk 1
     ${ElseIf} $5 = 2
       ; b10fix (caught by the b1 fresh-PATH smoke): ERROR_FILE_NOT_FOUND means
       ; the VALUE is absent - a genuinely fresh user PATH. Treat as
@@ -1103,20 +1108,44 @@ Function ${UN}PathWrite
   System::Call 'user32::SendMessageTimeout(i 0xFFFF, i 0x1A, i 0, w "Environment", i 0x2, i 5000, *i .r0)'
 FunctionEnd
 
-; Remove every PATH entry whose normalized form equals $1 (caller passes the
-; normalized directory). Rewrites the value and broadcasts.
+; Remove at most one literal entry as written by the registration
+; transaction. Preserve quotes, empty entries and trailing separators.
 Function ${UN}RemovePathEntryExact
   Call ${UN}PathRead
-  ; Never rewrite after a failed read: an empty $PathRaw here would WIPE
-  ; the whole user PATH (2026-08-26 R4 smoke - see PathRead).
   ${If} $PathOk <> 1
     Return
   ${EndIf}
-  Call ${UN}ExcludePathEntry
+  StrCpy $0 ""
+  StrCpy $2 $PathRaw
+  ${Do}
+    StrCpy $3 ""
+    ${Do}
+      StrCpy $4 $2 1
+      ${If} $4 == ""
+      ${OrIf} $4 == ";"
+        ${Break}
+      ${EndIf}
+      StrCpy $3 "$3$4"
+      StrCpy $2 $2 "" 1
+    ${Loop}
+    StrCmpS $3 $1 found_owned
+    ${If} $4 == ""
+      Return
+    ${EndIf}
+    StrCpy $0 "$0$3;"
+    StrCpy $2 $2 "" 1
+  ${Loop}
+  found_owned:
+  ${If} $4 == ";"
+    StrCpy $2 $2 "" 1
+  ${Else}
+    StrCpy $0 $0 -1
+  ${EndIf}
+  StrCpy $PathRaw "$0$2"
   Call ${UN}PathWrite
 FunctionEnd
 
-; Filter the probe copy only, using the same exact normalization as uninstall.
+; Filter the install probe copy only.
 Function ${UN}ExcludePathEntry
   StrCpy $2 $PathRaw
   StrCpy $3 ""
@@ -1293,6 +1322,7 @@ Function ${UN}RemoveInstDirFromPath
   ${If} $1 != $0
     Return
   ${EndIf}
+  StrCpy $1 $INSTDIR
   Call ${UN}RemovePathEntryExact
   DeleteRegValue HKCU "${MANUPRODUCTKEY}" "PathEntryOwned"
   DeleteRegValue HKCU "${MANUPRODUCTKEY}" "PathEntry"
@@ -1858,12 +1888,63 @@ Function un.onInit
   ${EndIf}
 FunctionEnd
 
+; Validate all parents before touching any packaged file. A directory
+; junction in the bundle must never redirect a manifest deletion.
+Function un.CheckOwnedPath
+  Exch $0
+  ${Do}
+    System::Call 'kernel32::GetFileAttributesW(w r0)i.r1'
+    ${If} $1 != -1
+      IntOp $1 $1 & 0x400
+      ${If} $1 != 0
+        MessageBox MB_ICONSTOP "$(UNSAFE_CLEANUP)"
+        Abort
+      ${EndIf}
+    ${EndIf}
+    StrCpy $1 $0
+    ${GetParent} "$1" $0
+    ${If} $0 == ""
+    ${OrIf} $0 == $1
+      ${Break}
+    ${EndIf}
+  ${Loop}
+  Pop $0
+FunctionEnd
+
 Section Uninstall
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+
+  Push "$INSTDIR\aisc.exe"
+  Call un.CheckOwnedPath
+  {{#each resources_dirs}}
+    Push "$INSTDIR\\{{this}}"
+    Call un.CheckOwnedPath
+  {{/each}}
+
+  ; This bundled command always opens a second, default-No native dialog
+  ; with the resolved paths. No answer means no Docker or program deletion.
+  StrCpy $0 ""
+  ${If} $DeleteAppDataCheckboxState = 1
+    StrCpy $0 "--personal"
+  ${EndIf}
+  ${If} $ToolchainCheckboxState = 1
+    StrCpy $0 "$0 --toolchains"
+  ${EndIf}
+  ${If} $0 != ""
+    nsExec::ExecToLog '"$INSTDIR\aisc.exe" maintenance uninstall-data $0'
+    Pop $0
+    ${If} $0 != "0"
+      ${If} $0 != "2"
+        MessageBox MB_ICONSTOP "$(UNSAFE_CLEANUP)"
+      ${EndIf}
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  ${EndIf}
 
   ; docker-resource C1: the lifecycle cleanup runs BEFORE any file deletion
   ; — the bundled sidecar performs it and must still exist (02 §3/C1).
@@ -1875,26 +1956,13 @@ Section Uninstall
     Call un.CleanDockerResources
   ${EndIf}
 
-  ; Third option (independent of Docker cleanup AND of app data): delete
-  ; the persistent per-workspace toolchains (host_bind backend = plain
-  ; dirs under the data root). Default unchecked (02 §3.1).
-  ${If} $ToolchainCheckboxState = 1
-  ${AndIf} $UpdateMode <> 1
-    Call un.DeleteToolchains
-  ${EndIf}
-
-  ; Delete the app directory and its content from disk
-  ; Copy main executable
+  ; Only files enumerated by this installer belong to the application.
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
 
   ; Delete resources
   {{#each resources}}
     Delete "$INSTDIR\\{{this.[1]}}"
   {{/each}}
-
-  ; Directory resources (e.g. aisc-bundle) are not removed by `Delete`, which
-  ; only unlinks files. Recursively remove them so `RMDir "$INSTDIR"` succeeds.
-  RMDir /r "$INSTDIR\aisc-bundle"
 
   ; Delete external binaries
   {{#each binaries}}
@@ -1978,31 +2046,16 @@ Section Uninstall
     Call un.RemoveInstDirFromPath
   ${EndIf}
 
-  ; Delete app data if the checkbox is selected
-  ; and if not updating
-  ${If} $DeleteAppDataCheckboxState = 1
-  ${AndIf} $UpdateMode <> 1
-    ; Clear the install location $INSTDIR from registry
-    DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
-    DeleteRegKey /ifempty SHCTX "${MANUKEY}"
-
-    ; Clear the install language from registry
-    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
-    DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
-    DeleteRegKey /ifempty HKCU "${MANUKEY}"
-
-    SetShellVarContext current
-    RmDir /r "$APPDATA\${BUNDLEID}"
-    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
-    ; KI-4 (2026-08-18): the REAL data root (Stage 7 layout): settings,
-    ; workbench history, onboarding state and per-workspace agent state live
-    ; under %LOCALAPPDATA%\AISC — the two Tauri paths above only cover the
-    ; pre-Stage-7 layout, which is how a "fully cleaned" uninstall used to
-    ; leave the product dir (and a stale CLI pin) behind.
-    ${If} "$LOCALAPPDATA" != ""
-      RmDir /r "$LOCALAPPDATA\AISC"
-    ${EndIf}
-  ${EndIf}
+  ; Program registration is independent of user preferences.
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" ""
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "InstallerSource"
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "InstalledVersion"
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "InteractiveUninstaller"
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "FirstRun"
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "DockerHint"
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "Installer Language"
+  DeleteRegKey /ifempty SHCTX "${MANUPRODUCTKEY}"
+  DeleteRegKey /ifempty SHCTX "${MANUKEY}"
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL
     !insertmacro NSIS_HOOK_POSTUNINSTALL
@@ -2015,21 +2068,13 @@ Section Uninstall
   ${EndIf}
 SectionEnd
 
-; docker-resource C1: locate the bundled sidecar WITHOUT hardcoding the
-; rendered externalBin name (the arch suffix varies) — pattern search only.
-; Writes the absolute path to $AiscCliExe, "" if none.
+; The transaction accepts only this exact externalBin. Never execute
+; an independently installed CLI or a similarly named executable.
 Function un.FindAiscCli
   StrCpy $AiscCliExe ""
-  ClearErrors
-  FindFirst $0 $1 "$INSTDIR\aisc*.exe"
-  ${DoUntil} ${Errors}
-    ${If} $1 != ""
-    ${AndIf} $AiscCliExe == ""
-      StrCpy $AiscCliExe "$INSTDIR\$1"
-    ${EndIf}
-    FindNext $0 $1
-  ${Loop}
-  FindClose $0
+  ${If} ${FileExists} "$INSTDIR\aisc.exe"
+    StrCpy $AiscCliExe "$INSTDIR\aisc.exe"
+  ${EndIf}
 FunctionEnd
 
 ; docker-resource C1 (02 §3): the centralized lifecycle service does the
@@ -2058,27 +2103,6 @@ Function un.CleanDockerResources
     ; shared note only fires for the fully-unreachable case.
     DetailPrint "$(DOCKER_CLEAN_DONE)"
   ${EndIf}
-FunctionEnd
-
-; docker-resource C1: third uninstall option — persistent project
-; toolchains (host_bind backend = plain directories under the data root).
-; Independent of the container/image cleanup; workspace files, agent
-; configs and everything else under the data root are untouched.
-Function un.DeleteToolchains
-  ${If} "$LOCALAPPDATA" == ""
-    Return
-  ${EndIf}
-  ClearErrors
-  FindFirst $0 $1 "$LOCALAPPDATA\AISC\data\workspaces\*"
-  ${DoUntil} ${Errors}
-    ${If} $1 != ""
-    ${AndIf} ${FileExists} "$LOCALAPPDATA\AISC\data\workspaces\$1\toolchain\*"
-      DetailPrint "toolchain: $1"
-      RmDir /r "$LOCALAPPDATA\AISC\data\workspaces\$1\toolchain"
-    ${EndIf}
-    FindNext $0 $1
-  ${Loop}
-  FindClose $0
 FunctionEnd
 
 ; KI-4: finish note when Docker cleanup was requested but the engine was not
