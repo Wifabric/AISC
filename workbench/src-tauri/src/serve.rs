@@ -240,6 +240,7 @@ async fn write_frame<W: AsyncWrite + Unpin>(
 // The session.
 
 pub struct ServeSession {
+    pub(crate) cli_report: std::sync::OnceLock<crate::cli::CapabilityReport>,
     child: Arc<tokio::sync::Mutex<Child>>,
     stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
     banner: ReadyBanner,
@@ -414,6 +415,7 @@ impl ServeSession {
         });
 
         Ok(ServeSession {
+            cli_report: Default::default(),
             child: Arc::new(tokio::sync::Mutex::new(child)),
             stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
             banner,

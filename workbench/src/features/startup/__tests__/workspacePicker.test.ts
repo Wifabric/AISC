@@ -32,6 +32,7 @@ const mockIpc = vi.hoisted(() => ({
   targetClear: vi.fn().mockResolvedValue(null),
   // facade wiring (not exercised here, but imported at module load)
   negotiateCapabilities: vi.fn(),
+  cliClearPin: vi.fn().mockResolvedValue(undefined),
   listRuntimes: vi.fn().mockResolvedValue({ runtimes: [] }),
   closeSession: vi.fn().mockResolvedValue({}),
   getProviderStatus: vi.fn().mockResolvedValue({}),
@@ -91,6 +92,26 @@ beforeEach(() => {
   i18n.global.locale.value = "zh-CN";
 });
 afterEach(() => vi.clearAllMocks());
+
+it("shows the active CLI diagnosis and lets the user clear an old saved path", async () => {
+  const store = useRuntimeStore();
+  store.capability = {
+    source: "saved", path: "D:/legacy/aisc.exe", serve_protocol: 4,
+    version_info: { cli_version: "0.3.2" }, resources: "matched",
+    restricted: ["networkConfig"], capabilities: { runtime: "aisc.runtime/v1" },
+  } as never;
+  const w = mountPicker();
+  await flushPromises();
+  for (const expected of ["D:/legacy/aisc.exe", "已保存", "0.3.2", "Serve 4", "资源匹配", "aisc.runtime/v1"]) {
+    expect(w.text()).toContain(expected);
+  }
+  mockIpc.negotiateCapabilities.mockResolvedValueOnce({ required_ok: true, source: "sidecar" });
+  await w.get('[data-testid="use-bundled-cli"]').trigger("click");
+  await flushPromises();
+  expect(mockIpc.cliClearPin).toHaveBeenCalled();
+  expect(store.capability).toMatchObject({ source: "sidecar" });
+  w.unmount();
+});
 
 it("labels only the selected peer's restricted operations even at equal versions", async () => {
   useRuntimeStore().capability = { restricted: ["networkConfig"] } as never;

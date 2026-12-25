@@ -77,6 +77,16 @@ export const useRuntimeStore = defineStore("runtime", () => {
     }
   }
 
+  async function useBundledCli() {
+    try {
+      await ipc.cliClearPin();
+      await negotiate();
+    } catch (e) {
+      inst.value.status.value = "blocked";
+      inst.value.error.value = e as WorkbenchError;
+    }
+  }
+
   async function pickAndPinCli() {
     const picked = await open({
       multiple: false,
@@ -86,7 +96,8 @@ export const useRuntimeStore = defineStore("runtime", () => {
     if (!picked || typeof picked !== "string") return;
     try {
       const report = await ipc.cliPin(picked);
-      capability.value = report;
+      // An unsuccessful selection never changes the persisted source.
+      if (report.required_ok) capability.value = report;
       inst.value.status.value = report.required_ok ? "picker" : "blocked";
       inst.value.error.value = report.required_ok ? null : report.error;
     } catch (e) {
@@ -112,6 +123,7 @@ export const useRuntimeStore = defineStore("runtime", () => {
     capability,
     negotiate,
     pickAndPinCli,
+    useBundledCli,
     setExitError,
     confirmExit: () => ws.confirmExit(),
     /** runtime-lifecycle-ux Stage 3 (02 §4): structured-shutdown runtime
