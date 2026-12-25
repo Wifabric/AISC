@@ -683,6 +683,7 @@ def _build_parser() -> _AiscArgumentParser:
 
     cleanup = mtsub.add_parser("uninstall-data", help="Confirm selected NSIS data removal",
                                allow_abbrev=False)
+    cleanup.add_argument("--docker", action="store_true")
     cleanup.add_argument("--personal", action="store_true")
     cleanup.add_argument("--toolchains", action="store_true")
 
@@ -2461,10 +2462,14 @@ def _cmd_maintenance(
             # YES/NO, warning, default NO, foreground. Any dialog error cancels.
             return ctypes.windll.user32.MessageBoxW(None, message, "AISC Workbench", 0x10134) == 6
 
-        if sys.platform != "win32" or not (args.personal or args.toolchains):
+        def notify(message):
+            ctypes.windll.user32.MessageBoxW(None, message, "AISC Workbench", 0x10030)
+
+        if sys.platform != "win32" or not (args.personal or args.toolchains or args.docker):
             return {}, 2, []
         try:
-            accepted = clean_user_data(args.personal, args.toolchains, confirm)
+            accepted = clean_user_data(args.personal, args.toolchains, confirm,
+                                       docker=RealDockerExecutor() if args.docker else None, notify=notify)
         except (OSError, ValueError, CliError, TypeError):
             return {}, 1, []
         return {}, 0 if accepted else 2, []

@@ -502,7 +502,6 @@ Var DeleteAppDataCheckboxState
 Var DeleteDockerCheckbox
 Var DeleteDockerCheckboxState
 Var DockerExe
-Var DockerCleanupSkipped
 ; docker-resource-lifecycle C1: installer-side lifecycle plumbing.
 Var KeepDockerMode          ; /KEEPDOCKER skips Docker cleanup even if checked
 Var AiscCliExe              ; bundled sidecar (found by pattern, never hardcoded)
@@ -598,20 +597,13 @@ LangString DOCKER_MISSING_LAUNCH ${LANG_SIMPCHINESE} "AISC Workbench 需要 Dock
 ; KI-4 (2026-08-18): uninstall-time Docker companion cleanup. NOTE: literal
 ; double braces are FORBIDDEN in this file (it is a handlebars template), so
 ; docker CLI calls never use --format.
-LangString DOCKER_CLEANUP_CHECKBOX ${LANG_ENGLISH} "Also delete AISC Docker containers and image (about 2 GB+, needs Docker running)"
-LangString DOCKER_CLEANUP_CHECKBOX ${LANG_SIMPCHINESE} "同时删除 AISC 的 Docker 容器与镜像（约 2GB+，需 Docker 正在运行）"
+LangString DOCKER_CLEANUP_CHECKBOX ${LANG_ENGLISH} "Also remove AISC Docker containers and unshared images"
+LangString DOCKER_CLEANUP_CHECKBOX ${LANG_SIMPCHINESE} "同时删除 AISC 的 Docker 容器和未共享的镜像"
 LangString UNSAFE_CLEANUP ${LANG_ENGLISH} "Cleanup could not finish safely. Check for links, unrecognized data or locked files. Retry without optional cleanup to keep remaining data."
 LangString UNSAFE_CLEANUP ${LANG_SIMPCHINESE} "无法安全完成清理。请检查目录链接、未知数据或占用文件。可取消勾选清理项后重试，保留剩余数据。"
 LangString TOOLCHAIN_CLEANUP_CHECKBOX ${LANG_ENGLISH} "Also delete persistent project toolchains (user-level npm/pip/cargo tools installed by agents)"
 LangString TOOLCHAIN_CLEANUP_CHECKBOX ${LANG_SIMPCHINESE} "同时删除各工作区的持久工具链（Agent 安装的 npm/pip/cargo 用户级工具）"
-LangString DOCKER_CLEAN_START ${LANG_ENGLISH} "Cleaning AISC Docker resources..."
-LangString DOCKER_CLEAN_START ${LANG_SIMPCHINESE} "正在清理 AISC 的 Docker 资源…"
-LangString DOCKER_CLEAN_UNREACHABLE ${LANG_ENGLISH} "Docker engine not reachable"
-LangString DOCKER_CLEAN_UNREACHABLE ${LANG_SIMPCHINESE} "Docker 引擎不可达"
-LangString DOCKER_CLEAN_DONE ${LANG_ENGLISH} "AISC Docker resources cleaned."
-LangString DOCKER_CLEAN_DONE ${LANG_SIMPCHINESE} "AISC Docker 资源已清理。"
-LangString DOCKER_CLEANUP_SKIPPED ${LANG_ENGLISH} "Docker was not reachable, so the AISC containers and image were kept. To clean them up later: reinstall AISC and uninstall with the cleanup box checked, or run 'docker ps -a --filter label=io.aisc.managed=true' and 'docker rm -f <id>' for each container, then 'docker rmi -f super-claude:latest'."
-LangString DOCKER_CLEANUP_SKIPPED ${LANG_SIMPCHINESE} "Docker 引擎不可达，AISC 容器与镜像已保留。稍后清理：重新安装 AISC 并勾选清理后卸载，或执行 docker ps -a --filter label=io.aisc.managed=true 查看容器，逐个执行 docker rm -f <容器ID>，再执行 docker rmi -f super-claude:latest。"
+
 LangString UPGRADE_CLEAN_START ${LANG_ENGLISH} "Stopping AISC containers before update..."
 LangString UPGRADE_CLEAN_START ${LANG_SIMPCHINESE} "更新前停止 AISC 容器…"
 LangString UPGRADE_REBUILD_START ${LANG_ENGLISH} "Rebuilding the workstation image without cache (this can take several minutes)..."
@@ -1804,14 +1796,20 @@ Section Uninstall
     Call un.CheckOwnedPath
   {{/each}}
 
-  ; This bundled command always opens a second, default-No native dialog
-  ; with the resolved paths. No answer means no Docker or program deletion.
+  ; The bundled CLI confirms data paths and running workspaces before
+  ; stopping containers or deleting files. Docker errors are reported
+  ; interactively and do not fail program removal.
   StrCpy $0 ""
   ${If} $DeleteAppDataCheckboxState = 1
     StrCpy $0 "--personal"
   ${EndIf}
   ${If} $ToolchainCheckboxState = 1
     StrCpy $0 "$0 --toolchains"
+  ${EndIf}
+  ${If} $DeleteDockerCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+  ${AndIf} $KeepDockerMode <> 1
+    StrCpy $0 "$0 --docker"
   ${EndIf}
   ${If} $0 != ""
     nsExec::ExecToLog '"$INSTDIR\aisc.exe" maintenance uninstall-data $0'
@@ -1823,16 +1821,6 @@ Section Uninstall
       SetErrorLevel 2
       Abort
     ${EndIf}
-  ${EndIf}
-
-  ; docker-resource C1: the lifecycle cleanup runs BEFORE any file deletion
-  ; — the bundled sidecar performs it and must still exist (02 §3/C1).
-  ; /KEEPDOCKER and /UPDATE skip; best-effort, never blocks the uninstall.
-  StrCpy $DockerCleanupSkipped 0
-  ${If} $DeleteDockerCheckboxState = 1
-  ${AndIf} $UpdateMode <> 1
-  ${AndIf} $KeepDockerMode <> 1
-    Call un.CleanDockerResources
   ${EndIf}
 
   ; Only files enumerated by this installer belong to the application.
@@ -1946,53 +1934,6 @@ Section Uninstall
     SetAutoClose true
   ${EndIf}
 SectionEnd
-
-; The transaction accepts only this exact externalBin. Never execute
-; an independently installed CLI or a similarly named executable.
-Function un.FindAiscCli
-  StrCpy $AiscCliExe ""
-  ${If} ${FileExists} "$INSTDIR\aisc.exe"
-    StrCpy $AiscCliExe "$INSTDIR\aisc.exe"
-  ${EndIf}
-FunctionEnd
-
-; docker-resource C1 (02 §3): the centralized lifecycle service does the
-; classification + removal (three-tier ownership, containers before images,
-; ID dedup) — this installer never reimplements the filter rules, and the
-; duplicated KI-4 docker-CLI discovery/ps/rm/rmi chain is deleted. Exit
-; codes (frozen): 0 ok · 3 Docker unavailable · 1 partial (logged by the
-; CLI). Best-effort: the uninstall never fails here.
-Function un.CleanDockerResources
-  Call un.FindAiscCli
-  ${If} $AiscCliExe == ""
-    DetailPrint "$(DOCKER_CLEAN_UNREACHABLE): aisc CLI not found"
-    StrCpy $DockerCleanupSkipped 1
-    Return
-  ${EndIf}
-
-  DetailPrint "$(DOCKER_CLEAN_START)"
-  nsExec::ExecToLog '"$AiscCliExe" maintenance docker-cleanup --context uninstall --format json'
-  Pop $0
-  Pop $1
-  ${If} $0 == 3
-    DetailPrint "$(DOCKER_CLEAN_UNREACHABLE)"
-    StrCpy $DockerCleanupSkipped 1
-  ${Else}
-    ; 0 = clean, 1 = partial failures (already logged by the CLI) — the
-    ; shared note only fires for the fully-unreachable case.
-    DetailPrint "$(DOCKER_CLEAN_DONE)"
-  ${EndIf}
-FunctionEnd
-
-; KI-4: finish note when Docker cleanup was requested but the engine was not
-; reachable — names the kept resources and the manual commands. No popup in
-; passive/silent runs (there is no UI to show it on).
-Function un.onUnInstSuccess
-  ${If} $DockerCleanupSkipped = 1
-  ${AndIf} $PassiveMode <> 1
-    MessageBox MB_ICONINFORMATION "$(DOCKER_CLEANUP_SKIPPED)"
-  ${EndIf}
-FunctionEnd
 
 Function RestorePreviousInstallLocation
   ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
