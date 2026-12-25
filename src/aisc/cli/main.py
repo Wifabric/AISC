@@ -693,6 +693,7 @@ def _build_parser() -> _AiscArgumentParser:
     for option in ("--install-dir", "--stage"):
         install.add_argument(option, type=Path, required=True)
 
+    install.add_argument("--fresh", action="store_true", help="Refuse existing program files")
     install.add_argument("--register", nargs=3, metavar=("VERSION", "PATH_ACTION", "SIZE_KB"))
 
     preflight = mtsub.add_parser("upgrade-preflight", help="Check installed offline packages",
@@ -2477,7 +2478,7 @@ def _cmd_maintenance(
         from aisc.application.upgrade_install import CLEANUP_PENDING, install_payload
         from aisc.application.upgrade_registration import Registration, UserRegistry
         registration = Registration(UserRegistry(), *args.register) if args.register else None
-        result, code, warnings = install_payload(args.stage, args.install_dir, registration)
+        result, code, warnings = install_payload(args.stage, args.install_dir, registration, fresh=args.fresh)
         if code and effective_format != "json":
             # NSIS reads only this fixed stage identifier, never host details.
             print(result["failed_step"], end="")

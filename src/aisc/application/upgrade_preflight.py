@@ -43,7 +43,16 @@ def _linked(info) -> bool:
 def check_downloads(install_dir: Path, manifest: Path) -> dict:
     """Trust only the incoming installer's catalog, never the installed copy."""
     catalog = json.loads(manifest.read_text(encoding="utf-8"))
-    return classify_downloads(install_dir, catalog)
+    result = classify_downloads(install_dir, catalog)
+    # The registry check already rules out Workbench and its uninstallers.
+    # These other top-level destinations can belong to a standalone install.
+    for name in ("aisc.exe", "wg-transcode.ps1"):
+        try:
+            (install_dir / name).lstat()
+        except FileNotFoundError:
+            continue
+        result["conflicts"].append(name)
+    return result
 
 
 def release_digests(catalog: dict, name: str) -> list[str]:

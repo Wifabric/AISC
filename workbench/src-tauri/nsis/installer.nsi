@@ -71,7 +71,6 @@ ManifestDPIAwareness PerMonitorV2
 !include "Win\Propkey.nsh"
 !include "StrFunc.nsh"
 ${StrCase}
-${StrLoc}
 
 {{#if installer_hooks}}
 !include "{{installer_hooks}}"
@@ -621,12 +620,8 @@ Var DeleteDockerCheckboxState
 Var DockerExe
 ; docker-resource-lifecycle C1: installer-side lifecycle plumbing.
 Var KeepDockerMode          ; /KEEPDOCKER skips Docker cleanup even if checked
-Var AiscCliExe              ; bundled sidecar (found by pattern, never hardcoded)
 Var ToolchainCheckbox       ; third uninstall option: persistent toolchains
 Var ToolchainCheckboxState
-Var OldImageId              ; captured pre-overwrite; rebuild handoff
-Var RebuildPending          ; upgrade rebuild failed/unavailable -> note
-Var HadPreviousInstall      ; manual reinstall-over counts as an upgrade too
 !define /ifndef WS_EX_LAYOUTRTL         0x00400000
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
 Function un.ConfirmShow ; Add add a `Delete app data` check box
@@ -720,15 +715,6 @@ LangString UNSAFE_CLEANUP ${LANG_ENGLISH} "Cleanup could not finish safely. Chec
 LangString UNSAFE_CLEANUP ${LANG_SIMPCHINESE} "无法安全完成清理。请检查目录链接、未知数据或占用文件。可取消勾选清理项后重试，保留剩余数据。"
 LangString TOOLCHAIN_CLEANUP_CHECKBOX ${LANG_ENGLISH} "Also delete persistent project toolchains (user-level npm/pip/cargo tools installed by agents)"
 LangString TOOLCHAIN_CLEANUP_CHECKBOX ${LANG_SIMPCHINESE} "同时删除各工作区的持久工具链（Agent 安装的 npm/pip/cargo 用户级工具）"
-
-LangString UPGRADE_CLEAN_START ${LANG_ENGLISH} "Stopping AISC containers before update..."
-LangString UPGRADE_CLEAN_START ${LANG_SIMPCHINESE} "更新前停止 AISC 容器…"
-LangString UPGRADE_REBUILD_START ${LANG_ENGLISH} "Rebuilding the workstation image without cache (this can take several minutes)..."
-LangString UPGRADE_REBUILD_START ${LANG_SIMPCHINESE} "正在无缓存重建工作站镜像（可能需要几分钟）…"
-LangString REBUILD_PENDING ${LANG_ENGLISH} "Workbench installed successfully. The Docker image rebuild did not finish. Start Docker and reopen Workbench to retry."
-LangString REBUILD_PENDING ${LANG_SIMPCHINESE} "Workbench 安装成功。Docker 镜像重建未完成。请启动 Docker，再打开 Workbench 重试。"
-LangString REBUILD_COMPLETE ${LANG_ENGLISH} "Workbench installed successfully. Docker image rebuilt."
-LangString REBUILD_COMPLETE ${LANG_SIMPCHINESE} "Workbench 安装成功。Docker 镜像已重建。"
 
 LangString INTERACTIVE_REQUIRED ${LANG_ENGLISH} "AISC is installed. Run setup interactively to uninstall first, then run setup again."
 LangString INTERACTIVE_REQUIRED ${LANG_SIMPCHINESE} "已安装 AISC。请交互运行安装包，先卸载，再重新运行安装包。"
@@ -964,23 +950,10 @@ SectionEnd
 ; WM_SETTINGCHANGE("Environment") after every write so new terminals pick it up.
 LangString PATH_CONFLICT ${LANG_ENGLISH} "PATH already contains another aisc executable ($PathHit). To keep the existing environment intact, AISC Workbench was not added to PATH. The Workbench keeps using its bundled CLI internally."
 LangString PATH_CONFLICT ${LANG_SIMPCHINESE} "PATH 中已存在其他 aisc 可执行文件（$PathHit）。为避免破坏现有环境，未将 AISC Workbench 加入 PATH。Workbench 内部仍使用自带 CLI。"
-; KI-5 (2026-08-19): same-origin takeover ask. The user decision: an older
-; aisc of OUR product family (aisc.cli/v1 envelope + older semver) may be
-; offered to be shadowed BY the Workbench install dir (prepended to the user
-; PATH; the old entry and files are left untouched — reversible). Everything
-; else keeps the never-shadow behavior (05 §5.2.5).
-LangString PATH_TAKEOVER_ASK ${LANG_ENGLISH} "An older AISC CLI (v$PathVer) was found on PATH:$\r$\n$PathHit$\r$\n$\r$\nLet AISC Workbench take over PATH? Its bundled CLI will then answer the aisc command first; the old installation is left untouched."
-LangString PATH_TAKEOVER_ASK ${LANG_SIMPCHINESE} "检测到旧版 AISC CLI（v$PathVer）：$\r$\n$PathHit$\r$\n$\r$\n是否让 AISC Workbench 接管 PATH？之后 aisc 命令将优先使用 Workbench 自带的新版 CLI，旧安装保持原样不动。"
-LangString PATH_TAKEOVER_DONE ${LANG_ENGLISH} "AISC Workbench took over PATH (prepended; the old entry is untouched)."
-LangString PATH_TAKEOVER_DONE ${LANG_SIMPCHINESE} "AISC Workbench 已接管 PATH（条目前置；旧条目未改动）。"
-LangString PATH_TAKEOVER_SYSTEM ${LANG_ENGLISH} "An older AISC CLI is shadowing this install from the SYSTEM PATH:$\r$\n$PathHit$\r$\n$\r$\nA per-user install cannot override the system PATH. Remove or reorder that entry manually if you want the Workbench CLI to answer the aisc command. The Workbench itself keeps using its bundled CLI."
-LangString PATH_TAKEOVER_SYSTEM ${LANG_SIMPCHINESE} "系统 PATH 中存在旧版 AISC CLI 遮挡本安装：$\r$\n$PathHit$\r$\n$\r$\n当前为按用户安装，无法覆盖系统 PATH。如需 aisc 命令使用 Workbench 自带 CLI，请手动删除或调整该系统条目。Workbench 内部不受影响。"
-
 Var PathType
 Var PathRaw
 Var PathNorm
 Var PathHit
-Var PathVer
 Var PathOk
 
 ; $0 in/out: normalize a directory entry - trim spaces, strip one matching
@@ -1238,47 +1211,8 @@ Function ${UN}AddInstDirToPath
     Return
   ${EndIf}
 
-  ; KI-5 (2026-08-19): effective-resolution conflict probe. $INSTDIR is not on
-  ; the user PATH — check whether ANY aisc.exe resolves first (system PATH,
-  ; then user PATH, exactly how a fresh terminal resolves). Installer scope
-  ; ONLY (un.AddInstDirToPath is never called; it merely has to compile), and
-  ; deliberately RAW NSIS (StrCmp/IntCmp/relative jumps): LogicLib's generated
-  ; labels do not survive this macro's !if stripping (unresolved
-  ; _LogicLib_ElseLabel in the 2026-08-19 build).
 !if "${UN}" == ""
   Call WhereAiscProbe
-  StrCmp $PathHit "" ki5_append 0
-  Call PathConflictOlderSameOrigin
-  IntCmp $R0 1 ki5_maybe_ask 0 0
-  Goto ki5_legacy
-ki5_maybe_ask:
-  Call UserPathContainsHitDir
-  IntCmp $R0 1 ki5_user_ask ki5_system ki5_system
-ki5_user_ask:
-  ; Older same-origin CLI shadowing from the USER PATH: offer takeover.
-  ; Takeover = PREPEND $INSTDIR (old entry and files untouched — reversible);
-  ; a per-user prepend does win over later user entries.
-  StrCmp $PassiveMode 1 ki5_ask_quiet
-  IfSilent ki5_ask_quiet
-  MessageBox MB_ICONQUESTION|MB_YESNO "$(PATH_TAKEOVER_ASK)" IDNO ki5_declined
-  StrCpy $PathAction "prepend"
-  Return
-ki5_ask_quiet:
-  DetailPrint "PATH conflict: older same-origin aisc at $PathHit; not added (passive/silent)"
-  Return
-ki5_declined:
-  DetailPrint "PATH takeover declined; $INSTDIR not added"
-  Return
-ki5_system:
-  ; System-PATH shadow: a per-user prepend cannot override it.
-  StrCmp $PassiveMode 1 ki5_system_quiet
-  IfSilent ki5_system_quiet
-  MessageBox MB_OK|MB_ICONINFORMATION "$(PATH_TAKEOVER_SYSTEM)"
-  Return
-ki5_system_quiet:
-  DetailPrint "PATH conflict: older same-origin aisc at $PathHit (system PATH); not added"
-  Return
-ki5_legacy:
 !endif
     ; Any other aisc shadows us: never overwrite, reorder or append (05 §5.2.5).
     ${If} $PathHit != ""
@@ -1290,7 +1224,6 @@ ki5_legacy:
       ${EndIf}
       Return
     ${EndIf}
-ki5_append:
 
   StrCpy $PathAction "append"
 FunctionEnd
@@ -1327,9 +1260,6 @@ FunctionEnd
 ; uninstaller-scope helpers (called from Section Uninstall; NSIS
 ; requires un. functions in the uninstall section)
 !insertmacro G18_PATH_FUNCS "un."
-
-; --- KI-5 (2026-08-19): same-origin takeover ask (user decision) ---
-; Three installer-scope probes backing AddInstDirToPath's KI-5 branch.
 
 ; Effective-resolution conflict probe (pure registry scan, no subprocess):
 ; walks the SYSTEM PATH entries then the USER PATH entries — the exact order
@@ -1385,167 +1315,6 @@ Function WhereAiscProbe
   ${Loop}
 FunctionEnd
 
-; Is $PathHit an OLDER release of our own CLI? Two probes: (1) the envelope —
-; `version --format json` must exit 0, carry the aisc.cli/v1 marker and a
-; parseable cli_version; (2) fallback for pre-envelope builds — `--version`
-; prose like "aisc 2.1.4" / "aisc, version 2.1.4". Either way the version
-; must rank strictly below this installer (SemverCompare). Sets $R0=1 when
-; the takeover ask is warranted; $PathVer carries the parsed version for the
-; prompt. NOTE the envelope parser is separator-AGNOSTIC (skips to the
-; value's opening quote): the 2026-08-19 VM repro failed because a hardcoded
-; +15 offset assumed `":"` while json.dumps emits `": "` — the parsed
-; "version" was a single space and the ask silently degraded to never-shadow.
-; No --format braces here — double braces are handlebars in this file.
-Function PathConflictOlderSameOrigin
-  StrCpy $R0 0
-  StrCpy $PathVer ""
-  nsExec::ExecToStack '"$PathHit" version --format json'
-  Pop $0
-  Pop $1
-  ${If} $0 = 0
-    ${StrLoc} $2 $1 "aisc.cli/v1" ">"
-    ${If} $2 != ""
-      ${StrLoc} $2 $1 '"cli_version"' ">"
-      ${If} $2 != ""
-        IntOp $2 $2 + 13
-        StrCpy $3 $1 "" $2
-        ; skip to the value's opening quote; ,/}/end mean null or a number
-        ${Do}
-          StrCpy $4 $3 1
-          ${If} $4 == '"'
-            ${Break}
-          ${EndIf}
-          ${If} $4 == ","
-          ${OrIf} $4 == "}"
-          ${OrIf} $4 == ""
-            StrCpy $3 ""
-            ${Break}
-          ${EndIf}
-          StrCpy $3 $3 "" 1
-        ${Loop}
-        ${If} $3 != ""
-          StrCpy $3 $3 "" 1
-          ${Do}
-            StrCpy $4 $3 1
-            ${If} $4 == '"'
-            ${OrIf} $4 == ""
-              ${Break}
-            ${EndIf}
-            StrCpy $PathVer "$PathVer$4"
-            StrCpy $3 $3 "" 1
-          ${Loop}
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-  ${If} $PathVer == ""
-    ; pre-envelope fallback: `--version` prose, first digit onward
-    nsExec::ExecToStack '"$PathHit" --version'
-    Pop $0
-    Pop $1
-    ${If} $0 = 0
-      ${StrCase} $1 $1 "L"
-      ${StrLoc} $2 $1 "aisc" ">"
-      ${If} $2 != ""
-        IntOp $2 $2 + 4
-        StrCpy $3 $1 "" $2
-      ki5v_scan:
-        StrCpy $4 $3 1
-        ${If} $4 == ""
-          Goto ki5v_done
-        ${EndIf}
-        ${If} $4 == "0"
-        ${OrIf} $4 == "1"
-        ${OrIf} $4 == "2"
-        ${OrIf} $4 == "3"
-        ${OrIf} $4 == "4"
-        ${OrIf} $4 == "5"
-        ${OrIf} $4 == "6"
-        ${OrIf} $4 == "7"
-        ${OrIf} $4 == "8"
-        ${OrIf} $4 == "9"
-          Goto ki5v_digit
-        ${EndIf}
-        StrCpy $3 $3 "" 1
-        Goto ki5v_scan
-      ki5v_digit:
-        ${Do}
-          StrCpy $4 $3 1
-          ${If} $4 == " "
-          ${OrIf} $4 == "\r"
-          ${OrIf} $4 == "\n"
-          ${OrIf} $4 == ""
-            ${Break}
-          ${EndIf}
-          StrCpy $PathVer "$PathVer$4"
-          StrCpy $3 $3 "" 1
-        ${Loop}
-      ki5v_done:
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-  ${If} $PathVer == ""
-    Return
-  ${EndIf}
-  nsis_tauri_utils::SemverCompare "${VERSION}" $PathVer
-  Pop $2
-  ${IfThen} $2 = 1 ${|} StrCpy $R0 1 ${|}
-FunctionEnd
-
-; Does the DIRECTORY of $PathHit appear as an entry in the user PATH
-; ($PathRaw)? If not, the shadow lives in the system PATH and a per-user
-; prepend can never override it. Sets $R0=1 when user-scoped. Entries are
-; compared normalized; %VAR% forms are expanded for the compare too.
-Function UserPathContainsHitDir
-  StrCpy $R0 0
-  StrCpy $0 $PathHit
-  Call PathNormalizeDir
-  StrCpy $5 $0
-  StrCpy $6 "\aisc.exe"
-  StrLen $7 $6
-  StrLen $8 $5
-  ${If} $8 < $7
-    Return
-  ${EndIf}
-  IntOp $8 $8 - $7
-  StrCpy $5 $5 $8              ; normalized dir of the hit
-  StrCpy $1 $PathRaw
-  ${Do}
-    ${If} $1 == ""
-      ${Break}
-    ${EndIf}
-    StrCpy $3 ""
-    ${Do}
-      StrCpy $2 $1 1
-      ${If} $2 == ";"
-      ${OrIf} $2 == ""
-        ${Break}
-      ${EndIf}
-      StrCpy $3 "$3$2"
-      StrCpy $1 $1 "" 1
-    ${Loop}
-    StrCpy $2 $1 1
-    ${IfThen} $2 == ";" ${|} StrCpy $1 $1 "" 1 ${|}
-    ${If} $3 != ""
-      StrCpy $0 $3
-      Call PathNormalizeDir
-      ${If} $0 == $5
-        StrCpy $R0 1
-        ${Break}
-      ${EndIf}
-      ExpandEnvStrings $4 $3
-      ${If} $4 != $3
-        StrCpy $0 $4
-        Call PathNormalizeDir
-        ${If} $0 == $5
-          StrCpy $R0 1
-          ${Break}
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
-  ${Loop}
-FunctionEnd
-
 Var FailedStep
 LangString STEP_STAGE ${LANG_ENGLISH} "staging or preflight"
 LangString STEP_STAGE ${LANG_SIMPCHINESE} "安装包准备或预检"
@@ -1571,13 +1340,6 @@ Section Install
   !endif
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
-
-  ; docker-resource C1: capture the current default-image ID BEFORE any
-  ; File overwrites the previous sidecar — the post-install rebuild hands
-  ; it off (01 §3 upgrade ordering). No-op on a fresh install (no
-  ; aisc-*.exe on disk yet) and when the old CLI predates the
-  ; maintenance commands (scan fails -> empty id -> rebuild skips handoff).
-  Call CaptureOldImageId
 
   ; NSIS owns this private stage and cleans it on both exit paths.
   ClearErrors
@@ -1610,7 +1372,7 @@ Section Install
   ; Read the previous name before publishing, for shortcut matching only.
   ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
   Call AddInstDirToPath
-  nsExec::ExecToStack '"$PLUGINSDIR\aisc.exe" maintenance upgrade-install --install-dir "$INSTDIR" --stage "$PLUGINSDIR\s" --register "${VERSION}" $PathAction ${ESTIMATEDSIZE}'
+  nsExec::ExecToStack '"$PLUGINSDIR\aisc.exe" maintenance upgrade-install --install-dir "$INSTDIR" --stage "$PLUGINSDIR\s" --register "${VERSION}" $PathAction ${ESTIMATEDSIZE} --fresh'
   Pop $0
   Pop $1
   Goto check_install
@@ -1657,9 +1419,6 @@ Section Install
   ${If} $PathAction != "skip"
     System::Call 'user32::SendMessageTimeout(i 0xFFFF, i 0x1A, i 0, w "Environment", i 0x2, i 5000, *i .r0)'
   ${EndIf}
-  ${If} $PathAction == "prepend"
-    DetailPrint "$(PATH_TAKEOVER_DONE)"
-  ${EndIf}
   SetOutPath "$INSTDIR"
 
   ; Create file associations
@@ -1693,12 +1452,6 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
-  ; docker-resource C1: upgrade lifecycle — stop AISC containers (the
-  ; tagged image survives until the rebuild succeeds), then no-cache
-  ; rebuild with the captured old-ID handoff. Fresh installs never build
-  ; (01 §2.2.7); best-effort — failures only set the pending note.
-  Call UpgradeDockerLifecycle
-
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true
@@ -1727,140 +1480,7 @@ Section Docker
 docker_done:
 SectionEnd
 
-; docker-resource C1: locate the bundled sidecar by pattern (the rendered
-; externalBin name carries an arch suffix — never hardcode it).
-Function FindAiscCli
-  StrCpy $AiscCliExe ""
-  ClearErrors
-  FindFirst $0 $1 "$INSTDIR\aisc*.exe"
-  ${DoUntil} ${Errors}
-    ${If} $1 != ""
-    ${AndIf} $AiscCliExe == ""
-      StrCpy $AiscCliExe "$INSTDIR\$1"
-    ${EndIf}
-    FindNext $0 $1
-  ${Loop}
-  FindClose $0
-FunctionEnd
-
-Function CaptureOldImageId
-  StrCpy $OldImageId ""
-  StrCpy $HadPreviousInstall 0
-  Call FindAiscCli
-  ${If} $AiscCliExe == ""
-    Return
-  ${EndIf}
-  StrCpy $HadPreviousInstall 1
-  ; Text-mode scan: stable "kind ownership id name" lines (JSON is not
-  ; parseable in NSIS). Any failure leaves the id empty.
-  nsExec::ExecToStack /TIMEOUT=60000 '"$AiscCliExe" maintenance docker-scan --context upgrade --format text'
-  Pop $0
-  Pop $1
-  ${If} $0 != 0
-    Return
-  ${EndIf}
-  Push $1
-  Call ExtractDefaultImageId
-  Pop $OldImageId
-  ${If} $OldImageId != ""
-    DetailPrint "old image: $OldImageId"
-  ${EndIf}
-FunctionEnd
-
-; Stack: scan text -> default-image id ("" when absent). Line shape:
-; "image owned <id> super-claude:latest" / "image legacy_owned <id> ...".
-Function ExtractDefaultImageId
-  Pop $R0            ; remaining text
-  StrCpy $R1 ""      ; result
-  ${Do}
-    ${If} $R0 == ""
-      ${Break}
-    ${EndIf}
-    StrCpy $R2 ""    ; current line
-    ${Do}
-      StrCpy $R3 $R0 1
-      ${If} $R3 == "$\r"
-      ${OrIf} $R3 == "$\n"
-      ${OrIf} $R3 == ""
-        ${Break}
-      ${EndIf}
-      StrCpy $R2 "$R2$R3"
-      StrCpy $R0 $R0 "" 1
-    ${Loop}
-    StrCpy $R3 $R0 1
-    ${IfThen} $R3 == "$\r" ${|} StrCpy $R0 $R0 "" 1 ${|}
-    StrCpy $R3 $R0 1
-    ${IfThen} $R3 == "$\n" ${|} StrCpy $R0 $R0 "" 1 ${|}
-    ; prefix: "image owned " (12) or "image legacy_owned " (19)
-    StrCpy $R4 0
-    StrCpy $R5 $R2 12
-    ${If} $R5 == "image owned "
-      StrCpy $R4 12
-    ${Else}
-      StrCpy $R5 $R2 19
-      ${If} $R5 == "image legacy_owned "
-        StrCpy $R4 19
-      ${EndIf}
-    ${EndIf}
-    ${If} $R4 <> 0
-      StrLen $R6 $R2
-      IntOp $R7 $R6 - 20          ; start of the 20-char suffix
-      ${If} $R7 > $R4
-        StrCpy $R5 $R2 "" $R7     ; last 20 chars
-        ${If} $R5 == " super-claude:latest"
-          IntOp $R6 $R7 - $R4     ; id length
-          StrCpy $R1 $R2 $R6 $R4
-          ${Break}
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
-  ${Loop}
-  Push $R1
-FunctionEnd
-
-Function UpgradeDockerLifecycle
-  StrCpy $RebuildPending 0
-  ; Upgrade = /UPDATE (Tauri self-update) OR a manual reinstall over an
-  ; existing install (2026-08-26 smoke finding: the maintenance page's
-  ; reinstall path never sets UpdateMode). Fresh installs skip entirely.
-  ${If} $UpdateMode <> 1
-  ${AndIf} $HadPreviousInstall <> 1
-    Return
-  ${EndIf}
-  ; Persist before invoking the sidecar, including silent upgrades and timeouts.
-  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "DockerHint" "rebuild_pending"
-  StrCpy $RebuildPending 1
-  Call FindAiscCli
-  ${If} $AiscCliExe == ""
-    Return
-  ${EndIf}
-  DetailPrint "$(UPGRADE_CLEAN_START)"
-  nsExec::ExecToLog /TIMEOUT=180000 '"$AiscCliExe" maintenance docker-cleanup --context upgrade --format json'
-  Pop $0
-  ${If} $0 != 0
-    Return
-  ${EndIf}
-  ; Build under a temporary tag. Even an empty ID is a guard: only publish
-  ; if the tag is still missing. A failed scan cannot replace an existing tag.
-  DetailPrint "$(UPGRADE_REBUILD_START)"
-  nsExec::ExecToLog /TIMEOUT=1800000 '"$AiscCliExe" maintenance docker-rebuild --root "$INSTDIR\aisc-bundle" --tag super-claude:latest --guarded --expected-image-id "$OldImageId"'
-  Pop $0
-  ${If} $0 == 0
-    StrCpy $RebuildPending 0
-    WriteRegStr SHCTX "${MANUPRODUCTKEY}" "DockerHint" "rebuild_complete"
-    DetailPrint "$(REBUILD_COMPLETE)"
-  ${EndIf}
-FunctionEnd
-
 Function .onInstSuccess
-  ; docker-resource C1: upgrade rebuild did not complete (Docker down or
-  ; build failed) — interactive finish note.
-  ${If} $RebuildPending = 1
-  ${AndIfNot} ${Silent}
-  ${AndIf} $PassiveMode <> 1
-    MessageBox MB_ICONINFORMATION "$(REBUILD_PENDING)"
-  ${EndIf}
-
   ; Check for `/R` flag only in silent and passive installers because
   ; GUI installer has a toggle for the user to (re)start the app
   ${If} $PassiveMode = 1
