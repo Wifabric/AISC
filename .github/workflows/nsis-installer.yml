@@ -101,8 +101,14 @@ jobs:
           if (($cli | ConvertFrom-Json).data.cli_version -cne (Get-Content src/aisc/VERSION -Raw).Trim()) {
             throw "Built CLI version differs from checkout"
           }
-          $version = (Get-Content workbench/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ($env:GITHUB_EVENT_NAME -eq 'push') { $version = $env:GITHUB_REF_NAME.Substring(1) }
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+          } else {
+            # Active batch target, independent of the released version in tauri.conf.json.
+            $version = "2.2.3-internal.$env:GITHUB_RUN_NUMBER"
+          }
+          $modern = [version]($version -split '[-+]')[0] -ge [version]'2.2.3'
+          "MIGRATION=$($modern.ToString().ToLowerInvariant())" >> $env:GITHUB_ENV
           "WORKBENCH_VERSION=$version" >> $env:GITHUB_ENV
           python scripts/nsis-candidate.py prepare workbench/src-tauri/target/release/bundle/nsis --version "$version" --commit $env:GITHUB_SHA --run-id $env:GITHUB_RUN_ID --run-attempt $env:GITHUB_RUN_ATTEMPT
 
@@ -110,19 +116,9 @@ jobs:
         working-directory: workbench
         shell: pwsh
         run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'push') {
-            # D-4 version stamp: tag builds embed the tag version (e.g.
-            # 2.1.13-preview.1) instead of the develop conf version, so
-            # preview-to-preview / preview-to-final self-update comparisons
-            # work (update.rs compares package_info against release tags).
-            $ver = $env:WORKBENCH_VERSION
-            Write-Host "D-4 version stamp: $ver"
-            $override = Join-Path $env:RUNNER_TEMP 'tauri.version.json'
-            Set-Content -Path $override -Value ('{"version":"' + $ver + '"}') -Encoding utf8
-            npm run tauri build -- --bundles nsis --config $override
-          } else {
-            npm run tauri build -- --bundles nsis
-          }
+          $override = Join-Path $env:RUNNER_TEMP 'tauri.version.json'
+          @{version=$env:WORKBENCH_VERSION} | ConvertTo-Json | Set-Content $override -Encoding utf8
+          npm run tauri build -- --bundles nsis --config $override
 
       - name: Seal installer and resource inventory
         id: seal
@@ -151,22 +147,34 @@ jobs:
         run: |
           python scripts/nsis-candidate.py verify candidate --commit $env:GITHUB_SHA --run-id $env:GITHUB_RUN_ID --run-attempt $env:GITHUB_RUN_ATTEMPT --manifest-sha256 "${{ steps.seal.outputs.manifest_sha256 }}"
 
-      # Legacy coverage for pushed tags only. T12 replaces this block with
-      # version-aware acceptance using the same verified candidate directory.
-      - name: Reject legacy smoke as evidence for the new installer
-        if: github.event_name == 'push'
+      - name: Exercise installed candidate and migration on disposable Windows
+        if: env.MIGRATION == 'true'
+        shell: pwsh
+        timeout-minutes: 40
+        run: |
+          python -m pip install pywin32 psutil
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/acceptance/migration.py candidate evidence
+
+      - name: Require complete migration evidence for the verified candidate
+        if: env.MIGRATION == 'true'
         shell: pwsh
         run: |
-          if ([version]($env:WORKBENCH_VERSION -split '[-+]')[0] -ge [version]'2.2.3') {
-            throw "2.2.3+ requires version-aware installation acceptance before release"
-          }
+          python scripts/acceptance/candidate.py candidate evidence/migration.json | Tee-Object evidence/ci.json
+
+      - uses: actions/upload-artifact@v4
+        if: always() && env.MIGRATION == 'true'
+        with:
+          name: windows-migration-${{ github.run_attempt }}
+          path: evidence/*.json
+          if-no-files-found: error
 
       # End-to-end smoke on the *installed* app: silent install, G-18 PATH
       # behavior (conflict scenario, exactly-once entry, REG_EXPAND_SZ
       # preservation, resolution from a NEW PowerShell via PATH), sidecar
       # version + `build --dry-run`, and S4.2 upgrade/uninstall retention.
       - name: Smoke test installed app (silent install + PATH + retention)
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && env.MIGRATION == 'false'
         shell: pwsh
         run: |
           $setup = Get-ChildItem candidate/*-setup.exe | Select-Object -First 1
@@ -346,7 +354,7 @@ jobs:
 
 
       - name: Upgrade from official 2.1.19 and verify installed startup
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && env.MIGRATION == 'false'
         shell: pwsh
         run: |
           $setup = Get-ChildItem candidate/*-setup.exe | Select-Object -First 1
@@ -355,7 +363,7 @@ jobs:
           scripts/test-windows-upgrade.ps1 -ExerciseRollback -CandidateInstaller $setup.FullName -ReportDirectory "$env:RUNNER_TEMP/aisc-upgrade-evidence" -ExpectedVersion $expected
 
       - name: Upgrade from current stable and preceding published preview
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && env.MIGRATION == 'false'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -364,7 +372,7 @@ jobs:
           scripts/acceptance/upgrade/matrix.ps1 -Candidate $setup.FullName -Version $env:GITHUB_REF_NAME.Substring(1) -ReportDirectory "$env:RUNNER_TEMP/aisc-upgrade-evidence"
 
       - uses: actions/upload-artifact@v4
-        if: always() && github.event_name == 'push'
+        if: always() && github.event_name == 'push' && env.MIGRATION == 'false'
         with:
           name: windows-upgrade-acceptance
           path: ${{ runner.temp }}/aisc-upgrade-evidence

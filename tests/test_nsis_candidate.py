@@ -152,7 +152,7 @@ def test_both_build_paths_validate_same_download_before_acceptance_or_release():
     download = next(i for i, s in enumerate(steps) if "download-artifact" in s.get("uses", ""))
     verify = index("nsis-candidate.py verify")
     assert prepare < build < seal < upload < download < verify
-    assert "GITHUB_EVENT_NAME -eq 'push'" in steps[build]["run"]
+    assert "GITHUB_EVENT_NAME -eq 'push'" in steps[prepare]["run"]
     assert "GITHUB_REF_NAME -like" not in steps[build]["run"]
     assert "candidate.json" in steps[upload]["with"]["path"]
     assert steps[upload]["with"]["name"] == steps[download]["with"]["name"]
@@ -168,11 +168,15 @@ def test_candidate_checks_built_cli_and_blocks_new_versions_on_legacy_smoke():
     steps = WORKFLOW["jobs"]["nsis"]["steps"]
     lock = next(s["run"] for s in steps if "nsis-candidate.py prepare" in s.get("run", ""))
     assert "version --format json" in lock and ".data.cli_version" in lock
-    if any("UPGRADE: PASSED" in s.get("run", "") for s in steps):
-        guard = next(i for i, s in enumerate(steps) if "[version]'2.2.3'" in s.get("run", ""))
-        assert steps[guard]["if"] == "github.event_name == 'push'"
-        assert "throw" in steps[guard]["run"]
-        assert guard < next(i for i, s in enumerate(steps) if "Start-Process" in s.get("run", ""))
+    assert "-internal.$env:GITHUB_RUN_NUMBER" in lock
+    assert "--config" in next(s["run"] for s in steps if "npm run tauri build" in s.get("run", ""))
+    modern = [s for s in steps if "env.MIGRATION == 'true'" in s.get("if", "")]
+    assert "migration.py candidate" in modern[0]["run"]
+    assert "candidate.py candidate" in modern[1]["run"]
+    assert "always()" in modern[2]["if"] and "upload-artifact" in modern[2]["uses"]
+    for step in steps:
+        if any(name in step.get("run", "") for name in ("UPGRADE: PASSED", "test-windows-upgrade", "upgrade/matrix")):
+            assert step["if"] == "github.event_name == 'push' && env.MIGRATION == 'false'"
 
 
 def test_empty_manifest_digest_cannot_disable_download_check(tmp_path, staged):
@@ -182,3 +186,10 @@ def test_empty_manifest_digest_cannot_disable_download_check(tmp_path, staged):
     (output / "app-setup.exe").write_bytes(b"abc")
     candidate(tmp_path, "seal", staged)
     candidate(tmp_path, "verify", staged, "--manifest-sha256", "", error="manifest digest")
+
+
+def test_migration_refuses_developer_machine(tmp_path):
+    run = subprocess.run([sys.executable, "scripts/acceptance/migration.py", tmp_path, tmp_path / "out"],
+                         env={**os.environ, "GITHUB_ACTIONS": "false"}, capture_output=True, text=True)
+    assert run.returncode and "disposable" in run.stderr
+    assert not (tmp_path / "out").exists()

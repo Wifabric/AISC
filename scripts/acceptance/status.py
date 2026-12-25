@@ -18,10 +18,16 @@ MIGRATION = ("build", "fresh", "reject_overwrite", "cancel_unchanged", "confirm_
 
 
 def uses_migration(version):
-    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-preview\.[1-9]\d*)?", version)
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-(?:preview|internal)\.[1-9]\d*)?", version)
     if not match:
         raise ValueError("invalid target version")
     return tuple(map(int, match.groups())) >= (2, 2, 3)
+
+
+def complete_evidence(record):
+    return (record.get("migration") == dict.fromkeys(MIGRATION, "PASS")
+            and all(record.get(k) == "PASS" for k in ("fresh", "automation", "desktop", "manual", "recovery", "first_status"))
+            and record.get("intervention") == "none" and record.get("intervened") is False)
 
 
 def summarize(record, plan=None):
@@ -54,8 +60,7 @@ def summarize(record, plan=None):
         scope = f"{record['sha256']}:{item}:{record[item]}"
         require_decision(plan, ref, "waive", record["version"], scope)
     blocked = bool(blockers - waivers.keys()) or record["intervention"] != "none"
-    if modern and (record.get("migration") != dict.fromkeys(MIGRATION, "PASS") or blockers
-                   or record.get("first_status") != "PASS" or record.get("intervened") is not False):
+    if modern and (not complete_evidence(record) or blockers):
         return "BLOCKED"
     if blocked or record["decision"] == "REJECTED":
         return "BLOCKED"
@@ -279,7 +284,7 @@ def check(plan, reports=None):
     phase = plan_phase(index)
     check_index(plan, index)
     if not versions:
-        if "**最新验收**" in index or phase in ("final", "archive"):
+        if reports or "**最新验收**" in index or phase in ("final", "archive"):
             raise ValueError("missing preview record")
         return
     latest = max(versions)

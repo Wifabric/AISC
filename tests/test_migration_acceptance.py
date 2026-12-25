@@ -175,3 +175,61 @@ def test_first_failure_cannot_be_hidden_by_supporting_retest(replay):
     replay[2].update(first_status="FAIL", intervention="files", intervened=True, previous_sha256="e"*64)
     with pytest.raises(ValueError):
         status["from_reports"](*replay)
+
+
+def test_internal_gate_without_preview_cannot_skip_or_promote_checks(tmp_path, replay):
+    import subprocess
+    import sys
+    import hashlib
+    _, _, report, _ = replay
+    exe = tmp_path / "sample-setup.exe"
+    exe.write_bytes(b"sample")
+    report["install"].update(version="2.2.3-internal.9", sha256=hashlib.sha256(exe.read_bytes()).hexdigest())
+    manifest = dict(workbench_version=report["install"]["version"], installer=exe.name,
+                    installer_sha256=report["install"]["sha256"], commit=report["commit"],
+                    cli_version="0.3.2", run_id="123", run_attempt="1")
+    (tmp_path / "candidate.json").write_text(json.dumps(manifest))
+    path = tmp_path / "migration.json"
+    report.update(cli_version="0.3.2", completed_baselines=[report["install"]["version"], "2.1.19", "2.2.2"],
+                  run_id="123", run_attempt="1", first_status="PASS", intervention="none", intervened=False)
+    def check(ok):
+        path.write_text(json.dumps(report))
+        result = subprocess.run([sys.executable, "scripts/acceptance/candidate.py", str(tmp_path), str(path)],
+                                capture_output=True, text=True)
+        assert (result.returncode == 0) == ok, result.stderr
+        return result.stdout
+    summary = json.loads(check(True))
+    assert summary["ci"] == "PASS" and summary["decision"] == "PENDING"
+    assert summary["manual"] == summary["desktop"] == summary["recovery"] == "NOT RUN"
+    collector = runpy.run_path("scripts/acceptance/collect_evidence.py")
+    assert collector["installer_info"](exe) == report["install"]
+    assert collector["candidate_commit"](exe, report["install"]) == manifest["commit"]
+    record, full, _, manual = replay
+    record.update(version=report["install"]["version"], sha256=report["install"]["sha256"])
+    rest = [full, manual, *(desktop(record, r, recovery) for r in ("DOM", "WebGL") for recovery in (False, True))]
+    paths = []
+    for item in rest:
+        item["install"] = report["install"]
+        paths.append(tmp_path / f"{len(paths)}.json")
+        paths[-1].write_text(json.dumps(item))
+    command = [sys.executable, "scripts/acceptance/candidate.py", tmp_path, path, "--reports", *paths]
+    result = json.loads(subprocess.check_output(command))
+    assert result["evidence"] == "PASS" and result["decision"] == "PENDING"
+    assert subprocess.run(command[:-1]).returncode != 0
+    report["completed_baselines"].pop()
+    check(False)
+    report["completed_baselines"].append("2.2.2")
+    report["cli_version"] = "0.4.0"
+    check(False)
+    report["cli_version"] = "0.3.2"
+    report["first_status"] = "FAIL"
+    check(False)
+    report["first_status"] = "PASS"
+    report["run_attempt"] = "2"
+    check(False)
+    report["run_attempt"] = "1"
+    report["install"]["sha256"] = "0" * 64
+    check(False)
+    report["install"]["sha256"] = manifest["installer_sha256"]
+    report["checks"].pop()
+    check(False)
