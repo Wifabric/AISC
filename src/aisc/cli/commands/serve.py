@@ -306,6 +306,9 @@ def _op_cli(args: argparse.Namespace, payload: Dict[str, Any],
         argv = [*argv, "--format", "json"]
 
     stdin_text = payload.get("stdin")
+    # CLI commands may read either text or stdin.buffer. Both views must
+    # contain only this frame's payload, with original line endings intact.
+    body = stdin_text.encode("utf-8") if isinstance(stdin_text, str) else b""
     run_id = payload.get("run_id")
     prev_run_id = os.environ.get("AISC_RUN_ID")
     if isinstance(run_id, str) and run_id:
@@ -314,7 +317,7 @@ def _op_cli(args: argparse.Namespace, payload: Dict[str, Any],
     buf = io.StringIO()
     code = 0
     prev_stdin = sys.stdin
-    sys.stdin = io.StringIO(stdin_text if isinstance(stdin_text, str) else "")
+    sys.stdin = io.TextIOWrapper(io.BytesIO(body), encoding="utf-8", newline="")
     try:
         with contextlib.redirect_stdout(buf):
             try:

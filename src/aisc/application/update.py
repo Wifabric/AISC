@@ -294,7 +294,9 @@ def perform_update(
             rebuild_root = str(adjacent) if adjacent is not None and not workdir else str(new_bundle)
             cmd = [str(exe), "maintenance", "docker-rebuild", "--root", rebuild_root,
                    "--format", "json"]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=2700)
+            proc = subprocess.run(
+                cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2700,
+            )
             report["rebuild_exit"] = proc.returncode
             if proc.returncode != 0:
                 report["status"] = "updated-rebuild-failed"

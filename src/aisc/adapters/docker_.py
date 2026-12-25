@@ -177,6 +177,7 @@ def _kill_child(proc: subprocess.Popen) -> None:
         try:
             subprocess.run(
                 ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True, timeout=5,
             )
         except Exception:
@@ -250,6 +251,7 @@ class RealDockerExecutor:
         try:
             proc = subprocess.run(
                 [docker_path, "info"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True, text=True,
                 encoding="utf-8", errors="replace",
                 timeout=self._PREFLIGHT_TIMEOUT,
@@ -305,6 +307,7 @@ class RealDockerExecutor:
         try:
             proc = subprocess.run(
                 [docker_path, "image", "inspect", image_name],
+                stdin=subprocess.DEVNULL,
                 capture_output=True, text=True,
                 timeout=self._INSPECT_TIMEOUT,
                 encoding="utf-8", errors="replace",
@@ -406,15 +409,22 @@ class RealDockerExecutor:
         try:
             proc = subprocess.run(
                 [dp] + list(docker_argv),
-                capture_output=True, text=True,
+                capture_output=True,
                 timeout=timeout,
-                encoding="utf-8", errors="replace",
                 env=self._subprocess_env(),
-                input=input_text,
+                # serve owns fd 0. Give docker exec -i EOF or a private
+                # binary pipe (text mode rewrites LF to CRLF on Windows).
+                stdin=subprocess.DEVNULL if input_text is None else None,
+                input=input_text.encode("utf-8") if input_text is not None else None,
             )
+
+            def decode(output: bytes) -> str:
+                # Preserve subprocess text mode's universal newlines on output.
+                return output.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
             return ProcessResult(
-                stdout=proc.stdout or "",
-                stderr=proc.stderr or "",
+                stdout=decode(proc.stdout),
+                stderr=decode(proc.stderr),
                 exit_code=proc.returncode,
             )
         except FileNotFoundError:
@@ -756,6 +766,7 @@ class RealDockerExecutor:
         try:
             proc = subprocess.Popen(
                 [dp] + list(docker_argv),
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 start_new_session=True,  # own process group -> cancel can kill tree
                 env=self._subprocess_env(),
