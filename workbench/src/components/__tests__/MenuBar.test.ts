@@ -219,7 +219,7 @@ describe("MenuBar help actions", () => {
     const w = await mountHelpMenu();
     const items = w.findAll("[role='menuitem']");
     await items[0]!.trigger("click");
-    expect(useToastStore().toasts.map((t) => t.message)).toEqual(["Update 2.1.15-preview.5 is available."]);
+    expect(useToastStore().toasts.map((t) => t.message)).toEqual([expect.stringMatching(/^Update 2\.1\.15-preview\.5 is available\..*Uninstall.*run the installer again/)]);
     expect(workspacesState.openSettingsTab).toHaveBeenCalledOnce();
     w.unmount();
   });

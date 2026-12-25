@@ -46,7 +46,8 @@ def _cleanup(backup: Path) -> bool:
 
 def _inventory(stage: Path) -> tuple[dict[Path, str], dict]:
     if {p.name for p in stage.iterdir()} != {
-        "aisc-bundle", "aisc.exe", "workbench.exe", "wg-transcode.ps1", "uninstall.exe"
+        "aisc-bundle", "aisc.exe", "workbench.exe", "wg-transcode.ps1",
+        "uninstall.exe", "uninstall-ui.exe",
     }:
         raise ValueError("unexpected NSIS payload")
     files = {}
