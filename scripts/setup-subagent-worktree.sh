@@ -25,7 +25,8 @@ check_only=false
 if [[ ${1:-} == --check-only ]]; then check_only=true; shift; fi
 plans=()
 for plan in docs/plans/*-dev-plans/README.md; do
-    if [[ -f "$plan" ]] && grep -qE '^\*\*状态：阶段 [1-6]' "$plan"; then
+    if [[ -f "$plan" ]]; then
+        python3 scripts/plan-phase.py "$plan" || exit 1
         dir="${plan%/README.md}"
         plans+=("$(basename "$dir" -dev-plans)")
     fi

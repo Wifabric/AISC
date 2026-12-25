@@ -29,7 +29,9 @@
 
 将正式版摘要与证据链接写入 [DEVLOG](../DEVLOG.md)，逐项核对 [TODO](../TODO.md)，保留转期原因和补验条件。归档后检查路径大小写、锚点及脚本引用。
 
-归档后在 docs/plans/README.md 链接归档首页。尚无下一版活动计划时，check-plan-consistency.sh 核对当前 Workbench 版本的归档、阶段 6 授权、正式标签与提交引用。历史验收材料和未提交工作须保留。清理前逐一检查开发分支可达性，预发布只删除本版已被正式版取代的 Release 条目。
+计划首页按 `scripts/plan-phase.py` 区分编号。新版在唯一状态行正上方单列 `<!-- version-cycle:phases=1-5 -->`，阶段 1 至 5 依次为开题、批次开发、预览发布、正式发布、结项归档。未标记的历史计划沿用旧编号，阶段 3 至 6 分别对应新版 2 至 5。旧阶段 2 是独立计划阶段，迁移前须核对分批和依赖裁定。标记重复、冲突、错位或状态不唯一时停止。阶段号不代替发布授权。
+
+归档后在 docs/plans/README.md 链接归档首页。尚无下一版活动计划时，check-plan-consistency.sh 核对当前 Workbench 版本的归档、结项归档授权、正式标签与提交引用。历史验收材料和未提交工作须保留。清理前逐一检查开发分支可达性，预发布只删除本版已被正式版取代的 Release 条目。
 
 - 计划集归档：`docs/plans/<version>-dev-plans/` → `docs/archive/<version>-dev-plans/`
 - 合入 main：结项时先确认 develop CI 绿（`gh run list --branch develop --workflow=workbench-ci.yml --json conclusion` 判 `success`），红则先修再合；绿后 `git checkout main && git merge --no-ff develop && git push origin main`，使 main 反映本轮已发布版本
@@ -37,7 +39,7 @@
 - 逐个核对本期分支与工作树，确认已合入、无未保存工作且获准清理后再删除。保留 develop、main 和标签。
 - 另获对外回复授权后回写反馈站状态：`Wifabric/aisc-issues-feedback`，改 `status`/`updated_at` + 追加「开发者回复」，索引不手改（自动同步）
 
-## 阶段 6 的 Docker 资源清理
+## 结项归档时的 Docker 资源清理
 
 正式版验收完成且本期测试结束后，在执行过构建或验收的每台主机上核对 Docker 上下文。将结果记入本期归档的 `WRITEBACK.md`，先保存验收报告、构建日志和回滚所需信息。
 
@@ -55,11 +57,11 @@
 python -B scripts/release-final.py 2.2.2 579f3c63c85856f698f16b8fd03f7ea711965790 --decision D-60
 ~~~
 
-新标签使用相同入口，加 `--evidence <gate-result.json> --reports <安装版全量> <DOM> <WebGL> <恢复DOM> <恢复WebGL>`。报告使用上一预览签收时的原文件。先不带 `--publish` 只读预检。脚本要求阶段 5、签收、收尾、正式 publish 裁定、干净 HEAD、对应本地发布门禁、发布说明和远端 develop 一致。三条工作流取同仓同提交 develop 的最新 push 或 workflow_dispatch。路径过滤未触发时在 develop 补跑指定工作流，等待通过。
+新标签使用相同入口，加 `--evidence <gate-result.json> --reports <安装版全量> <DOM> <WebGL> <恢复DOM> <恢复WebGL>`。报告使用上一预览签收时的原文件。先不带 `--publish` 只读预检。脚本要求正式发布阶段、签收、收尾、正式 publish 裁定、干净 HEAD、对应本地发布门禁、发布说明和远端 develop 一致。三条工作流取同仓同提交 develop 的最新 push 或 workflow_dispatch。路径过滤未触发时在 develop 补跑指定工作流，等待通过。
 
 核实明确授权后才追加 `--publish`。仅创建新正式标签。已有同提交标签时仅核验，无需重新跑旧门禁。网络中断时重用原参数去掉 `--publish`。核对 NSIS、正式 Release、资产摘要及下载文件。结果位于 `.tools/releases/v版本/`。接口配额不足可使用进程级 GH_TOKEN。不要在命令行或报告中写入令牌。
 
-阶段 6 的 final.md 使用本期格式，列出唯一正式发布裁定链接、标签指向的完整提交及 GitHub Release 和提交链接。离线一致性检查只比对登记，远端事实由上述命令复核。将每个 batch-N-tickets.md 链入计划首页对应的第 N 批表格行。
+结项归档阶段的 final.md 使用本期格式，列出唯一正式发布裁定链接、标签指向的完整提交及 GitHub Release 和提交链接。离线一致性检查只比对登记，远端事实由上述命令复核。将每个 batch-N-tickets.md 链入计划首页对应的第 N 批表格行。
 
 ## 主开发预览入口
 

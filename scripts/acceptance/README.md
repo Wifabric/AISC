@@ -99,4 +99,4 @@ pwsh -File scripts/acceptance/vm/readiness.ps1 -Version $version > "$out/readine
 
 在验收块增加 `"waivers":{"fresh":"D-N"}` 等引用。仅限 fresh、upgrade、automation、desktop、recovery 的 FAIL 或 NOT RUN。保留原字段、原报告和缺测子项。用 --reports 复核时，report_sha256 必须是本次全部输入文件的小写 SHA-256 升序列表。不同结果、不同证据或不同候选不能沿用。无报告的计划校验仅核对登记内容。
 
-源码、发布、人工手测、干预、证据一致性和独立签收仍按原门禁执行。进入阶段 5 时另填 close_decision，引用本版本及已签收预览的 close 裁定。正式发布仍须另行授权。
+源码、发布、人工手测、干预、证据一致性和独立签收仍按原门禁执行。进入正式发布阶段（新版 4，旧版 5）时另填 close_decision，引用本版本及已签收预览的 close 裁定。正式发布仍须另行授权。

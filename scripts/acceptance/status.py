@@ -7,6 +7,7 @@ import re
 import runpy
 
 HERE = Path(__file__).resolve().parent
+plan_phase = runpy.run_path(str(HERE.parent / "plan-phase.py"))["plan_phase"]
 cases = runpy.run_path(str(HERE / "collect_evidence.py"))["cases"]
 decisions = runpy.run_path(str(HERE / "decision.py"))
 require_decision = decisions["require_decision"]
@@ -200,16 +201,18 @@ def check(plan, reports=None):
     versions = [int(m[1]) for p in plan.glob("preview*.md")
                 if (m := re.fullmatch(r"preview([1-9]\d*)\.md", p.name))]
     index = (plan / "README.md").read_text(encoding="utf8")
+    phase = plan_phase(index)
     check_index(plan, index)
     if not versions:
-        if "**最新验收**" in index or "**状态：阶段 6" in index:
+        if "**最新验收**" in index or phase in ("final", "archive"):
             raise ValueError("missing preview record")
         return
     latest = max(versions)
     name = f"preview{latest}.md"
-    statuses = re.findall(r"^\*\*状态：阶段 .*", index, re.M)
+    if phase not in ("preview", "final", "archive"):
+        raise ValueError("preview record before preview phase")
     entries = re.findall(r"^\*\*最新验收.*", index, re.M)
-    if len(statuses) != 1 or len(entries) != 1:
+    if len(entries) != 1:
         raise ValueError("one status and one preview pointer required")
     content = (plan / name).read_text(encoding="utf-8")
     blocks = re.findall(r"<!-- acceptance\n(.+?)\n-->", content, re.S)
@@ -249,12 +252,12 @@ def check(plan, reports=None):
     status = summarize(record, plan)
     if record.get("preview") != latest or entries[0] != f"**最新验收** [preview.{latest} · {status}]({name})":
         raise ValueError("preview pointer or status drift")
-    if status != "ACCEPTED" and not statuses[0].startswith("**状态：阶段 4"):
-        raise ValueError("pending preview requires stage 4")
-    if statuses[0].startswith(("**状态：阶段 5", "**状态：阶段 6")):
+    if status != "ACCEPTED" and phase != "preview":
+        raise ValueError("pending preview requires preview phase")
+    if phase in ("final", "archive"):
         require_decision(plan, record.get("close_decision"), "close",
                          plan.name.removesuffix("-dev-plans"), record["version"])
-    if statuses[0].startswith("**状态：阶段 6"):
+    if phase == "archive":
         check_final(plan, plan.name.removesuffix("-dev-plans"))
     for item, ref in record.get("waivers", {}).items():
         print(f"{item}: {record[item]} (waived by {ref})")

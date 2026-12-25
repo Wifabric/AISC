@@ -30,8 +30,26 @@ def paths(base):
     return sorted(files)
 
 
+def input_digest():
+    # Index object IDs cover clean files. Hash local overrides including untracked files.
+    index = subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=ROOT)
+    digest = hashlib.sha256(index)
+    for name in paths("HEAD"):
+        path = ROOT / name
+        digest.update(os.fsencode(name) + b"\0")
+        if path.is_symlink():
+            digest.update(b"L" + os.fsencode(os.readlink(path)) + b"\0")
+        elif path.is_file():
+            with path.open("rb") as stream:
+                digest.update(b"F" + hashlib.file_digest(stream, "sha256").digest())
+        else:
+            digest.update(b"-")
+    return digest.hexdigest()
+
+
 def state():
     return {"sha": git("rev-parse", "HEAD"), "branch": git("branch", "--show-current"),
+            "input_sha256": input_digest(),
             "dirty": git("status", "--porcelain=v1", "-uall").splitlines()}
 
 
