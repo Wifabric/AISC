@@ -13,6 +13,11 @@ from aisc.domain.toolchain import ENVIRONMENT_MARKER, ENVIRONMENT_MARKER_SCHEMA
 
 _APP_FILES = ("settings.json", "history.json", "onboarding.json", "artifacts.json",
               "settings-store.json", "network-subscription.json", "extension-modules.json")
+_UUID4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+_GENERATED = {
+    "config": re.compile(rf"history-(?:v1|original)-{_UUID4}\.json"),
+    "sessions": re.compile(rf"{_UUID4}\.spool", re.IGNORECASE | re.ASCII),
+}
 _WS_FILES = ("config.json", "containers.json", "state.env", "runtime-lease.json")
 
 
@@ -28,9 +33,10 @@ def _check_path(path):
             raise ValueError("link or reparse point")
 
 
-def _inventory(path, *, tool=False):
+def _inventory(path, *, owned_tool_root=False):
     _check_path(path)
-    if path.name.lower() in {".git", ".hg", ".svn", ".aisc", "toolchain", "aisc.exe"} and not tool:
+    if path.name.lower() in {".git", ".hg", ".svn", ".aisc", "aisc.exe"} or (
+            path.name.lower() == "toolchain" and not owned_tool_root):
         raise ValueError("nested protected item")
     if path.is_dir():
         for child in sorted(path.iterdir()):
@@ -47,7 +53,7 @@ def _validate_root(root, data):
             raise ValueError("protected location")
     if root.parent == root or any(part.lower() == "toolchain" for part in root.parts):
         raise ValueError("unsafe root")
-    if (root / ".git").exists() or (root / "config/.git").exists():
+    if any((root / name).exists() for name in (".git", ".aisc", "config/.git", "config/.aisc")):
         raise ValueError("unsafe root")
     history = root / "config/history.json"
     _check_path(history)
@@ -63,8 +69,8 @@ def _validate_root(root, data):
             if workspace.is_absolute() and (workspace.resolve().is_relative_to(root.resolve())
                                             or root.resolve().is_relative_to(workspace.resolve())):
                 raise ValueError("project overlaps data root")
-    elif data and root.exists() and root != Path(os.getenv("LOCALAPPDATA", "")) / "AISC/data":
-        raise ValueError("unverified custom root")
+    elif data and root.exists() and any(root.iterdir()):
+        raise ValueError("unverified data root")
 
 
 def _legacy_files(root):
@@ -81,6 +87,23 @@ def _legacy_files(root):
             path = legacy / name
             if path.is_file():
                 yield path
+
+
+def _generated_files(root, leftovers):
+    for name, pattern in _GENERATED.items():
+        directory = root / name
+        _check_path(directory)
+        if not directory.is_dir():
+            continue
+        if (directory / ".git").exists() or (directory / ".aisc").exists():
+            raise ValueError("project in personal data")
+        for path in sorted(directory.iterdir()):
+            if name == "config" and path.name in (*_APP_FILES, "mihomo"):
+                continue
+            if pattern.fullmatch(path.name) and path.is_file():
+                yield path
+            else:
+                leftovers.append(path)
 
 
 def _targets(root, data, tools):
@@ -131,8 +154,17 @@ def clean_user_data(data, tools, confirm, *, docker=None, notify=None):
         raise ValueError("unverified data root") from exc
     _validate_root(root, data)
     legacy = list(dict.fromkeys(_legacy_files(root))) if data else []
-    targets = list(_targets(root, data, tools)) + legacy
-    inventory = [item for target in targets for item in _inventory(target, tool=target.name == "toolchain")]
+    targets = list(_targets(root, data, False)) + legacy
+    leftovers = []
+    if data:
+        targets.extend(_generated_files(root, leftovers))
+    inventory = [item for target in targets for item in _inventory(target)]
+
+    def tool_inventory():
+        return [item for target in _targets(root, False, True)
+                for item in _inventory(target, owned_tool_root=True)]
+
+    tool_items = tool_inventory() if tools else []
     message = "删除所选内容？此操作不可恢复。\nPermanently delete the selected items? This cannot be undone.\n"
     if data:
         message += f"个人数据 / Personal data: {root}\n"
@@ -155,10 +187,16 @@ def clean_user_data(data, tools, confirm, *, docker=None, notify=None):
                 inventory.insert(0, item)
     # Recheck after the user may have spent time reading the prompt.
     _validate_root(root, data)
+    if tools and tool_inventory() != tool_items:
+        raise ValueError("toolchain changed during confirmation")
+    inventory.extend(tool_items)
     for path in inventory:
         _check_path(path)
         if path.is_dir():
             path.rmdir()
         else:
             path.unlink()
+    if leftovers and notify:
+        notify("保留未识别项目，请手动核对 / Unrecognized items kept for review\n"
+               + "\n".join(map(str, leftovers)))
     return True
