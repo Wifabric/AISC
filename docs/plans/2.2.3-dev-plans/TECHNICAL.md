@@ -4,7 +4,7 @@
 
 [阶段位置](README.md) · [主开发裁定](DECISION.md) · [诊断证据](INTAKE.md) · [术语](../../../GLOSSARY.md)
 
-本文汇总已确认的方案，逐项裁定以 DECISION.md 为准。基线为 develop@6dc9282f、Workbench 2.2.2、CLI 0.3.2。目标为 Workbench 2.2.3、CLI 0.4.0、Serve Protocol 4。下文描述预期行为，首批已开批，尚未实施或验收新版。本文中的代理场景 P01–P16 是局部索引，后续编排 HANDTEST 时再统一编号。
+本文汇总已确认的方案，逐项裁定以 DECISION.md 为准。基线为 develop@6dc9282f、Workbench 2.2.2、CLI 0.3.2。目标为 Workbench 2.2.3、CLI 0.4.0、Serve Protocol 4。下文描述预期行为，首批已实施，[候选验收](batches/b1/acceptance.md)进行中。本文中的代理场景 P01–P16 是局部索引，后续编排 HANDTEST 时再统一编号。
 
 ## 交付边界
 
