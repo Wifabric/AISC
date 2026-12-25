@@ -25,25 +25,8 @@ $scenarios = [ordered]@{
 }
 if ($ready) {
     . "$PSScriptRoot/registration.ps1"
-    $keys = @(Get-RegisteredInstallation)
-    $migration = [version]($Version.Split('-')[0]) -ge [version]'2.2.3'
-    if ($InstallDir -notmatch '^[A-Z]:\\AISC Workbench$') { throw 'Dedicated guest location required' }
-    if (!(Test-Path -LiteralPath ($InstallDir.Substring(0,3)))) { throw 'Missing guest drive' }
-    if (!$keys.Count -and !(Test-Path -LiteralPath $InstallDir)) {
-        $volume = Get-Volume -DriveLetter $InstallDir[0] -ErrorAction SilentlyContinue
-        if ($volume.FileSystemLabel -eq 'AISC-QA' -and $volume.SizeRemaining -le 256MB -and
-            !$InstallDir.StartsWith($env:SystemDrive)) {
-            $scenarios.LowSpace = 'AUTH_REQUIRED'
-        } else { $scenarios.Fresh = 'AUTH_REQUIRED' }
-    } elseif ($keys.Count -eq 1 -and (Test-Path -LiteralPath "$InstallDir/workbench.exe") -and
-        (Get-ItemProperty -LiteralPath $keys[0]).InstallLocation.Trim('"').TrimEnd('\') -eq $InstallDir) {
-        $product = (Get-Item -LiteralPath "$InstallDir/workbench.exe").VersionInfo.ProductVersion
-        $image = docker image ls -q super-claude:latest
-        if (!$LASTEXITCODE) {
-            if ($IsolatedClipboard -and $product -eq $Version -and $image) { $scenarios.Recovery = 'AUTH_REQUIRED' }
-            if ($product -ne $Version -and ($migration -eq (!$image))) { $scenarios.ImageRetry = 'AUTH_REQUIRED' }
-        }
-    }
+    $available = Get-GuestScenario $Version $InstallDir $IsolatedClipboard
+    if ($available) { $scenarios[$available] = 'AUTH_REQUIRED' }
 }
 [ordered]@{
     version = $Version
