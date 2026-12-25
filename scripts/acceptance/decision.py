@@ -13,9 +13,13 @@ def decision_file(plan):
 
 
 def require_decision(plan, ref, kind, version, scope=None):
-    if kind not in ("batch", "publish", "upgrade", "accept", "close", "waive"):
+    if kind not in ("batch", "publish", "upgrade", "accept", "close", "waive", "guest"):
         raise ValueError("unknown decision type")
-    if not re.fullmatch(r"\d+\.\d+\.\d+(-preview\.[1-9]\d*)?", version):
+    if kind == "guest":
+        if not re.fullmatch(r"\d+\.\d+\.\d+-internal\.[1-9]\d*", version) or not re.fullmatch(
+                r"(Fresh|ImageRetry|LowSpace):[A-Z]:/AISC Workbench", scope or ""):
+            raise ValueError("invalid internal guest scenario or target")
+    elif not re.fullmatch(r"\d+\.\d+\.\d+(-preview\.[1-9]\d*)?", version):
         raise ValueError("invalid full version")
     if not scope or not scope.strip():
         raise ValueError("explicit scope required")
