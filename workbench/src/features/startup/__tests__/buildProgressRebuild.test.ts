@@ -80,6 +80,7 @@ describe("BuildProgress rebuild button (B1)", () => {
 
     const wrapper = mount(BuildProgress, { global: { plugins: [i18n] } });
     const rebuild = buttonsOf(wrapper).find((b) => b.text === "Rebuild");
+    expect(wrapper.text()).toContain("Workbench is still installed");
     expect(rebuild, "Rebuild button rendered on failed").toBeTruthy();
 
     await rebuild!.el.trigger("click");
@@ -87,6 +88,7 @@ describe("BuildProgress rebuild button (B1)", () => {
     expect(mockIpc.buildImage).toHaveBeenCalledTimes(2);
     expect(mockIpc.buildImage).toHaveBeenNthCalledWith(2, "img-b1", expect.anything());
     expect(s.buildStatus).toBe("complete");
+    expect(wrapper.text()).not.toContain("Workbench is still installed");
     // Terminal complete has no Rebuild (nothing to retry).
     expect(buttonsOf(wrapper).find((b) => b.text === "Rebuild")).toBeUndefined();
     wrapper.unmount();

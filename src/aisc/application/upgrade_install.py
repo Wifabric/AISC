@@ -85,7 +85,7 @@ class _Replacement:
     def __init__(self, target: Path):
         self.target = target
         self.created: list[Path] = []
-        self.saved: dict[Path, Path] = {}
+        self.saved: dict[Path, tuple[Path, str]] = {}
         self.written: dict[Path, tuple[os.stat_result, str]] = {}
         self.backup: Path | None = None
 
@@ -116,8 +116,9 @@ class _Replacement:
         allowed = release_digests(catalog, relative.name) if relative.parent == DOWNLOADS else None
         if allowed is not None and not _matches(path, allowed):
             raise ValueError("download changed before replacement")
+        digest = sha256(path)
         path.rename(original)
-        self.saved[path] = original
+        self.saved[path] = original, digest
         if allowed is not None and not _matches(original, allowed):
             raise ValueError("download changed during replacement")
 
@@ -136,7 +137,7 @@ class _Replacement:
         _move_exclusive(pending, destination)
         self.written[destination] = info, digest
 
-    def rollback(self, restored=True) -> bool:
+    def rollback(self, blocked: set[str]):
         for number, (path, (identity, digest)) in enumerate(reversed(self.written.items())):
             assert self.backup is not None
             # Check the actual displaced object, never unlink a name after a
@@ -147,41 +148,61 @@ class _Replacement:
             except FileNotFoundError:
                 continue
             except OSError:
-                restored = False
+                blocked.add("files")
                 continue
             try:
                 info = displaced.lstat()
                 if (_linked(info) or info.st_nlink != 1 or not os.path.samestat(identity, info)
                         or sha256(displaced) != digest):
-                    restored = False
+                    blocked.add("files")
                     _move_exclusive(displaced, path)
                 else:
                     displaced.unlink()
             except OSError:
-                restored = False
+                blocked.add("files")
                 if displaced.exists():
                     try:
                         _move_exclusive(displaced, path)
                     except OSError:
                         pass  # Retained in backup with the originals.
-        for path, original in reversed(self.saved.items()):
+        for path, (original, digest) in reversed(self.saved.items()):
             try:
+                # Keep an independent copy until the entire rollback verifies.
+                # Move the original object back to preserve its ACL and streams.
+                retained = original.with_suffix(".copy")
+                with original.open("rb") as source, retained.open("xb") as output:
+                    shutil.copyfileobj(source, output)
                 _move_exclusive(original, path)
+                if sha256(path) != digest:
+                    blocked.add("verification")
             except OSError:
-                restored = False
-        # Retain recoverable originals if even restoration was blocked.
-        if restored and self.backup is not None:
-            restored = _cleanup(self.backup)
+                blocked.add("files")
+        for path in self.written.keys() - self.saved.keys():
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                pass
+            blocked.add("verification")
         for directory in reversed(self.created):
+            if directory == self.target and self.backup is not None and not blocked:
+                if not _cleanup(self.backup):
+                    blocked.add("cleanup")
+            if blocked and (directory == self.target or directory in self.target.parents):
+                break
             try:
                 directory.rmdir()
             except OSError:
-                restored = False
-        return restored
+                blocked.add("cleanup")
+        if not blocked and self.backup is not None and self.target not in self.created:
+            if not _cleanup(self.backup):
+                blocked.add("cleanup")
 
 
 def install_payload(stage: Path, target: Path, registration=None):
     transaction = _Replacement(target)
+    step = "stage"
     code = STAGE_FAILED
     try:
         if (not stage.is_absolute() or not target.is_absolute() or target == target.parent
@@ -195,25 +216,42 @@ def install_payload(stage: Path, target: Path, registration=None):
         if plan["conflicts"]:
             raise ValueError("download conflict")
         if registration:
+            step = "registration"
             registration.snapshot(stage, target)
+        step = "files"
         code = REPLACEMENT_FAILED
         transaction.begin()
         for obsolete in plan["obsolete"]:
             transaction.save(Path(obsolete), catalog)
         for relative in sorted(files):
             transaction.replace(stage, relative, catalog, files[relative])
+        step = "verification"
         code = VERIFICATION_FAILED
         if verify_staged_bundle(target / "aisc-bundle") or any(
             sha256(target / p) != digest for p, digest in files.items()
         ):
             raise ValueError("installed payload mismatch")
         if registration:
+            step = "registration"
             registration.publish()
     except Exception:
-        restored = registration is None or registration.rollback()
-        if not transaction.rollback(restored):
+        if step == "registration":
+            step = registration.step
+        blocked = registration.rollback() if registration else set()
+        transaction.rollback(blocked)
+        result = {"installed": False, "failed_step": step, "restored": not blocked}
+        if blocked:
             code = ROLLBACK_BLOCKED
-        return {"installed": False}, code, []
+            result["rollback_blocked"] = sorted(blocked)
+            if transaction.backup is not None:
+                # Never include raw exception text, registry data or absolute paths.
+                try:
+                    with (transaction.backup / "failure.json").open("x", encoding="utf-8") as log:
+                        json.dump({"failed_step": step, "rollback_blocked": sorted(blocked),
+                                   "exit_code": code}, log)
+                except OSError:
+                    result["log_unavailable"] = True
+        return result, code, []
     assert transaction.backup is not None
     clean = _cleanup(transaction.backup)
     return {"installed": True, "cleanup_pending": not clean}, 0, []

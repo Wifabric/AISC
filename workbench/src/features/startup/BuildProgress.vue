@@ -129,6 +129,7 @@ watch(
     <!-- S8b: degraded-but-continuing notices (e.g. offline unpinned build). -->
     <p v-for="w in new Set(store.buildWarnings)" :key="w" class="warn" role="status">{{ w }}</p>
 
+    <p v-if="store.buildStatus === 'failed'" role="alert">{{ t("build.programKept") }}</p>
     <p v-if="store.buildError" class="err">{{ store.buildError.message }}</p>
     <!-- S8b: the failure's real diagnosis (backend detail, e.g. the cc-switch
          network guidance) — never only the generic headline. -->

@@ -356,6 +356,7 @@ export const zhCN = {
   // --- build progress (BuildProgress.vue) ---
   "build.building": "构建中…",
   "build.complete": "构建完成",
+  "build.programKept": "镜像构建失败，Workbench 已保留。检查 Docker 后可在此重试，无需重新安装。",
   "build.failed": "构建失败",
   "build.cancelled": "已取消",
   "build.phase.prepare": "准备构建",

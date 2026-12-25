@@ -2473,6 +2473,9 @@ def _cmd_maintenance(
         from aisc.application.upgrade_registration import Registration, UserRegistry
         registration = Registration(UserRegistry(), *args.register) if args.register else None
         result, code, warnings = install_payload(args.stage, args.install_dir, registration)
+        if code and effective_format != "json":
+            # NSIS reads only this fixed stage identifier, never host details.
+            print(result["failed_step"], end="")
         if result.get("cleanup_pending"):
             code = CLEANUP_PENDING
         return result, code, warnings

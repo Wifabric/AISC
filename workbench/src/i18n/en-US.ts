@@ -356,6 +356,7 @@ export const enUS: Record<string, string> = {
   // --- build progress (BuildProgress.vue) ---
   "build.building": "Building…",
   "build.complete": "Build complete",
+  "build.programKept": "The image build failed. Workbench is still installed. Check Docker and retry here.",
   "build.failed": "Build failed",
   "build.cancelled": "Cancelled",
   "build.phase.prepare": "Preparing build",

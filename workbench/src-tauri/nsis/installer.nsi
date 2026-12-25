@@ -1433,6 +1433,24 @@ Function UserPathContainsHitDir
   ${Loop}
 FunctionEnd
 
+Var FailedStep
+LangString STEP_STAGE ${LANG_ENGLISH} "staging or preflight"
+LangString STEP_STAGE ${LANG_SIMPCHINESE} "安装包准备或预检"
+LangString STEP_FILES ${LANG_ENGLISH} "file replacement"
+LangString STEP_FILES ${LANG_SIMPCHINESE} "写入安装文件"
+LangString STEP_VERIFY ${LANG_ENGLISH} "file verification"
+LangString STEP_VERIFY ${LANG_SIMPCHINESE} "核验安装文件"
+LangString STEP_REGISTRY ${LANG_ENGLISH} "program registration"
+LangString STEP_REGISTRY ${LANG_SIMPCHINESE} "程序注册"
+LangString STEP_PATH ${LANG_ENGLISH} "PATH update"
+LangString STEP_PATH ${LANG_SIMPCHINESE} "更新 PATH"
+LangString INSTALL_RESTORED ${LANG_ENGLISH} "Failed during $FailedStep ($0). This attempt left no changes to program files, registration or PATH. Close apps using these files, check permissions and free space, then rerun this installer."
+LangString INSTALL_RESTORED ${LANG_SIMPCHINESE} "$FailedStep 失败（$0）。本次安装对程序文件、注册信息和 PATH 的变更已撤销。请关闭占用程序，检查权限和磁盘空间，再重新运行安装包。"
+LangString RESTORE_BLOCKED ${LANG_ENGLISH} "Failed during $FailedStep ($0). Rollback could not be verified. Keep $INSTDIR\.aisc-rollback-* and its failure.json log if present. Close apps using these files and contact support to verify recovery before rerunning this installer."
+LangString RESTORE_BLOCKED ${LANG_SIMPCHINESE} "$FailedStep 失败（$0），回滚受阻或无法核验。请保留 $INSTDIR\.aisc-rollback-* 备份及其中的 failure.json 脱敏日志（若有）。关闭占用程序，联系支持确认恢复后重新运行安装包。"
+LangString INSTALL_UNKNOWN ${LANG_ENGLISH} "Installer interrupted. Recovery status unknown. Keep any .aisc-rollback-* backups and contact support before retrying."
+LangString INSTALL_UNKNOWN ${LANG_SIMPCHINESE} "安装意外中断，恢复状态未知。请保留 .aisc-rollback-* 备份，联系支持确认恢复后再重试。"
+
 Section Install
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
@@ -1479,10 +1497,12 @@ Section Install
   ; Read the previous name before publishing, for shortcut matching only.
   ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
   Call AddInstDirToPath
-  nsExec::ExecToLog '"$PLUGINSDIR\aisc.exe" maintenance upgrade-install --install-dir "$INSTDIR" --stage "$PLUGINSDIR\s" --register "${VERSION}" $PathAction ${ESTIMATEDSIZE}'
+  nsExec::ExecToStack '"$PLUGINSDIR\aisc.exe" maintenance upgrade-install --install-dir "$INSTDIR" --stage "$PLUGINSDIR\s" --register "${VERSION}" $PathAction ${ESTIMATEDSIZE}'
   Pop $0
+  Pop $1
   Goto check_install
   stage_failed:
+    StrCpy $1 "stage"
     StrCpy $0 ${STAGE_FAILED}
   check_install:
   ${If} $0 == ${CLEANUP_PENDING}
@@ -1491,15 +1511,32 @@ Section Install
     StrCpy $0 0
   ${EndIf}
   ${If} $0 != "0"
-    ${If} $0 == ${ROLLBACK_BLOCKED}
-      MessageBox MB_ICONSTOP "恢复安装文件或注册信息受阻，请保留安装目录下的 .aisc-rollback-* 备份并联系支持。" /SD IDOK
+    ; Only show allowlisted stages. A crashed helper cannot certify recovery.
+    ${If} $1 == "stage"
+      StrCpy $FailedStep "$(STEP_STAGE)"
+    ${ElseIf} $1 == "files"
+      StrCpy $FailedStep "$(STEP_FILES)"
+    ${ElseIf} $1 == "verification"
+      StrCpy $FailedStep "$(STEP_VERIFY)"
+    ${ElseIf} $1 == "registration"
+      StrCpy $FailedStep "$(STEP_REGISTRY)"
+    ${ElseIf} $1 == "path"
+      StrCpy $FailedStep "$(STEP_PATH)"
     ${Else}
-      MessageBox MB_ICONSTOP "安装失败 ($0)。请关闭占用文件的程序，检查磁盘空间、注册表写入权限和安装包后重试。" /SD IDOK
-      ${If} $0 != ${STAGE_FAILED}
-      ${AndIf} $0 != ${REPLACEMENT_FAILED}
-      ${AndIf} $0 != ${VERIFICATION_FAILED}
-        StrCpy $0 47
-      ${EndIf}
+      StrCpy $FailedStep ""
+    ${EndIf}
+    ${If} $0 == ${ROLLBACK_BLOCKED}
+      MessageBox MB_ICONSTOP "$(RESTORE_BLOCKED)" /SD IDOK
+    ${ElseIf} $FailedStep == ""
+      StrCpy $0 47
+      MessageBox MB_ICONSTOP "$(INSTALL_UNKNOWN)" /SD IDOK
+    ${ElseIf} $0 == ${STAGE_FAILED}
+    ${OrIf} $0 == ${REPLACEMENT_FAILED}
+    ${OrIf} $0 == ${VERIFICATION_FAILED}
+      MessageBox MB_ICONSTOP "$(INSTALL_RESTORED)" /SD IDOK
+    ${Else}
+      StrCpy $0 47
+      MessageBox MB_ICONSTOP "$(INSTALL_UNKNOWN)" /SD IDOK
     ${EndIf}
     SetErrorLevel $0
     Abort

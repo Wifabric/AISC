@@ -571,7 +571,9 @@ class TestManifestValidation(unittest.TestCase):
         download = stage / "aisc-bundle/container/downloads/x.dat"
         payload = download.read_bytes()
         download.write_bytes(b"corrupt")
-        self.assertEqual(install().returncode, 43)
+        failure = install()
+        self.assertEqual(failure.returncode, 43)
+        self.assertEqual(failure.stdout.strip(), b"stage")
         self.assertFalse(target.exists())
         download.write_bytes(payload)
         for _ in range(2):
@@ -664,6 +666,41 @@ class TestManifestValidation(unittest.TestCase):
         self.assertEqual(marker.read_bytes(), b"user")
         self.assertFalse(list(target.glob(".aisc-rollback-*")))
 
+    def test_transaction_undoes_late_writes_and_removes_only_new_empty_keys(self):
+        from aisc.application.upgrade_install import install_payload
+        from aisc.application.upgrade_registration import PRODUCT, Registration
+
+        stage, target, _ = self._transaction()
+        baseline = {PRODUCT: {}, "Environment": {"Path": ("%PRIVATE%/keep", 1)}}
+
+        class Registry:
+            def exists(self, key):
+                return key in entries
+
+            def remove_empty(self, key):
+                if not entries[key]:
+                    del entries[key]
+
+            def read(self, key, name):
+                return entries.get(key, {}).get(name)
+
+            def write(self, key, name, value):
+                if value is None:
+                    del entries[key][name]
+                else:
+                    entries.setdefault(key, {})[name] = value
+                    if name == failure and value != ("%PRIVATE%/keep", 1):
+                        raise PermissionError("private host details")
+
+        for failure, step in (("Path", "path"), ("UninstallString", "registration")):
+            entries = {key: values.copy() for key, values in baseline.items()}
+            result, code, _ = install_payload(stage, target, Registration(Registry(), "2.2.3", "append", 10))
+            self.assertEqual(entries, baseline)
+            self.assertFalse(target.exists())
+            self.assertEqual(code, 45)
+            self.assertEqual(result["failed_step"], step)
+            self.assertTrue(result["restored"])
+
     def test_transaction_restores_registration_path_and_files_on_late_failure(self):
         from aisc.application.upgrade_install import install_payload
         from aisc.application.upgrade_registration import Registration
@@ -677,6 +714,9 @@ class TestManifestValidation(unittest.TestCase):
         values = old.copy()
 
         class Registry:
+            def exists(self, key):
+                return True
+
             def read(self, key, name):
                 return values.get((key, name))
 
@@ -743,6 +783,62 @@ class TestManifestValidation(unittest.TestCase):
         registration = Registration(RacingRegistry(), "2.2.2-preview.6", "append", 10)
         self.assertEqual(install_payload(stage, target, registration)[1], 45)
         self.assertEqual(values["Environment", "Path"], ("user;concurrent", 2))
+
+    def test_blocked_path_restore_keeps_originals_and_sanitized_diagnosis(self):
+        from aisc.application.upgrade_install import install_payload
+        from aisc.application.upgrade_registration import Registration
+
+        stage, target, _ = self._transaction()
+        target.mkdir()
+        (target / "uninstall-ui.exe").write_bytes(b"original")
+        values = {("Environment", "Path"): ("secret-path", 1)}
+
+        class Registry:
+            def exists(self, key):
+                return True
+
+            def read(self, key, name):
+                return values.get((key, name))
+
+            def write(self, key, name, value):
+                if name == "UninstallString" or value == ("secret-path", 1):
+                    raise PermissionError("private error")
+                values[key, name] = value
+
+        result, code, _ = install_payload(stage, target, Registration(Registry(), "2.2.3", "append", 10))
+        self.assertEqual(code, 46)
+        self.assertFalse(result["installed"])
+        self.assertFalse(result["restored"])
+        backup, = target.glob(".aisc-rollback-*")
+        self.assertIn(b"original", [p.read_bytes() for p in backup.iterdir()])
+        self.assertEqual(json.loads((backup / "failure.json").read_bytes()), {
+            "failed_step": "registration", "rollback_blocked": ["path"], "exit_code": 46,
+        })
+
+    def test_restoration_mismatch_is_blocked_even_when_rename_succeeds(self):
+        from unittest.mock import patch
+        from aisc.application.upgrade_install import install_payload
+
+        stage, target, _ = self._transaction()
+        target.mkdir()
+        old = target / "aisc.exe"
+        old.write_bytes(b"original")
+        (target / "workbench.exe").mkdir()
+        move = Path.rename if os.name == "nt" else os.link
+
+        def change_on_restore(source, destination, **kwargs):
+            result = move(source, destination, **kwargs)
+            if destination == old and old.read_bytes() == b"original":
+                old.write_bytes(b"changed")
+            return result
+
+        boundary = "pathlib.Path.rename" if os.name == "nt" else "os.link"
+        with patch(boundary, change_on_restore):
+            result, code, _ = install_payload(stage, target)
+        self.assertEqual(code, 46)
+        backup, = target.glob(".aisc-rollback-*")
+        self.assertEqual(result["rollback_blocked"], ["verification"])
+        self.assertIn(b"original", [p.read_bytes() for p in backup.iterdir()])
 
     def test_transaction_never_overwrites_an_intervening_file(self):
         from unittest.mock import patch
