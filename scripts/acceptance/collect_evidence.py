@@ -123,11 +123,26 @@ def run_case(node, bundle, image, directory):
     return result
 
 
+def internal_identity(installer, manifest):
+    version = manifest.get("workbench_version", "")
+    if not re.fullmatch(r"\d+\.\d+\.\d+-internal\.[1-9]\d*", version):
+        return None
+    with installer.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if (installer.name != manifest["installer"] or digest != manifest["installer_sha256"]
+            or not re.fullmatch("[a-f0-9]{40}", manifest["commit"])):
+        raise ValueError("invalid internal installer")
+    return {"version": version, "sha256": digest}
+
+
 def candidate_commit(installer, identity):
     path = installer.parent / "candidate.json"
     if not path.exists():
         return None
     manifest = json.loads(path.read_text(encoding="utf8"))
+    internal = internal_identity(installer, manifest)
+    if internal and all(identity[k] == v for k, v in internal.items()):
+        return manifest["commit"]
     if (not re.fullmatch("[a-f0-9]{40}", manifest["commit"])
             or any(manifest.get(k) != identity[k] for k in ("version", "sha256"))):
         raise ValueError("wrong candidate manifest")
@@ -137,6 +152,11 @@ def candidate_commit(installer, identity):
 
 
 def installer_info(installer):
+    manifest = installer.parent / "candidate.json"
+    if manifest.exists():
+        internal = internal_identity(installer, json.loads(manifest.read_bytes()))
+        if internal:
+            return internal
     match = re.fullmatch(r"AISC-Workbench-(\d+\.\d+\.\d+(?:-[\w.-]+)?)-setup\.exe", installer.name)
     if not match:
         raise ValueError("unexpected installer name")
