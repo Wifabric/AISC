@@ -32,7 +32,7 @@ to-spec|docs/plans/2.2.3-dev-plans/batches/b1/SPEC.md|b1 主开发显式调用�
 confirm-spec|docs/plans/2.2.3-dev-plans/DECISION.md|b1 D-111 确认规格及测试入口，父规格 #162
 to-tickets|docs/plans/2.2.3-dev-plans/batches/b1/TICKETS.md|b1 主开发显式调用，十二张工单已拆分
 confirm-tickets|docs/plans/2.2.3-dev-plans/DECISION.md|b1 D-112 确认 T01 至 T12、依赖及 P01 至 P12
-implement-spec|docs\plans\2.2.3-dev-plans\batches\b1/HANDOFF.md|b1 D-113 路径 B，基线 3f0e5981，T01 至 T12 已集成
-source-test|docs\plans\2.2.3-dev-plans\batches\b1/source.md|PASS 77c20a60 门禁 397a7a5c9d44，Workbench 与文档 CI 通过
-code-review|docs\plans\2.2.3-dev-plans\batches\b1/review.md|PASS 双线审查修正 55e8614e，复核与候选复测分列
-HANDOFF|docs\plans\2.2.3-dev-plans\batches\b1/HANDOFF.md|PASS 实现交接 77c20a60，验收缺项见 U-95
+implement-spec|docs/plans/2.2.3-dev-plans/batches/b1/HANDOFF.md|b1 D-113 路径 B，基线 3f0e5981，T01 至 T12 已集成
+source-test|docs/plans/2.2.3-dev-plans/batches/b1/source.md|PASS 77c20a60 门禁 397a7a5c9d44，Workbench 与文档 CI 通过
+code-review|docs/plans/2.2.3-dev-plans/batches/b1/review.md|PASS 双线审查修正 55e8614e，复核与候选复测分列
+HANDOFF|docs/plans/2.2.3-dev-plans/batches/b1/HANDOFF.md|PASS 实现交接 77c20a60，验收缺项见 U-95
