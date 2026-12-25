@@ -9,6 +9,9 @@ freezes so a regression reads as a red test, not as a shipped installer.
 from __future__ import annotations
 
 import unittest
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -31,6 +34,37 @@ class NsisStaticTests(unittest.TestCase):
         self.lines = _lines(NSIS)
         self.text = "\n".join(self.lines)
 
+    @unittest.skipUnless(os.name == "nt", "Windows NSIS")
+    def test_silent_uninstall_returns_50_to_original_caller(self):
+        compiler = Path(os.environ["LOCALAPPDATA"]) / "tauri/NSIS/makensis.exe"
+        if not compiler.exists():
+            self.skipTest("Tauri NSIS unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher = Path(tmp) / "uninstall.exe"
+            subprocess.run([str(compiler), "/V2", "/INPUTCHARSET", "UTF8", f"/DAISC_LAUNCHER={launcher}",
+                            str(NSIS)], check=True)
+            # No installed application or worker in this disposable directory.
+            for switch in ("/S", "/P", "/UPDATE"):
+                result = subprocess.run([str(launcher), switch], timeout=10)
+                self.assertEqual(result.returncode, 50, switch)
+
+    def test_installed_state_blocks_overwrite_before_any_install_page_writes(self):
+        installer = self.text.rsplit("Function .onInit", 1)[1]
+        self.assertLess(installer.index("Call DetectInstallation"),
+                        installer.index("!insertmacro MUI_LANGDLL_DISPLAY"))
+        checks = installer.split("Section EarlyChecks", 1)[1]
+        self.assertLess(checks.index("Call DetectInstallation"), checks.index("InitPluginsDir"))
+        self.assertIn("SetErrorLevel 49", self.text)
+        self.assertIn("CreateMutexW", checks.split("InitPluginsDir", 1)[0])
+        self.assertIn("RegOpenKeyExW", self.text)
+        self.assertNotIn("$(dontUninstall)", self.text)
+        self.assertNotIn("$(reinstall)", self.text)
+        self.assertEqual(self.text.count("${NSD_CreateRadioButton}"), 1)
+        self.assertIn("${NSD_Check} $UninstallChoice", self.text)
+        self.assertIn("MB_YESNO|MB_DEFBUTTON2", self.text)
+        for value in ("InstallLocation", "DisplayVersion", "UninstallString", "InstalledVersion"):
+            self.assertRegex(self.text, rf'ReadRegStr .* "{value}"')
+
     def test_preflight_runs_before_webview_or_install_and_aborts_on_conflict(self):
         checks = self.text.split("Section EarlyChecks", 1)[1].split("SectionEnd", 1)[0]
         self.assertIn('maintenance upgrade-preflight --install-dir "$INSTDIR"', checks)
@@ -44,7 +78,11 @@ class NsisStaticTests(unittest.TestCase):
         install = self.text.split("Section Install\n", 1)[1].split("SectionEnd", 1)[0]
         staging, registration = install.split("maintenance upgrade-install", 1)
         self.assertIn(r'SetOutPath "$PLUGINSDIR\s"', staging)
-        self.assertIn(r'WriteUninstaller "$PLUGINSDIR\s\uninstall.exe"', staging)
+        self.assertIn(r'WriteUninstaller "$PLUGINSDIR\s\uninstall-ui.exe"', staging)
+        self.assertIn('File "/oname=uninstall.exe"', staging)
+        worker = self.text.split("Function un.onInit", 1)[1].split("FunctionEnd", 1)[0]
+        self.assertIn("SetErrorLevel 50", worker)
+        self.assertNotIn("un.SkipIfPassive", self.text)
         self.assertNotIn("WriteReg", staging)
         self.assertIn('--register "${VERSION}" $PathAction ${ESTIMATEDSIZE}', registration)
         self.assertNotIn('WriteRegStr SHCTX "${UNINSTKEY}"', registration)
