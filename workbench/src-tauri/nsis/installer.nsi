@@ -387,6 +387,9 @@ Function UninstallDetected
   ; worker contract can be launched by setup.
   ReadRegStr $0 SHCTX "${MANUPRODUCTKEY}" "InstallerSource"
   StrCmp $0 "nsis" 0 manual
+  ; DetectInstallation may have encountered unrelated keys without DisplayName.
+  ; IfErrors must reflect only the marker read immediately below.
+  ClearErrors
   ReadRegDWORD $0 SHCTX "${MANUPRODUCTKEY}" "InteractiveUninstaller"
   IfErrors legacy
   StrCmp $0 1 0 manual

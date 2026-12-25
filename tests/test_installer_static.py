@@ -79,6 +79,10 @@ class NsisStaticTests(unittest.TestCase):
         self.assertRegex(dispatch, r"""ExecWait '"\$PLUGINSDIR\\[^"]+\.exe" /KEEPDOCKER _\?=\$DetectedDir' \$\d""")
         self.assertNotIn(" /S ", dispatch)
 
+    def test_worker_dispatch_is_independent_of_prior_registry_scan_errors(self):
+        dispatch = self.text.split("Function UninstallDetected\n")[1].split("FunctionEnd")[0]
+        self.assertRegex(dispatch, r'ClearErrors\s+ReadRegDWORD [^\n]+"InteractiveUninstaller"\s+IfErrors legacy')
+
     def test_confirmed_uninstall_requires_clean_files_and_registration_before_success(self):
         dispatch = self.text.split("Function UninstallDetected\n")[1].split("FunctionEnd")[0]
         checks = dispatch.rsplit("ExecWait", 1)[1].split("$(REMOVAL_VERIFIED)")[0]
