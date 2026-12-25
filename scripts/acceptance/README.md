@@ -127,3 +127,5 @@ migration 与 manual 各用一个 JSON 对象。suite 为对应名称，commit �
 - 支持报告使用原始结果。保留干预复测作为附加记录，不能以其覆盖首测。full 复测沿用 -Previous 和 -Intervention。
 
 acceptance 块删除 upgrade 及其覆盖授权字段，改为 migration 对象，键为上述九项，值为各自结果。fresh 同步取 migration.fresh。automation 记录 full 当次结果，另抄 first_status、intervention、intervened，复测附 previous_sha256。缺项、失败、干预或首测未通过均阻止签收。缺整份支持报告时对应结果记 NOT RUN。旧版豁免不得沿用。记录一致不等于已获发布授权。
+
+内部候选的 Recovery 必须传入 -FreshReport 指向同包 Fresh 输出的 guest.json。缺少身份字段的历史记录须重新首装验证。执行前重新比对安装器、提交、运行轮次、清单、自有资源和程序摘要，不能用同版本的另一轮构建代替。

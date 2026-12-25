@@ -88,3 +88,5 @@
 GitHub CLI 通过当前进程临时使用 Windows Git Credential Manager 的既有 GitHub 身份完成核验，已验证账号和仓库读取。续验时使用 Codex 已部署的 version-cycle 0.16.0，配置与边界检查均通过。HTTPS 可使用 gh 或 Git 凭据助手核验目标仓分支读取。未更改 Git 远端、凭据存储或发布权限。
 
 2026-12-18 在 Windows 执行 `pwsh -File scripts/agent-gates.ps1`。首次运行期间文档清单发生变化，结果 UNKNOWN。复跑报告 `fe408da89ad5` 为 PASS，Python 2181 通过、76 跳过，Rust 437 通过、2 忽略，前端 1104 通过。类型、依赖摘要、文档与计划一致性通过。此为开发基线，安装版和发布验收另行执行。
+
+2026-12-26 · [Batch 1 验收整改、双线复核及未验边界](batches/b1/remediation.md)。原始结果保留。

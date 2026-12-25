@@ -18,3 +18,5 @@
 - Windows 工作区测试有延迟写入串扰，491ce4d9 修正，集成复测通过。
 - [Linux 首测失败](https://github.com/Wifabric/AISC/actions/runs/51793264930)时，Rust 用例创建的 CLI 权限为 0644。fa9df931 将测试文件设为 0700，保留生产校验，后续 CI 通过。
 - [审查修正](review.md)和[真实安装包复测](acceptance.md)单列。这里的通过只适用于开发侧入口，不能替代整版验收。
+
+2026-12-26 · [Batch 1 验收整改、双线复核及未验边界](remediation.md)。原始结果保留。

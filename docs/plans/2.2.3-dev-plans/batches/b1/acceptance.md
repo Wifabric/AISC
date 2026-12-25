@@ -21,3 +21,5 @@
 提交 `77c20a608c90c4981d27793744df96c4cdfbbe1d`，Workbench 2.2.3-internal.537，CLI 0.3.2。完成同版、2.1.19、2.2.2 三组基线。previous_preview 为 NOT RUN。
 
 通过项为 build、fresh、reject_overwrite、cancel_unchanged、confirm_uninstall、separate_install、data_restore、file_conflict、rollback。CI 为 PASS。整套 automation、desktop、recovery、manual 仍为 NOT RUN，decision 为 PENDING。不能据此放行发布。详见[手测计划](../../HANDTEST.md)与[剩余事项](../../BLOCKED.md)。
+
+2026-12-26 · [Batch 1 验收整改、双线复核及未验边界](remediation.md)。原始结果保留。
