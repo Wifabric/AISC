@@ -263,27 +263,14 @@ fn webview2_present() -> bool {
 /// may be stale or empty while the bundled sidecar is right next to the exe, so
 /// pin-only lookup falsely reported "unavailable" on a fresh install (manual
 /// test 2026-08-16). The real negotiate (cli.rs) validates version/capability.
-fn resolve_cli_path(app: &tauri::AppHandle) -> PathBuf {
-    // Presence-only (sync) lookup: the pin when present, else the first
-    // existing candidate file. The async resolve_cli (auto-pin) is NOT used
-    // here — readiness is a cheap presence probe, never a subprocess spawn.
-    let saved = crate::session::resolve_pin(app).ok();
-    for (path, _src) in crate::cli::enumerate_candidates(None, saved.as_deref()) {
-        if path.is_file() {
-            return path;
-        }
-    }
-    PathBuf::new()
-}
-
 /// Compute a fresh environment readiness snapshot. Bounded: never blocks longer
 /// than the engine probe timeout. This is the UI's poll target (ONB-02).
 pub async fn compute_readiness(app: tauri::AppHandle) -> EnvReadiness {
     let mut r = EnvReadiness::unknown();
 
     // CLI
-    let cli_path = resolve_cli_path(&app);
-    if !cli_path.as_os_str().is_empty() && cli_path.exists() {
+    let cli_path = crate::cli::selected_cli(&app, None).map(|c| c.path).unwrap_or_default();
+    if cli_path.is_absolute() && crate::cli::is_executable(&cli_path) {
         r.cli = "ready".into();
         r.cli_path = cli_path.to_string_lossy().into_owned();
     } else {
