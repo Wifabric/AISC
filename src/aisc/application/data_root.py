@@ -181,10 +181,9 @@ class DataRootResolver:
                         raise ValueError
                     if not root.is_absolute() or ".." in root.parts or not root.is_dir():
                         raise ValueError
-                    if not any((root / name).is_dir() for name in SHARED_SUBDIRS):
-                        raise ValueError
                     origin = "saved"
             self._check_reparse_segments(root)
+            owned = False
             for name, versions in (
                 ("data-root.json", (DATA_ROOT_SCHEMA_VERSION,)),
                 ("config/settings.json", (1,)),
@@ -195,6 +194,31 @@ class DataRootResolver:
                 if doc is not None:
                     version = doc.get("schema_version")
                     if type(version) is not int or version not in versions:
+                        raise ValueError
+                    if name == "config/history.json":
+                        records = doc.get("workspaces")
+                        if not isinstance(records, list) or not all(
+                            isinstance(record, dict) and isinstance(record.get("path"), str)
+                            for record in records
+                        ):
+                            raise ValueError
+                        owned = True
+                    elif name == "config/settings.json":
+                        proxy = doc.get("hostProxy")
+                        owned |= "aisc_cli_path" in doc or (
+                            isinstance(proxy, dict) and isinstance(proxy.get("enabled"), bool)
+                        )
+                    elif name == "config/onboarding.json":
+                        owned |= type(doc.get("flow_version")) is int and isinstance(
+                            doc.get("completed_steps"), list
+                        )
+            if origin == "saved":
+                if not owned or (root / ".git").exists() or (root / ".aisc").exists():
+                    raise ValueError
+                for name in SHARED_SUBDIRS:
+                    directory = root / name
+                    self._check_reparse_segments(directory)
+                    if directory.exists() and not directory.is_dir():
                         raise ValueError
             return root, origin
         except (OSError, KeyError, ValueError, TypeError) as exc:

@@ -16,6 +16,7 @@ def test_cli_follows_selected_root_without_overriding_explicit_environment(tmp_p
     custom = tmp_path / "旧数据"
     custom.mkdir()
     (custom / "config").mkdir()
+    (custom / "config/history.json").write_text('{"schema_version":2,"workspaces":[]}')
     (home / "data-root.json").write_text(json.dumps({"root": str(custom)}))
     env = {"LOCALAPPDATA": str(tmp_path)}
     resolver = DataRootResolver(env)
@@ -59,3 +60,13 @@ def test_unresolved_candidates_do_not_select_a_cleanup_target(tmp_path):
     resolver = DataRootResolver({"LOCALAPPDATA": str(tmp_path)})
     with pytest.raises(CliError):
         resolver.resolve_shared_root()
+
+@pytest.mark.parametrize("directory", ["config", "logs", "cache"])
+def test_saved_project_is_never_adopted(tmp_path, directory):
+    home = tmp_path / "AISC"
+    home.mkdir()
+    project = tmp_path / "project"
+    (project / directory).mkdir(parents=True)
+    (home / "data-root.json").write_text(json.dumps({"root": str(project), "selected": True}))
+    with pytest.raises(CliError):
+        DataRootResolver({"LOCALAPPDATA": str(tmp_path)}).resolve_shared_root()

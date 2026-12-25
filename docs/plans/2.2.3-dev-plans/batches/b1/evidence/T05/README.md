@@ -19,3 +19,18 @@ T06 沿用 DeleteDockerCheckboxState 与 KeepDockerMode 控制的 un.CleanDocker
 - 另用 makensis 编译一次性内存测试，PATH 读写换成内存变量，实测首尾、中间、唯一、重复和相似项共六例，均通过。未访问注册表。
 - pwsh -File scripts/agent-gates.ps1 -Scoped -Base 2.2.3-wangyuncepu-integration 首次 48a1c7d4208d FAIL，Python 2233 和 Rust 437 通过。Vitest 工作区历史保存两项调用次数异常。未改代码，单独复测 workspaces.test.ts 的 15 项均通过。
 - 同命令复测 06cb23c3a392 PASS，332.31 秒。Python 2233 通过、76 跳过，Rust 437 通过、2 忽略，Vitest 1105 通过，vue-tsc 与计划一致性通过。
+
+## 2026-12-25 · T05 / T07 复审修复
+
+Windows x64，分支 2.2.3-b1-t05fix 开工基点 0928cc03，Git for Windows Bash --check-only 核对 0 / 0。范围门禁前同步至 87e9b167。Python 源码路径指向本工作树，Docker Server 29.10.1 可达。实现与记录同一提交。
+
+| 临时样本与入口 | 首测 | 复测 |
+|---|---|---|
+| clean_user_data，工具链内未登记项目 | 基点已能拒绝既有 .git、.aisc、aisc.exe。确认时新增标记则先删项目文件，后报目录非空，3 例失败 | 将豁免限定在有标记的工具链根。删除文件前再次检查归属和清单，6 例通过 |
+| Workbench 启动和另选目录、CLI 已保存指针 | 只有 cache、logs 或 config 也可被选中，Rust 1 例及 Python 3 例失败 | 既有根检查兼容工作区历史、AISC 设置或入门状态。全新开始在新建目录写入空历史。cargo test --lib recovery:: 6 例通过 |
+| 默认位置只有 cache，没有历史 | 首测误删模拟项目 | 非空目录清理个人数据须有可核验的工作区历史，否则停止 |
+| 迁移备份、恢复前原件及终端输出 | 已确认后仍残留三类文件 | 限定 config 下 history-v1、history-original 和 sessions 下 spool 的实际 UUID v4 命名。取消全部保留，确认后保留并列出两目录内未识别项，提示不含文件内容 |
+
+python -m pytest tests/test_root_recovery.py tests/test_uninstall_data.py tests/test_installer_static.py -q 共 84 例通过。CLI 普通显式覆盖和默认路径仍可用于独立初始化，已保存的恢复指针须通过归属检查。仅使用临时目录和 Docker 替身。未运行真实卸载、安装包及 P05 / P07 人工验收。
+
+pwsh -File scripts/agent-gates.ps1 -Scoped -Base 2.2.3-wangyuncepu-integration 运行 ce3a3f74241b PASS，417.81 秒。Python 2320 通过、76 跳过，Rust 438 通过、3 忽略，Vitest 1107 通过，vue-tsc 和计划一致性通过。
