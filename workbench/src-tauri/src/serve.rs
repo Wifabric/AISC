@@ -56,12 +56,13 @@ impl Default for ReadyBanner {
 // or unrecognised value never authorises a protected operation.
 const PROVIDER: (&str, &str) = ("providerConfig", "aisc.provider-config/v1");
 const NETWORK: (&str, &str) = ("networkConfig", "aisc.network-config/v1");
+const SESSION: (&str, &str) = ("session", crate::cli::EXPECTED_SESSION);
 const RESUME: (&str, &str) = ("sessionResume", "aisc.session-resume/v1");
 const MACHINE: (&str, &str) = ("workspaceMachine", "aisc.workspace-machine/v1");
 
 impl ReadyBanner {
     pub fn restricted(&self) -> Vec<&'static str> {
-        [PROVIDER, NETWORK, RESUME, MACHINE].into_iter()
+        [PROVIDER, NETWORK, RESUME, MACHINE, SESSION].into_iter()
             .filter_map(|(key, value)| (self.capabilities[key] != value).then_some(key))
             .collect()
     }
@@ -76,6 +77,7 @@ impl ReadyBanner {
             }
         };
         if op == "session.open" {
+            require(SESSION);
             if args["agent"] != "bash" {
                 require(PROVIDER);
             }
@@ -92,6 +94,7 @@ impl ReadyBanner {
             }
             match (word(0), word(1), word(2)) {
                 ("cc-switch", "list" | "templates", _) if !flag("--reveal-id") => {}
+                ("session", _, _) => require(SESSION),
                 ("provider", "current", _) => {}
                 ("provider" | "cc-switch", _, _) => require(PROVIDER),
                 ("network", "nodes", "list") | ("network", "subscription", "show") => {}
@@ -456,6 +459,19 @@ impl ServeSession {
         format!("wb{}", self.seq.fetch_add(1, Ordering::Relaxed) + 1)
     }
 
+    pub(crate) fn check_operation(&self, op: &str, args: &serde_json::Value) -> Result<(), WorkbenchError> {
+        self.banner.check_operation(op, args)?;
+        // Never let a ready banner override an incompatible version response.
+        if (op == "session.open" || (op == "cli" && args["argv"][0] == "session"))
+            && self.cli_report.get().is_some_and(|report| !report.session)
+        {
+            let mut err = WorkbenchError::capability_unsupported();
+            err.message = "目标 CLI 缺少 session，请升级目标 CLI 或切换兼容版本".into();
+            return Err(err);
+        }
+        Ok(())
+    }
+
     /// Round-trip one op. Concurrent with PTY streams — the resident reader
     /// routes frames, so a long-lived stream never starves a request.
     pub async fn request(
@@ -468,7 +484,7 @@ impl ServeSession {
         if self._reader.is_finished() {
             return Err(WorkbenchError::cli_protocol().with_detail("serve session closed"));
         }
-        self.banner.check_operation(op, args)?;
+        self.check_operation(op, args)?;
         let id = self.next_id();
         let (tx, rx) = oneshot::channel();
         if let Ok(mut m) = self.pending.lock() {
@@ -873,14 +889,17 @@ pub async fn remote_cli_info(
     machine: String,
 ) -> Result<RemoteCliInfo, WorkbenchError> {
     let rm = crate::target::machine_by_name(&app, &machine)?;
-    let target = rm.to_ssh_target();
-    let session = pooled_session(global_pool(), &target).await?;
+    let exe = crate::session::resolve_cli(&app).await?;
+    probe_remote(machine, &rm.to_ssh_target(), &exe).await
+}
+
+async fn probe_remote(machine: String, target: &SshTarget, exe: &Path) -> Result<RemoteCliInfo, WorkbenchError> {
+    let session = pooled_session(global_pool(), target).await?;
     let banner = session.banner();
     let remote_version = banner.cli_version.clone();
     let serve_protocol = banner.serve_protocol;
     let cancel = CancellationToken::new();
-    let exe = crate::session::resolve_cli(&app).await?;
-    let report = crate::cli::negotiate(&exe, cancel).await;
+    let report = crate::cli::negotiate(exe, cancel).await;
     let local_version = report
         .version_info
         .and_then(|v| v.cli_version)
@@ -933,7 +952,9 @@ mod tests {
             assert_eq!(e.action, crate::error::Action::UpgradeCli);
             assert!(e.message.contains(missing));
         }
-        remote.check_operation("session.open", &serde_json::json!({"agent":"bash"})).unwrap();
+        let blocked = remote.check_operation("session.open", &serde_json::json!({"agent":"bash"})).unwrap_err();
+        assert!(blocked.message.contains("session"));
+        assert!(remote.check_operation("cli", &serde_json::json!({"argv":["session","terminate"]})).is_err());
         let resume = serde_json::json!({"agent":"claude","resume_conversation_id":"id"});
         let e = remote.check_operation("session.open", &resume).unwrap_err();
         assert!(e.message.contains("sessionResume") && e.message.contains("providerConfig"));
@@ -947,7 +968,7 @@ mod tests {
         let mut next = BufReader::new(&br#"{"type":"ready","serve_protocol":4,"cli_version":"99","capabilities":{"providerConfig":"aisc.provider-config/v2","sessionResume":"aisc.session-resume/v1","new":true}}
 "#[..]);
         let peer = ServeSession::handshake(&mut next).await.unwrap();
-        assert_eq!(peer.restricted(), ["providerConfig", "networkConfig", "workspaceMachine"]);
+        assert_eq!(peer.restricted(), ["providerConfig", "networkConfig", "workspaceMachine", "session"]);
         peer.check_operation("cli", &json!({"argv":["cc-switch","list"]})).unwrap();
         assert!(peer.check_operation("cli", &json!({"argv":["cc-switch","list","--reveal-id=x"]})).is_err());
         let e = peer.check_operation("session.open", &json!({"agent":"codex","resume_conversation_id":"id"})).unwrap_err();
@@ -970,6 +991,39 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tokio::io::duplex;
+
+    #[tokio::test]
+    #[ignore = "run with scripts/acceptance/peer_probe.py"]
+    async fn ssh_peer_uses_remote_capabilities_at_equal_versions() {
+        let dir = PathBuf::from(std::env::var_os("AISC_TEST_SSH").unwrap());
+        let target = SshTarget {
+            host: "aisc-test@127.0.0.1".into(),
+            port: Some(std::env::var("AISC_TEST_PORT").unwrap().parse().unwrap()),
+            key_path: None,
+            extra_args: vec![
+                "-F".into(), dir.join("config").display().to_string(),
+                "-o".into(), "IdentityAgent=none".into(),
+                "-o".into(), "PreferredAuthentications=none".into(),
+                "-o".into(), "StrictHostKeyChecking=yes".into(),
+                "-o".into(), format!("UserKnownHostsFile=\"{}\"", dir.join("known_hosts").display()),
+            ],
+        };
+        let exe = PathBuf::from(std::env::var_os("AISC_TEST_CLI").unwrap());
+        let info = probe_remote("loopback".into(), &target, &exe).await.unwrap();
+        assert_eq!(info.verdict, "equal");
+        assert_eq!(info.serve_protocol, 4);
+        assert_eq!(info.restricted, ["session"]);
+        let token = CancellationToken::new();
+        let timeout = Duration::from_secs(15);
+        let version = cli_op(&target, &["version".into(), "--format".into(), "json".into()],
+                             None, timeout, &token, "read").await.unwrap();
+        assert_eq!(version.meta.exit_code, 0);
+        let err = cli_op(&target, &["session".into(), "list".into()],
+                         None, timeout, &token, "blocked").await.unwrap_err();
+        assert_eq!(err.code, "WB_ERR_CAPABILITY_UNSUPPORTED");
+        assert!(err.message.contains("session"));
+        drain_pool().await;
+    }
 
     fn mock_serve() -> (tokio::io::DuplexStream, tokio::io::DuplexStream) {
         duplex(64 * 1024)

@@ -28,11 +28,15 @@ def test_overwrite_only_counts_for_old_target(version, expected):
 def replay():
     record = candidate("2.2.3-preview.1")
     del record["upgrade"]
+    record.update(cli_version="0.4.0", run_id="123", run_attempt="1")
     identity = dict(commit=record["commit"], install=dict(version=record["version"], sha256=record["sha256"]))
     full = dict(identity, suite="full", status="PASS", intervention="none", first_status="PASS",
                 intervened=False, unmodified_pass=True, image={"id": record["image_id"]},
                 checks=[dict(case=c, status="PASS") for c in status["cases"](True)])
     migration = dict(identity, suite="migration", status="PASS",
+                     first_status="PASS", intervention="none", intervened=False,
+                     completed_baselines=[record["version"], "2.1.19", "2.2.2"],
+                     cli_version="0.4.0", run_id="123", run_attempt="1",
                      checks=[dict(case=c, status="PASS") for c in STEPS])
     manual = dict(identity, suite="manual", status="PASS", checks=[dict(case="maintainer", status="PASS")])
     return record, full, migration, manual
@@ -70,7 +74,7 @@ def test_mixed_installer(replay, suite_index):
 @pytest.mark.parametrize("case", STEPS)
 def test_required_result_survives_replay(replay, outcome, case):
     migration = replay[2]
-    migration["status"] = outcome
+    migration["first_status"] = migration["status"] = outcome
     next(c for c in migration["checks"] if c["case"] == case)["status"] = outcome
     merged = status["from_reports"](*replay)
     assert merged["migration"][case] == outcome
@@ -139,6 +143,14 @@ def test_release_replays_all_seven_reports_and_requires_signoff(tmp_path, replay
     record.update(decision="ACCEPTED", decision_id="D-2")
     register("ACCEPTED")
     assert status["check"](plan, paths) == "ACCEPTED"
+    for key, wrong in (("completed_baselines", [version]), ("run_id", "999"),
+                       ("run_attempt", "2"), ("cli_version", "0.3.2"),
+                       ("first_status", "FAIL"), ("intervention", "files"), ("intervened", True)):
+        for bad in (dict(reports[1], **{key: wrong}), {k:v for k,v in reports[1].items() if k != key}):
+            paths[1].write_text(json.dumps(bad))
+            with pytest.raises(ValueError):
+                status["check"](plan, paths)
+    paths[1].write_text(json.dumps(reports[1]))
     for i in range(len(paths)):
         with pytest.raises(ValueError):
             status["check"](plan, paths[:i] + paths[i+1:])

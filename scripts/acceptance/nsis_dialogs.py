@@ -29,7 +29,7 @@ def startup(app, env):
     try:
         while process.poll() is None and time.monotonic() < deadline:
             if any(win32process.GetWindowThreadProcessId(w)[1] == process.pid
-                   and "AISC" in gui.GetWindowText(w) for w in visible()):
+                   and gui.GetClassName(w) != "#32770" and gui.GetWindowText(w) == "AISC Workbench" for w in visible()):
                 return
             time.sleep(0.5)
         raise RuntimeError("Workbench did not create its window")

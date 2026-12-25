@@ -111,6 +111,7 @@ python scripts/acceptance/status.py docs/plans/2.2.3-dev-plans --reports "$out/f
 
 migration 与 manual 各用一个 JSON 对象。suite 为对应名称，commit 为完整提交，install.version 与 install.sha256 对应同一目标和安装器。checks 是含 case、status 的数组。每个 case 恰好一次，结果取 PASS、FAIL 或 NOT RUN。顶层 status 有失败取 FAIL，否则有未测取 NOT RUN，否则取 PASS。
 
+- 从候选清单将 cli_version、run_id、run_attempt 三个字符串登记到 acceptance 块。migration 报告须与这三项一致，保留 first_status、intervened=false 和 intervention=none，不得以复测替换。通过时 completed_baselines 依次为目标 Workbench 版本、2.1.19、2.2.2。
 - migration 逐项填写 build、fresh、reject_overwrite、cancel_unchanged、confirm_uninstall、separate_install、data_restore、file_conflict、rollback。
 - manual 单独填写 maintainer，记录主开发手测结果。另行签收仍需 decision_id。
 - 支持报告使用原始结果。保留干预复测作为附加记录，不能以其覆盖首测。full 复测沿用 -Previous 和 -Intervention。

@@ -81,7 +81,8 @@ def install(setup, manifest, identity):
     require(resolved and Path(resolved) == APP / "aisc.exe", "unexpected user PATH resolution")
     subprocess.run([APP / "aisc.exe", "build", "--dry-run", "--tag", "smoke:latest", "--events",
                     "--cc-switch-manifest", APP / "aisc-bundle/config/cc-switch-manifest.json"],
-                   check=True, timeout=120, capture_output=True)
+                   check=True, timeout=120, capture_output=True,
+                   env=dict(os.environ, AISC_DATA_ROOT=str(TEMP / "build-probes")))
 
 
 def seed():
@@ -93,7 +94,7 @@ def seed():
     require(Path(root["root"]) == DATA, "unexpected default root")
     settings = DATA / "config/settings.json"
     settings.parent.mkdir(exist_ok=True, parents=True)
-    settings.write_text('{"schema_version":1,"revision":7,"ui":{"theme":"dark"}}')
+    settings.write_text('{"schema_version":1,"revision":7,"aisc_cli_path":null,"ui":{"theme":"dark"}}')
     provider = Path(root["workspace_dirs"]["cc-switch"]) / "cc-switch.db"
     provider.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(provider)
@@ -130,7 +131,8 @@ def exercise(setup, manifest, report, step):
             and registry(UNINSTALL) is None and not PROJECT.exists(), "runner already in use")
     step("fresh")
     install(setup, manifest, report["install"])
-    startup(APP / "workbench.exe", dict(os.environ, AISC_DATA_ROOT=str(TEMP / "startup-smoke")))
+    require(not DATA.exists(), "fresh install or probes changed user data")
+    startup(APP / "workbench.exe", os.environ.copy())
     samples = seed()
     # Use a real, recognized offline package. Holding its original open denies
     # rename during the transaction, after earlier staged files were published.

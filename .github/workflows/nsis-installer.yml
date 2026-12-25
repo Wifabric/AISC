@@ -52,6 +52,8 @@ jobs:
           pip install -e .
 
       - name: Build CLI sidecar
+        env:
+          AISC_DATA_ROOT: ${{ runner.temp }}/build-probes
         shell: pwsh
         run: |
           $env:TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -94,6 +96,8 @@ jobs:
         run: npm ci
 
       - name: Lock candidate inputs from this checkout
+        env:
+          AISC_DATA_ROOT: ${{ runner.temp }}/build-probes
         shell: pwsh
         run: |
           $cli = & ./workbench/src-tauri/binaries/aisc-x86_64-pc-windows-msvc.exe version --format json

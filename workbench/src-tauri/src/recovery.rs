@@ -31,6 +31,46 @@ fn read(path: &Path) -> io::Result<Option<Value>> {
     }
 }
 
+// Only the platform default may have been touched by a standalone CLI
+// before first launch. This exception grants no ownership for user selections.
+fn pristine_default(root: &Path) -> io::Result<bool> {
+    safe(root)?;
+    if !root.try_exists()? {
+        return Ok(true);
+    }
+    let mut entries = fs::read_dir(root)?;
+    let Some(entry) = entries.next().transpose()? else {
+        return Ok(true);
+    };
+    if entry.file_name() != "logs" || entries.next().is_some() {
+        return Ok(false);
+    }
+    safe(&entry.path())?;
+    let mut active = false;
+    for item in fs::read_dir(entry.path())? {
+        let item = item?;
+        let path = item.path();
+        safe(&path)?;
+        if !matches!(item.file_name().to_str(), Some("aisc.log" | "aisc.log.1" | "aisc.log.2"))
+            || !item.file_type()?.is_file()
+            || item.metadata()?.len() > crate::logging::MAX_BYTES + 65536
+        {
+            return Ok(false);
+        }
+        let text = fs::read_to_string(path)?;
+        if text.is_empty() || !text.lines().all(|line| {
+            serde_json::from_str::<Value>(line).is_ok_and(|v| {
+                v["ts"].is_string() && v["level"].is_string() && v["event"].is_string()
+                    && matches!(v["source"].as_str(), Some("cli" | "app" | "ui"))
+            })
+        }) {
+            return Ok(false);
+        }
+        active |= item.file_name() == "aisc.log";
+    }
+    Ok(active)
+}
+
 fn discover(default: &Path) -> io::Result<PathBuf> {
     safe(default)?;
     let Some(selection) = read(&default.with_file_name("data-root.json"))? else {
@@ -46,9 +86,8 @@ fn discover(default: &Path) -> io::Result<PathBuf> {
         return Err(invalid("Saved directory unavailable"));
     }
     if saved != default
-        && default.try_exists()?
-        && fs::read_dir(default)?.next().is_some()
         && selection["selected"] != true
+        && !pristine_default(default)?
     {
         return Err(invalid(&format!(
             "Choose one data root / 请选择数据目录\n{}\n{}",
@@ -68,17 +107,29 @@ fn persist(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+fn parse_history(doc: Value) -> io::Result<crate::history::WorkbenchHistory> {
+    if !doc["workspaces"].is_array() {
+        return Err(invalid("Missing workspace list"));
+    }
+    if !matches!(doc["schema_version"].as_u64(), Some(1 | 2)) {
+        return Err(invalid("Unsupported history format / 历史文件版本不兼容"));
+    }
+    Ok(serde_json::from_value(doc)?)
+}
+
+fn parse_v1(bytes: &[u8]) -> io::Result<crate::history::WorkbenchHistory> {
+    let history = parse_history(serde_json::from_slice(bytes)?)?;
+    if history.schema_version != 1 {
+        return Err(invalid("Expected a v1 history backup"));
+    }
+    Ok(history)
+}
+
 // Check without invoking loaders that isolate corrupt JSON on disk.
 fn inspect(root: &Path) -> io::Result<()> {
     let owned = inspect_except_history(root)?;
     if let Some(doc) = read(&root.join("config/history.json"))? {
-        if !doc["workspaces"].is_array() {
-            return Err(invalid("Missing workspace list"));
-        }
-        let history = serde_json::from_value::<crate::history::WorkbenchHistory>(doc)?;
-        if !matches!(history.schema_version, 1 | 2) {
-            return Err(invalid("Unsupported history format / 历史文件版本不兼容"));
-        }
+        parse_history(doc)?;
     } else if !owned {
         return Err(invalid("Not an AISC data directory / 无法识别数据目录"));
     }
@@ -138,20 +189,16 @@ fn prepare(root: &Path, commit: impl FnOnce() -> io::Result<()>) -> io::Result<(
     safe(&config.join("history.lock"))?;
     let _lock = crate::history::acquire_lock(&config).map_err(io::Error::other)?;
     let prior = fs::read(&path)?;
-    replace_history(root, &prior, Some(&prior), "v1", commit)
+    replace_history(root, parse_v1(&prior)?, Some(&prior), "v1", commit)
 }
 
 fn replace_history(
     root: &Path,
-    source: &[u8],
+    mut history: crate::history::WorkbenchHistory,
     prior: Option<&[u8]>,
     label: &str,
     commit: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    let mut history: crate::history::WorkbenchHistory = serde_json::from_slice(source)?;
-    if history.schema_version != 1 {
-        return Err(invalid("Expected a v1 history backup"));
-    }
     let config = root.join("config");
     let path = config.join("history.json");
     let backup = config.join(format!("history-{label}-{}.json", uuid::Uuid::new_v4()));
@@ -198,6 +245,7 @@ fn restore(default: &Path, backup: &Path) -> io::Result<PathBuf> {
     }
     let root = config.parent().ok_or_else(|| invalid("Invalid root"))?;
     inspect_except_history(root)?;
+    let history = parse_v1(&fs::read(backup)?)?;
     let path = config.join("history.json");
     safe(&path)?;
     safe(&config.join("history.lock"))?;
@@ -217,7 +265,7 @@ fn restore(default: &Path, backup: &Path) -> io::Result<PathBuf> {
     }
     replace_history(
         root,
-        &fs::read(backup)?,
+        history,
         prior.as_deref(),
         "original",
         || save_selection(default, root),
@@ -250,7 +298,11 @@ fn startup(default: &Path, explicit: Option<&Path>) -> io::Result<Recovery> {
     };
     safe(&root)?;
     let selected = explicit.is_none() && default.with_file_name("data-root.json").try_exists()?;
-    let empty = !root.try_exists()? || fs::read_dir(&root)?.next().is_none();
+    let empty = if explicit.is_none() && !selected {
+        pristine_default(&root)?
+    } else {
+        !root.try_exists()? || fs::read_dir(&root)?.next().is_none()
+    };
     if !empty {
         prepare(&root, || Ok(())).map_err(|e| invalid(&format!("{}\n{e}", root.display())))?;
     } else if selected {
@@ -424,6 +476,25 @@ fn history_migrates_after_backup_and_rolls_back_if_activation_fails() {
         && fs::read_to_string(e.path()).unwrap() == old));
 }
 #[test]
+fn invalid_backup_leaves_current_data_and_selection_intact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let default = tmp.path().join("data");
+    let config = default.join("config");
+    fs::create_dir_all(&config).unwrap();
+    let history = config.join("history.json");
+    let pointer = tmp.path().join("data-root.json");
+    let backup = config.join("history-v1-old.json");
+    let current = r#"{"schema_version":2,"workspaces":[{"path":"kept"}]}"#;
+    fs::write(&history, current).unwrap();
+    fs::write(&pointer, "unchanged").unwrap();
+    fs::write(&backup, r#"{"schema_version":1}"#).unwrap();
+    assert!(restore(&default, &backup).is_err());
+    assert_eq!(fs::read_to_string(history).unwrap(), current);
+    assert_eq!(fs::read_to_string(pointer).unwrap(), "unchanged");
+    assert_eq!(fs::read_dir(config).unwrap().count(), 2);
+}
+
+#[test]
 fn restore_history_never_replaces_newer_data_and_keeps_broken_file() {
     let tmp = tempfile::tempdir().unwrap();
     let default = tmp.path().join("data");
@@ -484,4 +555,22 @@ fn project_directories_cannot_be_adopted_as_data() {
         assert!(!tmp.path().join("data-root.json").exists());
         fs::remove_dir(project.join(name)).unwrap();
     }
+}
+
+#[test]
+fn default_startup_accepts_only_recognized_lifecycle_logs_as_fresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let default = tmp.path().join("data");
+    let logs = default.join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let file = logs.join("aisc.log");
+    fs::write(&file, "other").unwrap();
+    assert!(startup(&default, None).is_err());
+    let line = r#"{"ts":"2026-12-01T00:00:00Z","level":"info","source":"cli","event":"cli_exit","command":"version","exit_code":0}"#;
+    fs::write(&file, line).unwrap();
+    assert!(startup(&default, None).unwrap().adopt_legacy);
+    assert_eq!(fs::read_to_string(&file).unwrap(), line);
+    assert!(activate(&default, &default).is_err());
+    fs::write(logs.join("other.log"), line).unwrap();
+    assert!(startup(&default, None).is_err());
 }

@@ -387,7 +387,7 @@ pub async fn open_session(
     // executable before reserving a session or passing it a resume ID.
     if let crate::cli::CliTarget::Local(pin) = &target {
         let peer = crate::serve::pooled_local_session(crate::serve::global_pool(), pin).await?;
-        peer.banner().check_operation("session.open", &serde_json::json!({
+        peer.check_operation("session.open", &serde_json::json!({
             "agent": agent, "resume_conversation_id": resume_conversation_id, "fork_session": fork_session
         }))?;
     }

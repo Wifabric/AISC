@@ -33,7 +33,7 @@ const MAX_STDERR: usize = 64 * 1024; // 64 KB summary for redacted technical_det
 const VERSION_TIMEOUT: Duration = Duration::from_secs(45);
 
 const EXPECTED_RUNTIME: &str = "aisc.runtime/v1";
-const EXPECTED_SESSION: &str = "aisc.session/v1";
+pub(crate) const EXPECTED_SESSION: &str = "aisc.session/v1";
 const EXPECTED_PROVIDER: &str = "aisc.provider-status/v1";
 const EXPECTED_BUILD: &str = "aisc.build-events/v2";
 /// svc-2/4 (web gateway): optional capability — `runtime services`.
@@ -189,10 +189,10 @@ pub fn classify(caps: &Capabilities) -> (bool, Vec<String>, Vec<String>) {
     if !runtime_ok {
         missing_required.push("runtime".into());
     }
-    if !session_ok {
-        missing_required.push("session".into());
-    }
     let mut missing_optional = Vec::new();
+    if !session_ok {
+        missing_optional.push("session".into());
+    }
     if !provider_ok {
         missing_optional.push("providerStatus".into());
     }
@@ -258,8 +258,8 @@ fn failed_report(error: Option<WorkbenchError>) -> CapabilityReport {
         provider_status: false,
         build_events: false,
         runtime_services: false,
-        missing_required: vec!["runtime".into(), "session".into()],
-        missing_optional: vec!["providerStatus".into(), "buildEvents".into(), "runtimeServices".into()],
+        missing_required: vec!["runtime".into()],
+        missing_optional: vec!["session".into(), "providerStatus".into(), "buildEvents".into(), "runtimeServices".into()],
         restricted: vec![],
         version_info: None,
         error,
@@ -280,6 +280,9 @@ pub async fn negotiate(executable: &Path, cancel: CancellationToken) -> Capabili
         Ok(env) => {
             let mut report = report_from_envelope(env);
             report.restricted = session.banner().restricted();
+            if !report.session && !report.restricted.contains(&"session") {
+                report.restricted.push("session");
+            }
             report.serve_protocol = Some(session.banner().serve_protocol);
             if report.required_ok && report.version_info.as_ref().and_then(|v| v.cli_version.as_deref())
                 != Some(session.banner().cli_version.as_str()) {
@@ -379,13 +382,16 @@ fn bundled_path() -> Result<PathBuf, WorkbenchError> {
 }
 
 pub(crate) fn selected_cli(app: &AppHandle, path: Option<String>) -> Result<CliSelection, WorkbenchError> {
-    let explicit = explicit_cli_path(app, path);
+    selection_from_config(&config_dir(app)?, explicit_cli_path(app, path), bundled_path()?)
+}
+
+fn selection_from_config(dir: &Path, explicit: Option<PathBuf>, bundled: PathBuf) -> Result<CliSelection, WorkbenchError> {
     let saved = if explicit.is_none() {
-        Settings::load(&config_dir(app)?)
+        Settings::load(dir)
             .map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?
             .aisc_cli_path().map(PathBuf::from)
     } else { None };
-    Ok(CliSelection::select(explicit, saved, bundled_path()?))
+    Ok(CliSelection::select(explicit, saved, bundled))
 }
 
 #[derive(Deserialize)]
@@ -1279,23 +1285,28 @@ impl DiscoveryReport {
 #[tauri::command]
 pub async fn cli_pin(app: AppHandle, path: String) -> Result<CapabilityReport, WorkbenchError> {
     let choice = CliSelection::select(explicit_cli_path(&app, None), Some(path.into()), bundled_path()?);
-    let report = choice.probe().await;
-    if report.required_ok && choice.source != CandidateSource::Explicit {
-        let dir = config_dir(&app)?;
-        let mut settings = Settings::load(&dir).map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?;
-        settings.set_aisc_cli_path((!choice.bundled).then_some(report.path.as_str()));
-        settings.save(&dir).map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?;
+    choice.probe_and_pin(&config_dir(&app)?).await
+}
+
+impl CliSelection {
+    async fn probe_and_pin(&self, dir: &Path) -> Result<CapabilityReport, WorkbenchError> {
+        let report = self.probe().await;
+        if report.required_ok && self.source != CandidateSource::Explicit {
+            save_pin(dir, (!self.bundled).then_some(report.path.as_str()))?;
+        }
+        Ok(report)
     }
-    Ok(report)
 }
 
 #[tauri::command]
 pub async fn cli_clear_pin(app: AppHandle) -> Result<(), WorkbenchError> {
-    let dir = config_dir(&app)?;
-    let mut settings = Settings::load(&dir).map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?;
-    settings.set_aisc_cli_path(None);
-    settings.save(&dir).map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?;
-    Ok(())
+    save_pin(&config_dir(&app)?, None)
+}
+
+fn save_pin(dir: &Path, path: Option<&str>) -> Result<(), WorkbenchError> {
+    let mut settings = Settings::load(dir).map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?;
+    settings.set_aisc_cli_path(path);
+    settings.save(dir).map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))
 }
 
 #[tauri::command]
@@ -1656,12 +1667,12 @@ mod tests {
     const CAP_MATRIX: [(&str, Option<&str>, Option<&str>, Option<&str>, Option<&str>, Option<&str>, bool, &[&str], &[&str]); 10] = [
         // all present at v1
         ("all-v1", Some(EXPECTED_RUNTIME), Some(EXPECTED_SESSION), Some(EXPECTED_PROVIDER), Some(EXPECTED_BUILD), Some(EXPECTED_RUNTIME_SERVICES), true, &[], &[]),
-        // each required missing blocks
+        // runtime is required to connect, session only for session operations
         ("no-runtime", None, Some(EXPECTED_SESSION), Some(EXPECTED_PROVIDER), Some(EXPECTED_BUILD), Some(EXPECTED_RUNTIME_SERVICES), false, &["runtime"], &[]),
-        ("no-session", Some(EXPECTED_RUNTIME), None, Some(EXPECTED_PROVIDER), Some(EXPECTED_BUILD), Some(EXPECTED_RUNTIME_SERVICES), false, &["session"], &[]),
+        ("no-session", Some(EXPECTED_RUNTIME), None, Some(EXPECTED_PROVIDER), Some(EXPECTED_BUILD), Some(EXPECTED_RUNTIME_SERVICES), true, &[], &["session"]),
         // old version counts as missing (fail closed, no guessing)
         ("old-runtime", Some("aisc.runtime/v2"), Some(EXPECTED_SESSION), Some(EXPECTED_PROVIDER), Some(EXPECTED_BUILD), Some(EXPECTED_RUNTIME_SERVICES), false, &["runtime"], &[]),
-        ("old-session", Some(EXPECTED_RUNTIME), Some("aisc.session/v2"), Some(EXPECTED_PROVIDER), Some(EXPECTED_BUILD), Some(EXPECTED_RUNTIME_SERVICES), false, &["session"], &[]),
+        ("old-session", Some(EXPECTED_RUNTIME), Some("aisc.session/v2"), Some(EXPECTED_PROVIDER), Some(EXPECTED_BUILD), Some(EXPECTED_RUNTIME_SERVICES), true, &[], &["session"]),
         // optional missing does not block
         ("no-provider", Some(EXPECTED_RUNTIME), Some(EXPECTED_SESSION), None, Some(EXPECTED_BUILD), Some(EXPECTED_RUNTIME_SERVICES), true, &[], &["providerStatus"]),
         ("no-build", Some(EXPECTED_RUNTIME), Some(EXPECTED_SESSION), Some(EXPECTED_PROVIDER), None, Some(EXPECTED_RUNTIME_SERVICES), true, &[], &["buildEvents"]),
@@ -1669,7 +1680,7 @@ mod tests {
         ("no-services", Some(EXPECTED_RUNTIME), Some(EXPECTED_SESSION), Some(EXPECTED_PROVIDER), Some(EXPECTED_BUILD), None, true, &[], &["runtimeServices"]),
         ("old-services", Some(EXPECTED_RUNTIME), Some(EXPECTED_SESSION), Some(EXPECTED_PROVIDER), Some(EXPECTED_BUILD), Some("aisc.runtime-services/v2"), true, &[], &["runtimeServices"]),
         // everything absent
-        ("all-absent", None, None, None, None, None, false, &["runtime", "session"], &["providerStatus", "buildEvents", "runtimeServices"]),
+        ("all-absent", None, None, None, None, None, false, &["runtime"], &["session", "providerStatus", "buildEvents", "runtimeServices"]),
     ];
 
     #[test]
@@ -1701,6 +1712,17 @@ mod tests {
         assert_eq!(e.code, "WB_ERR_CAPABILITY_UNSUPPORTED");
         assert!(matches!(e.action, Action::UpgradeCli), "action must be UpgradeCli");
         assert!(!e.retryable);
+    }
+
+    #[test]
+    fn runtime_only_cli_allows_compatible_operations() {
+        let env = serde_json::from_value(serde_json::json!({
+            "meta":{"protocol":"aisc.cli/v1", "command":"version", "exit_code":0},
+            "errors":[], "data":{"capabilities":{"runtime":"aisc.runtime/v1"}}
+        })).unwrap();
+        let report = report_from_envelope(env);
+        assert!(report.required_ok && report.error.is_none());
+        assert!(!report.session);
     }
 
     #[test]
@@ -1903,6 +1925,30 @@ mod tests {
         assert_eq!(report.capabilities["runtime"], "aisc.runtime/v1");
         assert_eq!(report.version_info.unwrap().cli_version.unwrap(), include_str!("../../../src/aisc/VERSION").trim());
         crate::serve::drain_pool().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated AISC_TEST_CLI from this checkout"]
+    async fn saved_cli_survives_restart_until_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from(std::env::var_os("AISC_TEST_CLI").unwrap());
+        let missing = dir.path().join("missing.exe");
+        let pin = CliSelection::select(None, Some(exe.clone()), missing.clone());
+        let report = pin.probe_and_pin(dir.path()).await.unwrap();
+        assert!(report.required_ok, "{:?}", report.error);
+        crate::serve::drain_pool().await;
+        let explicit = selection_from_config(dir.path(), Some(missing.clone()), missing.clone()).unwrap();
+        assert!(!explicit.probe().await.required_ok);
+        let saved = selection_from_config(dir.path(), None, missing.clone()).unwrap();
+        let report = saved.probe().await;
+        assert!(report.required_ok, "{:?}", report.error);
+        assert_eq!(report.source, Some(CandidateSource::Saved));
+        assert_eq!(Path::new(&report.path), exe.canonicalize().unwrap());
+        save_pin(dir.path(), None).unwrap();
+        crate::serve::drain_pool().await;
+        let sidecar = selection_from_config(dir.path(), None, missing).unwrap();
+        assert_eq!(sidecar.source, CandidateSource::Sidecar);
+        assert!(!sidecar.probe().await.required_ok);
     }
 
     // --- Stage 0 (S0.4, B-R04): resource budgets and truncation semantics ---

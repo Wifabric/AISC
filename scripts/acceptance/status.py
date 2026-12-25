@@ -24,8 +24,14 @@ def uses_migration(version):
     return tuple(map(int, match.groups())) >= (2, 2, 3)
 
 
+def migration_identity(record):
+    return all(isinstance(record.get(k), str) and re.fullmatch(pattern, record[k])
+               for k, pattern in (("run_id", r"[1-9][0-9]*"), ("run_attempt", r"[1-9][0-9]*"),
+                                  ("cli_version", r"[0-9]+[.][0-9]+[.][0-9]+(?:[-.+a-zA-Z0-9]+)?")))
+
+
 def complete_evidence(record):
-    return (record.get("migration") == dict.fromkeys(MIGRATION, "PASS")
+    return (migration_identity(record) and record.get("migration") == dict.fromkeys(MIGRATION, "PASS")
             and all(record.get(k) == "PASS" for k in ("fresh", "automation", "desktop", "manual", "recovery", "first_status"))
             and record.get("intervention") == "none" and record.get("intervened") is False)
 
@@ -127,6 +133,15 @@ def suite_results(reports, suite, expected, record):
     overall = next(value for value in ("FAIL", "NOT RUN", "PASS") if value in results.values())
     if report.get("status") != overall or (overall == "PASS" and (report.get("errors") or report.get("not_run"))):
         raise ValueError(f"contradictory {suite} evidence")
+    if suite == "migration":
+        if not migration_identity(record) or any(report.get(k) != record[k] for k in (
+                "cli_version", "run_id", "run_attempt")):
+            raise ValueError("migration run or CLI identity mismatch")
+        if (report.get("first_status") != overall or report.get("intervened") is not False
+                or report.get("intervention") != "none" or "previous_sha256" in report):
+            raise ValueError("expected original migration result")
+        if overall == "PASS" and report.get("completed_baselines") != [record["version"], "2.1.19", "2.2.2"]:
+            raise ValueError("incomplete migration baselines")
     return results
 
 

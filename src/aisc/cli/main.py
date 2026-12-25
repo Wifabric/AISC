@@ -3146,7 +3146,7 @@ def _cmd_data_root(
 # ---------------------------------------------------------------------------
 
 def _log_cli_exit(
-    command: str,
+    args: argparse.Namespace,
     exit_code: int,
     started: float,
     run_id: Optional[str],
@@ -3161,6 +3161,14 @@ def _log_cli_exit(
     applog never raises.
     """
     import time as _time
+
+    # NSIS probes and transactions must preserve user snapshots, including
+    # failures, and must never recreate a just-removed personal data root.
+    command = args.command
+    if command == "maintenance" and args.maintenance_command in (
+        "upgrade-preflight", "upgrade-install", "uninstall-data",
+    ):
+        return
 
     from aisc.applog import append_event
 
@@ -3570,7 +3578,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             return
 
     except CliError as exc:
-        _log_cli_exit(args.command, exc.exit_code, started, _run_id,
+        _log_cli_exit(args, exc.exit_code, started, _run_id,
                       error_code=exc.error_code)
         # --- unified terminal: main owns the single terminal event ---
         if emitter is not None and not emitter.terminated:
@@ -3600,7 +3608,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         return
 
     except KeyboardInterrupt:
-        _log_cli_exit(args.command, 130, started, _run_id)
+        _log_cli_exit(args, 130, started, _run_id)
         if emitter is not None and not emitter.terminated:
             cmd = event_command or "aisc"
             emitter.emit(f"{cmd}.cancelled", {"exit_code": 130}, terminal=True)
@@ -3609,7 +3617,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         sys.exit(130)
 
     # --- success: terminal event if events mode ---
-    _log_cli_exit(args.command, exit_code, started, _run_id)
+    _log_cli_exit(args, exit_code, started, _run_id)
     if emitter is not None and not emitter.terminated:
         cmd = event_command or "aisc"
         term_data = dict(data or {})
