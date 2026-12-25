@@ -65,6 +65,48 @@ class NsisStaticTests(unittest.TestCase):
         for value in ("InstallLocation", "DisplayVersion", "UninstallString", "InstalledVersion"):
             self.assertRegex(self.text, rf'ReadRegStr .* "{value}"')
 
+    def test_confirmed_uninstall_waits_for_interactive_worker_then_quits(self):
+        leave = self.text.split("Function LeaveInstalled\n")[1].split("FunctionEnd")[0]
+        self.assertLess(leave.index("IDYES confirmed"), leave.index("Call DetectInstallation"))
+        self.assertIn("Call UninstallDetected", leave)
+        self.assertTrue(leave.rstrip().endswith("Quit"))
+        dispatch = self.text.split("Function UninstallDetected\n")[1].split("FunctionEnd")[0]
+        self.assertIn('StrCmp $DetectedVersion "2.1.19"', dispatch)
+        self.assertIn('StrCmp $DetectedVersion "2.2.2"', dispatch)
+        self.assertIn("$(MANUAL_UNINSTALL)", dispatch)
+        self.assertIn('InteractiveUninstaller', dispatch)
+        # NSIS without a trailing _?= detaches and loses the worker's exit code.
+        self.assertRegex(dispatch, r"""ExecWait '"\$PLUGINSDIR\\[^"]+\.exe" /KEEPDOCKER _\?=\$DetectedDir' \$\d""")
+        self.assertNotIn(" /S ", dispatch)
+
+    def test_confirmed_uninstall_requires_clean_files_and_registration_before_success(self):
+        dispatch = self.text.split("Function UninstallDetected\n")[1].split("FunctionEnd")[0]
+        checks = dispatch.rsplit("ExecWait", 1)[1].split("$(REMOVAL_VERIFIED)")[0]
+        self.assertIn("IfErrors failed", checks)
+        self.assertIn("StrCmp $0 0 0 failed", checks)
+        for name in ("${MAINBINARYNAME}.exe", "aisc.exe", "uninstall.exe", "uninstall-ui.exe"):
+            self.assertIn("$DetectedDir\\" + name, checks)
+        self.assertIn("RegOpenKeyExW", checks)
+        self.assertIn("${UNINSTKEY}", checks)
+        self.assertIn("$(REMOVAL_VERIFIED)", dispatch)
+        self.assertIn("$(REMOVAL_INCOMPLETE)", dispatch)
+
+    def test_confirmed_uninstall_rejects_redirected_paths_and_wrong_worker(self):
+        dispatch = self.text.split("Function UninstallDetected\n")[1].split("FunctionEnd")[0]
+        before_copy, after_copy = dispatch.split("CopyFileW", 1)
+        self.assertIn("CreateMutexW", self.text.split("Function LeaveInstalled")[1].split("FunctionEnd")[0])
+        self.assertIn("GetDriveTypeW", before_copy)
+        self.assertIn("aisc.exe", before_copy)
+        self.assertIn("${MAINBINARYNAME}.exe", before_copy)
+        self.assertIn("GetParent", before_copy)
+        self.assertIn("0x400", before_copy)  # FILE_ATTRIBUTE_REPARSE_POINT
+        self.assertIn("0x410", before_copy)  # also reject directories
+        before_exec = after_copy.split("ExecWait", 1)[0]
+        self.assertIn("ProductName", before_exec)
+        self.assertIn("FileVersion", before_exec)
+        self.assertIn("$DetectedVersion", before_exec)
+        self.assertIn("${PRODUCTNAME}", before_exec)
+
     def test_preflight_runs_before_webview_or_install_and_aborts_on_conflict(self):
         checks = self.text.split("Section EarlyChecks", 1)[1].split("SectionEnd", 1)[0]
         self.assertIn('maintenance upgrade-preflight --install-dir "$INSTDIR"', checks)
