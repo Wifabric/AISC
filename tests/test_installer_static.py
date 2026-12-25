@@ -152,7 +152,10 @@ class NsisStaticTests(unittest.TestCase):
         self.assertNotIn(r"$PLUGINSDIR\s", uninstall)
 
     def test_routes_cleanup_through_the_maintenance_service(self):
-        self.assertIn("maintenance docker-cleanup --context uninstall", self.text)
+        self.assertNotIn("maintenance docker-cleanup --context uninstall", self.text)
+        self.assertIn('maintenance uninstall-data $0', self.text)
+        self.assertNotIn("docker rm -f", self.text)
+        self.assertNotIn("docker rmi -f", self.text)
         self.assertIn("maintenance docker-cleanup --context upgrade", self.text)
         self.assertIn("maintenance docker-rebuild", self.text)
         self.assertIn("maintenance docker-scan --context upgrade --format text", self.text)
@@ -175,7 +178,7 @@ class NsisStaticTests(unittest.TestCase):
         """The sidecar performs the cleanup — it must still exist when the
         call runs (02 §3/C1: cleanup moved ahead of the File deletes)."""
         un_start = self.text.index("Section Uninstall")
-        cleanup = self.text.index("Call un.CleanDockerResources")
+        cleanup = self.text.index("maintenance uninstall-data")
         first_delete = self.text.index('Delete "$INSTDIR\\${MAINBINARYNAME}.exe"')
         self.assertTrue(un_start < cleanup < first_delete)
 
@@ -183,15 +186,17 @@ class NsisStaticTests(unittest.TestCase):
         self.assertIn("/KEEPDOCKER", self.text)
         self.assertIn("$KeepDockerMode <> 1", self.text)
         # /UPDATE never runs the uninstall-style image deletion.
-        cleanup_block = self.text[self.text.index("StrCpy $DockerCleanupSkipped 0"):]
-        self.assertIn("${AndIf} $UpdateMode <> 1", cleanup_block[:600])
+        cleanup_block = self.text[self.text.index("${If} $DeleteDockerCheckboxState = 1"):self.text.index("maintenance uninstall-data")]
+        self.assertIn("${AndIf} $UpdateMode <> 1", cleanup_block)
+        self.assertIn("${AndIf} $KeepDockerMode <> 1", cleanup_block)
+        self.assertIn('StrCpy $0 "$0 --docker"', cleanup_block)
 
     def test_selected_data_requires_sidecar_confirmation_before_removals(self):
         section = self.text.split("Section Uninstall\n", 1)[1].split("SectionEnd", 1)[0]
         before, after = section.split("maintenance uninstall-data", 1)
         self.assertIn("--personal", before)
         self.assertIn("--toolchains", before)
-        self.assertIn("Abort", after.split("Call un.CleanDockerResources", 1)[0])
+        self.assertIn("Abort", after.split("Delete ", 1)[0])
         self.assertNotIn("Delete ", before)
         self.assertNotIn("rmdir /r ", section.lower())
         self.assertIn('DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "InstalledVersion"', after)
