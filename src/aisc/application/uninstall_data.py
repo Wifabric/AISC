@@ -7,6 +7,7 @@ import stat
 
 from aisc.application.data_root import DataRootResolver
 from aisc.domain.data_root import SHARED_SUBDIRS, WORKSPACE_SUBDIRS
+from aisc.domain.models import CliError
 from aisc.domain.toolchain import ENVIRONMENT_MARKER, ENVIRONMENT_MARKER_SCHEMA
 
 
@@ -118,10 +119,16 @@ def _targets(root, data, tools):
                     yield toolchain
 
 
-def clean_user_data(data, tools, confirm):
+def clean_user_data(data, tools, confirm, *, docker=None, notify=None):
+    from aisc.application.uninstall_docker import clean_docker
     if not (data or tools):
-        return True
-    root = DataRootResolver().resolve_shared_root()
+        return docker is None or clean_docker(docker, confirm, notify)
+    try:
+        root = DataRootResolver().resolve_shared_root()
+    except CliError as exc:
+        # Resolution can reject an incompatible history before _validate_root.
+        # Keep the cleanup API's existing unsafe-directory error boundary.
+        raise ValueError("unverified data root") from exc
     _validate_root(root, data)
     legacy = list(dict.fromkeys(_legacy_files(root))) if data else []
     targets = list(_targets(root, data, tools)) + legacy
@@ -135,6 +142,17 @@ def clean_user_data(data, tools, confirm):
         message += f"工具链 / Toolchains: {root / 'workspaces' / 'sha256-v1-*' / 'toolchain'}\n"
     if not confirm(message):
         return False
+    if docker is not None and not clean_docker(docker, confirm, notify):
+        return False
+    if data and docker is not None:
+        # Only add the maintenance lock created by this operation, never
+        # sweep unrelated files that appeared during confirmation.
+        from aisc.adapters.maintenance_lock import MAINTENANCE_LOCK_NAME
+        from aisc.domain.data_root import LOCKS_SUBDIR
+        lock = root / LOCKS_SUBDIR / (MAINTENANCE_LOCK_NAME + ".lock")
+        for item in (lock.parent.parent, lock.parent, lock):
+            if item.exists() and item not in inventory:
+                inventory.insert(0, item)
     # Recheck after the user may have spent time reading the prompt.
     _validate_root(root, data)
     for path in inventory:

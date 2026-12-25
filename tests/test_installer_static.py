@@ -65,6 +65,48 @@ class NsisStaticTests(unittest.TestCase):
         for value in ("InstallLocation", "DisplayVersion", "UninstallString", "InstalledVersion"):
             self.assertRegex(self.text, rf'ReadRegStr .* "{value}"')
 
+    def test_confirmed_uninstall_waits_for_interactive_worker_then_quits(self):
+        leave = self.text.split("Function LeaveInstalled\n")[1].split("FunctionEnd")[0]
+        self.assertLess(leave.index("IDYES confirmed"), leave.index("Call DetectInstallation"))
+        self.assertIn("Call UninstallDetected", leave)
+        self.assertTrue(leave.rstrip().endswith("Quit"))
+        dispatch = self.text.split("Function UninstallDetected\n")[1].split("FunctionEnd")[0]
+        self.assertIn('StrCmp $DetectedVersion "2.1.19"', dispatch)
+        self.assertIn('StrCmp $DetectedVersion "2.2.2"', dispatch)
+        self.assertIn("$(MANUAL_UNINSTALL)", dispatch)
+        self.assertIn('InteractiveUninstaller', dispatch)
+        # NSIS without a trailing _?= detaches and loses the worker's exit code.
+        self.assertRegex(dispatch, r"""ExecWait '"\$PLUGINSDIR\\[^"]+\.exe" /KEEPDOCKER _\?=\$DetectedDir' \$\d""")
+        self.assertNotIn(" /S ", dispatch)
+
+    def test_confirmed_uninstall_requires_clean_files_and_registration_before_success(self):
+        dispatch = self.text.split("Function UninstallDetected\n")[1].split("FunctionEnd")[0]
+        checks = dispatch.rsplit("ExecWait", 1)[1].split("$(REMOVAL_VERIFIED)")[0]
+        self.assertIn("IfErrors failed", checks)
+        self.assertIn("StrCmp $0 0 0 failed", checks)
+        for name in ("${MAINBINARYNAME}.exe", "aisc.exe", "uninstall.exe", "uninstall-ui.exe"):
+            self.assertIn("$DetectedDir\\" + name, checks)
+        self.assertIn("RegOpenKeyExW", checks)
+        self.assertIn("${UNINSTKEY}", checks)
+        self.assertIn("$(REMOVAL_VERIFIED)", dispatch)
+        self.assertIn("$(REMOVAL_INCOMPLETE)", dispatch)
+
+    def test_confirmed_uninstall_rejects_redirected_paths_and_wrong_worker(self):
+        dispatch = self.text.split("Function UninstallDetected\n")[1].split("FunctionEnd")[0]
+        before_copy, after_copy = dispatch.split("CopyFileW", 1)
+        self.assertIn("CreateMutexW", self.text.split("Function LeaveInstalled")[1].split("FunctionEnd")[0])
+        self.assertIn("GetDriveTypeW", before_copy)
+        self.assertIn("aisc.exe", before_copy)
+        self.assertIn("${MAINBINARYNAME}.exe", before_copy)
+        self.assertIn("GetParent", before_copy)
+        self.assertIn("0x400", before_copy)  # FILE_ATTRIBUTE_REPARSE_POINT
+        self.assertIn("0x410", before_copy)  # also reject directories
+        before_exec = after_copy.split("ExecWait", 1)[0]
+        self.assertIn("ProductName", before_exec)
+        self.assertIn("FileVersion", before_exec)
+        self.assertIn("$DetectedVersion", before_exec)
+        self.assertIn("${PRODUCTNAME}", before_exec)
+
     def test_preflight_runs_before_webview_or_install_and_aborts_on_conflict(self):
         checks = self.text.split("Section EarlyChecks", 1)[1].split("SectionEnd", 1)[0]
         self.assertIn('maintenance upgrade-preflight --install-dir "$INSTDIR"', checks)
@@ -110,7 +152,10 @@ class NsisStaticTests(unittest.TestCase):
         self.assertNotIn(r"$PLUGINSDIR\s", uninstall)
 
     def test_routes_cleanup_through_the_maintenance_service(self):
-        self.assertIn("maintenance docker-cleanup --context uninstall", self.text)
+        self.assertNotIn("maintenance docker-cleanup --context uninstall", self.text)
+        self.assertIn('maintenance uninstall-data $0', self.text)
+        self.assertNotIn("docker rm -f", self.text)
+        self.assertNotIn("docker rmi -f", self.text)
         self.assertIn("maintenance docker-cleanup --context upgrade", self.text)
         self.assertIn("maintenance docker-rebuild", self.text)
         self.assertIn("maintenance docker-scan --context upgrade --format text", self.text)
@@ -133,7 +178,7 @@ class NsisStaticTests(unittest.TestCase):
         """The sidecar performs the cleanup — it must still exist when the
         call runs (02 §3/C1: cleanup moved ahead of the File deletes)."""
         un_start = self.text.index("Section Uninstall")
-        cleanup = self.text.index("Call un.CleanDockerResources")
+        cleanup = self.text.index("maintenance uninstall-data")
         first_delete = self.text.index('Delete "$INSTDIR\\${MAINBINARYNAME}.exe"')
         self.assertTrue(un_start < cleanup < first_delete)
 
@@ -141,15 +186,17 @@ class NsisStaticTests(unittest.TestCase):
         self.assertIn("/KEEPDOCKER", self.text)
         self.assertIn("$KeepDockerMode <> 1", self.text)
         # /UPDATE never runs the uninstall-style image deletion.
-        cleanup_block = self.text[self.text.index("StrCpy $DockerCleanupSkipped 0"):]
-        self.assertIn("${AndIf} $UpdateMode <> 1", cleanup_block[:600])
+        cleanup_block = self.text[self.text.index("${If} $DeleteDockerCheckboxState = 1"):self.text.index("maintenance uninstall-data")]
+        self.assertIn("${AndIf} $UpdateMode <> 1", cleanup_block)
+        self.assertIn("${AndIf} $KeepDockerMode <> 1", cleanup_block)
+        self.assertIn('StrCpy $0 "$0 --docker"', cleanup_block)
 
     def test_selected_data_requires_sidecar_confirmation_before_removals(self):
         section = self.text.split("Section Uninstall\n", 1)[1].split("SectionEnd", 1)[0]
         before, after = section.split("maintenance uninstall-data", 1)
         self.assertIn("--personal", before)
         self.assertIn("--toolchains", before)
-        self.assertIn("Abort", after.split("Call un.CleanDockerResources", 1)[0])
+        self.assertIn("Abort", after.split("Delete ", 1)[0])
         self.assertNotIn("Delete ", before)
         self.assertNotIn("rmdir /r ", section.lower())
         self.assertIn('DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "InstalledVersion"', after)

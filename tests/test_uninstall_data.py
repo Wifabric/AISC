@@ -19,7 +19,12 @@ def profile(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("data,tools", [(False, False), (False, True), (True, False), (True, True)])
-def test_independent_cleanup(profile, data, tools):
+@pytest.mark.parametrize("selected", [False, True])
+def test_independent_docker_cleanup(profile, data, tools, selected):
+    docker = Docker()
+    (profile / "state").mkdir()
+    external = profile.parent / "project.txt"
+    external.write_text("external")
     workspace = profile / "workspaces" / ("sha256-v1-" + "1" * 64)
     toolchain = prepare_toolchain(workspace)
     session = workspace / "claude/session.json"
@@ -34,14 +39,17 @@ def test_independent_cleanup(profile, data, tools):
         seen.append(message)
         return True
 
-    assert clean_user_data(data, tools, approve)
+    assert clean_user_data(data, tools, approve, docker=docker if selected else None, notify=pytest.fail)
+    assert (CID in docker.containers) == (not selected)
+    assert (IID in docker.images) == (not selected)
+    assert external.read_text() == "external"
     assert session.exists() == (not data)
     assert (profile / "config/history.json").exists() == (not data)
     assert toolchain.exists() == (not tools)
     assert project.read_text() == cli.read_text() == "keep"
     if data or tools:
         assert str(profile) in seen[0] and "不可恢复" in seen[0]
-    else:
+    elif not selected:
         assert not seen
 
 
@@ -160,3 +168,145 @@ def test_windows_entry_closing_native_confirmation_cancels_cleanup(profile, monk
         main(["maintenance", "uninstall-data", "--personal"])
     assert result.value.code == 2
     assert (profile / "config/history.json").exists()
+
+CID = "a" * 64
+IID = "sha256:" + "b" * 64
+
+
+class Docker:
+    """In-memory Docker CLI boundary. No host commands or real engine."""
+    def __init__(self):
+        from aisc.domain.docker_ownership import image_labels, runtime_labels
+        self.containers = {CID: {
+            "Id": CID, "Name": "/aisc-wb-example", "Image": IID,
+            "State": {"Running": True},
+            "Config": {"Labels": runtime_labels(
+                "b55691d4-03e1-420d-ab90-d2be669633bb", "workbench", "f" * 64)},
+            "Mounts": [{"Destination": "/root/app", "Source": "/projects/demo"}],
+        }}
+        self.images = {IID: {"Id": IID, "RepoTags": ["super-claude:latest"],
+                             "Config": {"Labels": image_labels("0.4.0")}}}
+        self.events = []
+        self.fail = ""
+
+    def run_captured(self, argv, timeout):
+        from types import SimpleNamespace
+        assert argv[0] == "--host=npipe:////./pipe/docker_engine"
+        argv = argv[1:]
+        op = argv[0]
+        if op == self.fail:
+            return SimpleNamespace(exit_code=1, stdout="", stderr="sensitive diagnostic")
+        if op in ("ps", "images"):
+            out = "\n".join(self.containers if op == "ps" else self.images)
+        elif op in ("container", "image") and argv[1] == "inspect":
+            record = (self.containers if op == "container" else self.images)[argv[2]]
+            out = json.dumps([record])
+        elif op == "stop":
+            self.events.append("stop")
+            self.containers[argv[-1]]["State"]["Running"] = False
+            out = argv[-1]
+        elif op == "rm" and len(argv) == 2:
+            assert not self.containers[argv[-1]]["State"]["Running"]
+            del self.containers[argv[-1]]
+            out = argv[-1]
+        elif op == "rmi" and "-f" not in argv:
+            del self.images[argv[-1]]
+            out = argv[-1]
+        else:
+            pytest.fail(f"unexpected Docker operation {argv}")
+        return SimpleNamespace(exit_code=0, stdout=out, stderr="")
+
+
+def test_docker_cancel_before_removing_anything(profile):
+    docker = Docker()
+
+    def confirm(message):
+        docker.events.append(message)
+        return "不可恢复" in message
+
+    assert not clean_user_data(True, False, confirm, docker=docker, notify=pytest.fail)
+    assert len(docker.events) == 2
+    assert "/projects/demo" in docker.events[1] and "停止" in docker.events[1]
+    assert docker.containers[CID]["State"]["Running"] and IID in docker.images
+    assert (profile / "config/history.json").exists()
+
+
+@pytest.mark.parametrize("case", ["shared", "alias", "unlabelled", "partial", "offline", "stop", "rm", "rmi"])
+def test_docker_residuals_are_identifiable_without_raw_diagnostics(profile, case):
+    docker = Docker()
+    other = "c" * 64
+    if case == "shared":
+        docker.containers[other] = {
+            "Id": other, "Image": IID, "Name": "/foreign", "Config": {"Labels": {}},
+            "State": {"Running": False},
+        }
+    elif case == "alias":
+        docker.images[IID]["RepoTags"].append("other:latest")
+    elif case == "unlabelled":
+        docker.containers[CID]["Config"]["Labels"] = {}
+        docker.images[IID]["Config"]["Labels"] = {}
+    elif case == "partial":
+        docker.containers[CID]["Config"]["Labels"] = {"io.aisc.managed": "true"}
+    else:
+        docker.fail = "ps" if case == "offline" else case
+    messages = []
+    assert clean_user_data(False, False, lambda _: True, docker=docker, notify=messages.append)
+    assert IID in docker.images
+    assert (CID in docker.containers) == (case not in ("rmi", "shared", "alias"))
+    if case == "shared":
+        assert other in docker.containers
+    if case in ("unlabelled", "partial", "stop"):
+        assert docker.containers[CID]["State"]["Running"]
+    notice = "\n".join(messages)
+    assert "sensitive diagnostic" not in notice
+    assert "Docker Desktop" in notice and "docker --host=npipe:////./pipe/docker_engine ps" in notice
+    if case != "offline":
+        assert IID[7:19] in notice
+        if CID in docker.containers:
+            assert "aisc-wb-example" in notice
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows MessageBox")
+@pytest.mark.parametrize("running", [True, False])
+def test_windows_docker_only_entry_demands_explicit_approval(profile, monkeypatch, running):
+    import ctypes
+    from aisc.cli.main import main
+
+    docker = Docker()
+    docker.containers[CID]["State"]["Running"] = running
+    monkeypatch.setattr("aisc.adapters.docker_.RealDockerExecutor", lambda: docker)
+    prompts = []
+
+    def dismiss(owner, message, title, flags):
+        assert flags & 0x100
+        prompts.append(message)
+        return 0
+
+    monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", dismiss)
+    with pytest.raises(SystemExit) as result:
+        main(["maintenance", "uninstall-data", "--docker"])
+    assert result.value.code == 2 and prompts
+    assert CID in docker.containers and IID in docker.images
+
+
+def test_docker_rechecks_running_and_shared_state_after_confirmation(profile):
+    docker = Docker()
+    docker.containers[CID]["State"]["Running"] = False
+    messages = []
+
+    def approve(_):
+        docker.containers[CID]["State"]["Running"] = True
+        return True
+
+    assert clean_user_data(False, False, approve, docker=docker, notify=messages.append)
+    assert docker.containers[CID]["State"]["Running"]
+    assert IID in docker.images and "Changed" in messages[0]
+
+
+def test_docker_derivative_may_inherit_aisc_labels(profile):
+    docker = Docker()
+    docker.images[IID]["RepoTags"] = ["third-party:latest"]
+    messages = []
+    assert clean_user_data(False, False, lambda _: True, docker=docker, notify=messages.append)
+    assert CID not in docker.containers
+    assert IID in docker.images and "third-party:latest" in messages[0]

@@ -350,6 +350,14 @@ Function LeaveInstalled
   MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "$(CONFIRM_UNINSTALL)" IDYES confirmed
   Quit
   confirmed:
+  ; Share the fresh-install lock until the worker and its checks finish.
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\${BUNDLEID}.setup")p.r0 ?e'
+  Pop $1
+  ${If} $0 = 0
+  ${OrIf} $1 = 183
+    StrCpy $InstallState "busy"
+    Call RefuseInstall
+  ${EndIf}
   Push $DetectedDir
   Push $DetectedVersion
   Call DetectInstallation
@@ -366,17 +374,126 @@ Function LeaveInstalled
   Quit
 FunctionEnd
 
+!macro RequireRemoved path
+  System::Call 'kernel32::GetFileAttributesW(w "${path}")i.r0 ?e'
+  Pop $1
+  StrCmp $0 -1 0 failed
+  ; Accept only FILE_NOT_FOUND or PATH_NOT_FOUND, never access denied.
+  StrCmp $1 2 +2
+  StrCmp $1 3 0 failed
+!macroend
+
 Function UninstallDetected
-  ; Only delegate to our interactive launcher. Legacy compatibility is T08.
+  ; Only audited single-file releases and the explicit interactive
+  ; worker contract can be launched by setup.
+  ReadRegStr $0 SHCTX "${MANUPRODUCTKEY}" "InstallerSource"
+  StrCmp $0 "nsis" 0 manual
   ReadRegDWORD $0 SHCTX "${MANUPRODUCTKEY}" "InteractiveUninstaller"
-  ${If} $0 != 1
-    MessageBox MB_ICONINFORMATION "$(MANUAL_UNINSTALL)"
+  IfErrors legacy
+  StrCmp $0 1 0 manual
+  StrCmp $DetectedVersion "2.2.3" interactive
+  StrCmp $DetectedVersion "${VERSION}" 0 manual
+  interactive:
+    StrCpy $1 "$DetectedDir\uninstall-ui.exe"
+    Goto prepare
+  legacy:
+    ; Do not interpret an unreadable or malformed marker as a legacy install.
+    System::Call 'advapi32::RegGetValueW(p 0x80000001, w "${MANUPRODUCTKEY}", w "InteractiveUninstaller", i 0x1ffff, p 0, p 0, p 0)i.r0'
+    StrCmp $0 2 0 manual
+    IfFileExists "$DetectedDir\uninstall-ui.exe" manual
+    StrCmp $DetectedVersion "2.1.19" audited
+    StrCmp $DetectedVersion "2.2.2" 0 manual
+  audited:
+    StrCpy $1 "$DetectedDir\uninstall.exe"
+  prepare:
+    ; The existing detection already checks the canonical path. Require
+    ; a non-root local directory and walk ancestors to exclude junctions.
+    StrLen $2 $DetectedDir
+    IntCmp $2 3 manual manual
+    ; Leave headroom under MAX_PATH for the worker and sidecar names.
+    IntCmp $2 230 manual 0 manual
+    StrCpy $2 $DetectedDir 2 1
+    StrCmp $2 ":\" 0 manual
+    StrCpy $2 $DetectedDir 3
+    System::Call 'kernel32::GetDriveTypeW(w r2)i.r3'
+    StrCmp $3 3 0 manual
+    StrCpy $2 $DetectedDir
+  ancestor:
+    System::Call 'kernel32::GetFileAttributesW(w r2)i.r3'
+    IntOp $3 $3 & 0x400
+    StrCmp $3 0 0 manual
+    ${GetParent} "$2" $2
+    StrLen $3 $2
+    IntCmp $3 2 files manual ancestor
+  files:
+    !macro RequireRegularFile file
+      StrCpy $2 "$DetectedDir\${file}"
+      System::Call 'kernel32::GetFileAttributesW(w r2)i.r3'
+      IntOp $3 $3 & 0x410
+      StrCmp $3 0 0 manual
+    !macroend
+    !insertmacro RequireRegularFile "${MAINBINARYNAME}.exe"
+    !insertmacro RequireRegularFile "aisc.exe"
+    !insertmacro RequireRegularFile "uninstall.exe"
+    System::Call 'kernel32::GetFileAttributesW(w r1)i.r3'
+    IntOp $3 $3 & 0x410
+    StrCmp $3 0 0 manual
+    ; Run the copy synchronously. NSIS requires _?= last and unquoted.
+    ; Running the original in place would lock the file it needs to remove.
+    InitPluginsDir
+    StrCpy $2 "$PLUGINSDIR\remove.exe"
+    System::Call 'kernel32::CopyFileW(w r1, w r2, i 1)i.r3'
+    StrCmp $3 0 failed
+    ; Match the actual copied PE's English/Unicode version resource to the
+    ; audited NSIS product and registry version, not just the filename.
+    System::Call 'version::GetFileVersionInfoSizeW(w r2, p 0)i.r3'
+    StrCmp $3 0 manual
+    System::Alloc $3
+    Pop $4
+    StrCmp $4 0 failed
+    System::Call 'version::GetFileVersionInfoW(w r2, i 0, i r3, p r4)i.r5'
+    StrCmp $5 0 mismatch
+    System::Call 'version::VerQueryValueW(p r4, w "\StringFileInfo\040904b0\ProductName", *p .r6, *i .r7)i.r5'
+    StrCmp $5 0 mismatch
+    System::Call '*$6(&w${NSIS_MAX_STRLEN} .r8)'
+    StrCmp $8 "${PRODUCTNAME}" 0 mismatch
+    System::Call 'version::VerQueryValueW(p r4, w "\StringFileInfo\040904b0\FileVersion", *p .r6, *i .r7)i.r5'
+    StrCmp $5 0 mismatch
+    System::Call '*$6(&w${NSIS_MAX_STRLEN} .r8)'
+    StrCmp $8 "$DetectedVersion" 0 mismatch
+    System::Free $4
+    ClearErrors
+    ${If} $1 == "$DetectedDir\uninstall.exe"
+      ExecWait '"$PLUGINSDIR\remove.exe" /KEEPDOCKER _?=$DetectedDir' $0
+    ${Else}
+      ; New UI defaults to retention and allows explicit Docker cleanup.
+      ExecWait '"$PLUGINSDIR\remove.exe" _?=$DetectedDir' $0
+    ${EndIf}
+    IfErrors failed
+    StrCmp $0 0 0 failed
+    !insertmacro RequireRemoved "$DetectedDir\${MAINBINARYNAME}.exe"
+    !insertmacro RequireRemoved "$DetectedDir\aisc.exe"
+    !insertmacro RequireRemoved "$DetectedDir\uninstall.exe"
+    !insertmacro RequireRemoved "$DetectedDir\uninstall-ui.exe"
+    ; Retained settings may include the original product key. The native
+    ; Add/Remove Programs record, however, must actually be absent.
+    System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${UNINSTKEY}", i 0, i 0x101, *p .r1)i.r0'
+    ${If} $0 = 0
+      System::Call 'advapi32::RegCloseKey(p r1)'
+      Goto failed
+    ${EndIf}
+    StrCmp $0 2 0 failed
+    MessageBox MB_ICONINFORMATION "$(REMOVAL_VERIFIED)"
     Return
-  ${EndIf}
-  ClearErrors
-  Exec '"$DetectedDir\uninstall.exe"'
-  IfErrors 0 +2
-    MessageBox MB_ICONSTOP "$(INSTALL_CONFLICT)"
+  mismatch:
+    System::Free $4
+  manual:
+    MessageBox MB_ICONINFORMATION "$(MANUAL_UNINSTALL)"
+    SetErrorLevel 49
+    Return
+  failed:
+    MessageBox MB_ICONSTOP "$(REMOVAL_INCOMPLETE)"
+    SetErrorLevel 49
 FunctionEnd
 
 ; 5. Choose install directory page
@@ -502,7 +619,6 @@ Var DeleteAppDataCheckboxState
 Var DeleteDockerCheckbox
 Var DeleteDockerCheckboxState
 Var DockerExe
-Var DockerCleanupSkipped
 ; docker-resource-lifecycle C1: installer-side lifecycle plumbing.
 Var KeepDockerMode          ; /KEEPDOCKER skips Docker cleanup even if checked
 Var AiscCliExe              ; bundled sidecar (found by pattern, never hardcoded)
@@ -598,20 +714,13 @@ LangString DOCKER_MISSING_LAUNCH ${LANG_SIMPCHINESE} "AISC Workbench 需要 Dock
 ; KI-4 (2026-08-18): uninstall-time Docker companion cleanup. NOTE: literal
 ; double braces are FORBIDDEN in this file (it is a handlebars template), so
 ; docker CLI calls never use --format.
-LangString DOCKER_CLEANUP_CHECKBOX ${LANG_ENGLISH} "Also delete AISC Docker containers and image (about 2 GB+, needs Docker running)"
-LangString DOCKER_CLEANUP_CHECKBOX ${LANG_SIMPCHINESE} "同时删除 AISC 的 Docker 容器与镜像（约 2GB+，需 Docker 正在运行）"
+LangString DOCKER_CLEANUP_CHECKBOX ${LANG_ENGLISH} "Also remove AISC Docker containers and unshared images"
+LangString DOCKER_CLEANUP_CHECKBOX ${LANG_SIMPCHINESE} "同时删除 AISC 的 Docker 容器和未共享的镜像"
 LangString UNSAFE_CLEANUP ${LANG_ENGLISH} "Cleanup could not finish safely. Check for links, unrecognized data or locked files. Retry without optional cleanup to keep remaining data."
 LangString UNSAFE_CLEANUP ${LANG_SIMPCHINESE} "无法安全完成清理。请检查目录链接、未知数据或占用文件。可取消勾选清理项后重试，保留剩余数据。"
 LangString TOOLCHAIN_CLEANUP_CHECKBOX ${LANG_ENGLISH} "Also delete persistent project toolchains (user-level npm/pip/cargo tools installed by agents)"
 LangString TOOLCHAIN_CLEANUP_CHECKBOX ${LANG_SIMPCHINESE} "同时删除各工作区的持久工具链（Agent 安装的 npm/pip/cargo 用户级工具）"
-LangString DOCKER_CLEAN_START ${LANG_ENGLISH} "Cleaning AISC Docker resources..."
-LangString DOCKER_CLEAN_START ${LANG_SIMPCHINESE} "正在清理 AISC 的 Docker 资源…"
-LangString DOCKER_CLEAN_UNREACHABLE ${LANG_ENGLISH} "Docker engine not reachable"
-LangString DOCKER_CLEAN_UNREACHABLE ${LANG_SIMPCHINESE} "Docker 引擎不可达"
-LangString DOCKER_CLEAN_DONE ${LANG_ENGLISH} "AISC Docker resources cleaned."
-LangString DOCKER_CLEAN_DONE ${LANG_SIMPCHINESE} "AISC Docker 资源已清理。"
-LangString DOCKER_CLEANUP_SKIPPED ${LANG_ENGLISH} "Docker was not reachable, so the AISC containers and image were kept. To clean them up later: reinstall AISC and uninstall with the cleanup box checked, or run 'docker ps -a --filter label=io.aisc.managed=true' and 'docker rm -f <id>' for each container, then 'docker rmi -f super-claude:latest'."
-LangString DOCKER_CLEANUP_SKIPPED ${LANG_SIMPCHINESE} "Docker 引擎不可达，AISC 容器与镜像已保留。稍后清理：重新安装 AISC 并勾选清理后卸载，或执行 docker ps -a --filter label=io.aisc.managed=true 查看容器，逐个执行 docker rm -f <容器ID>，再执行 docker rmi -f super-claude:latest。"
+
 LangString UPGRADE_CLEAN_START ${LANG_ENGLISH} "Stopping AISC containers before update..."
 LangString UPGRADE_CLEAN_START ${LANG_SIMPCHINESE} "更新前停止 AISC 容器…"
 LangString UPGRADE_REBUILD_START ${LANG_ENGLISH} "Rebuilding the workstation image without cache (this can take several minutes)..."
@@ -627,14 +736,18 @@ LangString INSTALL_CONFLICT ${LANG_ENGLISH} "AISC files and registration disagre
 LangString INSTALL_CONFLICT ${LANG_SIMPCHINESE} "AISC 文件与注册信息不一致。请从备份恢复原安装目录和注册信息，或联系支持。请勿覆盖文件。"
 LangString SETUP_BUSY ${LANG_ENGLISH} "Unable to start setup exclusively. Close other installers and try again."
 LangString SETUP_BUSY ${LANG_SIMPCHINESE} "无法独占安装。请关闭其他安装包后重试。"
-LangString INSTALL_DETAILS ${LANG_ENGLISH} "Installed version $DetectedVersion$\r$\n$DetectedDir$\r$\n$\r$\nTo keep your data, toolchains and Docker resources, leave all cleanup options unchecked. Run setup again after uninstalling."
-LangString INSTALL_DETAILS ${LANG_SIMPCHINESE} "已安装版本 $DetectedVersion$\r$\n$DetectedDir$\r$\n$\r$\n如需保留个人数据、工具链和 Docker 资源，请取消所有清理勾选。卸载完成后请重新运行安装包。"
+LangString INSTALL_DETAILS ${LANG_ENGLISH} "Installed version $DetectedVersion$\r$\n$DetectedDir$\r$\n$\r$\nTo keep your data, toolchains and Docker resources, leave all cleanup options unchecked. Old versions may remove Docker resources by default."
+LangString INSTALL_DETAILS ${LANG_SIMPCHINESE} "已安装版本 $DetectedVersion$\r$\n$DetectedDir$\r$\n$\r$\n如需保留个人数据、工具链和 Docker 资源，请取消所有清理勾选。旧版可能默认清理 Docker。"
 LangString UNINSTALL_ONLY ${LANG_ENGLISH} "Uninstall AISC Workbench"
 LangString UNINSTALL_ONLY ${LANG_SIMPCHINESE} "卸载 AISC Workbench"
 LangString CONFIRM_UNINSTALL ${LANG_ENGLISH} "Continue to uninstall AISC Workbench $DetectedVersion from $DetectedDir? This will not install another version."
 LangString CONFIRM_UNINSTALL ${LANG_SIMPCHINESE} "确认进入卸载流程？$\r$\nAISC Workbench $DetectedVersion$\r$\n$DetectedDir$\r$\n本次不会安装其他版本。"
-LangString MANUAL_UNINSTALL ${LANG_ENGLISH} "Use Windows Settings > Apps to uninstall AISC. Uncheck all cleanup options to keep your data, toolchains and Docker resources. Then reopen setup."
-LangString MANUAL_UNINSTALL ${LANG_SIMPCHINESE} "请在 Windows 设置 → 应用中卸载 AISC。取消所有清理勾选以保留个人数据、工具链和 Docker 资源。卸载完成后重新运行安装包。"
+LangString MANUAL_UNINSTALL ${LANG_ENGLISH} "Could not verify the uninstaller for $DetectedVersion at $DetectedDir. Use Windows Settings > Apps to uninstall AISC manually. Old versions can remove Docker resources by default. Uncheck all cleanup options to keep personal data, toolchains and Docker resources."
+LangString MANUAL_UNINSTALL ${LANG_SIMPCHINESE} "无法核实 $DetectedDir 中 $DetectedVersion 的卸载器。请在 Windows 设置 → 应用中手动卸载 AISC。旧版可能默认清理 Docker，请取消所有清理勾选以保留个人数据、工具链和 Docker 资源。"
+LangString REMOVAL_VERIFIED ${LANG_ENGLISH} "AISC Workbench $DetectedVersion was removed. Run setup again to install."
+LangString REMOVAL_VERIFIED ${LANG_SIMPCHINESE} "AISC Workbench $DetectedVersion 已卸载。如需安装，请另行运行安装包。"
+LangString REMOVAL_INCOMPLETE ${LANG_ENGLISH} "Removal was canceled, failed or could not be verified. No new version was installed. Close AISC, check $DetectedDir and Windows Settings > Apps, then retry uninstalling."
+LangString REMOVAL_INCOMPLETE ${LANG_SIMPCHINESE} "卸载已取消、失败或未能核实结果。未安装新版。请关闭 AISC，检查 $DetectedDir 和 Windows 设置 → 应用中的卸载项，再重试卸载。"
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -1841,14 +1954,20 @@ Section Uninstall
     Call un.CheckOwnedPath
   {{/each}}
 
-  ; This bundled command always opens a second, default-No native dialog
-  ; with the resolved paths. No answer means no Docker or program deletion.
+  ; The bundled CLI confirms data paths and running workspaces before
+  ; stopping containers or deleting files. Docker errors are reported
+  ; interactively and do not fail program removal.
   StrCpy $0 ""
   ${If} $DeleteAppDataCheckboxState = 1
     StrCpy $0 "--personal"
   ${EndIf}
   ${If} $ToolchainCheckboxState = 1
     StrCpy $0 "$0 --toolchains"
+  ${EndIf}
+  ${If} $DeleteDockerCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+  ${AndIf} $KeepDockerMode <> 1
+    StrCpy $0 "$0 --docker"
   ${EndIf}
   ${If} $0 != ""
     nsExec::ExecToLog '"$INSTDIR\aisc.exe" maintenance uninstall-data $0'
@@ -1860,16 +1979,6 @@ Section Uninstall
       SetErrorLevel 2
       Abort
     ${EndIf}
-  ${EndIf}
-
-  ; docker-resource C1: the lifecycle cleanup runs BEFORE any file deletion
-  ; — the bundled sidecar performs it and must still exist (02 §3/C1).
-  ; /KEEPDOCKER and /UPDATE skip; best-effort, never blocks the uninstall.
-  StrCpy $DockerCleanupSkipped 0
-  ${If} $DeleteDockerCheckboxState = 1
-  ${AndIf} $UpdateMode <> 1
-  ${AndIf} $KeepDockerMode <> 1
-    Call un.CleanDockerResources
   ${EndIf}
 
   ; Only files enumerated by this installer belong to the application.
@@ -1983,53 +2092,6 @@ Section Uninstall
     SetAutoClose true
   ${EndIf}
 SectionEnd
-
-; The transaction accepts only this exact externalBin. Never execute
-; an independently installed CLI or a similarly named executable.
-Function un.FindAiscCli
-  StrCpy $AiscCliExe ""
-  ${If} ${FileExists} "$INSTDIR\aisc.exe"
-    StrCpy $AiscCliExe "$INSTDIR\aisc.exe"
-  ${EndIf}
-FunctionEnd
-
-; docker-resource C1 (02 §3): the centralized lifecycle service does the
-; classification + removal (three-tier ownership, containers before images,
-; ID dedup) — this installer never reimplements the filter rules, and the
-; duplicated KI-4 docker-CLI discovery/ps/rm/rmi chain is deleted. Exit
-; codes (frozen): 0 ok · 3 Docker unavailable · 1 partial (logged by the
-; CLI). Best-effort: the uninstall never fails here.
-Function un.CleanDockerResources
-  Call un.FindAiscCli
-  ${If} $AiscCliExe == ""
-    DetailPrint "$(DOCKER_CLEAN_UNREACHABLE): aisc CLI not found"
-    StrCpy $DockerCleanupSkipped 1
-    Return
-  ${EndIf}
-
-  DetailPrint "$(DOCKER_CLEAN_START)"
-  nsExec::ExecToLog '"$AiscCliExe" maintenance docker-cleanup --context uninstall --format json'
-  Pop $0
-  Pop $1
-  ${If} $0 == 3
-    DetailPrint "$(DOCKER_CLEAN_UNREACHABLE)"
-    StrCpy $DockerCleanupSkipped 1
-  ${Else}
-    ; 0 = clean, 1 = partial failures (already logged by the CLI) — the
-    ; shared note only fires for the fully-unreachable case.
-    DetailPrint "$(DOCKER_CLEAN_DONE)"
-  ${EndIf}
-FunctionEnd
-
-; KI-4: finish note when Docker cleanup was requested but the engine was not
-; reachable — names the kept resources and the manual commands. No popup in
-; passive/silent runs (there is no UI to show it on).
-Function un.onUnInstSuccess
-  ${If} $DockerCleanupSkipped = 1
-  ${AndIf} $PassiveMode <> 1
-    MessageBox MB_ICONINFORMATION "$(DOCKER_CLEANUP_SKIPPED)"
-  ${EndIf}
-FunctionEnd
 
 Function RestorePreviousInstallLocation
   ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
