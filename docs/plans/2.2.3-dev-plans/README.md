@@ -1,7 +1,7 @@
 # Workbench 2.2.3 · 宿主代理与运行可靠性
 
 <!-- version-cycle:phases=1-5 -->
-**状态：阶段 2（b1 验收整改，D-114 至 D-123 已裁，blocked-at-gate · internal.538 中文首装并启动，Fresh 保持联网复测已通过先前失败的 apt 和 zsh 下载步骤，完整检查待完成，U-97 待裁）**
+**状态：阶段 2（b1 验收整改，D-114 至 D-124 已裁，blocked-at-gate · internal.538 持续联网复测在 Python 依赖层失败，U-97 纳入整改）**
 
 2026-12-18 · 主开发 wangyuncepu · 开题基线 `develop@6dc9282f` · 上版 [Workbench 2.2.2](../../archive/2.2.2-dev-plans/final.md) / CLI 0.3.2
 

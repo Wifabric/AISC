@@ -122,3 +122,9 @@ CI 迁移 9/9 通过。基线和宿主分别运行 `scripts/nsis-candidate.py ve
 2026-12-26 20:32（UTC+8）复核克隆身份和 Default Switch 连接，在原 Workbench 的 b1 工作区重新检查，`super-claude:latest` 仍缺失。20:33 保留默认无缓存选项重新构建，未重装、换源、改随包文件或运行限时断网脚本。desktop-linux 加载已校验的 Node 基础镜像。apt 取回 138 MB 主包并解包。见宿主 `fresh-538-online-start.jpeg`、`fresh-538-online-apt.jpeg`。20:39 两个 zsh 插件均已解包，步骤 3/70 完成。20:40 GitHub 下载源探测可用 4 个，预置文件复制完成。见 `fresh-538-online-zsh.jpeg` 和 `fresh-538-online-mirrors.jpeg`。
 
 同期在 `d675542e` 运行 `python -m pytest -q tests/test_clone_hyperv.py tests/test_guest_acceptance.py tests/test_nsis_candidate.py tests/test_agent_release.py tests/test_worktree_tools.py`，93 passed，宿主 `b1-T12-host-20261226203827.log`。这些测试仅覆盖工具及其拒绝路径，不替代来宾实机验收。
+
+Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 581.3 秒，在 50/70（71%）失败。Python 依赖层三轮后退出 1，末轮主仓、更新和安全索引均为 HTTP 403。后续 apt 签名提示出现在获取索引失败之后，不能据此认定签名损坏。见 `fresh-538-online-cli.jpeg`、`fresh-538-online-inrelease.jpeg`、`fresh-538-online-python.jpeg` 和 `fresh-538-online-failure.jpeg`。
+
+## Fresh 构建复测 4 · 启用缓存
+
+20:43 重新检查仍显示无旧镜像。仅取消勾选「不使用构建缓存」，其余条件保持。28.0 秒后仍在 50/70 失败，末轮索引可用但 Python 软件包多次返回 HTTP 403，三轮后退出 1。两次界面均保留 Workbench 和重新检查入口，仍误称保留原镜像。见 `fresh-538-cache-option.jpeg`、`fresh-538-cache-python.jpeg`、`fresh-538-cache-python-exit.jpeg`、`fresh-538-cache-failure.jpeg`。20:44 复核来宾仍联网，基线关机。未运行 D-123 测试，未签收。整改见 D-124。
