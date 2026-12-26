@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MIRROR = "mirrors.tuna.tsinghua.edu.cn"
 OFFICIAL = "deb.debian.org"
 HELPER = "/usr/local/bin/lib/build-apt.sh"
-STAGES = ("docker.io", "python3-pip", "zsh-autosuggestions", "libncurses-dev")
+STAGES = ("zsh", "python3-pip")
 
 # Report success only for packages fetched with indexes from the current host.
 APT = r"""
@@ -25,15 +25,13 @@ case " $* " in
         if [ "$source" = official ] && [ -f lists/mirror ]; then exit 91; fi
         if [ "$source:$failure" = mirror:index ]; then echo '403 Forbidden' >&2; exit 100; fi
         touch "lists/$source" ;;
-    *' install '*|*' download '*)
+    *' install '*)
         test -f "lists/$source"
-        if [ "$source:$failure" = mirror:package ]; then
-            if [ "$1" = download ]; then touch zsh-autosuggestions_partial.deb; fi
+        if [ "$source:$failure" = mirror:package ] || [ "$failure" = all-packages ]; then
             echo '403 Forbidden' >&2
             exit 100
         fi
         if [ "$failure" = transient ] && [ ! -f retry ]; then touch retry; exit 100; fi
-        test ! -f zsh-autosuggestions_partial.deb
         echo "$source" >> installed ;;
     *) exit 92 ;;
 esac
@@ -55,9 +53,7 @@ def run_apt(tmp_path, stages, failure, host=MIRROR, legacy=False):
                 "URIs: http://HOST/debian-security\nSigned-By: /keys/debian.gpg\n")
     sources.write_text(template.replace("HOST", host))
     for stage in stages:
-        command = next(c.strip() for c in commands if c.strip().startswith(f"sh {HELPER} ") and stage in c)
-        if " download " in command:  # The plugin step follows a successful main install.
-            script.append("touch lists/mirror")
+        command = next(c.strip() for c in commands if c.strip().startswith(f"sh {HELPER} ") and stage in c.split())
         script.append(command.replace(HELPER, "./build-apt.sh"))
     helper = (ROOT / "container/lib/build-apt.sh").read_text(encoding="utf-8")
     assert not re.search("allow-unauthenticated|allow-insecure|trusted=yes", helper, re.I)
@@ -74,7 +70,7 @@ def run_apt(tmp_path, stages, failure, host=MIRROR, legacy=False):
     calls = (tmp_path / "calls").read_text().splitlines()
     active = OFFICIAL if any(c.startswith("official") for c in calls) else host
     assert sources.read_text() == template.replace("HOST", active)
-    if failure in ("dns", "signature"):
+    if failure in ("dns", "signature", "all-packages"):
         assert result.returncode != 0 and not (tmp_path / "installed").exists()
     else:
         assert result.returncode == 0, log
@@ -82,6 +78,17 @@ def run_apt(tmp_path, stages, failure, host=MIRROR, legacy=False):
             "official" if active == OFFICIAL else "mirror"
         ] * len(stages)
     return calls, log
+
+
+def test_install_zsh_and_plugins_via_debian(tmp_path):
+    calls, _ = run_apt(tmp_path, ["zsh-autosuggestions"], "none")
+    update, install = calls
+    assert update.endswith(" update")
+    assert install.startswith("mirror install -y ")
+    assert {"zsh", "zsh-autosuggestions", "zsh-syntax-highlighting"} <= set(install.split())
+    dockerfile = (ROOT / "container/Dockerfile").read_text(encoding="utf-8")
+    for old in ("zsh.org", "sourceforge.net/project/zsh", "zsh-build", "ZSH_SRC_", "ZSH_VERSION"):
+        assert old not in dockerfile
 
 
 @pytest.mark.parametrize("stage", STAGES)
@@ -92,8 +99,16 @@ def test_package_403_retries_then_refreshes_official_indexes(tmp_path, stage):
     assert "403 Forbidden" in log and MIRROR in log and OFFICIAL in log
 
 
+def test_zsh_install_failure_on_both_sources_blocks_build(tmp_path):
+    calls, log = run_apt(tmp_path, ["zsh"], "all-packages")
+    expected_sources = ["mirror"] * 3 + ["official"] * 3
+    assert [c.split()[0] for c in calls if c.endswith(" update")] == expected_sources
+    assert [c.split()[0] for c in calls if " install " in c and "zsh" in c.split()] == expected_sources
+    assert log.count("403 Forbidden") == 6
+
+
 def test_index_403_stays_on_official_in_later_layers(tmp_path):
-    calls, _ = run_apt(tmp_path, ["python3-pip", "libncurses-dev"], "index", legacy=True)
+    calls, _ = run_apt(tmp_path, STAGES, "index", legacy=True)
     assert sum(c.startswith("mirror") for c in calls) == 3
     assert all(c.startswith("official") for c in calls[3:])
 
@@ -105,9 +120,10 @@ def test_healthy_or_transient_mirror(tmp_path, failure, attempts):
     assert sum("python3-pip" in c for c in calls) == attempts
 
 
+@pytest.mark.parametrize("stage", STAGES)
 @pytest.mark.parametrize("host,count", [(MIRROR, 6), (OFFICIAL, 3)])
 @pytest.mark.parametrize("failure,reason", [("signature", "BADSIG"), ("dns", "Could not resolve")])
-def test_unverified_or_unreachable_indexes_block_install(tmp_path, host, count, failure, reason):
-    calls, log = run_apt(tmp_path, ["python3-pip"], failure, host)
+def test_unverified_or_unreachable_indexes_block_install(tmp_path, stage, host, count, failure, reason):
+    calls, log = run_apt(tmp_path, [stage], failure, host)
     assert len(calls) == count and all(c.endswith(" update") for c in calls)
     assert reason in log

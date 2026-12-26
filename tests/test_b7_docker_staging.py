@@ -312,8 +312,8 @@ def test_docker_defaults_are_release_pins_and_preserve_resolver_receipt():
     # Dockerfile is NODE_IMAGE@NODE_IMAGE_DIGEST from versions.env.
     expected = {"NODE_IMAGE": f"{env['NODE_IMAGE']}@{env['NODE_IMAGE_DIGEST']}"}
     pinned = ("CODEX_VERSION", "CLAUDE_CODE_VERSION", "CC_SWITCH_VERSION",
-              "MIHOMO_VERSION", "YAZI_VERSION", "GEODATA_VERSION", "GEODATA_COMMIT",
-              "ZSH_VERSION", "ZSH_SRC_SHA256", "ZSH_SRC_BYTES")
+              "MIHOMO_VERSION", "YAZI_VERSION", "GEODATA_VERSION", "GEODATA_COMMIT")
+    assert not any(key.startswith("ZSH_") for key in env)
     for key in pinned:
         expected[key] = env[key]
     for key in ("NODE_IMAGE",) + pinned:
