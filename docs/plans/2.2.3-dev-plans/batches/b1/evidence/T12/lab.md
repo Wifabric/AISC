@@ -263,3 +263,33 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 03:44:42 核对 55 条出站规则、IPv4、旧来宾和基线状态，并在 fresh-003 的 D 盘挂载只读光盘 AISC_FRESH540。镜像 `F:\AISC-QA\Media\fresh003-install540.iso`，SHA256 `ba1262a9a2a844ad908a6da46bfa2da26d55bccedb120b7681f6a9914f7cbdd8`。回读五个文件与来源匹配，见 `fresh003-install540.log` 和 `fresh003-install-disc.log`。
 
 光盘的 `fresh.cmd` 入口在安装前复核身份、隔离、Docker、readiness、候选及 D-141。为防止 Workbench 退出时脚本在镜像已存在的情况下自动进入完整检查，光盘入口在当前脚本作用域内为 `pwsh ... -Full` 增加人工确认。已用合成命令验证暂停及参数转发，未改动仓库验收脚本、安装器及系统设置。确认仅允许在构建成功且主开发另行裁定后输入。
+
+### 安装向导与首次启动
+
+03:52:28 主开发在 fresh-003 运行 `D:\fresh.cmd`，现场确认「已启动 fresh.cmd，确认由你接手 .540 向导、启动和无缓存构建」。来宾证据目录 `C:\AISC-QA\install540-20261227035228`。基本控制台无重定向，拒绝基线和两个旧克隆的 UUID。独立 Linux 引擎 29.10.2，运行容器 0、镜像 0。readiness 为 READY、Fresh 为 AUTH_REQUIRED，.540 Preflight OK，两次决策校验均通过。
+
+- 03:53 通过中文（简体）向导首装到 `C:\AISC Workbench`，显示所需 421.6 MB，可用 120.4 GB。提示 PATH 已有 Python CLI，跳过添加安装目录，提示路径仍有连续的分隔符。未独立复查 PATH。
+- 03:56 安装器报告成功，保留默认的启动与创建桌面快捷方式选项。Workbench 自动启动，展开诊断看到 `\\?\C:\AISC Workbench\aisc.exe`，CLI 0.3.2、随包、Serve 4、资源匹配。此处为界面观察，尚未确认原脚本安装后逐文件摘要。
+- 本机空工作区 `C:\Users\AiscQA\Documents\b1-540` 的 Docker、工作区、网络、运行时冲突四项通过。镜像检查单独返回 AISC_ERR_IMAGE_NOT_FOUND，启动禁用。03:57:08 确认本机 `super-claude:latest` 不存在，保持“不使用构建缓存”勾选并确认构建。
+- 基础镜像使用固定摘要 `sha256:bc0a2afd3b74ce12222fc8bab99271e66257f021078f5f4a5d687a77d280c1d9`。首源无法核验摘要，自动切换至第二源后进入 desktop-linux 构建，04:00 观察到传输上下文 380.15 MB 完成。
+
+### cc-switch 提示与版本核对
+
+界面出现 `cc-switch not pinned; using the Dockerfile ARG fallback`。对照同提交的资源摘要，`config/cc-switch-manifest.json` 声明 v5.11.4，`config/versions.env`、Dockerfile ARG 和随包预置归档均为 v5.13.0。构建逻辑在未得到解析结果时允许回退，预置归档有随包摘要，回退路径在未提供单项 pin 时不会再做该项校验。保留此差异供复核。镜像内实际版本待独立检查。
+
+### U-99 · .540 首次无缓存构建 FAIL
+
+04:00 传输结束后，主包安装及 Python 依赖步骤已越过。04:04 看到第 41 步复制 `aisc-cc-provider` 成功，随后从 Debian 官方源取编译依赖。首次无缓存构建最终在 504.6 秒、83%、第 59/71 步失败，BuildKit #63，Dockerfile 第 621 行开始的 RUN，退出码 1。以下按来宾 Workbench 详细日志记录，未导出原始日志。
+
+| 阶段 | 现场证据 |
+|---|---|
+| 本地预置 | `/tmp/dl/zsh-5.9.2.tar.xz` 未命中。核对 `.540` 的 candidate.json 及 `7e4b4a4c` 的 container/downloads 均无该文件 |
+| 主站 | `https://www.zsh.org/pub/zsh-5.9.2.tar.xz` 三次 curl 22，HTTP 404 |
+| 备用站 | `https://downloads.sourceforge.net/project/zsh/zsh/5.9.2/zsh-5.9.2.tar.xz` 三次 curl 18，分别还差 195717、179333、179333 字节时连接关闭 |
+| 失败位置 | #63 的 67.05 秒打印 zsh 源码下载失败并退出。尚未到源码长度、SHA256 或编译步骤。传输中断的具体网络原因未确定 |
+
+同提交的 Dockerfile 和 config/versions.env 指定 3439480 字节、SHA256 `36fa734374b44783582cec09bcd67822e2f992c779ec1624ab5596df078d2f81`。源码归档下载与 U-97 的 apt 依赖及 zsh 插件下载分开。现有构建支持先用预置归档，仍严格验证长度和摘要。可考虑随包提供已验证源码，须主开发另裁。未改动包、镜像源或校验规则。
+
+简体中文提示正确说明标签此前没有镜像，Workbench 已安装且无需重装。技术详情为英文并同样说明无旧镜像。保留原失败对话框、Workbench、安装等待窗口和只读光盘，未发起第二次构建。04:07:32 复核 fresh-003 Running、心跳可用、网卡 Ok、IPv4 一条，55 条 ACL 与原有规则一致，见 `fresh003-build-failed.log`。此状态不能排除某次外网传输故障。fresh-001 和 fresh-002 保持 Saved，基线关机。
+
+构建条件未满足，未运行 Fresh 完整检查、故障注入或恢复测试。U-98 的真实派发及耗时仍未验证。.539 首测 FAIL 和本次构建 FAIL 分列保留。

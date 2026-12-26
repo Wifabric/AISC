@@ -10,7 +10,7 @@
 | [internal.537](https://github.com/Wifabric/AISC/actions/runs/51803536345) | 77c20a60 | 9/9 首测通过，无人工干预 | 仅确认同包 CI 迁移路径 |
 | [internal.538](https://github.com/Wifabric/AISC/actions/runs/51815232964) | fcc1a8a1 | CI 迁移 9/9 通过，来宾完整构建失败 | [原始记录](evidence/T12/lab.md)保留，U-97 整改后换包 |
 | [internal.539](https://github.com/Wifabric/AISC/actions/runs/51953925398) | 4420b8b4 | CI 迁移 9/9 首测通过，无人工干预 | 本地复算一致，D-127 来宾预检通过，D-128 中文首装与构建成功，D-129 Fresh 13/14，native/claude FAIL |
-| [internal.540](https://github.com/Wifabric/AISC/actions/runs/51989777232) | 7e4b4a4c | CI 迁移 9/9 首测通过，无人工干预 | D-139 本地复算一致，U-98 两份路由文件清单已核对，[D-140 来宾预检](evidence/T12/lab.md)通过，D-141 已授权首装及首次无缓存构建 |
+| [internal.540](https://github.com/Wifabric/AISC/actions/runs/51989777232) | 7e4b4a4c | CI 迁移 9/9 首测通过，无人工干预 | D-139 本地复算一致，U-98 两份路由文件清单已核对，[D-140 来宾预检](evidence/T12/lab.md)通过，D-141 首装及启动成功，无缓存构建 59/71 FAIL，U-99，完整检查未执行 |
 
 ## 安装包 SHA256
 
@@ -71,4 +71,4 @@
 
 `scripts/acceptance/candidate.py` 复算结果与 ci.json 逐字段一致。覆盖同版、2.1.19、2.2.2，无人工干预。构建、首装、拒绝覆盖、取消后保持、确认卸载、分开安装、恢复数据、文件冲突和回滚均为 PASS。仅用于旧版标签推送的冒烟与覆盖升级步骤按条件跳过。previous_preview、automation、desktop、recovery、manual 均为 NOT RUN，decision 为 PENDING。
 
-[U-98](evidence/T12/u98.md) 仍开放。CI 迁移中的首装通过，D-139 构建时尚未执行来宾预检。后续 [D-140](evidence/T12/lab.md) 已保存 fresh-002 并在 fresh-003 验证 .540，readiness 为 READY，Preflight OK，Fresh 为 AUTH_REQUIRED。未首装、构建镜像或追加故障注入。.539 Fresh 首测 13/14 FAIL 原样保留。
+[U-98](evidence/T12/u98.md) 仍开放。CI 迁移中的首装通过，D-139 构建时尚未执行来宾预检。后续 [D-140](evidence/T12/lab.md) 已保存 fresh-002 并在 fresh-003 验证 .540，readiness 为 READY，Preflight OK，Fresh 为 AUTH_REQUIRED。[D-141 来宾首装](evidence/T12/lab.md)及启动成功。首次无缓存构建 504.6 秒在第 59/71 步下载 zsh 源码失败，U-99 待裁。没有重试，Fresh 完整检查、故障注入和恢复均未执行。.539 Fresh 首测 13/14 FAIL 原样保留。
