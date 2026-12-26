@@ -134,4 +134,20 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 
 2026-12-26 20:59 至 21:37（UTC+8）。使用仓内 clone-hyperv.ps1 从同一关机基线的 Clean 检查点导出，目标 F:\AISC-QA\fresh-002。先做 WhatIf，再复制导入。独立 VM ID 为 `4c6a32b7-c5d5-439b-8ddf-284926eeced6`。U-96 再次复现，原始 BIOS UUID 与基线相同。只修改本次关机副本，读回新 UUID `e00dc388-26b7-4699-8e1d-4111ba1c843c`，与基线及 fresh-001 不同。仓内克隆脚本未改。
 
-核验独立 VHDX 无父盘和共享挂载，磁盘有效。6 个虚拟处理器、12 GiB 静态内存、嵌套虚拟化开启，自动启动和自动检查点关闭。无网络连接、无挂载光盘。基线关机，fresh-001 保持连接 Default Switch，55 条扩展 ACL。记录见 `fresh002-clone.log`、`fresh002-bios.log`、`fresh002-verify.log`。新克隆从未启动，未验证来宾 UUID、WSL、Docker、安装或故障场景。
+核验独立 VHDX 无父盘和共享挂载，磁盘有效。6 个虚拟处理器、12 GiB 静态内存、嵌套虚拟化开启，自动启动和自动检查点关闭。无网络连接、无挂载光盘。基线关机，fresh-001 保持连接 Default Switch，55 条扩展 ACL。记录见 `fresh002-clone.log`、`fresh002-bios.log`、`fresh002-verify.log`。截至 D-126 新克隆未启动。
+
+## D-127 · .539 来宾预检
+
+2026-12-26（UTC+8）。从已核对的 [Actions 51953925398 第 1 次](../../acceptance.md) 取回原始身份参数，复验安装包、独立清单摘要和 614 项容器摘要。通过后于 22:18:19 确认 fresh-001 已 Saved，释放 12 GiB 内存，旧盘和网络规则保留，基线继续关机。
+
+22:18:54 断网状态核对新克隆继承的 10 条规则，补齐当前网关 DNS、宿主与内网限制和公网 HTTP、HTTPS 等规则。回读 55 条出站规则，逐字段与旧克隆一致后接入 Default Switch。22:20:10 启动 fresh-002，22:21:25 已有心跳与 IPv4，连接持续保留。见 `F:\AISC-QA\Evidence\fresh002-network.log`。
+
+只读光盘 AISC_PRE539 由原始安装器、候选清单和提交 `4420b8b4` 的预检文件生成，介质 SHA256 `c8096bd960208bc78414e122757d002a7e70b97c7e60c5195f1f0be0d136b235`。入口检查预检脚本与源文件压缩包摘要，禁止在其他 VM、增强会话或存在共享映射时继续。宿主从光盘回读五个文件，逐个与预检材料比对一致。入口只调用 readiness 与 guest Preflight，不请求安装。
+
+22:25:36 AiscQA 在基本会话运行 `D:\go.cmd`。控制台报告 UUID 与 fresh-002 相符、Session=Console、Redirection=none，基线和 fresh-001 的 UUID 均被拒绝。Docker Desktop 4.103.0 显示 Engine running，本地镜像列表为空。引擎版本 29.10.2，Linux，运行容器数 0，内核 `6.18.58.1-microsoft-standard-WSL2`。来宾报告目录 `C:\AISC-QA\pre539-20261226222536`，由宿主基本控制台直接观察，不共享盘或剪贴板。
+
+- `readiness.ps1` 返回 `Readiness=READY Fresh=AUTH_REQUIRED`。
+- `guest.ps1 -Scenario Preflight` 返回 `Preflight OK 2.2.3-internal.539 Preflight. No changes.`。原始参数为运行 51953925398 第 1 次、提交 4420b8b4、独立清单摘要见[同包记录](../../acceptance.md)，目标 `C:\AISC Workbench`。未启动安装器或运行故障注入。
+- 首测辅助联网检查访问 Debian 主仓 bookworm 的 InRelease，HTTPS 请求在 15.971 秒后超时，curl 28 未收到数据。同期宿主同一路径返回 200。该探针与项目两项预检分开记录。
+
+22:29:54 主开发在新克隆启动只读光盘 AISC_NET539 上的 `net.cmd`，无网络配置变更。复查 `deb.debian.org` 的 bookworm 主仓 HTTPS、HTTP 及 bookworm-security 安全仓 HTTPS，三次 HEAD 均返回 200，分别约 1.46、0.57、1.33 秒。见来宾 `C:\AISC-QA\net539-24527-31633.txt`。此项核实来宾 Windows 对外访问，不验证 Docker 构建期下载或长期稳定性。

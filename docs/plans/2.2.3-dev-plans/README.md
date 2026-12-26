@@ -1,7 +1,7 @@
 # Workbench 2.2.3 · 宿主代理与运行可靠性
 
 <!-- version-cycle:phases=1-5 -->
-**状态：阶段 2（b1 验收整改，D-114 至 D-126 已裁，blocked-at-gate · U-97 已实施，internal.539 迁移 9/9 通过，fresh-002 已关机待验）**
+**状态：阶段 2（b1 验收整改，D-114 至 D-127 已裁，blocked-at-gate · internal.539 迁移 9/9 和 fresh-002 预检通过，Fresh 安装待裁定）**
 
 2026-12-18 · 主开发 wangyuncepu · 开题基线 `develop@6dc9282f` · 上版 [Workbench 2.2.2](../../archive/2.2.2-dev-plans/final.md) / CLI 0.3.2
 

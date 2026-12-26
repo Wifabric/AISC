@@ -9,7 +9,7 @@
 | [internal.536](https://github.com/Wifabric/AISC/actions/runs/51799722184) | 55e8614e | 前四项通过，confirm_uninstall 在 worker 超时，后四项未运行 | [最小复现](evidence/T12/ci1.md)发现注册表枚举后的错误标记残留会误入旧版分支。原远端日志不足以确认唯一原因。d181f5b4 修正状态、语言识别和诊断 |
 | [internal.537](https://github.com/Wifabric/AISC/actions/runs/51803536345) | 77c20a60 | 9/9 首测通过，无人工干预 | 仅确认同包 CI 迁移路径 |
 | [internal.538](https://github.com/Wifabric/AISC/actions/runs/51815232964) | fcc1a8a1 | CI 迁移 9/9 通过，来宾完整构建失败 | [原始记录](evidence/T12/lab.md)保留，U-97 整改后换包 |
-| [internal.539](https://github.com/Wifabric/AISC/actions/runs/51953925398) | 4420b8b4 | CI 迁移 9/9 首测通过，无人工干预 | 本地复算一致，按 D-126 等待来宾验收 |
+| [internal.539](https://github.com/Wifabric/AISC/actions/runs/51953925398) | 4420b8b4 | CI 迁移 9/9 首测通过，无人工干预 | 本地复算一致，D-127 来宾预检通过，尚未安装 |
 
 ## 安装包 SHA256
 
@@ -51,4 +51,4 @@
 
 `scripts/acceptance/candidate.py` 复算与 ci.json 逐字段相同。覆盖同版、2.1.19、2.2.2。构建、首装、拒绝覆盖、取消后保持、确认卸载、分开安装、恢复数据、文件冲突和回滚均为 PASS。previous_preview、automation、desktop、recovery、manual 均为 NOT RUN，decision 为 PENDING。
 
-宿主介质 `F:\AISC-QA\Media\51953925398-1`，报告及复算 `F:\AISC-QA\Evidence\51953925398-1-reports`。按 [D-126 关机准备](evidence/T12/lab.md)保留现场。尚无 .539 来宾安装授权，未运行 .539 来宾预检、安装、完整构建、故障注入和人工验收。
+宿主介质 `F:\AISC-QA\Media\51953925398-1`，报告及复算 `F:\AISC-QA\Evidence\51953925398-1-reports`。按 [D-127 预检记录](evidence/T12/lab.md)保留 .538 的保存状态，.539 在 fresh-002 通过 readiness 和 guest Preflight，Fresh 返回 AUTH_REQUIRED。来宾安装、完整构建、故障注入和人工验收未执行。
