@@ -10,7 +10,7 @@
 | [internal.537](https://github.com/Wifabric/AISC/actions/runs/51803536345) | 77c20a60 | 9/9 首测通过，无人工干预 | 仅确认同包 CI 迁移路径 |
 | [internal.538](https://github.com/Wifabric/AISC/actions/runs/51815232964) | fcc1a8a1 | CI 迁移 9/9 通过，来宾完整构建失败 | [原始记录](evidence/T12/lab.md)保留，U-97 整改后换包 |
 | [internal.539](https://github.com/Wifabric/AISC/actions/runs/51953925398) | 4420b8b4 | CI 迁移 9/9 首测通过，无人工干预 | 本地复算一致，D-127 来宾预检通过，D-128 中文首装与构建成功，D-129 Fresh 13/14，native/claude FAIL |
-| [internal.540](https://github.com/Wifabric/AISC/actions/runs/51989777232) | 7e4b4a4c | CI 迁移 9/9 首测通过，无人工干预 | D-139 本地复算一致，U-98 两份路由文件清单已核对，[D-140 来宾预检](evidence/T12/lab.md)通过，待首装裁定 |
+| [internal.540](https://github.com/Wifabric/AISC/actions/runs/51989777232) | 7e4b4a4c | CI 迁移 9/9 首测通过，无人工干预 | D-139 本地复算一致，U-98 两份路由文件清单已核对，[D-140 来宾预检](evidence/T12/lab.md)通过，D-141 已授权首装及首次无缓存构建 |
 
 ## 安装包 SHA256
 

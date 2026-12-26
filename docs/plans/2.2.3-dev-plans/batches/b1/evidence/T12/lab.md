@@ -255,3 +255,11 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 - `Readiness=READY Fresh=AUTH_REQUIRED`。提交、运行号、轮次和独立清单摘要沿用 D-139。来宾返回 `Preflight OK 2.2.3-internal.540 Preflight. No changes.`。未启动安装、镜像构建或故障测试。网络复核见 fresh003-postflight.log。
 
 仅 .540 来宾预检通过。首次安装须另按版本、场景和路径裁定。U-98 保持开放，.539 Fresh 首测 FAIL 保留。
+
+## D-141 · fresh-003 简体中文首装及首次无缓存构建
+
+2026-12-27（UTC+8）。[D-141 授权](../../../../DECISION.md)仅限 fresh-003 的 2.2.3-internal.540、Fresh、`C:\AISC Workbench`，由宿主用 `scripts/acceptance/decision.py` 校验通过。原始安装器、清单和运行参数沿用 [Actions 51989777232 第 1 次](../../acceptance.md)。授权记录取自 `3ee4d50a`，已确认与 `7e4b4a4c` 的非文档文件一致。
+
+03:44:42 核对 55 条出站规则、IPv4、旧来宾和基线状态，并在 fresh-003 的 D 盘挂载只读光盘 AISC_FRESH540。镜像 `F:\AISC-QA\Media\fresh003-install540.iso`，SHA256 `ba1262a9a2a844ad908a6da46bfa2da26d55bccedb120b7681f6a9914f7cbdd8`。回读五个文件与来源匹配，见 `fresh003-install540.log` 和 `fresh003-install-disc.log`。
+
+光盘的 `fresh.cmd` 入口在安装前复核身份、隔离、Docker、readiness、候选及 D-141。为防止 Workbench 退出时脚本在镜像已存在的情况下自动进入完整检查，光盘入口在当前脚本作用域内为 `pwsh ... -Full` 增加人工确认。已用合成命令验证暂停及参数转发，未改动仓库验收脚本、安装器及系统设置。确认仅允许在构建成功且主开发另行裁定后输入。
