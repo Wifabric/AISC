@@ -1,7 +1,7 @@
 # Workbench 2.2.3 · 宿主代理与运行可靠性
 
 <!-- version-cycle:phases=1-5 -->
-**状态：阶段 2（b1 验收整改，D-114 至 D-135 已裁，blocked-at-gate · internal.539 迁移 9/9，简体中文首装和镜像构建成功，Fresh 首测 13/14，U-98 重排超时待查，D-133 首轮 13/14，D-135 三线程 13/14，菜单通过，流式请求断言失败，首测 FAIL 保留）**
+**状态：阶段 2（b1 验收整改，D-114 至 D-136 已裁，blocked-at-gate · internal.539 迁移 9/9，简体中文首装和镜像构建成功，Fresh 首测 13/14，U-98 重排超时待查，D-133 首轮 13/14，D-135 三线程 13/14，菜单通过，流式请求断言失败，D-136 脱敏验证与单轮对照中，首测 FAIL 保留）**
 
 2026-12-18 · 主开发 wangyuncepu · 开题基线 `develop@6dc9282f` · 上版 [Workbench 2.2.2](../../archive/2.2.2-dev-plans/final.md) / CLI 0.3.2
 
