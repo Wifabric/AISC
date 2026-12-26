@@ -12,6 +12,7 @@
 
 - T01 · Windows 独立 CLI 及 Workbench 各执行正常退出、指定退出 7、多行中文和大量末尾输出、主动中断。核对输出及真实退出状态，补 Claude、Codex 和 Linux 对照。只在隔离来宾中测试引擎断开，出现误报成功或终止原因丢失即失败。
 - T12 · 在无来宾、错误 UUID、异包、错误提交、缺授权时检查拒绝路径。在独立 Hyper-V 控制台核验本地 desktop-linux、嵌套虚拟化和隔离剪贴板。核验同包首装、恢复、镜像重试、限额盘失败，保留 Preview 原有校验。缺环境记 MISSING_ENV，不得代签。
+- T12 · [D-142](DECISION.md) 后用新候选在干净来宾首次无缓存构建。核对 apt 安装 zsh 和两项插件，日志不得再拉取或编译 zsh 源码。新镜像核对 Debian 包记录及实际启动版本，确认自动建议和语法高亮加载，并在 Workbench 交互终端观察两项能力。安装失败、执行文件不属于安装包、插件未加载或终端退回 bash 都判失败。cc-switch 保持独立版本核验。保留 [.540 原始构建失败](batches/b1/evidence/T12/lab.md)，新包验收另记。
 
 [工单图](batches/b1/TICKETS.md) · 编号为本版手测编号，与代理局部场景编号分开。D-112 已确认，结果列记录整项完成情况。P01 有[容器和 PTY 实测](batches/b1/evidence/T01/README.md)，P11 有[样本回放](batches/b1/evidence/T11/README.md)，P12 已完成[同包 CI 迁移](batches/b1/acceptance.md)。未完成整项的手测仍标 NOT RUN。
 
