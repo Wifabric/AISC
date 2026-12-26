@@ -1333,6 +1333,71 @@ def verify_native_queue(agent, ordered):
         raise AdapterError(ERR_CLI, f"Cannot verify {agent} failover queue order")
 
 
+def _read_native_queue(agent, ordered):
+    # The daemon's sort order can differ from insertion order, including
+    # when several providers share a null sort index.
+    result = run_cli(["failover", "-a", agent, "list"], "", [])
+    queue = re.findall(r"^│\s*\d+\s*┆\s*([^┆]+?)\s*┆", result.stdout, re.M)
+    if result.returncode or sorted(queue) != sorted(ordered):
+        raise AdapterError(ERR_CLI, f"Cannot verify {agent} failover queue")
+    return queue
+
+
+def native_profile_matches(agent, ordered):
+    """Only skip a switch for a verified takeover with the correct live menu."""
+    if not ordered or _read_native_queue(agent, ordered) != ordered:
+        return False
+    rows = read_snapshot(agent)
+    if [row["id"] for row in rows if row["is_current"]] != ordered[:1]:
+        return False
+    by_id = {row["id"]: row for row in rows}
+    head = by_id[ordered[0]]
+    if agent == "claude":
+        path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
+        live = json.loads(path.read_text(encoding="utf-8"))
+        env = live["env"]
+        source = head["settings"]["env"]
+        # Takeover replaces the endpoint and key. Require every other setting,
+        # including role names and compaction, to match the provider exactly.
+        expected_env = {k: v for k, v in source.items() if k not in _CLAUDE_SECRET_KEYS}
+        expected_env.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{NATIVE_PORTS[agent]}",
+                            ANTHROPIC_AUTH_TOKEN="PROXY_MANAGED")
+        return (env == expected_env and not any(
+            key in live or key in head["settings"] for key in ("modelPicker", "model", "availableModels")))
+
+    # A copied key in even a non-head row breaks failover. Only TOML is
+    # authoritative for a relay; the official login belongs to a separate flow.
+    for pid in ordered:
+        settings = by_id[pid]["settings"]
+        stored = tomllib.loads(settings["config"])
+        key = _selected_codex_provider(stored, pid)["api_key"]
+        if not key or key == "PROXY_MANAGED" or settings["auth"].get("OPENAI_API_KEY") != key:
+            return False
+    auth = json.loads(_codex_auth_path().read_text(encoding="utf-8"))
+    if auth != json.loads(_AUTH_PLACEHOLDER) and not (
+            auth.get("tokens", {}).get("access_token") and not auth.get("OPENAI_API_KEY")):
+        return False
+    config = tomllib.loads((_codex_config_dir() / "config.toml").read_text(encoding="utf-8"))
+    stored = tomllib.loads(head["settings"]["config"])
+    relay = config["model_providers"][config["model_provider"]]
+    expected = stored["model_providers"][stored["model_provider"]]
+    return ("profile" not in config and "profile" not in stored
+            and relay.get("base_url") == f"http://127.0.0.1:{NATIVE_PORTS[agent]}/v1"
+            and relay.get("wire_api", "responses") == expected.get("wire_api", "responses")
+            and relay.get("experimental_bearer_token") == "PROXY_MANAGED"
+            and relay.get("api_key", "PROXY_MANAGED") == "PROXY_MANAGED"
+            and not any(relay.get(k) for k in (
+                "env_key", "requires_openai_auth", "http_headers", "env_http_headers", "auth"))
+            and config["model_provider"] == stored["model_provider"]
+            and all(config.get(k) == stored.get(k) for k in (
+                "model", "model_reasoning_effort", "model_auto_compact_token_limit"))
+            # A generated catalog supplies its own window; without one the
+            # root option must still match the provider's original setting.
+            and ("model_catalog_json" in config
+                 or config.get("model_context_window") == stored.get("model_context_window"))
+            and _apply_codex_model_catalog(head, live=False, check_only=True) is True)
+
+
 @_serialize_codex_mutation
 def sync_native_queue(agent: str, ordered: list[str], *, has_open_tabs=False) -> bool:
     """Return whether a migration already verified the queue and CLI endpoint."""
@@ -1461,16 +1526,7 @@ def _apply_native_queue(agent, ordered, running, snapshot, secrets):
     for pid in queued.difference(ordered):
         failover("remove", pid)
 
-    # The daemon's sort order can differ from insertion order, including
-    # when several providers share a null sort index.
-    def read_queue():
-        result = run_cli(["failover", "-a", agent, "list"], "", [])
-        queue = re.findall(r"^│\s*\d+\s*┆\s*([^┆]+?)\s*┆", result.stdout, re.M)
-        if result.returncode or sorted(queue) != sorted(ordered):
-            raise AdapterError(ERR_CLI, f"Cannot verify {agent} failover queue")
-        return queue
-
-    queue = read_queue()
+    queue = _read_native_queue(agent, ordered)
     if queue != ordered:
         # 5.13 rewrites provider rows during move, dropping unknown meta
         # keys. Preserve both policies and user extensions even if a later
@@ -1489,7 +1545,7 @@ def _apply_native_queue(agent, ordered, running, snapshot, secrets):
                     missing = {k: v for k, v in row["meta"].items() if k not in after[pid]}
                     if missing:
                         _db_merge_meta(agent, pid, missing)
-        if read_queue() != ordered:
+        if _read_native_queue(agent, ordered) != ordered:
             raise AdapterError(ERR_CLI, f"Cannot verify {agent} failover queue order")
     if not running:
         _cli_switch(agent, ordered[0], secrets)
@@ -2667,8 +2723,8 @@ def _commit_catalog(config, catalog, before, after, owner, *, staged_preferences
 
 def _apply_codex_model_catalog(
     row: Optional[dict[str, Any]], *, live: bool = True,
-    override_foreign: bool = False, owner=None,
-) -> None:
+    override_foreign: bool = False, owner=None, check_only=False,
+) -> bool | None:
     """Post-switch hook: write the catalog file + point config.toml at it.
 
     Catalog source = the db row's ``settings_config.modelCatalog`` (the same
@@ -2696,6 +2752,8 @@ def _apply_codex_model_catalog(
     the static catalog immediately and spawns ``catalog-sync --live`` in the
     background to merge fresh ids asynchronously (fail-open either way).
     """
+    if check_only and (live or row is None or _is_official_codex_row(row)):
+        return False
     prefs = _official_preferences(row)
     if prefs is not None:
         try:
@@ -2832,6 +2890,8 @@ def _apply_codex_model_catalog(
             new_text = _restore_native_codex_catalog(text, catalog_path, own)
             new_catalog = raw_catalog if referenced or own is None else None
         after = (new_text.encode() if new_text != text else raw_config, new_catalog)
+        if check_only:
+            return before == after
         _commit_catalog(config_path, catalog_path, before, after, owner)
     except (OSError, ValueError, TypeError, RuntimeError):
         return  # best-effort by contract (including an unresolvable symlink)

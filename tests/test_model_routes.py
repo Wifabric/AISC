@@ -69,7 +69,7 @@ def test_legacy_writes_are_rejected_without_changing_routing(tmp_path, monkeypat
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
     rows = {pid: (dict(id=pid, name=pid, is_current=pid == "A"), ["m"])
             for pid in ["A", "B", "C"]}
-    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "catalog", lambda agent, **kw: (rows, True))
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
     for action in ("pending", "decide", "save"):
@@ -160,7 +160,7 @@ def test_disabled_policy_stops_the_current_provider_from_the_pool(tmp_path, monk
     monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
     rows = {pid: (dict(id=pid, name=pid, is_current=pid == "cur"), ["m"])
             for pid in ["cur", "other"]}
-    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "catalog", lambda agent, **kw: (rows, True))
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
 
@@ -186,7 +186,7 @@ def _ordered_rows(tmp_path, monkeypatch):
     rows = {pid: (dict(id=pid, name=pid, is_current=pid == "A",
                        routing_policy="enabled"), ["m"])
             for pid in ["A", "B", "C"]}
-    monkeypatch.setattr(routes, "catalog", lambda agent: (rows, True))
+    monkeypatch.setattr(routes, "catalog", lambda agent, **kw: (rows, True))
     monkeypatch.setattr(routes, "check_entrypoint", lambda agent, ordered: None)
     monkeypatch.setattr(routes, "adapter", lambda: _fake_adapter(rows))
     return rows

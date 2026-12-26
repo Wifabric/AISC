@@ -1,7 +1,8 @@
 """Offline docker run --rm --network none -v "$PWD:/source:ro" --entrypoint python3
 super-claude:latest /source/tests/integration/docker/replay_native_route.py [claude|codex]
 """
-from native_sse import stream
+import atexit
+from native_sse import NativeReplay
 import json
 import os
 from pathlib import Path
@@ -34,12 +35,17 @@ os.environ.update(API_MAX_RETRIES="0", TERM="xterm-256color", HOME=str(home), CC
                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1")
 receipts = []
 menus = {}
-seen = []
-turns = []
-down = set()
-holding = threading.Event()
-release = threading.Event()
-release.set()
+replay = NativeReplay(agent)
+seen, down = replay.seen, replay.down
+servers = []
+
+
+def report_status():
+    print("NATIVE_STATUS=" + json.dumps(replay.report()), flush=True)
+
+
+# Failures before the final receipt (including PASS polling) still leave attribution.
+atexit.register(report_status)
 
 
 class Receipt(BaseHTTPRequestHandler):
@@ -47,38 +53,27 @@ class Receipt(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        raw = self.rfile.read(int(self.headers["Content-Length"]))
-        model = json.loads(raw)["model"]
-        seen.append((self.server.node, model))
-        if codex:
-            assert self.headers.get("Authorization") == "Bearer fixture-" + self.server.node, self.server.node
-        if b"orange42" in raw or b"orange43" in raw:
-            marker = "43" if b"orange43" in raw else "42"
-            turns.append((marker, self.server.node, model))
-            body = stream(agent, self.path, model, "PASS" + marker)
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            if marker == "42":
-                first, rest = body.split(b"\n\n", 1)
-                self.wfile.write(first + b"\n\n")
-                self.wfile.flush()
-                holding.set()
-                assert release.wait(20)
-                body = rest
-            self.wfile.write(body)
-            return
-        if not release.is_set():
-            holding.set()
-            assert release.wait(15)
-        self.send_response(503 if self.server.node in down else 200)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        if codex:
-            self.wfile.write(b'{"id":"fixture","model":"test","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}')
-            return
-        self.wfile.write(b'{"type":"message","role":"assistant","content":[]}')
+        replay.handle(self, accepted=True)
+
+
+class ReplayServer(ThreadingHTTPServer):
+    # Include accepted connections that have not reached do_POST yet.
+    def process_request(self, request, client_address):
+        replay.accept()
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            replay.finish()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            replay.finish()
+
+    def handle_error(self, request, client_address):
+        replay.server_error()
 
 
 def route(action, *, has_open_tabs=False, **kw):
@@ -89,7 +84,7 @@ def route(action, *, has_open_tabs=False, **kw):
             kw["order"] = [pid.lower() for pid in kw["order"]]
     reply = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--agent", agent],
                            input=json.dumps(dict(action=action, has_open_tabs=has_open_tabs, **kw)), text=True, capture_output=True, timeout=30)
-    assert not reply.returncode, (reply.stdout, reply.stderr)
+    assert not reply.returncode, (action, reply.returncode)
     return json.loads(reply.stdout)["routing"]
 
 
@@ -101,13 +96,13 @@ def request(model=default, port=15702 if codex else 15701):
     if codex:
         cfg = tomllib.loads((config / "config.toml").read_text())
         profile = cfg["model_providers"][cfg["model_provider"]]
-        assert profile["base_url"] == f"http://127.0.0.1:{port}/v1", profile["base_url"]
+        assert profile["base_url"] == f"http://127.0.0.1:{port}/v1"
         req = Request(profile["base_url"] + "/responses", json.dumps(dict(model=model, input="hello")).encode(),
                       {"Content-Type": "application/json",
                        "Authorization": "Bearer " + profile["experimental_bearer_token"]})
     else:
         env = json.loads((config / "settings.json").read_text())["env"]
-        assert env["ANTHROPIC_BASE_URL"] == f"http://127.0.0.1:{port}", env
+        assert env["ANTHROPIC_BASE_URL"] == f"http://127.0.0.1:{port}"
         body = dict(model=model, messages=[dict(role="user", content="hello")], max_tokens=32)
         req = Request(env["ANTHROPIC_BASE_URL"] + "/v1/messages", json.dumps(body).encode(),
                       {"Content-Type": "application/json", "anthropic-version": "2023-06-01",
@@ -115,14 +110,15 @@ def request(model=default, port=15702 if codex else 15701):
     with urlopen(req, timeout=20) as response:
         assert response.status == 200
     receipts.append(dict(requested=model, received=seen.copy(), status=200))
-    print("requested", model, "received", seen, flush=True)
+    print("requested", model, "upstream count", len(seen), flush=True)
 
 
 assert route("get")["mode"] == "direct"
 for pid in "CBA":
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Receipt)
+    server = ReplayServer(("127.0.0.1", 0), Receipt)
+    servers.append(server)
     server.node = pid
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, args=(.05,), daemon=True).start()
     if codex:
         catalog = {"models": [{"model": m, "contextWindow": 128000}
                               for m in ("model-B", "model-X")]} if pid == "B" else {}
@@ -131,7 +127,7 @@ for pid in "CBA":
                                                      base_url=f"http://127.0.0.1:{server.server_port}/v1",
                                                      api_key="fixture-" + pid, model_catalog=catalog, model="model-" + pid if pid != "C" else "")),
                                capture_output=True, text=True, timeout=30)
-        assert not reply.returncode, reply.stdout
+        assert not reply.returncode, reply.returncode
     else:
         subprocess.run(["cc-switch", "-a", agent, "provider", "add", "--id", pid, "--name", pid,
                         "--base-url", f"http://127.0.0.1:{server.server_port}", "--api-key", "fixture-" + pid,
@@ -180,7 +176,7 @@ def pending_reorder(order, reason, *, has_open_tabs):
     result = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--agent", agent],
                             input=json.dumps(dict(action="reorder", order=order, has_open_tabs=has_open_tabs)), text=True,
                             capture_output=True, timeout=30)
-    assert result.returncode and reason in result.stdout, result.stdout
+    assert result.returncode and reason in result.stdout, reason
     state = route("get")
     assert state["mode"] == "routing" and state["sync_pending"]
     assert [p["id"] for p in state["providers"]][:3] == order
@@ -333,7 +329,7 @@ try:
     request()
 except HTTPError as err:
     receipts.append(dict(requested=default, received=seen.copy(), status=err.code))
-    print(err.code, seen)
+    print(err.code, "upstream count", len(seen))
     assert err.code == 503 and seen == [("A", "model-A"), ("B", "model-B"), ("C", default)]
 else:
     raise AssertionError("all upstreams failed")
@@ -358,14 +354,14 @@ def tmux(*args):
     return subprocess.check_output(["tmux", "-S", str(home / "socket"), *args], text=True)
 
 
-def wait_for(marker):
+def wait_for(marker, *, drain=False):
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
         screen = tmux("capture-pane", "-p")
-        if marker in screen:
+        if marker in screen and (not drain or not replay.report()["active"]):
             return screen
         time.sleep(.1)
-    raise AssertionError((marker, screen))
+    raise AssertionError(marker)
 
 
 def show_menu():
@@ -387,14 +383,14 @@ try:
     for order in ("ABC", "BAC"):
         if codex and order == "BAC":
             # Keep an actual proxy request in flight through the reorder.
-            release.clear()
+            replay.resume_http.clear()
             with ThreadPoolExecutor(1) as pool:
                 previous = pool.submit(request)
                 try:
-                    assert holding.wait(5)
+                    assert replay.holding.wait(5)
                     route("reorder", order=list(order))
                 finally:
-                    release.set()
+                    replay.resume_http.set()
                 previous.result()
                 assert seen == [("A", "model-A")]
         else:
@@ -403,16 +399,16 @@ try:
         screen = show_menu()
         if codex and order == "BAC":
             # Codex caches the menu. Reordering must leave this session alive.
-            print("before manual restart", [row for row in screen.splitlines() if "model-" in row])
+            print("before manual restart", "model-A" in screen, "model-B" in screen)
             request("model-A")
             assert seen == [("B", "model-B")]
             tmux("kill-server")
             time.sleep(.4)
             launch()
             screen = show_menu()
-        assert "model-" + order[0] in screen and "model-" + order[1] not in screen, screen
+        assert "model-" + order[0] in screen and "model-" + order[1] not in screen, order
         menus[order] = "model-" + order[0]
-        print([row for row in screen.splitlines() if "model-" in row])
+        print("menu", order, menus[order])
         tmux("send-keys", "Escape")
         time.sleep(.3)
         request()
@@ -444,14 +440,14 @@ try:
         if head == "C":
             time.sleep(2)
         if marker == "42":
-            release.clear()
-            holding.clear()
+            replay.release.clear()
+            replay.first_event.clear()
         tmux("send-keys", "-l", "orange" + marker)
         time.sleep(.5)
         tmux("send-keys", "Enter")
         if marker == "42":
             try:
-                assert holding.wait(10)
+                assert replay.first_event.wait(10)
                 status = worker_status()
                 # Change membership and order after the first SSE event.
                 for policy in ("disabled", "enabled"):
@@ -462,10 +458,10 @@ try:
                     assert not route("reorder", order=list("CAB"), has_open_tabs=True)["sync_pending"]
                     assert worker_status() == status
             finally:
-                release.set()
-        wait_for("PASS" + marker)
-        print(agent, "CLI turn, upstream, actual model", turns, "error: none")
-        assert [t for t in turns if t[0] == marker] == [(marker, head, expected)]
+                replay.release.set()
+        wait_for("PASS" + marker, drain=True)
+        replay.verify(marker)
+        assert [t for t in replay.turns if t[0] == marker] == [(marker, head, expected)]
 finally:
     tmux("kill-server")
 
@@ -493,7 +489,7 @@ reply = subprocess.run(["python3", product / "aisc-cc-provider", "routing", "--a
                        input=json.dumps(dict(action="eligibility", mode="routing", has_open_tabs=True,
                                              provider="c" if codex else "C", policy="disabled")),
                        text=True, capture_output=True, timeout=30)
-assert reply.returncode and "last enabled" in reply.stdout + reply.stderr, reply
+assert reply.returncode and "last enabled" in reply.stdout + reply.stderr
 request()
 assert seen == [("C", default)]
 empty = route("eligibility", mode="routing", provider="C", policy="disabled", has_open_tabs=False)
@@ -511,6 +507,15 @@ route("eligibility", mode="routing", provider="C", policy="enabled")
 request()
 assert seen == [("C", default)]
 
+# Stop accepting work before the last uniqueness check. Any remaining worker
+# makes the run fail closed, without extending the release or PASS deadlines.
+for server in servers:
+    server.shutdown()
+    server.server_close()
+for marker in ("42", "43"):
+    replay.verify(marker)
+atexit.unregister(report_status)
+report_status()
 print("EVIDENCE=" + json.dumps(dict(http=receipts, menus=menus, selected=selected,
-                                   after_reorder=refreshed, cli_turns=turns, empty_queue_hits=0)))
+                                   after_reorder=refreshed, cli_turns=replay.turns, empty_queue_hits=0)))
 print("native route PASS", agent)
