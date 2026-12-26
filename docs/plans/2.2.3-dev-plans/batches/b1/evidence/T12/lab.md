@@ -49,6 +49,29 @@ CI 迁移 9/9 通过。基线和宿主分别运行 `scripts/nsis-candidate.py ve
 1. 首次只授予当前宿主 Windows 账号对 fresh-001 的单机 VMConnect 连接权，记录由 0 变为 1。见 `fresh-console-access-01.log` 和 `fresh-access-02.log`。普通权限窗口通过名称、GUID 及实际宿主名查找该虚拟机均被拒绝。自动化工具可查看管理员基本会话，无法向它输入。
 2. 三次失败在 WMI-Activity 事件 5858 中均指向读取 `Msvm_VirtualSystemManagementService` 时返回 `0x80041003`。同一账号、同一路径，普通权限读取被拒，管理员读取成功。见 `fresh-permissions-diag-01.log` 和 `fresh-permissions-diag-02.log`。
 3. 2026-12-26 18:15 按 D-119 将当前宿主账号加入本机 Hyper-V Administrators 组（`S-1-5-32-578`）。独立查询确认成员资格存在，仅变更该账号，单机授权保留。当前普通进程的旧令牌仍未获得组权限，`Get-VM` 仍被拒绝。基线关机，克隆运行、断网，第二张只读光盘在位。见 `fresh-host-group-01.log`。光盘上的裁定副本只需 D-117、D-118，未替换候选或介质。
-4. **待复验**。宿主注销并重新登录同一账号后，在普通权限进程核对组令牌、VMMS 和按 ID 查询克隆的结果。再次核对关机基线、克隆磁盘、UUID、网络和光盘。以普通权限打开该克隆的 VMConnect 基本会话，实测可见输入及响应。只有控制台和身份核实后才使用上文 `D:\go.cmd` 入口。保留首测与复测记录。
+4. 18:21 重新登录后普通进程报告 `GroupListed=True TokenEnabled=True Elevated=False`。VMMS 和按 ID 查询均成功。首次检查在要求克隆运行的步骤停止，见 `fresh-after-signin-01.log`。宿主 18:19 重启后克隆为 Saved，光盘摘要一致。在保存状态下核对关机基线、Clean、克隆磁盘、UUID、网络和光盘，仅恢复 fresh-001，再运行原检查通过，见 `fresh-after-signin-02.log`。
+5. 18:23 **普通权限控制台复验通过**。按克隆 ID 启动 VMConnect，关闭增强会话配置框，在基本会话的 AiscQA 桌面点击开始按钮打开菜单，按 Esc 关闭。选中 Docker Desktop 并按 Enter 成功打开。在节能模式点击 Resume 后，18:24 显示 Engine running、v4.103.0，本地镜像列表为空。界面观察见 `fresh-console-01.md`，来宾预检另行核实 UUID、本地 Linux 引擎和候选身份。
 
-首装、恢复、镜像重试、限额盘以及人工签收未完成。不记整批通过。
+## fresh-001 控制台预检
+
+18:26 在同一基本会话中由主开发启动 `D:\go.cmd`。仍使用 `RemoteSigned` 策略。控制台报告的来宾 UUID 与上表匹配，`Session=Console Redirection=none`，错误的基线 UUID 被拒绝。本地 desktop-linux 通过检查，Docker 29.10.2、WSL2 内核 6.18.58.1，运行容器 0 个。返回 `Readiness=READY Fresh=AUTH_REQUIRED`。
+
+18:27 **来宾预检通过**。控制台显示 `Preflight OK 2.2.3-internal.538 Preflight. No changes.`，随后 D-117 的入口与执行复核均通过。来宾证据目录 `C:\AISC-QA\checks-20261226182638`，宿主观察记录 `fresh-console-01.md`。本次宿主重启改变了默认交换机网关，已按当前地址断网预演构建期规则，见 `fresh-network-dry-03.log`。
+
+## 简体中文首装与首次启动
+
+- 18:28 主开发现场确认简体中文安装并启动。语言框默认中文（简体），安装目录自动带入 `C:\AISC Workbench`。向导显示需要 421.4 MB，可用 124.5 GB。
+- 来宾已有 Python 安装的独立 CLI。安装器提示为保留原环境而跳过向 PATH 添加 Workbench，界面中的 `C:\Python312\Scripts\\aisc.exe` 存在连续分隔符。18:41 来宾离线检查确认该文件仍存在，新进程解析 `aisc.exe` 仍命中该路径，用户和计算机 PATH 均未新增安装目录。见 `fresh-538-cli-check.jpeg`。文件内容是否不变、卸载后的共存及英文版仍待验证。
+- 安装成功页检测到 Docker Desktop。结束页默认勾选启动和创建桌面快捷方式。为先让安装器退出并完成资源校验，取消自动启动，仅保留快捷方式。18:30 脚本进入缺镜像提示，按 `guest.ps1` 的执行顺序，安装退出码、程序版本、随包资源摘要已通过检查。
+- 18:31 从桌面快捷方式启动成功。展开诊断可见 `\\?\C:\AISC Workbench\aisc.exe`、随包 CLI 0.3.2、Serve 4、资源匹配。18:32 新建来宾空目录 `C:\Users\AiscQA\Documents\b1`，本机工作区预检仅镜像一项为 `AISC_ERR_IMAGE_NOT_FOUND`，启动禁用，构建入口可用。
+- 18:33 核对镜像不存在，目标为本机 `super-claude:latest`，保留默认不使用构建缓存。按 D-118 为该克隆加入构建期出站规则并读回，随后连接并在 Workbench 内确认构建。见 `fresh-network-03.log`、`fresh-net-build-03.log`。
+
+## Fresh 首次构建失败
+
+18:36 构建耗时 165.0 秒。首测依次尝试 `docker.1ms.run`、`docker.m.daocloud.io`、`dockerproxy.net`，均未取得符合固定摘要的 `node:26.13.0-bookworm-slim`。摘要为 `sha256:bc0a2afd3b74ce12222fc8bab99271e66257f021078f5f4a5d687a77d280c1d9`。另有 cc-switch 使用 Dockerfile 默认版本的提示。未执行故障注入。来宾仍显示 Workbench 保留和重新检查入口，18:36:53 断网，18:36:56 再次读回断开状态。
+
+[构建实现](../../../../../../../src/aisc/cli/commands/build.py)将拉取失败、超时和未验证 RepoDigests 合并提示，不能单凭界面定性。宿主留存 `fresh-538-three-sources.jpeg`、`fresh-538-first-build-failure.jpeg`、`fresh-538-mirror-fallback.jpeg` 与断网日志。脚本在等待镜像，未将失败当作 ImageRetry 场景或补写成功证明。
+
+18:41 离线检查报告本地镜像条目为 0，未找到指定摘要。首次日志采集按文件修改时间过滤，入选文件为 0，不能作为 Docker 没有报错的证据。来宾预检和等待状态见 `fresh-538-guest-check.jpeg`。
+
+后续复测保留相同安装和固定摘要，干预及重试另列。首装后的完整测试、恢复、镜像重试、限额盘以及人工签收未完成。不记整批通过。
