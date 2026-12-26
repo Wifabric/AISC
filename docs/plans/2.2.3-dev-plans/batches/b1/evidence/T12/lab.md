@@ -194,3 +194,17 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 总计 13/14，未运行项为空。首测 FAIL，无人工干预，unmodified_pass=false。guest.json 的 Fresh 状态为 FAIL。不得作为 Recovery 的 PENDING 输入。未执行卸载或桌面恢复。
 
 **授权偏差**。执行前只核对了 full 增加的两项 Codex 故障，遗漏了常规 [原生路由回放](../../../../../../../tests/integration/docker/replay_native_route.py)内的故障模拟。两条原生用例随原脚本执行，已超出 D-129 所列两项范围。Codex 包含容器内端口占用、切换和回滚失败、状态不可读、配置偏差、队列变更和模拟上游失败。Claude 的停止点未知。未修改真实账号、宿主网络或安装文件。已向主开发说明，未重跑整套。后续执行前须核对默认与附加用例实际行为。
+
+## U-98 · Claude 原生路由首测失败
+
+[收集器](../../../../../../../scripts/acceptance/collect_evidence.py#L94)对原生回放要求退出码 0、成功标记和两轮 CLI 证据。失败时只在 JSON 给出通用原因和退出码，未保留异常类型和位置。本次非零退出不能单独证明官方登录隔离失效，也不能认定是工具超时。收集器对单次回放的外层超时为 690 秒，首测没有返回该超时分类。
+
+[D-130](../../../../DECISION.md) 授权后准备单次入口 `AISC_D130\claude.cmd`。只读光盘 `F:\AISC-QA\Media\fresh002-d130.iso` 的 SHA256 为 `03517673991e0b3a58219b368a74455cdea0bc34efd465454d17a39cc8bc6f70`。诊断核对 UUID、控制台、空闲本地引擎、首测失败项目、镜像 ID 与原光盘脚本摘要。使用原 `run_case("native/claude", ...)`，省去与其他项目的并发，运行前独占创建单次标记。只从捕获的异常流选取异常类和白名单文件行号，禁止写入原始流，另存于首装证据目录。宿主仅用合成异常检查提取与重复启动拦截，未在宿主执行回放。
+
+23:21 第一个入口从 E 盘直接加载 `guard.ps1` 时被 PowerShell 签名检查拒绝，未进入容器或消耗诊断次数。改用 `AISC_D130B\verify.cmd`，只读介质 `fresh002-d130b.iso` SHA256 `176963debe0c2a1a44553e952efe57097ac6e635880cebed2f3d26ba47a2694c`。沿用首装方式，在来宾临时目录逐项验证四个文件，保留原执行策略。两版诊断逻辑相同，`one.py` 的 SHA256 为 `327f0ec5579de1a28402afc2326252a9bbc917d3ab89daaaf6759c86b161f75c`。
+
+23:22 主开发运行 `E:\verify.cmd`，基本会话观察到 `[D130] one isolated native/claude run started`。仅此一次回放。23:25 读到 `[D130] {"exit": 0, "frames": [], "errors": [], "status": "PASS"}`。单独结果位于来宾 `C:\AISC-QA\install539-20261226223333\D130-claude-only.json`。原镜像、命令和回放判据保持一致，独立运行未复现。并发负载、菜单等待或路由行为均未定位为根因。首测 FAIL 仍有效，未修改程序或测试，未追加第二次诊断。
+
+23:26 Docker Desktop 容器列表为空，已恢复 E 盘 AISC_NET539，D 盘 AISC_FRESH539 未动。宿主 `F:\AISC-QA\Evidence\fresh002-network.log` 显示基线 Off，fresh-001 Saved，fresh-002 Running、Default Switch 已连接、IPv4 一条、出站 ACL 55 条。未操作日常主机 Docker。
+
+后续建议先单独裁定默认用例内的故障范围和原并发条件下的诊断。保留首测，按候选、镜像和报告摘要关联新证据，至少保留失败类型与行号。若仍未复现，按本批门禁决定后续，单项成功不能抵消首测失败或代替 Recovery 前置条件。
