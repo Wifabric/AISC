@@ -13,20 +13,12 @@ for file in $sources; do
     fi
 done
 
-# Plugin downloads immediately follow install in the same layer.
-refresh=yes
-if [ "$1" = download ]; then refresh=no; fi
 while :; do
     for attempt in 1 2 3; do
         echo "apt $1: $source_host ($attempt/3)" >&2
-        if { [ "$refresh" = no ] || apt-get -o APT::Update::Error-Mode=any update; } && apt-get "$@"; then
+        if apt-get -o APT::Update::Error-Mode=any update && apt-get "$@"; then
             exit 0
         fi
-        # Only unpack files from a single successful download.
-        if [ "$1" = download ]; then
-            for package in "$@"; do rm -f ./"${package}"_*.deb; done
-        fi
-        refresh=yes
         if [ "$attempt" != 3 ]; then sleep 3; fi
     done
     if [ "$source_host" = "$official" ]; then

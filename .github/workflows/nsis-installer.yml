@@ -81,7 +81,7 @@ jobs:
           python packaging/artifact.py verify --bundle workbench/src-tauri/nsis/bundle/aisc-bundle
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content workbench/src-tauri/nsis/bundle/aisc-bundle/config/versions.env |
-            Select-String -Pattern '^(CODEX_VERSION|CLAUDE_CODE_VERSION|ZSH_VERSION|YAZI_VERSION)='
+            Select-String -Pattern '^(CODEX_VERSION|CLAUDE_CODE_VERSION|YAZI_VERSION)='
           Get-ChildItem workbench/src-tauri/nsis/bundle/aisc-bundle | Select-Object -First 5 Name
 
       - name: Set up Node
