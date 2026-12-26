@@ -254,6 +254,12 @@ decision|D-141|guest|2.2.3-internal.540|主开发|Fresh:C:/AISC Workbench|选 A�
 
 按[T12 两组入口](batches/b1/owners/wangyuncepu/tickets/T12.md)实施。cc-switch 版本差异单独跟踪，既有机制和检查不变。保留 .540 首次构建 FAIL，新候选实测另行安排。本次不含远端构建和实机复测。
 
+### D-143 · U-99 · 构建无标签内部候选
+
+2026-12-27 · 主开发原话「选 A，严格按照 version-cycle 继续 AISC 2.2.3 Batch 1 验收，授权推送集成分支并触发无标签内部候选构建，不合入 develop、不打标签、不发布。」
+
+在 [D-142 本地整改](batches/b1/evidence/T12/u99.md) 基础上，仅推送 `2.2.3-wangyuncepu-integration`，在该分支手动触发一次 `nsis-installer.yml`。核对同一提交的构建、安装包、资源摘要及 CI 迁移报告。保留 .539 首测及 .540 无缓存构建 FAIL。新来宾、首装、实机复测及故障注入另行裁定。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
