@@ -151,3 +151,14 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 - 首测辅助联网检查访问 Debian 主仓 bookworm 的 InRelease，HTTPS 请求在 15.971 秒后超时，curl 28 未收到数据。同期宿主同一路径返回 200。该探针与项目两项预检分开记录。
 
 22:29:54 主开发在新克隆启动只读光盘 AISC_NET539 上的 `net.cmd`，无网络配置变更。复查 `deb.debian.org` 的 bookworm 主仓 HTTPS、HTTP 及 bookworm-security 安全仓 HTTPS，三次 HEAD 均返回 200，分别约 1.46、0.57、1.33 秒。见来宾 `C:\AISC-QA\net539-24527-31633.txt`。此项核实来宾 Windows 对外访问，不验证 Docker 构建期下载或长期稳定性。
+
+## D-128 · fresh-002 简体中文首装与首次构建
+
+2026-12-26（UTC+8），[主开发授权](../../../../DECISION.md)仅限此克隆、此版本及安装目录。只读光盘 AISC_FRESH539 为 `F:\AISC-QA\Media\fresh002-install539-v2.iso`，SHA256 `9b53fe9987cca119a3c182a67b92c0e79acb082683d015f1521be9c807d119e7`。原始安装器及候选清单沿用[运行 51953925398 第 1 次](../../acceptance.md)，D-128 记录取自集成分支提交 `4e7bc51d`。
+
+- 22:33:33 主开发在来宾基本会话启动 `D:\fresh.cmd`，确认「已启动 fresh.cmd，确认由你接手 .539 安装向导并启动」。来宾证据目录 `C:\AISC-QA\install539-20261226223333`。入口复核 Console、无重定向、排除基线和上一克隆，空闲 Linux 引擎、readiness、候选预检、目标标签为空和两次决策校验均通过。
+- 安装语言中文（简体），目录 `C:\AISC Workbench`，向导显示需要 421.6 MB，可用 120.9 GB。检测出已有 Python CLI，提示跳过向 PATH 添加安装目录，路径提示仍有连续分隔符。未独立复查安装后 PATH。22:38 安装成功，保留默认启动和桌面快捷方式，桌面图标出现，Workbench 自动打开。
+- 22:39 展开诊断，CLI 来自 `\\?\C:\AISC Workbench\aisc.exe`，0.3.2、随包、Serve 4、资源匹配。选择本机空目录 `C:\Users\AiscQA\Documents\b1-539`，Docker、工作区、网络和运行时冲突检查通过。仅镜像报 `AISC_ERR_IMAGE_NOT_FOUND`，启动按钮禁用。重建框明确本机 `super-claude:latest` 不存在，保留默认不使用构建缓存，确认构建。
+- 22:40 回看控制台，仍停在第二次决策验证后。自动启动的 Workbench 可能使 `Start-Process -Wait` 继续等待。若退出时镜像已存在，`guest.ps1` 可跳过缺镜像的交互提示直接进入 `-Full`。在获得进一步裁定前保留 Workbench 运行，不操作原控制台。界面资源匹配不能替代脚本逐文件校验。
+
+22:41 已使用固定摘要 `sha256:bc0a2afd3b74ce12222fc8bab99271e66257f021078f5f4a5d687a77d280c1d9` 的 Node 基础镜像，进入 desktop-linux 构建。22:42 传输上下文 380.14 MB，步骤 2/71 复制 `build-apt.sh` 完成。22:43 主包从清华源取回 138 MB（35 秒）并解包中。主开发已另行裁定 D-129，完整检查以本次镜像构建成功为前提。
