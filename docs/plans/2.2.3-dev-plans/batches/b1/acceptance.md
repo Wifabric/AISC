@@ -1,6 +1,6 @@
 # b1 内部候选验收记录
 
-2026-12-25 · GitHub 托管的隔离 Windows 运行器，均为手动无标签构建，发布任务跳过。以下运行均为 attempt 1。不同包分别记账。
+2026-12-25 至 2026-12-27 · GitHub 托管的隔离 Windows 运行器，均为手动无标签构建，发布任务跳过。以下运行均为 attempt 1。不同包分别记账。
 
 | 构建 | 提交 | 首测结果 | 处理 |
 |---|---|---|---|
@@ -10,6 +10,7 @@
 | [internal.537](https://github.com/Wifabric/AISC/actions/runs/51803536345) | 77c20a60 | 9/9 首测通过，无人工干预 | 仅确认同包 CI 迁移路径 |
 | [internal.538](https://github.com/Wifabric/AISC/actions/runs/51815232964) | fcc1a8a1 | CI 迁移 9/9 通过，来宾完整构建失败 | [原始记录](evidence/T12/lab.md)保留，U-97 整改后换包 |
 | [internal.539](https://github.com/Wifabric/AISC/actions/runs/51953925398) | 4420b8b4 | CI 迁移 9/9 首测通过，无人工干预 | 本地复算一致，D-127 来宾预检通过，D-128 中文首装与构建成功，D-129 Fresh 13/14，native/claude FAIL |
+| [internal.540](https://github.com/Wifabric/AISC/actions/runs/51989777232) | 7e4b4a4c | CI 迁移 9/9 首测通过，无人工干预 | D-139 本地复算一致，U-98 两份路由文件清单已核对，来宾 Fresh 未运行 |
 
 ## 安装包 SHA256
 
@@ -52,3 +53,22 @@
 `scripts/acceptance/candidate.py` 复算与 ci.json 逐字段相同。覆盖同版、2.1.19、2.2.2。构建、首装、拒绝覆盖、取消后保持、确认卸载、分开安装、恢复数据、文件冲突和回滚均为 PASS。previous_preview、automation、desktop、recovery、manual 均为 NOT RUN，decision 为 PENDING。
 
 宿主介质 `F:\AISC-QA\Media\51953925398-1`，报告及复算 `F:\AISC-QA\Evidence\51953925398-1-reports`。按 [D-127 预检记录](evidence/T12/lab.md)保留 .538 的保存状态，.539 在 fresh-002 通过 readiness 和 guest Preflight，Fresh 返回 AUTH_REQUIRED。按 [D-128 首装记录](evidence/T12/lab.md)在同一来宾安装并自动启动，CLI 0.3.2 随包，Serve 4，资源匹配。无缓存构建 1389.2 秒成功，复检 5/5。按 D-129 执行完整检查，首测 13/14，唯一失败为 native/claude。两项 Codex 故障回退通过。首测与授权偏差见[来宾记录](evidence/T12/lab.md)。D-130 在原镜像单独回放一次 native/claude，退出 0，未复现。[D-131 同镜像原并发诊断](evidence/T12/u98.md) 13/14，native/claude 重排子进程等待超过 30 秒。[D-132 分步对照](evidence/T12/u98.md)单跑 1/1、三线程 14/14 通过，两次均实际命中模拟失败并验证旧路由恢复，未复现超时。[D-133 首轮](evidence/T12/u98.md) 13/14，原重排通过，Claude 菜单选择断言失败，未追加第二轮。[D-134 菜单单跑](evidence/T12/u98.md) 1/1 通过，未复现 D-133，重排超时单独跟踪。[D-135 三线程](evidence/T12/u98.md) 13/14，重排与菜单通过，Claude 流式请求阶段等待放行超时且请求记录断言失败。[D-136 三线程](evidence/T12/u98.md) 14/14，模拟上游等待约 18.071 秒，两轮请求各一次且匹配。[D-137 静态审查](evidence/T12/u98.md)已核对同序同步和放行超时的影响，无新增实测。[D-138 本地整改](evidence/T12/u98.md)已合入 `8bd422c3`，合成测试保留了重复和写出失败的证据。仍需新候选验证真实派发和耗时。保留 Fresh 首测 FAIL，恢复和人工验收未完成。
+
+## internal.540 · D-139 · U-98 整改候选
+
+2026-12-27（UTC+8）按 [D-139](../../DECISION.md) 在 `2.2.3-wangyuncepu-integration` 核对干净提交 [7e4b4a4c9d43cf851ca32cf71f3a628fbbca1699](https://github.com/Wifabric/AISC/commit/7e4b4a4c9d43cf851ca32cf71f3a628fbbca1699)。Windows 全量门禁 `bcd535a7b1d4` 通过。Python 2444 项通过、76 项跳过，Rust 442 项通过、5 项忽略，Vitest 1115 项通过。类型检查、614 项依赖摘要及计划一致性检查通过，i18n 孤立键提示仍在。
+
+集成分支由 `263f5071` 快进至 `7e4b4a4c`。02:27 手动触发 [nsis-installer.yml 第 540 次运行，第 1 次尝试](https://github.com/Wifabric/AISC/actions/runs/51989777232/attempts/1)。02:46 [Windows 作业](https://github.com/Wifabric/AISC/actions/runs/51989777232/job/160745085072)成功，发布作业跳过。未合入 develop、未打标签、未发布。远端 develop 前后均为 `6dc9282f`。
+
+| 对象 | SHA256 |
+|---|---|
+| 安装器 2.2.3-internal.540 x64 | `8325035f11575daf9b179a8ed671106b062c98e4c84fd4c37278ac63388da373` |
+| candidate.json，独立取自 Windows 作业日志 | `7671e1a8e40930ac71e91c8d791e03631441c722c62be607dd039532264b1f8a` |
+| 安装包压缩文件 17928713719 | `0f7eaefa904bd21e57aaa8ad418f0e7c65185b95c59a9c72cdce99d572384cc2` |
+| 迁移报告压缩文件 17928504175 | `6ead1fbb475fab230b407138d9c809d266eddaf2d06dbf3490d4e605252656ed` |
+
+宿主介质 `F:\AISC-QA\Media\51989777232-1`，报告及复算 `F:\AISC-QA\Evidence\51989777232-1-reports`。核对两份压缩包的大小、SHA256 和成员名后，`scripts/nsis-candidate.py verify` 校验提交、运行、轮次、清单和安装器通过。CLI 0.3.2，清单 633 项，其中 614 项容器资源与同提交的 vendor 摘要全部匹配。与 .539 对照，容器资源清单仅 `container/aisc-cc-provider` 和 `container/lib/model_routes.py` 两项变化，均与本次提交原始字节的摘要一致。来宾已安装文件仍需核验。
+
+`scripts/acceptance/candidate.py` 复算结果与 ci.json 逐字段一致。覆盖同版、2.1.19、2.2.2，无人工干预。构建、首装、拒绝覆盖、取消后保持、确认卸载、分开安装、恢复数据、文件冲突和回滚均为 PASS。仅用于旧版标签推送的冒烟与覆盖升级步骤按条件跳过。previous_preview、automation、desktop、recovery、manual 均为 NOT RUN，decision 为 PENDING。
+
+[U-98](evidence/T12/u98.md) 仍开放。CI 迁移中的首装通过，尚未执行 .540 来宾预检、首装、镜像构建和 Fresh 完整验收。未更改虚拟机或追加故障注入。.539 Fresh 首测 13/14 FAIL 原样保留。
