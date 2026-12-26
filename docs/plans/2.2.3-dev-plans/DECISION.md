@@ -114,6 +114,12 @@ decision|D-117|guest|2.2.3-internal.538|主开发|Fresh:C:/AISC Workbench|同意
 
 仅将本次验收所在 Windows 宿主的当前账号加入本机 Hyper-V Administrators 组，保留成员资格。该组管理范围覆盖宿主全部虚拟机。本轮首装与联网仍限于 D-117、D-118 指定的克隆和场景。见[权限与控制台复验记录](batches/b1/evidence/T12/lab.md)。
 
+### D-120 · U-95 Fresh 完整检查中的两项 Codex 故障测试
+
+2026-12-26 · 主开发原话「同意，仅授权这两项离线容器故障测试，随 Fresh 完整检查执行」
+
+仅补充 D-117 的两项例外。限 fresh-001 的 2.2.3-internal.538 镜像构建成功、虚拟机断网且 Workbench 完全退出后，随 Fresh 的 `preview.ps1 -Full` 执行 [Codex 启动回退测试](../../../scripts/acceptance/codex_startup.py)中的安装锁占用和复制超时。[执行器](../../../scripts/acceptance/collect_evidence.py)使用一次性容器、禁用网络和拉取、只读挂载测试材料。未授权在宿主注入、卸载、其他故障场景或其他克隆。结果见[实机记录](batches/b1/evidence/T12/lab.md)。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
