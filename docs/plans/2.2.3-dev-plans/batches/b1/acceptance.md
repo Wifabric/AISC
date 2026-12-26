@@ -11,6 +11,7 @@
 | [internal.538](https://github.com/Wifabric/AISC/actions/runs/51815232964) | fcc1a8a1 | CI 迁移 9/9 通过，来宾完整构建失败 | [原始记录](evidence/T12/lab.md)保留，U-97 整改后换包 |
 | [internal.539](https://github.com/Wifabric/AISC/actions/runs/51953925398) | 4420b8b4 | CI 迁移 9/9 首测通过，无人工干预 | 本地复算一致，D-127 来宾预检通过，D-128 中文首装与构建成功，D-129 Fresh 13/14，native/claude FAIL |
 | [internal.540](https://github.com/Wifabric/AISC/actions/runs/51989777232) | 7e4b4a4c | CI 迁移 9/9 首测通过，无人工干预 | D-139 本地复算一致，U-98 两份路由文件清单已核对，[D-140 来宾预检](evidence/T12/lab.md)通过，D-141 首装及启动成功，无缓存构建 59/71 FAIL，U-99，完整检查未执行 |
+| [internal.541](https://github.com/Wifabric/AISC/actions/runs/52006932601) | 5ed28c57 | CI 迁移 9/9 首测通过，无人工干预 | D-143 本地复算一致，U-99 构建材料已核对，来宾预检、首装、无缓存构建和 Fresh 完整检查均未执行 |
 
 ## 安装包 SHA256
 
@@ -75,4 +76,25 @@
 
 ### D-142 · U-99 本地整改
 
-[U-99](evidence/T12/u99.md) 已在本地集成分支改用 Debian apt 安装 zsh 和两项插件。新候选构建与实机复测为 NOT RUN，.540 首次构建仍为 FAIL。cc-switch 版本差异按 [U-100](../../BLOCKED.md) 单独跟踪。
+[U-99](evidence/T12/u99.md) 已在本地集成分支改用 Debian apt 安装 zsh 和两项插件。D-142 时新候选构建与实机复测为 NOT RUN，.540 首次构建仍为 FAIL。cc-switch 版本差异按 [U-100](../../BLOCKED.md) 单独跟踪。
+
+## internal.541 · D-143 · U-99 整改候选
+
+2026-12-27（UTC+8）按 [D-143](../../DECISION.md) 在 `2.2.3-wangyuncepu-integration` 由 `7e4b4a4c` 快进至 `5ed28c57ae08e3c6049e7b1d65b4a9896d01cdb3`。本机 Windows 全量门禁 `7d61874a6446` 对该提交通过，Python 2458 项通过、76 项跳过，Rust 442 项通过、5 项忽略，Vitest 1115 项通过，类型、614 项依赖摘要及计划检查通过。保留编译、测试警告及已有 i18n 孤立键。
+
+04:51 手动触发 [nsis-installer.yml 第 541 次运行，第 1 次尝试](https://github.com/Wifabric/AISC/actions/runs/52006932601/attempts/1)，05:10 [Windows 作业](https://github.com/Wifabric/AISC/actions/runs/52006932601/job/160799984283)成功。事件为 `workflow_dispatch`，核对分支与提交一致。发布作业和旧版标签路径的冒烟、覆盖升级及对应证据上传按条件跳过。未打标签、未发布，远端 develop 前后均为 `6dc9282f`。
+
+| 同一轮产物 | SHA256 |
+|---|---|
+| 安装器 2.2.3-internal.541 x64 | `3fe6664bacdabf945b07c724f5b79095ff8f9db552bb5220866b34f42aea2af4` |
+| candidate.json，独立取自 Windows 作业日志 | `ef150720dfd6bbae2892c4055a2d25f711212aef4c793f9958d127ce0a47cd37` |
+| 安装包压缩文件 17935029643 | `f46ef68baea49cbe08886de7cf3e4b76f73db2ad22015e79235d8a3a10af1897` |
+| 迁移报告压缩文件 17936335177 | `ba0066fabf0197f225888a54e5ce402a45f3757ea9fb3a1f8f3ec102c5650421` |
+
+宿主介质 `F:\AISC-QA\Media\52006932601-1`，报告与复算 `F:\AISC-QA\Evidence\52006932601-1-reports`。核验两个压缩包的字节数、摘要和成员名后，`scripts/nsis-candidate.py verify` 校验提交、运行、轮次、清单和安装器通过。CLI 0.3.2，资源清单 633 项，614 项 vendor 摘要全部匹配。与 .540 对照，仅 `aisc.exe`、`config/versions.env`、`container/Dockerfile`、`container/lib/build-apt.sh`、`vendor/checksums.txt` 五项摘要变化。前三份配置及构建文本与 Git 原始字节相符，校验表与 Windows 检出一致，归一化换行后与 Git 内容相符。cc-switch 清单未变，U-100 单独跟踪。
+
+首次额外对照误将 `aisc-bundle/manifest.json` 列为应变化项，检查中止。`packaging/artifact.py` 仅向该文件写入格式和兼容 CLI 版本。按同提交的 `_write_manifest` 重建后，与 .540、.541 的记录均相符。改为核对实际五项变化后重新执行校验通过，候选和 CI 报告均未修改。
+
+`scripts/acceptance/candidate.py` 本地复算与 ci.json 逐字段一致。基线为同版、2.1.19 和 2.2.2。构建、首装、拒绝覆盖、取消后保持、确认卸载、分开安装、数据恢复、文件冲突和回滚 9/9 首测通过，无人工干预。previous_preview、automation、desktop、recovery、manual 均为 NOT RUN，decision 为 PENDING。
+
+尚未在来宾预检或安装 .541。[U-99](evidence/T12/u99.md) 的首次无缓存构建、Debian 包版本和插件实测，以及 [U-98](evidence/T12/u98.md) 的实际派发与耗时复验仍待执行。.539 Fresh 首测 13/14 FAIL 和 .540 构建 FAIL 均保留。Batch 1 停在阶段 2 验收门。
