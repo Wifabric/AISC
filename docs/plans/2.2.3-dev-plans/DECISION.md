@@ -94,6 +94,20 @@ decision|D-109|batch|2.2.3|主开发|b1 plan 01a 01b 01c 02a 02b 02c 03a 03b|正
 
 按 D-114 原话第三项 A 并入 T12。预检原先拒绝 internal.537，仅识别 VMware 和 Preview 标签。保留原 Preview 保护，增加无标签候选身份校验、Hyper-V 身份及检查点克隆。安装路径授权、故障注入控制、首测记录和人工签收继续生效。未授权发布或合入 develop。
 
+### D-117 · U-95 首台克隆的 Fresh 安装
+
+2026-12-26 · 主开发原话「同意仅在 fresh-001 安装 2.2.3-internal.538 到 C:\AISC Workbench，执行 Fresh 验收」
+
+decision|D-117|guest|2.2.3-internal.538|主开发|Fresh:C:/AISC Workbench|同意仅在 fresh-001 安装 2.2.3-internal.538 到 C:\AISC Workbench，执行 Fresh 验收
+
+仅适用于[首台克隆和对应候选](batches/b1/evidence/T12/lab.md)。先通过基本控制台预检并复核同包身份。未授权其他克隆、卸载、故障注入或发布。
+
+### D-118 · U-95 Fresh 镜像构建期间的网络
+
+2026-12-26 · 主开发原话「允许仅 fresh-001 在构建期间受限联网，完成后断开」
+
+仅供该克隆在 Workbench 首次构建镜像时下载依赖。限制来宾访问宿主及内网，构建结束或中止立即断开并复核。基线保持关机。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。

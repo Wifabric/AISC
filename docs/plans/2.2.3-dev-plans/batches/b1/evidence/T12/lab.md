@@ -40,4 +40,10 @@ CI 迁移 9/9 通过。基线和宿主分别运行 `scripts/nsis-candidate.py ve
 
 首台克隆断网，基线保持关机。仅在克隆基本会话中启动 Docker Desktop，使用 PowerShell 7 运行只读数据光盘上的 `check.ps1`。先验证基线 UUID 被拒绝，再执行 `readiness.ps1` 和 `guest.ps1 -Scenario Preflight`。本机辅助脚本在 `F:\AISC-QA\Setup\fresh-media-01`，来宾报告在 `C:\AISC-QA\checks-<时间>`。预检后弹出光盘。
 
-预检结果待核对。即使 Fresh 返回 `AUTH_REQUIRED`，仍须由主开发针对本候选和 `Fresh:C:/AISC Workbench` 作出独立裁定。首装、恢复、镜像重试、限额盘以及人工签收未完成。不记整批通过。
+首测时 PowerShell 7.6.0 拒绝加载未签名的光盘脚本，尚未执行来宾预检。保留首测记录 `fresh-console-01.md`。在[主开发 D-117、D-118 裁定](../../../../DECISION.md)后，换入只读 `fresh-acceptance-02.iso`。仅在本克隆的基本会话运行 `D:\go.cmd`。入口将脚本复制到来宾临时目录并核验 SHA256，使用现有执行策略。核对预检、授权及安装路径后才可启动 Fresh。构建缺失镜像期间才允许受限联网，结束或中断后立即断开。
+
+宿主执行 `scripts/acceptance/decision.py` 核对 D-117，允许 .538 的 `Fresh:C:/AISC Workbench`，拒绝 E 盘、ImageRetry、LowSpace 及 .537。该脚本不校验克隆身份，来宾入口另核对上表 UUID。
+
+按主开发要求保留当前宿主 Windows 账号对 fresh-001 的单机 VMConnect 授权，未修改全局用户组。授权从 0 变为 1，见 `fresh-console-access-01.log` 和 `fresh-access-02.log`。普通权限窗口通过名称、GUID 及实际宿主名查找该虚拟机均被拒绝。保留原管理员基本会话，自动化工具可查看该窗口，无法向它输入。
+
+首装、恢复、镜像重试、限额盘以及人工签收未完成。不记整批通过。
