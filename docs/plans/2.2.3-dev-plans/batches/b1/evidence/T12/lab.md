@@ -208,3 +208,7 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 23:26 Docker Desktop 容器列表为空，已恢复 E 盘 AISC_NET539，D 盘 AISC_FRESH539 未动。宿主 `F:\AISC-QA\Evidence\fresh002-network.log` 显示基线 Off，fresh-001 Saved，fresh-002 Running、Default Switch 已连接、IPv4 一条、出站 ACL 55 条。未操作日常主机 Docker。
 
 后续建议先单独裁定默认用例内的故障范围和原并发条件下的诊断。保留首测，按候选、镜像和报告摘要关联新证据，至少保留失败类型与行号。若仍未复现，按本批门禁决定后续，单项成功不能抵消首测失败或代替 Recovery 前置条件。
+
+## 2026-12-26 至 27 · D-131 原并发诊断
+
+23:32:11 至 23:41:31，主开发启动 AISC_D131 的 parallel.cmd。fresh-002 原 .539 镜像执行完整三线程回放一轮，13/14 通过，唯一失败仍为 native/claude。重排与旧路由恢复场景的子进程等待超过 30 秒。详见 [U-98 脱敏报告、时序及调用栈](u98.md)。未启动第二轮，未改验收判据，首测 FAIL、guest.json 和 D-130 摘要未变。结束时无运行容器及验收容器、卷残留。次日 00:17 已恢复 E 盘 AISC_NET539，保留 D 盘及来宾联网。待裁定分步诊断，Recovery 仍阻塞。
