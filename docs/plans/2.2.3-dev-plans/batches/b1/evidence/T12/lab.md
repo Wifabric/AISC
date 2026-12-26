@@ -162,3 +162,35 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 - 22:40 回看控制台，仍停在第二次决策验证后。自动启动的 Workbench 可能使 `Start-Process -Wait` 继续等待。若退出时镜像已存在，`guest.ps1` 可跳过缺镜像的交互提示直接进入 `-Full`。在获得进一步裁定前保留 Workbench 运行，不操作原控制台。界面资源匹配不能替代脚本逐文件校验。
 
 22:41 已使用固定摘要 `sha256:bc0a2afd3b74ce12222fc8bab99271e66257f021078f5f4a5d687a77d280c1d9` 的 Node 基础镜像，进入 desktop-linux 构建。22:42 传输上下文 380.14 MB，步骤 2/71 复制 `build-apt.sh` 完成。22:43 主包从清华源取回 138 MB（35 秒）并解包中。主开发已另行裁定 D-129，完整检查以本次镜像构建成功为前提。
+
+## D-128 · U-97 来宾无缓存构建详情
+
+以下为 fresh-002 的 Workbench 实时详细日志观察。沿用原始候选、原始 Dockerfile 和既有网络，未手动换源或补包。步骤为 71 步，较 .538 新增复制依赖脚本，按依赖名称对照。
+
+- 22:45 构建约 344 秒时摘要仍显示「准备构建」和已完成的 380.14 MB 上下文传输，详情已在解包。记录显示滞后，未据此判定卡死。22:49 复核 BuildKit #8，清华源下载第 1/3 轮，两个 zsh 插件共 56.7 kB，均执行 `dpkg -x`，#8 DONE 378.4s。随后见使用版本及架构匹配的 npm 离线包。
+- 22:51 至 22:52，.538 两次失败的 Python 层在本包为 51/71（#55）。清华源取回 5221 kB，完成 pip、venv 等配置并进入后续层。
+- 22:52 至 22:53，zsh 编译依赖（#63）的清华源第 1、2 轮三个 InRelease 均报 HTTP 403。第 3 轮取得索引后，多个软件包仍报 403，含 gcc、make、build-essential 和 libncurses-dev。日志在层内 14.01 秒显示 `apt: mirrors.tuna.tsinghua.edu.cn failed, switching to deb.debian.org`，14.02 秒开始官方源 1/3。重新拉取 bookworm、bookworm-updates、bookworm-security 的 InRelease 及包索引（9427 kB），18 秒取回 63.4 MB 软件包并开始解包。来宾实际触发回退，未跳过签名验证。403 的响应方未定。
+
+- 22:55 编译 zsh，22:57 见 71/71 DONE 后开始导出。23:01 见临时镜像命名。23:02 Workbench 报告 `super-claude:latest` 构建完成 100%，1389.2 秒，`sha256:f45c804a0bbb51fe0ff1a645513e200746d55455841a376d25d78d6469614ff7`，没有旧镜像需要清理。构建期间保留 cc-switch 使用 Dockerfile ARG 默认值的提示。
+- 23:03 关闭构建结果后自动复检，五项均通过，启动按钮可用。未启动业务工作区。来宾 Docker Desktop 本地镜像详情核实标签和 ID 前缀 `f45c804a0bbb`，3.83 GB，107 层。此处通过的是首次真实无缓存构建，不覆盖保留旧镜像、手动中断与恢复或英文提示。
+
+## D-129 · .539 Fresh 完整检查
+
+23:03 镜像成功后从来宾 AISC Workbench 托盘菜单选择退出。保留来宾联网和原脚本进程，未在命令窗口输入。
+
+23:04:18 至 23:13:42（本地时间）。脚本自动继续至 `preview.ps1 -Full`。来宾 `C:\AISC-QA\install539-20261226223333\scenario` 保留原始 `first.json` 和 `guest.json`，通过 VMConnect 来宾记事本核对。Docker Desktop 实际出现三个并发 preview-qa 容器，抽查 native/codex 的网络为 none、端口为空，/qa/accept 挂载 ro、RW=false。结束时容器列表为空。
+
+安装进程退出码 0，安装器、注册表、产品版本和清单身份匹配。脚本通过 633 项资源校验，工作台程序 SHA256 `ae3493fe646526520914e9273c5066e63e03a110fdf84fae6950d679eda1a38d`。CLI 与资源包 0.3.2，artifact_verify PASS。镜像 ID 与构建结果一致，Claude Code 2.1.346、Codex 0.177.4、cc-switch 5.13.0、zsh 5.9.2、yazi 26.9.1、mihomo 1.19.33。
+
+| full 首测 | 结果 | 观察 |
+|---|---|---|
+| Codex 和 manual 启动及默认项删除后启动 | 4/4 PASS | 15.45、31.56、15.58、34.12 秒 |
+| 默认 GitHub MCP 保留自定义、禁用和删除状态 | 2/2 PASS | 16.55、21.58 秒 |
+| Codex 安装锁占用、复制超时 | 2/2 PASS | 回退状态 71、72，分别 120443、120127 ms |
+| native/claude | FAIL | 146.01 秒，exit_code=1，无 observed |
+| native/codex | PASS | 354.42 秒，两轮命中 A/model-A、C/model-X，empty_queue_hits=0 |
+| cold/fresh、implicit、single、empty | 4/4 PASS | 46.88、113.02、119.34、94.8 秒 |
+
+总计 13/14，未运行项为空。首测 FAIL，无人工干预，unmodified_pass=false。guest.json 的 Fresh 状态为 FAIL。不得作为 Recovery 的 PENDING 输入。未执行卸载或桌面恢复。
+
+**授权偏差**。执行前只核对了 full 增加的两项 Codex 故障，遗漏了常规 [原生路由回放](../../../../../../../tests/integration/docker/replay_native_route.py)内的故障模拟。两条原生用例随原脚本执行，已超出 D-129 所列两项范围。Codex 包含容器内端口占用、切换和回滚失败、状态不可读、配置偏差、队列变更和模拟上游失败。Claude 的停止点未知。未修改真实账号、宿主网络或安装文件。已向主开发说明，未重跑整套。后续执行前须核对默认与附加用例实际行为。
