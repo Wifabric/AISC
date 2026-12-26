@@ -1,0 +1,43 @@
+# T12 · internal.538 隔离验收记录
+
+2026-12-26 · [D-115、D-116](../../../../DECISION.md) · [克隆步骤](hyperv.md) · [控制台预检](guest.md) · [安装和恢复条件](guard.md)
+
+## 同包依据
+
+[Actions 51815232964，第 1 次](https://github.com/Wifabric/AISC/actions/runs/51815232964/attempts/1) 对应提交 `fcc1a8a1b32571a4b7ae0a191579d2a4f0d9b3af`、Workbench `2.2.3-internal.538` 和 CLI `0.3.2`。安装器与清单在来宾 `C:\AISC-QA\51815232964-1`，源码在 `C:\AISC-QA\AISC`。预检应使用从该次运行独立取得的参数。
+
+| 文件 | SHA256 |
+|---|---|
+| candidate.json | `148426814de67e3cdf3c3aa80c2c92f51ae423ae0a7af8f09eb0458db181979f` |
+| AISC Workbench_2.2.3-internal.538_x64-setup.exe | `7aacd245b2a0a72013c61f0e784f08d8b06c30e4d523a719528d8d4b4ff914ff` |
+
+CI 迁移 9/9 通过。基线和宿主分别运行 `scripts/nsis-candidate.py verify` 成功。宿主在本工作树加载 `scripts/agent-env.ps1`，确认导入来自本仓 `src/aisc` 后运行 `python -m pytest -q tests/test_clone_hyperv.py tests/test_guest_acceptance.py tests/test_nsis_candidate.py`，43 项通过。模拟测试不能代替实机。
+
+宿主集成分支在上述提交执行 `pwsh -NoProfile -File scripts/agent-gates.ps1 -Scoped`，退出 0，记录为 `.tools/gates/556d3899339b/gate.log`。Python 2373 通过、76 跳过，Rust 441 通过、5 忽略，Vitest 1107 通过。类型、文档链接及计划一致性检查通过。此次检查未在宿主运行安装器。
+
+## 宿主与来宾
+
+- 宿主工作目录为 `F:\AISC-QA`，原始日志只留本机 `Evidence` 子目录。基线 `AISC-QA-Win11` 为第二代虚拟机，6 核、固定 12 GiB、动态 160 GiB 磁盘，启用嵌套虚拟化、Secure Boot 和 vTPM。
+- 验收账号为来宾本地管理员 `AiscQA`。宿主凭据存放在家目录仓根下的 `secrets/aisc-qa/AiscQA.clixml`，仅供该机保存凭据的 Windows 用户使用。用户名与受 Windows DPAPI 保护的密码由 PowerShell 保存。该目录已被 Git 忽略。不要把凭据文件复制到虚拟机、光盘、仓库或报告，不在命令行、日志或聊天中展开密码。登录克隆使用 VMConnect 基本会话。
+- Windows 11 专业版 x64 10.0.26300，WebView2 159.0.4402.78，PowerShell 7.6.0，Python 3.12.10，Git 2.56.1，Node 22.24.0。离线安装 CLI 开发依赖，Workbench 的 `npm ci --offline` 安装 214 包。
+- WSL 3.0.5、Docker Desktop 4.103.0、本地 `desktop-linux` 引擎 29.10.2。基线使用独占临时镜像在无网络、只读、无额外能力的 Linux 容器中运行 `uname -a`，内核为 `6.18.58.1-microsoft-standard-WSL2`。退出 0，已清理容器及镜像。见 `probe-20261226132539.log`。
+
+## 首测和干预复核
+
+1. 初查发现增强会话和一个 RDP 剪贴板进程。切换至基本会话后，来宾报告 `console`、零映射盘、零 RDP 剪贴板进程。仅在来宾内停止并禁用 `vmicrdv`，宿主全局策略未改。未读取剪贴板内容。见 `baseline-audit-20261226132649.log` 和 `console-guard-20261226133814.log`。
+2. 断网、卸载 ISO、确认未装 Workbench 且引擎空闲后正常关机。建立唯一 `Clean` 检查点。首次即时读回报错，未重建。独立进程复核基线与检查点均为 Off，磁盘有效。见 `clean-checkpoint-01.log`、`clean-inspect-01.log`、`clean-readback-02.log`。
+3. `clone-hyperv.ps1 -WhatIf` 通过且未写目标。正式导出和复制导入至 `F:\AISC-QA\fresh-001`。目标磁盘无父盘依赖，未共享，自动启动和自动检查点均已关闭。见 `fresh-dry-01.log`、`fresh-clone-01.log`、`fresh-verify-01.log`。
+4. **身份冲突**。原生导入分配了新 VM ID，但两套独立配置的 BIOS UUID 一致。`check-identity.ps1` 检查的是来宾 `Win32_ComputerSystemProduct.UUID`。仅查 VM ID 无法阻止误用基线 UUID。初测 `identity-red-01.log` 退出 1，`identity-compare-01.log` 排除了读错检查点和磁盘共享。
+5. 在关机状态下仅对这台克隆按[微软的 BIOS GUID 修改说明](https://learn.microsoft.com/en-us/windows-server/manage/windows-admin-center/use/vm-conversion-extension-faq)操作。辅助脚本首次解析失败，随后无花括号的参数被拒绝，使用带花括号的新 GUID 后成功。重新核验两台 VM 的 ID、磁盘和 BIOS UUID 均不同。仅启动克隆，约 38 秒收到心跳，基线仍 Off。见 `fresh-uuid-02.log`、`fresh-uuid-03.log`、`fresh-verify-02.log` 和 `fresh-heartbeat-01.log`。仓内克隆脚本尚未修复，每个新副本都需要重复核对。
+
+| 对象 | Hyper-V ID | 来宾 BIOS UUID |
+|---|---|---|
+| AISC-QA-Win11 | `8a61ac19-9376-46c5-8eb4-4801c21b87ab` | `03AE47BF-3AB5-4604-A868-68615CB59ABF` |
+| Clean 检查点 | `f2bb601e-6a09-4cb3-a5e0-ec6f7a3539dd` | 与基线相同 |
+| fresh-001 | `68a333ab-d3f0-4857-98b1-fc7252407118` | `68E36CB5-CF49-4A8E-8067-1A428B9E94FB` |
+
+## 来宾验收
+
+首台克隆断网，基线保持关机。仅在克隆基本会话中启动 Docker Desktop，使用 PowerShell 7 运行只读数据光盘上的 `check.ps1`。先验证基线 UUID 被拒绝，再执行 `readiness.ps1` 和 `guest.ps1 -Scenario Preflight`。本机辅助脚本在 `F:\AISC-QA\Setup\fresh-media-01`，来宾报告在 `C:\AISC-QA\checks-<时间>`。预检后弹出光盘。
+
+预检结果待核对。即使 Fresh 返回 `AUTH_REQUIRED`，仍须由主开发针对本候选和 `Fresh:C:/AISC Workbench` 作出独立裁定。首装、恢复、镜像重试、限额盘以及人工签收未完成。不记整批通过。

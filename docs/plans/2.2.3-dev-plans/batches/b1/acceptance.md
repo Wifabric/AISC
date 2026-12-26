@@ -23,3 +23,5 @@
 通过项为 build、fresh、reject_overwrite、cancel_unchanged、confirm_uninstall、separate_install、data_restore、file_conflict、rollback。CI 为 PASS。整套 automation、desktop、recovery、manual 仍为 NOT RUN，decision 为 PENDING。不能据此放行发布。详见[手测计划](../../HANDTEST.md)与[剩余事项](../../BLOCKED.md)。
 
 2026-12-26 · [Batch 1 验收整改、双线复核及未验边界](remediation.md)。原始结果保留。
+
+2026-12-26 · [internal.538 的独立 Hyper-V 实测与后续入口](evidence/T12/lab.md)。保留上方 .537 历史结果，分包核验。Batch 1 验收仍未完成。
