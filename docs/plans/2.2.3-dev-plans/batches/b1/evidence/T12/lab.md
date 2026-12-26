@@ -1,6 +1,8 @@
 # T12 · internal.538 隔离验收记录
 
-**当前网络（D-122）** · 2026-12-26 19:20 起 fresh-001 持续连接 Default Switch。后文的限时联网与断开均为历史记录。已移除与 Meta 合成地址冲突的出站拒绝规则 918，保留 Meta 本地网段、宿主地址和内网直连限制。现有 55 条规则允许公网 TCP 80、443 及必要的 DHCP、网关 DNS。未设断网计时器。复核网卡 Connected=True、Status=Ok，来宾显示有线连接，IPv4 为 `172.31.121.5`。见宿主 `fresh-net-online-01.log`。持续联网后的复测见下文。
+**当前网络（D-140）** · fresh-003 正在运行，保持 Default Switch 受限联网。fresh-001 和 fresh-002 为 Saved，光盘和网卡配置保留，两台旧克隆均暂停运行。最新核验见本页 D-140。
+
+**历史网络（D-122）** · 2026-12-26 19:20 起 fresh-001 持续连接 Default Switch。后文的限时联网与断开均为历史记录。已移除与 Meta 合成地址冲突的出站拒绝规则 918，保留 Meta 本地网段、宿主地址和内网直连限制。现有 55 条规则允许公网 TCP 80、443 及必要的 DHCP、网关 DNS。未设断网计时器。复核网卡 Connected=True、Status=Ok，来宾显示有线连接，IPv4 为 `172.31.121.5`。见宿主 `fresh-net-online-01.log`。持续联网后的复测见下文。
 
 2026-12-26 · [D-115、D-116](../../../../DECISION.md) · [克隆步骤](hyperv.md) · [控制台预检](guest.md) · [安装和恢复条件](guard.md)
 
@@ -38,6 +40,7 @@ CI 迁移 9/9 通过。基线和宿主分别运行 `scripts/nsis-candidate.py ve
 | Clean 检查点 | `f2bb601e-6a09-4cb3-a5e0-ec6f7a3539dd` | 与基线相同 |
 | fresh-001 | `68a333ab-d3f0-4857-98b1-fc7252407118` | `68E36CB5-CF49-4A8E-8067-1A428B9E94FB` |
 | fresh-002 | `4c6a32b7-c5d5-439b-8ddf-284926eeced6` | `E00DC388-26B7-4699-8E1D-4111BA1C843C` |
+| fresh-003 | `8f7d2912-e085-4185-b42d-0228622c0869` | `5A1BD602-6854-42E5-866D-B8E3A91010BF` |
 
 ## 来宾验收
 
@@ -232,3 +235,23 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 ## 2026-12-27 · D-136 单轮原三线程流式诊断
 
 01:30:26 至 01:37:37，原 .539 镜像三线程 14/14。09 native/claude 192.933 秒通过，原重排 6.979 秒，菜单 B 到 A 通过。第 42 轮等待放行约 18.071 秒，四次路由操作合计 17.469 秒。两轮各一次请求，上游和模型均匹配。见 [D-136 分步计时及摘要](u98.md)。九份旧记录未变，保留首测 FAIL，未重试。无验收容器和卷残留，01:37:52 恢复 E 盘并保持联网。U-98 仍开放。
+
+## D-140 · fresh-003 与 internal.540 预检
+
+2026-12-27（UTC+8）按[主开发裁定](../../../../DECISION.md)复验 [Actions 51989777232 第 1 次](../../acceptance.md)的两份压缩包、安装器、清单及 614 项容器资源，迁移报告复算一致。宿主证据在 `F:\AISC-QA\Evidence` 下，文件名前缀为 `fresh003-`。
+
+- 03:04:33 确认 fresh-002 已 Saved，释放 12 GiB，D、E 盘及 55 条规则保留。未重置旧克隆或修改 .539 首测。fresh-001 维持 Saved。
+- 通过 `clone-hyperv.ps1 -WhatIf` 后从关机的 Clean 导出并复制，03:32:59 完成导入。新盘 `F:\AISC-QA\fresh-003\guest\disks\windows-native.vhdx` 有效，无父盘、无共享。6 个虚拟处理器，12 GiB 静态内存，开启嵌套虚拟化，关闭自动启动及自动检查点。U-96 再次出现，导入的新 VM ID 对应基线的 BIOS UUID。只为关机且断网的 fresh-003 分配新 BIOS UUID，回读结果见上表。见 clone、verify、bios 日志。
+- 03:33:30 从继承的 10 条扩展 ACL 补齐至 55 条，逐字段与两台旧克隆比对，复核宿主地址、直连网段及网关。通过后接入 Default Switch，允许 DHCP、网关 DNS 及公网 TCP 80、443，保持宿主和内网限制，不设断网计时器。
+- 只读光盘 `F:\AISC-QA\Media\fresh003-pre540.iso` 卷标 AISC_PRE540，SHA256 `0d1a03bc2efaec8b0ea50805fae138355feb9438685cdb844411e0bef84e9ce7`。回读五个文件与来源摘要完全一致。预检文件由 `7e4b4a4c` 导出，入口校验光盘脚本、源码摘要、来宾 UUID、基本会话及重定向状态，只调用 readiness 和 guest Preflight。独立清单摘要取自 Windows 作业日志。见 pre540、iso-readback 日志。
+- 03:34:22 启动 fresh-003，03:35:20 读到心跳、网卡 Ok、IPv4 一条，55 条规则与光盘均匹配。见 network、boot、heartbeat 日志。
+
+### .540 来宾检查结果
+
+03:38:27 主开发在 fresh-003 基本控制台启动 `D:\go.cmd`，约 03:40:48 从同一窗口核验完成。原始记录保存在来宾 `C:\AISC-QA\pre540-20261227033827` 的 `preflight.txt` 和 `readiness.json`。以下为控制台观察结果，未通过共享盘或剪贴板导出原件。
+
+- UUID 与 fresh-003 回读一致，Session=Console，Redirection=none。基线、fresh-001、fresh-002 三个不匹配的 UUID 均被拒绝。Debian bookworm InRelease 的 HTTPS HEAD 首次返回 200。此探测只证明来宾 Windows 的该次外网请求成功。
+- 脚本先等待 Docker Desktop，随后在来宾桌面启动已有的 Docker Desktop 4.103.0，原脚本继续，未重跑。显示 Engine running。独立 desktop-linux 引擎 29.10.2，Linux 内核 `6.18.58.1-microsoft-standard-WSL2`，运行容器 0，镜像 0。
+- `Readiness=READY Fresh=AUTH_REQUIRED`。提交、运行号、轮次和独立清单摘要沿用 D-139。来宾返回 `Preflight OK 2.2.3-internal.540 Preflight. No changes.`。未启动安装、镜像构建或故障测试。网络复核见 fresh003-postflight.log。
+
+仅 .540 来宾预检通过。首次安装须另按版本、场景和路径裁定。U-98 保持开放，.539 Fresh 首测 FAIL 保留。
