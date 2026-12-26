@@ -5,6 +5,7 @@ import sqlite3
 import tomllib
 import subprocess
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,260 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container/lib"))
 import model_routes as routes
 import cc_switch_preset_providers as presets
 import io
+
+
+@pytest.fixture(params=["claude", "codex"])
+def live_route(request, tmp_path, monkeypatch):
+    """A real temporary workspace with a synthetic cc-switch daemon boundary."""
+    agent = request.param
+    for key in ("CC_SWITCH_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "CODEX_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.setenv(key, str(tmp_path))
+    routes.prepare_upgrade(agent)
+    create_db(tmp_path)
+    port = 15701 if agent == "claude" else 15702
+    login = tmp_path / ("auth.json" if agent == "codex" else ".credentials.json")
+    login.write_text('{"tokens":{"access_token":"official-fixture"}}')
+    path = tmp_path / ("config.toml" if agent == "codex" else "settings.json")
+    for pid in "ABC":
+        model = f"model-{pid}"
+        config = (f'model = "{model}"\nmodel_reasoning_effort = "high"\nmodel_provider = "{pid}"\n'
+                  f'[model_providers.{pid}]\nwire_api = "chat"\nrequires_openai_auth = true\n'
+                  f'base_url = "https://example.invalid"\napi_key = "fixture-{pid}"\n')
+        settings = dict(config=config, auth=dict(OPENAI_API_KEY="fixture-" + pid),
+                        modelCatalog=dict(models=[dict(model=model), dict(model="model-X")]))
+        env = dict(ANTHROPIC_AUTH_TOKEN="fixture-" + pid, ANTHROPIC_BASE_URL="https://example.invalid",
+                   ANTHROPIC_MODEL=model, ANTHROPIC_DEFAULT_HAIKU_MODEL=model)
+        if pid == "C":
+            settings.pop("modelCatalog")
+            settings["config"] = config.split("\n", 1)[1]
+            env.pop("ANTHROPIC_MODEL")
+            env.pop("ANTHROPIC_DEFAULT_HAIKU_MODEL")
+        seed_provider(tmp_path, pid, env, agent=agent, settings=settings if agent == "codex" else None,
+                      is_current=pid == "A", meta={"aiscRoutingPolicy": "disabled" if pid == "B" else "enabled"})
+    database = tmp_path / "cc-switch.db"
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("ALTER TABLE proxy_config ADD COLUMN enabled INTEGER")
+        db.execute("INSERT INTO proxy_config VALUES(?,1,1)", (agent,))
+        db.execute("CREATE TABLE settings(key TEXT, value TEXT)")
+        prefs = json.dumps({"apps": {agent: {"preferredPort": port}}})
+        db.execute("INSERT INTO settings VALUES('proxy_preferences_cli_only',?)", (prefs,))
+        db.execute("UPDATE providers SET in_failover_queue=id!='B', sort_index=instr('ABC',id)")
+    changes, queue_overrides, during_list = [], [], []
+
+    def cli(args, *unused):
+        if args == ["daemon", "status"]:
+            text = f"takeovers: {agent}=true\nworker[{agent}]: 127.0.0.1:{port} (pid 123)\n"
+            return subprocess.CompletedProcess(args, 0, text, "")
+        with closing(sqlite3.connect(database)) as db, db:
+            if args == ["failover", "-a", agent, "list"]:
+                if during_list:
+                    during_list.pop(0)()
+                queue = db.execute("SELECT id FROM providers WHERE in_failover_queue=1 ORDER BY sort_index")
+                if queue_overrides:
+                    queue = [(pid,) for pid in queue_overrides.pop(0)]
+                text = "".join(f"│ {i} ┆ {pid} ┆ test\n" for i, (pid,) in enumerate(queue))
+                return subprocess.CompletedProcess(args, 0, text, "")
+            changes.append(args)
+            if args[:3] == ["failover", "-a", agent]:
+                if args[3] in ("add", "remove"):
+                    db.execute("UPDATE providers SET in_failover_queue=? WHERE id=?", (args[3] == "add", args[4]))
+                if args[3] == "move":
+                    queue = [r[0] for r in db.execute(
+                        "SELECT id FROM providers WHERE in_failover_queue=1 ORDER BY sort_index")]
+                    queue.insert(queue.index(args[4]) - 1, queue.pop(queue.index(args[4])))
+                    db.executemany("UPDATE providers SET sort_index=? WHERE id=?", enumerate(queue))
+            if args[:4] == ["-a", agent, "provider", "switch"]:
+                pid = args[-1]
+                db.execute("UPDATE providers SET is_current=(id=?)", (pid,))
+                if agent == "claude":
+                    env = dict(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{port}", ANTHROPIC_AUTH_TOKEN="PROXY_MANAGED",
+                               ANTHROPIC_MODEL="model-" + pid, ANTHROPIC_DEFAULT_HAIKU_MODEL="model-" + pid)
+                    if pid == "C":
+                        env.pop("ANTHROPIC_MODEL")
+                        env.pop("ANTHROPIC_DEFAULT_HAIKU_MODEL")
+                    path.write_text(json.dumps(dict(env=env)))
+                else:
+                    model = f'model = "model-{pid}"\n' if pid != "C" else ""
+                    path.write_text(model + f'model_reasoning_effort = "high"\nmodel_provider = "{pid}"\n'
+                                    f'[model_providers.{pid}]\nwire_api = "chat"\n'
+                                    f'base_url = "http://127.0.0.1:{port}/v1"\n'
+                                    'experimental_bearer_token = "PROXY_MANAGED"\n')
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    api = routes.adapter()["sync_native_queue"].__globals__
+    monkeypatch.setitem(api, "run_cli", cli)
+    monkeypatch.setitem(api, "_tcp_listening", lambda *args, **kwargs: True)
+    reorder = dict(action="reorder", order=list("ABC"), has_open_tabs=True)
+    routes.control(agent, reorder)
+    routes.control(agent, dict(action="mode", mode="routing"))
+    changes.clear()
+    return SimpleNamespace(agent=agent, reorder=reorder, changes=changes, login=login, path=path, database=database,
+                           queue_overrides=queue_overrides, during_list=during_list)
+
+
+def test_identical_healthy_reorder_keeps_worker_menu_and_login_without_native_mutations(live_route):
+    live = live_route
+    config, login = live.path.read_bytes(), live.login.read_bytes()
+    result = routes.control(live.agent, live.reorder)
+    assert not result["sync_pending"]
+    assert [(p["id"], p["enabled"], p["current"]) for p in result["providers"]] == [
+        ("A", True, True), ("B", False, False), ("C", True, False)]
+    assert live.path.read_bytes() == config and live.login.read_bytes() == login
+    assert live.changes == []
+
+
+def test_toggle_membership_then_repeat_cab_with_model_free_head(live_route):
+    live = live_route
+    login = live.login.read_bytes()
+    for provider, policy, expected in [("B", "enabled", "ABC"), ("A", "disabled", "BC"), ("A", "enabled", "ABC")]:
+        result = routes.control(live.agent, dict(action="eligibility", provider=provider, policy=policy,
+                                                has_open_tabs=True))
+        assert not result["sync_pending"]
+        assert [p["id"] for p in result["providers"] if p["enabled"]] == list(expected)
+        assert [p["id"] for p in result["providers"] if p["current"]] == [expected[0]]
+    cab = dict(live.reorder, order=list("CAB"))
+    state = routes.control(live.agent, cab)
+    assert [p["id"] for p in state["providers"] if p["queue_enabled"]] == list("CAB")
+    assert state["providers"][0]["current"] and not state["providers"][0]["models"]
+    assert "model-A" not in live.path.read_text() and "model_catalog_json" not in live.path.read_text()
+    live.changes.clear()
+    assert routes.control(live.agent, cab) == state
+    assert live.login.read_bytes() == login and live.changes == []
+
+
+def test_candidate_list_uses_one_consistent_snapshot_for_both_provider_types(tmp_path, monkeypatch):
+    monkeypatch.setenv("CC_SWITCH_CONFIG_DIR", str(tmp_path))
+    routes.prepare_upgrade("claude")
+    create_db(tmp_path)
+    seed_provider(tmp_path, "claude-official", {}, is_current=False)
+    seed(tmp_path, "claude", "A", current=True)
+    adapter = routes.adapter()
+    read = adapter["read_snapshot"]
+
+    def snapshot(agent):
+        rows = read(agent)
+        with closing(sqlite3.connect(tmp_path / "cc-switch.db")) as db, db:
+            db.execute("UPDATE providers SET is_current=(id='claude-official')")
+        return rows
+
+    monkeypatch.setitem(adapter, "read_snapshot", snapshot)
+    current = routes.control("claude", {})["providers"]
+    assert [p["id"] for p in current if p["current"]] == ["A"]
+
+
+@pytest.mark.parametrize("live_route,field,value", [
+    ("codex", "model_reasoning_effort", "low"),
+    ("codex", "model_auto_compact_token_limit", 4096),
+    ("codex", "model_context_window", 4096),
+    ("claude", "CLAUDE_AUTO_COMPACT_WINDOW", "4096"),
+    ("claude", "CLAUDE_AUTO_COMPACT_ENABLED", "true"),
+], indirect=["live_route"])
+def test_model_free_head_still_repairs_provider_settings(live_route, field, value):
+    live = live_route
+    cab = dict(live.reorder, order=list("CAB"))
+    original = routes.control(live.agent, cab)
+    config = live.path.read_text()
+    if live.agent == "codex":
+        if field == "model_reasoning_effort":
+            live.path.write_text(config.replace('"high"', '"low"'))
+        else:
+            live.path.write_text(f"{field} = {json.dumps(value)}\n" + config)
+    else:
+        data = json.loads(config)
+        data["env"][field] = value
+        live.path.write_text(json.dumps(data))
+    assert routes.control(live.agent, cab) == original
+    assert live.path.read_text() == config
+
+
+def test_identical_order_must_repair_when_native_list_disagrees_with_storage(live_route):
+    live = live_route
+    live.queue_overrides.append("CA")
+    result = routes.control(live.agent, live.reorder)
+    assert not result["sync_pending"]
+    assert ["-a", live.agent, "provider", "switch", "A"] in live.changes
+
+
+def test_cli_list_cannot_invalidate_the_earlier_endpoint_check(live_route):
+    live = live_route
+    config = live.path.read_text()
+    live.during_list.append(lambda: live.path.write_text(config.replace("127.0.0.1", "127.0.0.2")))
+    result = routes.control(live.agent, live.reorder)
+    assert not result["sync_pending"] and live.path.read_text() == config
+
+
+def test_cli_list_cannot_invalidate_the_earlier_proxy_check(live_route):
+    live = live_route
+
+    def migrate():
+        with closing(sqlite3.connect(live.database)) as db, db:
+            db.execute("UPDATE settings SET value='{}'")
+
+    live.during_list.append(migrate)
+    with pytest.raises(routes.RouteError, match="listener"):
+        routes.control(live.agent, live.reorder)
+    assert routes.control(live.agent, {})["sync_pending"]
+
+
+@pytest.mark.parametrize("live_route", ["codex"], indirect=True)
+def test_unchanged_order_repairs_overridden_wire_and_mirrored_fallback_credentials(live_route):
+    live = live_route
+    config = live.path.read_text()
+    login = live.login.read_bytes()
+    live.path.write_text(config.replace('"chat"', '"responses"'))
+    assert not routes.control(live.agent, live.reorder)["sync_pending"]
+    assert live.path.read_text() == config
+    with closing(sqlite3.connect(live.database)) as db, db:
+        row = json.loads(db.execute("SELECT settings_config FROM providers WHERE id='C'").fetchone()[0])
+        row["auth"]["OPENAI_API_KEY"] = "fixture-A"
+        db.execute("UPDATE providers SET settings_config=? WHERE id='C'", (json.dumps(row),))
+    state = routes.control(live.agent, live.reorder)
+    assert not state["sync_pending"] and "fixture" not in json.dumps(state)
+    with closing(sqlite3.connect(live.database)) as db:
+        row = json.loads(db.execute("SELECT settings_config FROM providers WHERE id='C'").fetchone()[0])
+        assert row["auth"]["OPENAI_API_KEY"] == "fixture-C"
+    assert live.login.read_bytes() == login
+
+
+@pytest.mark.parametrize("drift", ["menu", "login", "role", "credential", "head", "pending", "entry"])
+def test_identical_order_reconciles_drift_and_resumes_pending_changes(live_route, drift):
+    live = live_route
+    config = live.path.read_text()
+    login = live.login.read_bytes()
+    if drift == "pending":
+        with routes.state() as db:
+            db.execute("INSERT INTO pending_route VALUES(?)", (live.agent,))
+            db.execute("INSERT INTO route_failure VALUES(?, 'failed', 'fixture', 1)", (live.agent,))
+    elif drift == "head":
+        with closing(sqlite3.connect(live.database)) as db, db:
+            db.execute("UPDATE providers SET is_current=(id='C')")
+    elif drift == "entry":
+        live.path.write_text(config.replace("127.0.0.1", "127.0.0.2"))
+    elif drift == "credential":
+        live.path.write_text(config.replace("PROXY_MANAGED", "wrong-key"))
+    elif live.agent == "claude":
+        settings = json.loads(config)
+        key = {"role": "ANTHROPIC_DEFAULT_HAIKU_MODEL", "menu": "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
+               "login": "ANTHROPIC_API_KEY"}[drift]
+        settings["env"][key] = "wrong"
+        live.path.write_text(json.dumps(settings))
+    elif drift == "menu":
+        Path(tomllib.loads(config)["model_catalog_json"]).unlink()
+    elif drift == "login":
+        live.login.unlink()
+    else:
+        live.path.write_text('profile="other"\n' + config + '[profiles.other]\nmodel="wrong"\n')
+    result = routes.control(live.agent, live.reorder)
+    assert ["-a", live.agent, "provider", "switch", "A"] in live.changes
+    assert not result["sync_pending"]
+    assert live.path.read_text() == config
+    if live.agent == "codex":
+        catalog = Path(tomllib.loads(config)["model_catalog_json"])
+        assert [item["slug"] for item in json.loads(catalog.read_text())["models"]] == ["model-A", "model-X"]
+    if drift == "login" and live.agent == "codex":
+        assert json.loads(live.login.read_text()) == {"OPENAI_API_KEY": "AISC_PROXY_PLACEHOLDER"}
+    else:
+        assert live.login.read_bytes() == login
 
 
 def test_new_workspace_starts_direct_for_both_engines(tmp_path, monkeypatch):

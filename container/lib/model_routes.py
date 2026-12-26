@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import tempfile
 import tomllib
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from functools import lru_cache
 from pathlib import Path
 
@@ -76,12 +76,12 @@ def adapter():
     return runpy.run_path(str(Path(__file__).resolve().parents[1] / "aisc-cc-provider"))
 
 
-def catalog(agent):
+def catalog(agent, *, snapshot=None):
     """Return only third-party rows carrying their own static API credentials."""
     api = adapter()
     result = {}
     active = False
-    for row in api["read_snapshot"](agent):
+    for row in snapshot if snapshot is not None else api["read_snapshot"](agent):
         settings = row["settings"]
         auth = settings.get("auth") or {}
         meta = row["meta"]
@@ -121,12 +121,12 @@ def eligible(view, mode="routing"):
             or (setting == "inherit" and view.get("queue_enabled", False)))
 
 
-def official_candidates(agent):
+def official_candidates(agent, *, snapshot=None):
     """Secret-free official rows for direct selection only."""
     api = adapter()
     result = {}
     canonical = f"{agent}-official"
-    for row in api["read_snapshot"](agent):
+    for row in snapshot if snapshot is not None else api["read_snapshot"](agent):
         view = api["provider_view"](agent, row)
         rid = str(row.get("id") or "")
         official = (rid == canonical
@@ -153,8 +153,9 @@ def official_candidates(agent):
 
 def candidate_catalog(agent):
     """Include official rows for display, never for the native queue."""
-    providers, active = catalog(agent)
-    return {**official_candidates(agent), **providers}, active
+    snapshot = adapter()["read_snapshot"](agent)
+    providers, active = catalog(agent, snapshot=snapshot)
+    return {**official_candidates(agent, snapshot=snapshot), **providers}, active
 
 
 def _ordered_items(db, agent, providers):
@@ -432,6 +433,44 @@ def _check_remaining(providers, pid, setting):
         raise LastProviderError("Cannot disable the last enabled routing provider with open tabs")
 
 
+def _same_route(db, agent, order, providers):
+    """Under the routing write lock, prove the existing intent is already live."""
+    if (_mode_row(db, agent) != "routing" or _failure(db, agent)
+            or db.execute("SELECT 1 FROM pending_route WHERE agent=?", (agent,)).fetchone()):
+        return False
+    saved = [row[0] for row in db.execute(
+        "SELECT pid FROM provider_order WHERE agent=? ORDER BY seq", (agent,))]
+    if saved != order:
+        return False
+    # Include disabled candidates and the implicit tail in the policy check.
+    items = _ordered_items(db, agent, providers)
+    if any(view.get("routing_policy") not in ("enabled", "disabled")
+           for _, (view, _) in items if not view.get("official")):
+        return False
+    ordered = [pid for pid, (view, _) in items if eligible(view)]
+    if not ordered:
+        return False
+    api = adapter()
+    try:
+        with api["_catalog_transaction"]() if agent == "codex" else nullcontext():
+            if agent == "claude" and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='picker'").fetchone():
+                path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
+                if db.execute("SELECT 1 FROM picker WHERE path=?", (str(path),)).fetchone():
+                    return False
+            check_entrypoint(agent, ordered)
+            if not api["native_profile_matches"](agent, ordered):
+                return False
+            # Even list can rewrite native state. Re-read the daemon, queue
+            # and endpoint after the last CLI command, before skipping writes.
+            check_entrypoint(agent, ordered)
+            return candidate_catalog(agent)[0] == providers
+    except (KeyError, TypeError, ValueError, AttributeError, OSError, sqlite3.Error,
+            subprocess.TimeoutExpired, api["AdapterError"]):
+        # Unreadable or drifting state must go through durable recovery.
+        return False
+
+
 def control(agent, request):
     action = request.get("action", "get")
     if action in ("retry", "resume", "auto_retry"):
@@ -443,6 +482,8 @@ def control(agent, request):
     # Reads may record drift, but never run a potentially disruptive repair.
     prepare_upgrade(agent)
     with state() as db:
+        if action == "reorder":
+            db.execute("BEGIN IMMEDIATE")
         providers, active = candidate_catalog(agent)
         changing = action != "get"
         if changing:
@@ -482,9 +523,12 @@ def control(agent, request):
                     or len(set(order)) != len(order)
                     or any(pid not in providers for pid in order)):
                 raise RouteError("Provide a unique order drawn from the candidate providers")
-            db.execute("DELETE FROM provider_order WHERE agent=?", (agent,))
-            db.executemany("INSERT INTO provider_order VALUES(?,?,?)",
-                           [(agent, seq, pid) for seq, pid in enumerate(order)])
+            if _same_route(db, agent, order, providers):
+                changing = False
+            else:
+                db.execute("DELETE FROM provider_order WHERE agent=?", (agent,))
+                db.executemany("INSERT INTO provider_order VALUES(?,?,?)",
+                               [(agent, seq, pid) for seq, pid in enumerate(order)])
         if action == "mode":
             mode = request.get("mode")
             if mode not in ("direct", "routing"):
@@ -525,7 +569,7 @@ def control(agent, request):
             # Return the post-switch snapshot to the sidebar in this response.
             providers, active = candidate_catalog(agent)
         pending = db.execute("SELECT 1 FROM pending_route WHERE agent=?", (agent,)).fetchone()
-        if not changing and mode == "routing" and not pending:
+        if action == "get" and mode == "routing" and not pending:
             try:
                 ordered = [pid for pid, (view, _) in _ordered_items(db, agent, providers)
                            if eligible(view)]
