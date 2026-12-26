@@ -71,4 +71,4 @@
 
 `scripts/acceptance/candidate.py` 复算结果与 ci.json 逐字段一致。覆盖同版、2.1.19、2.2.2，无人工干预。构建、首装、拒绝覆盖、取消后保持、确认卸载、分开安装、恢复数据、文件冲突和回滚均为 PASS。仅用于旧版标签推送的冒烟与覆盖升级步骤按条件跳过。previous_preview、automation、desktop、recovery、manual 均为 NOT RUN，decision 为 PENDING。
 
-[U-98](evidence/T12/u98.md) 仍开放。CI 迁移中的首装通过，D-139 构建时尚未执行来宾预检。后续 [D-140](evidence/T12/lab.md) 已保存 fresh-002 并在 fresh-003 验证 .540，readiness 为 READY，Preflight OK，Fresh 为 AUTH_REQUIRED。[D-141 来宾首装](evidence/T12/lab.md)及启动成功。首次无缓存构建 504.6 秒在第 59/71 步下载 zsh 源码失败，U-99 待裁。没有重试，Fresh 完整检查、故障注入和恢复均未执行。.539 Fresh 首测 13/14 FAIL 原样保留。
+[U-98](evidence/T12/u98.md) 仍开放。CI 迁移中的首装通过，D-139 构建时尚未执行来宾预检。后续 [D-140](evidence/T12/lab.md) 已保存 fresh-002 并在 fresh-003 验证 .540，readiness 为 READY，Preflight OK，Fresh 为 AUTH_REQUIRED。[D-141 来宾首装](evidence/T12/lab.md)及启动成功。首次无缓存构建 504.6 秒在第 59/71 步下载 zsh 源码失败，U-99 按 D-142 改用 apt。没有重试，Fresh 完整检查、故障注入和恢复均未执行。.539 Fresh 首测 13/14 FAIL 原样保留。

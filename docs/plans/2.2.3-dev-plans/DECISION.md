@@ -246,6 +246,14 @@ decision|D-141|guest|2.2.3-internal.540|主开发|Fresh:C:/AISC Workbench|选 A�
 
 仅限 [D-140 核对的 fresh-003](batches/b1/evidence/T12/lab.md) 和 [D-139 同包](batches/b1/acceptance.md)。复核来宾身份、隔离、空闲引擎、候选及首装条件，保持受限联网。首装后启动 Workbench 并执行首次无缓存构建。保留现场，禁止自动继续 `-Full`、故障注入或卸载，构建成功后另裁。
 
+### D-142 · U-99 · zsh 由 Debian apt 维护
+
+2026-12-27 · 主开发原话「zsh通过sudo apt update && sudo apt install -y zsh 维护，和cc-switch不一样处置」「采用两组入口，实施 U-99，cc-switch 单独跟踪」。
+
+将 [D-141 的构建失败](batches/b1/evidence/T12/lab.md)纳入 T12 验收整改。容器构建时以 root 通过现有 apt 工具更新索引并安装 zsh，保留签名检查、有限重试和 Debian 官方源回退。由 Debian 软件源管理版本，移除旧的 zsh 源码编译、固定版本、长度和摘要参数。同步修正构建、发布检查及镜像验收。保留两个插件的功能。只在重新构建的镜像中生效，不修改现有来宾及宿主软件。
+
+按[T12 两组入口](batches/b1/owners/wangyuncepu/tickets/T12.md)实施。cc-switch 版本差异单独跟踪，既有机制和检查不变。保留 .540 首次构建 FAIL，新候选实测另行安排。本次不含远端构建和实机复测。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
