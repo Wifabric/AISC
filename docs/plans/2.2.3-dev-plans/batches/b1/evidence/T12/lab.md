@@ -37,6 +37,7 @@ CI 迁移 9/9 通过。基线和宿主分别运行 `scripts/nsis-candidate.py ve
 | AISC-QA-Win11 | `8a61ac19-9376-46c5-8eb4-4801c21b87ab` | `03AE47BF-3AB5-4604-A868-68615CB59ABF` |
 | Clean 检查点 | `f2bb601e-6a09-4cb3-a5e0-ec6f7a3539dd` | 与基线相同 |
 | fresh-001 | `68a333ab-d3f0-4857-98b1-fc7252407118` | `68E36CB5-CF49-4A8E-8067-1A428B9E94FB` |
+| fresh-002 | `4c6a32b7-c5d5-439b-8ddf-284926eeced6` | `E00DC388-26B7-4699-8E1D-4111BA1C843C` |
 
 ## 来宾验收
 
@@ -128,3 +129,9 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 ## Fresh 构建复测 4 · 启用缓存
 
 20:43 重新检查仍显示无旧镜像。仅取消勾选「不使用构建缓存」，其余条件保持。28.0 秒后仍在 50/70 失败，末轮索引可用但 Python 软件包多次返回 HTTP 403，三轮后退出 1。两次界面均保留 Workbench 和重新检查入口，仍误称保留原镜像。见 `fresh-538-cache-option.jpeg`、`fresh-538-cache-python.jpeg`、`fresh-538-cache-python-exit.jpeg`、`fresh-538-cache-failure.jpeg`。20:44 复核来宾仍联网，基线关机。未运行 D-123 测试，未签收。整改见 D-124。
+
+## D-126 · fresh-002 离线克隆
+
+2026-12-26 20:59 至 21:37（UTC+8）。使用仓内 clone-hyperv.ps1 从同一关机基线的 Clean 检查点导出，目标 F:\AISC-QA\fresh-002。先做 WhatIf，再复制导入。独立 VM ID 为 `4c6a32b7-c5d5-439b-8ddf-284926eeced6`。U-96 再次复现，原始 BIOS UUID 与基线相同。只修改本次关机副本，读回新 UUID `e00dc388-26b7-4699-8e1d-4111ba1c843c`，与基线及 fresh-001 不同。仓内克隆脚本未改。
+
+核验独立 VHDX 无父盘和共享挂载，磁盘有效。6 个虚拟处理器、12 GiB 静态内存、嵌套虚拟化开启，自动启动和自动检查点关闭。无网络连接、无挂载光盘。基线关机，fresh-001 保持连接 Default Switch，55 条扩展 ACL。记录见 `fresh002-clone.log`、`fresh002-bios.log`、`fresh002-verify.log`。新克隆从未启动，未验证来宾 UUID、WSL、Docker、安装或故障场景。
