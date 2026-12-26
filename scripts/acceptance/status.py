@@ -7,13 +7,40 @@ import re
 import runpy
 
 HERE = Path(__file__).resolve().parent
+plan_phase = runpy.run_path(str(HERE.parent / "plan-phase.py"))["plan_phase"]
 cases = runpy.run_path(str(HERE / "collect_evidence.py"))["cases"]
 decisions = runpy.run_path(str(HERE / "decision.py"))
 require_decision = decisions["require_decision"]
 
 
+MIGRATION = ("build", "fresh", "reject_overwrite", "cancel_unchanged", "confirm_uninstall",
+             "separate_install", "data_restore", "file_conflict", "rollback")
+
+
+def uses_migration(version):
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-(?:preview|internal)\.[1-9]\d*)?", version)
+    if not match:
+        raise ValueError("invalid target version")
+    return tuple(map(int, match.groups())) >= (2, 2, 3)
+
+
+def migration_identity(record):
+    return all(isinstance(record.get(k), str) and re.fullmatch(pattern, record[k])
+               for k, pattern in (("run_id", r"[1-9][0-9]*"), ("run_attempt", r"[1-9][0-9]*"),
+                                  ("cli_version", r"[0-9]+[.][0-9]+[.][0-9]+(?:[-.+a-zA-Z0-9]+)?")))
+
+
+def complete_evidence(record):
+    return (migration_identity(record) and record.get("migration") == dict.fromkeys(MIGRATION, "PASS")
+            and all(record.get(k) == "PASS" for k in ("fresh", "automation", "desktop", "manual", "recovery", "first_status"))
+            and record.get("intervention") == "none" and record.get("intervened") is False)
+
+
 def summarize(record, plan=None):
     fields = ("source", "release", "fresh", "upgrade", "automation", "desktop", "manual")
+    modern = uses_migration(record["version"]) if "version" in record else False
+    if modern:
+        fields = tuple(k for k in fields if k != "upgrade")
     if any(record.get(k) not in ("PASS", "FAIL", "NOT RUN") for k in fields):
         raise ValueError("missing or unknown acceptance result")
     if record.get("recovery", "NOT RUN") not in ("PASS", "PENDING", "FAIL", "NOT RUN"):
@@ -39,6 +66,8 @@ def summarize(record, plan=None):
         scope = f"{record['sha256']}:{item}:{record[item]}"
         require_decision(plan, ref, "waive", record["version"], scope)
     blocked = bool(blockers - waivers.keys()) or record["intervention"] != "none"
+    if modern and (not complete_evidence(record) or blockers):
+        return "BLOCKED"
     if blocked or record["decision"] == "REJECTED":
         return "BLOCKED"
     return "ACCEPTED" if record["decision"] == "ACCEPTED" else "PENDING"
@@ -79,12 +108,59 @@ def verified_recovery(report):
     return evidence["clipboard"] == "PASS"
 
 
-def from_reports(record, automated, desktop, *additional):
+def validate_manifest(record):
+    for key, pattern in (("commit", "[a-f0-9]{40}"), ("sha256", "[a-f0-9]{64}"),
+                         ("image_id", "sha256:[a-f0-9]{64}")):
+        if not isinstance(record.get(key), str) or not re.fullmatch(pattern, record[key]):
+            raise ValueError("invalid candidate manifest")
+
+
+def suite_results(reports, suite, expected, record):
+    matches = [r for r in reports if r.get("suite") == suite]
+    if not matches:
+        return dict.fromkeys(expected, "NOT RUN")
+    if len(matches) != 1:
+        raise ValueError(f"duplicate {suite} report")
+    report = matches[0]
+    install = report.get("install", {})
+    if (install.get("sha256") != record["sha256"] or install.get("version") != record["version"]
+            or report.get("commit") != record["commit"]):
+        raise ValueError(f"{suite} candidate identity mismatch")
+    checks = report.get("checks", [])
+    results = unique_fields([(c.get("case"), c.get("status")) for c in checks])
+    if results.keys() != set(expected) or set(results.values()) - {"PASS", "FAIL", "NOT RUN"}:
+        raise ValueError(f"incomplete or unknown {suite} check")
+    overall = next(value for value in ("FAIL", "NOT RUN", "PASS") if value in results.values())
+    if report.get("status") != overall or (overall == "PASS" and (report.get("errors") or report.get("not_run"))):
+        raise ValueError(f"contradictory {suite} evidence")
+    if suite == "migration":
+        if not migration_identity(record) or any(report.get(k) != record[k] for k in (
+                "cli_version", "run_id", "run_attempt")):
+            raise ValueError("migration run or CLI identity mismatch")
+        if (report.get("first_status") != overall or report.get("intervened") is not False
+                or report.get("intervention") != "none" or "previous_sha256" in report):
+            raise ValueError("expected original migration result")
+        if overall == "PASS" and report.get("completed_baselines") != [record["version"], "2.1.19", "2.2.2"]:
+            raise ValueError("incomplete migration baselines")
+    return results
+
+
+def from_reports(record, automated, *reports_in):
     """Never promote smoke runs, hidden windows or mixed installers to a clean pass."""
-    reports_in = (desktop, *additional)
+    modern = uses_migration(record["version"])
+    if modern:
+        validate_manifest(record)
+        for report in reports_in:
+            if (report.get("first_status", report.get("status")) != report.get("status")
+                    or report.get("intervened") or report.get("intervention", "none") != "none"):
+                raise ValueError("retain original supporting evidence, not an intervened retest")
+        migration = suite_results(reports_in, "migration", MIGRATION, record)
+        manual = suite_results(reports_in, "manual", ("maintainer",), record)
+        record = dict(record, migration=migration, fresh=migration["fresh"], manual=manual["maintainer"])
+        reports_in = tuple(r for r in reports_in if r.get("suite") not in ("migration", "manual"))
     recovery = [r for r in reports_in if r.get("suite") == "recovery"]
     runs = tuple(r for r in reports_in if r.get("suite") != "recovery")
-    if not 1 <= len(runs) <= 2 or len(recovery) > 2:
+    if (not modern and not runs) or len(runs) > 2 or len(recovery) > 2:
         raise ValueError("expected desktop and optional recovery pairs")
     if automated.get("suite") != "full" or any(d.get("suite") != "desktop" for d in runs):
         raise ValueError("full and desktop reports required")
@@ -104,7 +180,7 @@ def from_reports(record, automated, desktop, *additional):
             raise ValueError("missing, duplicate or unknown full case")
     for report in reports:
         version = report.get("install", {}).get("version", "")
-        if version and not version.endswith(f"-preview.{record['preview']}"):
+        if version and (not modern or "-preview." in version) and not version.endswith(f"-preview.{record['preview']}"):
             raise ValueError("wrong preview number")
         if report["status"] == "PASS":
             checks = report.get("checks", [])
@@ -123,13 +199,32 @@ def from_reports(record, automated, desktop, *additional):
         for report in runs:
             terminal_evidence(report)
         merged["desktop"] = "PASS"
-    if automated.get("intervened") and merged["intervention"] == "none":
-        raise ValueError("missing intervention record")
-    if merged["intervention"] == "none" and (
-            automated.get("first_status") == "FAIL" or automated.get("unmodified_pass") is False):
-        merged["automation"] = "FAIL"
-    if automated.get("first_status") == "FAIL" and merged["upgrade"] == "PASS" and merged["intervention"] != "none":
-        raise ValueError("retain original upgrade failure")
+    if modern:
+        first = automated.get("first_status")
+        intervention = automated.get("intervention")
+        previous = automated.get("previous_sha256")
+        intervened = automated.get("intervened")
+        if (first not in ("PASS", "FAIL", "NOT RUN") or automated["status"] not in ("PASS", "FAIL", "NOT RUN")
+                or intervention not in ("none", "files", "config", "dependency")
+                or type(intervened) is not bool or (intervention != "none" and not intervened)
+                or automated.get("unmodified_pass") is not (first == automated["status"] == "PASS" and not intervened)):
+            raise ValueError("invalid first result or intervention")
+        if previous is not None or first != automated["status"] or intervened:
+            if not isinstance(previous, str) or not re.fullmatch("[a-f0-9]{64}", previous):
+                raise ValueError("missing or invalid previous report digest")
+        merged.update(first_status=first, intervened=intervened, intervention=intervention)
+        if previous is None:
+            merged.pop("previous_sha256", None)
+        else:
+            merged["previous_sha256"] = previous
+    else:
+        if automated.get("intervened") and merged["intervention"] == "none":
+            raise ValueError("missing intervention record")
+        if merged["intervention"] == "none" and (
+                automated.get("first_status") == "FAIL" or automated.get("unmodified_pass") is False):
+            merged["automation"] = "FAIL"
+        if automated.get("first_status") == "FAIL" and merged["upgrade"] == "PASS" and merged["intervention"] != "none":
+            raise ValueError("retain original upgrade failure")
     merged["recovery"] = "NOT RUN"
     if any(r["status"] == "FAIL" for r in recovery):
         merged["recovery"] = "FAIL"
@@ -149,7 +244,8 @@ def from_reports(record, automated, desktop, *additional):
 
 def load_report(path, record):
     raw = path.read_bytes()
-    report = json.loads(raw.decode("utf-8-sig"))
+    hook = unique_fields if uses_migration(record["version"]) else None
+    report = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=hook)
     # Original, pre-manifest reports may only be used byte-for-byte.
     if "commit" not in report:
         digest = hashlib.sha256(raw).hexdigest()
@@ -200,34 +296,37 @@ def check(plan, reports=None):
     versions = [int(m[1]) for p in plan.glob("preview*.md")
                 if (m := re.fullmatch(r"preview([1-9]\d*)\.md", p.name))]
     index = (plan / "README.md").read_text(encoding="utf8")
+    phase = plan_phase(index)
     check_index(plan, index)
     if not versions:
-        if "**最新验收**" in index or "**状态：阶段 6" in index:
+        if reports or "**最新验收**" in index or phase in ("final", "archive"):
             raise ValueError("missing preview record")
         return
     latest = max(versions)
     name = f"preview{latest}.md"
-    statuses = re.findall(r"^\*\*状态：阶段 .*", index, re.M)
+    if phase not in ("preview", "final", "archive"):
+        raise ValueError("preview record before preview phase")
     entries = re.findall(r"^\*\*最新验收.*", index, re.M)
-    if len(statuses) != 1 or len(entries) != 1:
+    if len(entries) != 1:
         raise ValueError("one status and one preview pointer required")
     content = (plan / name).read_text(encoding="utf-8")
     blocks = re.findall(r"<!-- acceptance\n(.+?)\n-->", content, re.S)
     if len(blocks) != 1:
         raise ValueError("expected one acceptance block in " + name)
     record = json.loads(blocks[0], object_pairs_hook=unique_fields)
-    if "version" in record or reports or record.get("decision") == "ACCEPTED" or latest >= 6:
-        base = plan.name.removesuffix("-dev-plans")
-        if (record.get("version") != f"{base}-preview.{latest}"
-                or not re.fullmatch(r"[a-f0-9]{40}", record.get("commit", ""))
-                or not re.fullmatch(r"[a-f0-9]{64}", record.get("sha256", ""))
-                or not re.fullmatch(r"sha256:[a-f0-9]{64}", record.get("image_id", ""))):
+    base = plan.name.removesuffix("-dev-plans")
+    modern = plan.name.endswith("-dev-plans") and uses_migration(base)
+    if modern or "version" in record or reports or record.get("decision") == "ACCEPTED" or latest >= 6:
+        validate_manifest(record)
+        if record.get("version") != f"{base}-preview.{latest}":
             raise ValueError("invalid candidate manifest")
-        if record.get("upgrade") == "PASS":
+        if not modern and record.get("upgrade") == "PASS":
             require_decision(plan, record.get("upgrade_decision"), "upgrade", record["version"],
                              record.get("upgrade_target"))
         if record.get("release") == "PASS":
             require_decision(plan, record.get("release_decision"), "publish", record["version"], "develop")
+    if modern and record.get("waivers"):
+        raise ValueError("migration evidence cannot be waived")
     if record.get("waivers"):
         hashes = record.get("report_sha256")
         if (not isinstance(hashes, list) or not 2 <= len(hashes) <= 5
@@ -236,7 +335,9 @@ def check(plan, reports=None):
             raise ValueError("invalid waiver report digests")
         print("Checking original reports" if reports else "Registry only: original reports not supplied")
     if reports:
-        if not 2 <= len(reports) <= 5:
+        if modern and not 1 <= len(reports) <= 7:
+            raise ValueError("expected full and up to six supporting reports")
+        if not modern and not 2 <= len(reports) <= 5:
             raise ValueError('expected full report, desktop and optional recovery reports')
         if record.get("waivers"):
             digests = sorted(hashlib.sha256(path.read_bytes()).hexdigest() for path in reports)
@@ -249,12 +350,12 @@ def check(plan, reports=None):
     status = summarize(record, plan)
     if record.get("preview") != latest or entries[0] != f"**最新验收** [preview.{latest} · {status}]({name})":
         raise ValueError("preview pointer or status drift")
-    if status != "ACCEPTED" and not statuses[0].startswith("**状态：阶段 4"):
-        raise ValueError("pending preview requires stage 4")
-    if statuses[0].startswith(("**状态：阶段 5", "**状态：阶段 6")):
+    if status != "ACCEPTED" and phase != "preview":
+        raise ValueError("pending preview requires preview phase")
+    if phase in ("final", "archive"):
         require_decision(plan, record.get("close_decision"), "close",
                          plan.name.removesuffix("-dev-plans"), record["version"])
-    if statuses[0].startswith("**状态：阶段 6"):
+    if phase == "archive":
         check_final(plan, plan.name.removesuffix("-dev-plans"))
     for item, ref in record.get("waivers", {}).items():
         print(f"{item}: {record[item]} (waived by {ref})")

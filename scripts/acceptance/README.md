@@ -88,6 +88,16 @@ pwsh -File scripts/acceptance/vm/readiness.ps1 -Version $version > "$out/readine
 
 ## 一次性 Windows 来宾机
 
+内部候选和 Preview 都需要专用 Windows x64 来宾、本地控制台、独立的 Docker Desktop Linux 引擎和独立测试账号。清洁基线内预装 WSL2、WebView2、Git、PowerShell 7、Node 22、Python 3.11+、测试依赖与 workbench 的 npm ci。禁用共享剪贴板、文件夹和驱动器重定向。禁止将开发机或已有个人虚拟机用作基线。
+
+- Hyper-V 使用关闭状态的第 2 代专用基线。断开虚拟交换机、卸载 ISO 后建立离线检查点。用 [clone-hyperv.ps1](vm/clone-hyperv.ps1) 指定基线 ID、检查点及全新目录，先加 -WhatIf，复核后再创建。核对新 ID、磁盘位置和断网状态，只用基本会话。
+- 内部构建保留原始 candidate.json 和安装包，清单摘要、提交、运行号和轮次从 Actions 独立取得。用 [guest.ps1](vm/guest.ps1) 传 -ManifestSha256、-Commit、-RunId、-RunAttempt 及来宾预检参数，先运行 -Scenario Preflight。实际安装还需 -Decision 指向本候选 guest 授权，范围为场景名、冒号和斜杠形式安装路径，不生成 Preview 标签。2.2.3 起 ImageRetry 使用已安装前版、保留合成工作区、无 super-claude:latest 的基线，确认卸载后另行安装，记录首次构建失败及重试结果。
+- Preview 继续核验标签和摘要。2.2.3 起也要按卸载、重装分步核对。恢复探针仍需隔离剪贴板和同包安装。
+
+### VMware 与早期 Preview 操作参考
+
+以下覆盖升级与镜像重试操作仅适用于 2.2.2 及更早的 Preview。
+
 1. 准备不含真实账号的 Windows 10/11 x64 VMware Workstation 快照，启用嵌套虚拟化与 3D。安装 Docker Desktop WSL2、WebView2、Git、PowerShell 7、Node 22 和 Python 3.11+。准备 AISC 测试依赖、workbench 内的 npm ci、已下载的标签和候选三件套。保存纯净快照和装有前版及合成工作区的快照。不得将日常安装或 XP 机器用作基线。
 2. 关闭基线，从宿主执行 pwsh -File scripts/acceptance/vm/clone.ps1 -Vmrun 路径 -Baseline 基线.vmx -Snapshot 快照名 -Destination 未使用的目录 -WhatIf。复核后去掉 -WhatIf 并按需加 -Start。每个场景创建全新克隆，禁用共享文件夹、复制、粘贴、拖放和 USB 自动连接。检查控制台剪贴板与宿主隔离。
 3. 在克隆的本地控制台核对 (Get-CimInstance Win32_ComputerSystemProduct).UUID。在项目根执行 pwsh -File scripts/acceptance/vm/guest.ps1 -Scenario Preflight -Installer 安装包 -GuestUUID 克隆UUID -OutputDir 新目录。默认只检查身份、引擎、版本、标签和摘要。预检失败时不执行。限制在本地 desktop-linux 引擎，禁止生产凭据、远程 Docker 和共享剪贴板。
@@ -99,4 +109,23 @@ pwsh -File scripts/acceptance/vm/readiness.ps1 -Version $version > "$out/readine
 
 在验收块增加 `"waivers":{"fresh":"D-N"}` 等引用。仅限 fresh、upgrade、automation、desktop、recovery 的 FAIL 或 NOT RUN。保留原字段、原报告和缺测子项。用 --reports 复核时，report_sha256 必须是本次全部输入文件的小写 SHA-256 升序列表。不同结果、不同证据或不同候选不能沿用。无报告的计划校验仅核对登记内容。
 
-源码、发布、人工手测、干预、证据一致性和独立签收仍按原门禁执行。进入阶段 5 时另填 close_decision，引用本版本及已签收预览的 close 裁定。正式发布仍须另行授权。
+源码、发布、人工手测、干预、证据一致性和独立签收仍按原门禁执行。进入正式发布阶段（新版 4，旧版 5）时另填 close_decision，引用本版本及已签收预览的 close 裁定。正式发布仍须另行授权。
+
+## 从 2.2.3 起回放迁移
+
+以上覆盖安装示例仅适用于 2.2.2 及以前的目标。新目标在隔离环境分别保留 full、migration、manual、可见窗口 DOM 与 WebGL 各一份 desktop 和 recovery。首份必须是 full，其余顺序不限。发布前由 release-final.py 直接使用同一检查入口和原始报告。
+
+~~~powershell
+python scripts/acceptance/status.py docs/plans/2.2.3-dev-plans --reports "$out/first.json" "$out/migration.json" "$out/manual.json" "$out/dom/desktop.json" "$out/gl/desktop.json" "$out/recovery-dom/desktop.json" "$out/recovery-gl/desktop.json"
+~~~
+
+migration 与 manual 各用一个 JSON 对象。suite 为对应名称，commit 为完整提交，install.version 与 install.sha256 对应同一目标和安装器。checks 是含 case、status 的数组。每个 case 恰好一次，结果取 PASS、FAIL 或 NOT RUN。顶层 status 有失败取 FAIL，否则有未测取 NOT RUN，否则取 PASS。
+
+- 从候选清单将 cli_version、run_id、run_attempt 三个字符串登记到 acceptance 块。migration 报告须与这三项一致，保留 first_status、intervened=false 和 intervention=none，不得以复测替换。通过时 completed_baselines 依次为目标 Workbench 版本、2.1.19、2.2.2。
+- migration 逐项填写 build、fresh、reject_overwrite、cancel_unchanged、confirm_uninstall、separate_install、data_restore、file_conflict、rollback。
+- manual 单独填写 maintainer，记录主开发手测结果。另行签收仍需 decision_id。
+- 支持报告使用原始结果。保留干预复测作为附加记录，不能以其覆盖首测。full 复测沿用 -Previous 和 -Intervention。
+
+acceptance 块删除 upgrade 及其覆盖授权字段，改为 migration 对象，键为上述九项，值为各自结果。fresh 同步取 migration.fresh。automation 记录 full 当次结果，另抄 first_status、intervention、intervened，复测附 previous_sha256。缺项、失败、干预或首测未通过均阻止签收。缺整份支持报告时对应结果记 NOT RUN。旧版豁免不得沿用。记录一致不等于已获发布授权。
+
+内部候选的 Recovery 必须传入 -FreshReport 指向同包 Fresh 输出的 guest.json。缺少身份字段的历史记录须重新首装验证。执行前重新比对安装器、提交、运行轮次、清单、自有资源和程序摘要，不能用同版本的另一轮构建代替。

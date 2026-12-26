@@ -55,6 +55,7 @@ export type WorkbenchAction =
   | "none";
 
 export interface WorkbenchError {
+  cleanup_tag?: string;
   code: string;
   message: string;
   technical_detail: string | null;
@@ -80,6 +81,11 @@ export interface Capabilities {
 }
 
 export interface CapabilityReport {
+  path?: string;
+  source?: CandidateSource;
+  serve_protocol?: number | null;
+  resources?: "matched" | "mismatch" | "unchecked";
+  capabilities?: Record<string, unknown> | null;
   required_ok: boolean;
   runtime: boolean;
   session: boolean;
@@ -89,11 +95,12 @@ export interface CapabilityReport {
   runtime_services: boolean;
   missing_required: string[];
   missing_optional: string[];
+  restricted?: string[];
   version_info: VersionInfo | null;
   error: WorkbenchError | null;
 }
 
-export type CandidateSource = "explicit" | "saved" | "path" | "platform" | "sidecar";
+export type CandidateSource = "explicit" | "saved" | "sidecar";
 
 export interface Candidate {
   path: string;
@@ -101,6 +108,8 @@ export interface Candidate {
   valid: boolean;
   version_info: VersionInfo | null;
   capabilities: Capabilities | null;
+  serve_protocol: number | null;
+  resources: "matched" | "mismatch" | "unchecked";
   error: string | null;
 }
 
@@ -923,6 +932,11 @@ export interface LaunchConfig {
 }
 
 // --- S2.1.b: build events (05 §4.1) ---
+
+export interface BuildFailure {
+  status: "absent" | "preserved" | "unknown";
+  preparation: boolean;
+}
 
 export interface BuildEvent {
   protocol?: string;

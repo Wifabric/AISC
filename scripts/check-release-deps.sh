@@ -238,8 +238,9 @@ printf '\n=== 内嵌 docker CLI（D-22 / T4，b20） ===\n'
 dockerfile_flags="$(python3 - container/Dockerfile <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read().replace("\\\n", " ")
-install = bool(re.search(r"apt-get[^#]*install[^#]*docker\.io", text))
-removed = bool(re.search(r"apt-get[^#]*(remove|purge)[^#]*docker\.io", text))
+apt = r"(?:apt-get|sh /usr/local/bin/lib/build-apt\.sh)\s+"
+install = bool(re.search(apt + r"install\b[^;#\n]*\bdocker\.io\b", text))
+removed = bool(re.search(apt + r"[^;#\n]*\b(?:remove|purge)\b[^;#\n]*\bdocker\.io\b", text))
 print(f"{int(install)} {int(removed)}")
 PY
 )"

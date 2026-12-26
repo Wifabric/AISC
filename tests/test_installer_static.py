@@ -9,6 +9,9 @@ freezes so a regression reads as a red test, not as a shipped installer.
 from __future__ import annotations
 
 import unittest
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -31,6 +34,83 @@ class NsisStaticTests(unittest.TestCase):
         self.lines = _lines(NSIS)
         self.text = "\n".join(self.lines)
 
+    @unittest.skipUnless(os.name == "nt", "Windows NSIS")
+    def test_silent_uninstall_returns_50_to_original_caller(self):
+        compiler = Path(os.environ["LOCALAPPDATA"]) / "tauri/NSIS/makensis.exe"
+        if not compiler.exists():
+            self.skipTest("Tauri NSIS unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher = Path(tmp) / "uninstall.exe"
+            subprocess.run([str(compiler), "/V2", "/INPUTCHARSET", "UTF8", f"/DAISC_LAUNCHER={launcher}",
+                            str(NSIS)], check=True)
+            # No installed application or worker in this disposable directory.
+            for switch in ("/S", "/P", "/UPDATE"):
+                result = subprocess.run([str(launcher), switch], timeout=10)
+                self.assertEqual(result.returncode, 50, switch)
+
+    def test_installed_state_blocks_overwrite_before_any_install_page_writes(self):
+        installer = self.text.rsplit("Function .onInit", 1)[1]
+        self.assertLess(installer.index("Call DetectInstallation"),
+                        installer.index("!insertmacro MUI_LANGDLL_DISPLAY"))
+        checks = installer.split("Section EarlyChecks", 1)[1]
+        self.assertLess(checks.index("Call DetectInstallation"), checks.index("InitPluginsDir"))
+        self.assertIn("SetErrorLevel 49", self.text)
+        self.assertIn("CreateMutexW", checks.split("InitPluginsDir", 1)[0])
+        self.assertIn("RegOpenKeyExW", self.text)
+        self.assertNotIn("$(dontUninstall)", self.text)
+        self.assertNotIn("$(reinstall)", self.text)
+        self.assertEqual(self.text.count("${NSD_CreateRadioButton}"), 1)
+        self.assertIn("${NSD_Check} $UninstallChoice", self.text)
+        self.assertIn("MB_YESNO|MB_DEFBUTTON2", self.text)
+        for value in ("InstallLocation", "DisplayVersion", "UninstallString", "InstalledVersion"):
+            self.assertRegex(self.text, rf'ReadRegStr .* "{value}"')
+
+    def test_confirmed_uninstall_waits_for_interactive_worker_then_quits(self):
+        leave = self.text.split("Function LeaveInstalled\n")[1].split("FunctionEnd")[0]
+        self.assertLess(leave.index("IDYES confirmed"), leave.index("Call DetectInstallation"))
+        self.assertIn("Call UninstallDetected", leave)
+        self.assertTrue(leave.rstrip().endswith("Quit"))
+        dispatch = self.text.split("Function UninstallDetected\n")[1].split("FunctionEnd")[0]
+        self.assertIn('StrCmp $DetectedVersion "2.1.19"', dispatch)
+        self.assertIn('StrCmp $DetectedVersion "2.2.2"', dispatch)
+        self.assertIn("$(MANUAL_UNINSTALL)", dispatch)
+        self.assertIn('InteractiveUninstaller', dispatch)
+        # NSIS without a trailing _?= detaches and loses the worker's exit code.
+        self.assertRegex(dispatch, r"""ExecWait '"\$PLUGINSDIR\\[^"]+\.exe" /KEEPDOCKER _\?=\$DetectedDir' \$\d""")
+        self.assertNotIn(" /S ", dispatch)
+
+    def test_worker_dispatch_is_independent_of_prior_registry_scan_errors(self):
+        dispatch = self.text.split("Function UninstallDetected\n")[1].split("FunctionEnd")[0]
+        self.assertRegex(dispatch, r'ClearErrors\s+ReadRegDWORD [^\n]+"InteractiveUninstaller"\s+IfErrors legacy')
+
+    def test_confirmed_uninstall_requires_clean_files_and_registration_before_success(self):
+        dispatch = self.text.split("Function UninstallDetected\n")[1].split("FunctionEnd")[0]
+        checks = dispatch.rsplit("ExecWait", 1)[1].split("$(REMOVAL_VERIFIED)")[0]
+        self.assertIn("IfErrors failed", checks)
+        self.assertIn("StrCmp $0 0 0 failed", checks)
+        for name in ("${MAINBINARYNAME}.exe", "aisc.exe", "uninstall.exe", "uninstall-ui.exe"):
+            self.assertIn("$DetectedDir\\" + name, checks)
+        self.assertIn("RegOpenKeyExW", checks)
+        self.assertIn("${UNINSTKEY}", checks)
+        self.assertIn("$(REMOVAL_VERIFIED)", dispatch)
+        self.assertIn("$(REMOVAL_INCOMPLETE)", dispatch)
+
+    def test_confirmed_uninstall_rejects_redirected_paths_and_wrong_worker(self):
+        dispatch = self.text.split("Function UninstallDetected\n")[1].split("FunctionEnd")[0]
+        before_copy, after_copy = dispatch.split("CopyFileW", 1)
+        self.assertIn("CreateMutexW", self.text.split("Function LeaveInstalled")[1].split("FunctionEnd")[0])
+        self.assertIn("GetDriveTypeW", before_copy)
+        self.assertIn("aisc.exe", before_copy)
+        self.assertIn("${MAINBINARYNAME}.exe", before_copy)
+        self.assertIn("GetParent", before_copy)
+        self.assertIn("0x400", before_copy)  # FILE_ATTRIBUTE_REPARSE_POINT
+        self.assertIn("0x410", before_copy)  # also reject directories
+        before_exec = after_copy.split("ExecWait", 1)[0]
+        self.assertIn("ProductName", before_exec)
+        self.assertIn("FileVersion", before_exec)
+        self.assertIn("$DetectedVersion", before_exec)
+        self.assertIn("${PRODUCTNAME}", before_exec)
+
     def test_preflight_runs_before_webview_or_install_and_aborts_on_conflict(self):
         checks = self.text.split("Section EarlyChecks", 1)[1].split("SectionEnd", 1)[0]
         self.assertIn('maintenance upgrade-preflight --install-dir "$INSTDIR"', checks)
@@ -44,7 +124,11 @@ class NsisStaticTests(unittest.TestCase):
         install = self.text.split("Section Install\n", 1)[1].split("SectionEnd", 1)[0]
         staging, registration = install.split("maintenance upgrade-install", 1)
         self.assertIn(r'SetOutPath "$PLUGINSDIR\s"', staging)
-        self.assertIn(r'WriteUninstaller "$PLUGINSDIR\s\uninstall.exe"', staging)
+        self.assertIn(r'WriteUninstaller "$PLUGINSDIR\s\uninstall-ui.exe"', staging)
+        self.assertIn('File "/oname=uninstall.exe"', staging)
+        worker = self.text.split("Function un.onInit", 1)[1].split("FunctionEnd", 1)[0]
+        self.assertIn("SetErrorLevel 50", worker)
+        self.assertNotIn("un.SkipIfPassive", self.text)
         self.assertNotIn("WriteReg", staging)
         self.assertIn('--register "${VERSION}" $PathAction ${ESTIMATEDSIZE}', registration)
         self.assertNotIn('WriteRegStr SHCTX "${UNINSTKEY}"', registration)
@@ -72,10 +156,10 @@ class NsisStaticTests(unittest.TestCase):
         self.assertNotIn(r"$PLUGINSDIR\s", uninstall)
 
     def test_routes_cleanup_through_the_maintenance_service(self):
-        self.assertIn("maintenance docker-cleanup --context uninstall", self.text)
-        self.assertIn("maintenance docker-cleanup --context upgrade", self.text)
-        self.assertIn("maintenance docker-rebuild", self.text)
-        self.assertIn("maintenance docker-scan --context upgrade --format text", self.text)
+        self.assertNotIn("maintenance docker-cleanup --context uninstall", self.text)
+        self.assertIn('maintenance uninstall-data $0', self.text)
+        self.assertNotIn("docker rm -f", self.text)
+        self.assertNotIn("docker rmi -f", self.text)
 
     def test_no_direct_docker_mutation_commands(self):
         """The KI-4 duplicate discovery/ps/rm/rmi chain is gone. Manual
@@ -95,7 +179,7 @@ class NsisStaticTests(unittest.TestCase):
         """The sidecar performs the cleanup — it must still exist when the
         call runs (02 §3/C1: cleanup moved ahead of the File deletes)."""
         un_start = self.text.index("Section Uninstall")
-        cleanup = self.text.index("Call un.CleanDockerResources")
+        cleanup = self.text.index("maintenance uninstall-data")
         first_delete = self.text.index('Delete "$INSTDIR\\${MAINBINARYNAME}.exe"')
         self.assertTrue(un_start < cleanup < first_delete)
 
@@ -103,71 +187,50 @@ class NsisStaticTests(unittest.TestCase):
         self.assertIn("/KEEPDOCKER", self.text)
         self.assertIn("$KeepDockerMode <> 1", self.text)
         # /UPDATE never runs the uninstall-style image deletion.
-        cleanup_block = self.text[self.text.index("StrCpy $DockerCleanupSkipped 0"):]
-        self.assertIn("${AndIf} $UpdateMode <> 1", cleanup_block[:600])
+        cleanup_block = self.text[self.text.index("${If} $DeleteDockerCheckboxState = 1"):self.text.index("maintenance uninstall-data")]
+        self.assertIn("${AndIf} $UpdateMode <> 1", cleanup_block)
+        self.assertIn("${AndIf} $KeepDockerMode <> 1", cleanup_block)
+        self.assertIn('StrCpy $0 "$0 --docker"', cleanup_block)
 
-    def test_toolchain_option_is_independent(self):
-        self.assertIn("TOOLCHAIN_CLEANUP_CHECKBOX", self.text)
-        self.assertIn("$ToolchainCheckboxState", self.text)
-        self.assertIn("Call un.DeleteToolchains", self.text)
-        # never folded into the container/image cleanup path: the cleanup
-        # function BODY (to its FunctionEnd) never calls the toolchain path
-        body = self.text[self.text.index("Function un.CleanDockerResources"):]
-        body = body[: body.index("FunctionEnd")]
-        self.assertNotIn("DeleteToolchains", body)
+    def test_selected_data_requires_sidecar_confirmation_before_removals(self):
+        section = self.text.split("Section Uninstall\n", 1)[1].split("SectionEnd", 1)[0]
+        before, after = section.split("maintenance uninstall-data", 1)
+        self.assertIn("--personal", before)
+        self.assertIn("--toolchains", before)
+        self.assertIn("Abort", after.split("Delete ", 1)[0])
+        self.assertNotIn("Delete ", before)
+        self.assertNotIn("rmdir /r ", section.lower())
+        self.assertIn('DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "InstalledVersion"', after)
+        self.assertIn("Call un.RemoveInstDirFromPath", after)
+        self.assertIn("GetFileAttributesW", self.text.split("Function un.onInit", 1)[1])
 
-    def test_upgrade_capture_precedes_file_overwrite(self):
-        capture = self.text.index("Call CaptureOldImageId")
-        first_file = self.text.index('File "${MAINBINARYSRCPATH}')
-        self.assertLess(capture, first_file)
+    def test_install_never_executes_a_previous_sidecar_or_rebuilds_retained_images(self):
+        # Applies equally to /UPDATE and a second invocation after uninstall.
+        install = self.text.split("Function un.onInit", 1)[0]
+        for forbidden in ("aisc*.exe", "$AiscCliExe", "$HadPreviousInstall",
+                          "CaptureOldImageId", "ExtractDefaultImageId", "UpgradeDockerLifecycle",
+                          "maintenance docker-", "rebuild_pending", "rebuild_complete"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, install)
+        commands = [line.strip() for line in install.splitlines() if " maintenance " in line
+                    and "nsExec::" in line]
+        self.assertEqual(len(commands), 2)
+        self.assertIn(" --fresh", commands[1])
+        for command in commands:
+            self.assertIn(r'"$PLUGINSDIR\aisc.exe" maintenance upgrade-', command)
 
-    def test_upgrade_rebuild_after_install(self):
-        rebuild = self.text.index("Call UpgradeDockerLifecycle")
-        post_hook = self.text.index("NSIS_HOOK_POSTINSTALL")
-        self.assertGreater(rebuild, post_hook)
+    def test_all_uninstall_cleanup_is_opt_in(self):
+        show = self.text.split("Function un.ConfirmShow", 1)[1].split("FunctionEnd", 1)[0]
+        self.assertNotIn("${NSD_Check}", show)
+        for control in ("DeleteAppDataCheckbox", "DeleteDockerCheckbox", "ToolchainCheckbox"):
+            self.assertIn("${NSD_Uncheck} $" + control, show)
 
-    def test_manual_reinstall_counts_as_upgrade(self):
-        """2026-08-26 smoke finding: the maintenance page's reinstall path
-        never sets /UPDATE — the lifecycle must also fire when a previous
-        install existed (fresh installs still skip)."""
-        self.assertIn("$HadPreviousInstall", self.text)
-
-    def test_sidecar_referenced_by_pattern_not_hardcoded_name(self):
-        # aisc*.exe matches the observed plain aisc.exe install name AND
-        # any arch-suffixed variant (2026-08-26 smoke finding).
-        self.assertIn('FindFirst $0 $1 "$INSTDIR\\aisc*.exe"', self.text)
-        self.assertNotIn("aisc-x86_64-pc-windows-msvc", self.text)
-
-    def test_scan_parser_compares_real_control_chars(self):
-        """2026-08-26 R2 smoke: "\\r"/"\\n" are literal backslash+letter in
-        NSIS and never match a real line break — the whole scan collapsed
-        into one unparsed line and the old-image id came back empty. The
-        real chars are $-prefixed ($\r / $\n)."""
-        body = self.text[self.text.index("Function ExtractDefaultImageId"):]
-        body = body[: body.index("FunctionEnd")]
-        self.assertIn('== "$\\r"', body)
-        self.assertIn('== "$\\n"', body)
-        self.assertNotIn('== "\\r"', body)
-        self.assertNotIn('== "\\n"', body)
-
-    def test_upgrade_handoff_records_failure_even_for_silent_installs(self):
-        body = self.text.split("Function UpgradeDockerLifecycle", 1)[1].split("FunctionEnd", 1)[0]
-        pending = body.index('"DockerHint" "rebuild_pending"')
-        self.assertLess(body.index("$HadPreviousInstall"), pending)
-        self.assertLess(pending, body.index("Call FindAiscCli"))
-        self.assertNotIn("Silent", body)
-        self.assertIn('maintenance docker-rebuild', body)
-        self.assertIn('--guarded --expected-image-id "$OldImageId"', body)
-        self.assertLess(body.index("maintenance docker-rebuild"), body.index('"DockerHint" "rebuild_complete"'))
-        self.assertNotIn("--old-image-id", body)
-
-    def test_uninstall_docker_checkbox_defaults_on(self):
-        """README 卸载契约: Docker 资源默认清理(预勾选, 取消勾选或
-        /KEEPDOCKER 才保留); toolchain 与 app-data 默认保留。2026-08-26
-        R3 smoke: 无 BM_SETCHECK 时全部默认未勾选, 与文档相反。"""
-        self.assertIn("${NSD_Check} $DeleteDockerCheckbox", self.text)
-        self.assertNotIn("${NSD_Check} $ToolchainCheckbox", self.text)
-        self.assertNotIn("${NSD_Check} $DeleteAppDataCheckbox", self.text)
+    def test_uninstall_preserves_unowned_path_text(self):
+        read = self.text.split("Function ${UN}PathRead", 1)[1].split("FunctionEnd", 1)[0]
+        self.assertIn("IfErrors", read.split("ReadRegStr $PathRaw", 1)[1])
+        remove = self.text.split("Function ${UN}RemovePathEntryExact", 1)[1].split("FunctionEnd", 1)[0]
+        self.assertNotIn("ExcludePathEntry", remove)
+        self.assertIn("StrCmpS", remove)
 
     def test_path_handles_are_pointer_sized(self):
         """2026-08-26 R4 smoke (critical): `i` System::Call slots truncate
@@ -182,6 +245,14 @@ class NsisStaticTests(unittest.TestCase):
         self.assertIn("(p r1,", body)
         self.assertNotIn("(i r1", body)
         self.assertNotIn("*i .r1", body)
+
+    def test_path_conflict_leaves_independent_cli_and_precedence_alone(self):
+        self.assertNotRegex(self.text, r"(?m)^\s*(?:nsExec::|Exec).*\$PathHit")
+        self.assertNotIn('StrCpy $PathAction "prepend"', self.text)
+        probe = self.text.split("Function ${UN}AddInstDirToPath", 1)[1].split("FunctionEnd", 1)[0]
+        conflict = probe.split("Call WhereAiscProbe", 1)[1].split('StrCpy $PathAction "append"', 1)[0]
+        self.assertIn("$(PATH_CONFLICT)", conflict)
+        self.assertIn("Return", conflict.split("$(PATH_CONFLICT)", 1)[1])
 
     def test_silent_move_probes_without_the_previous_owned_cli(self):
         probe = self.text.split("Function ${UN}AddInstDirToPath", 1)[1].split("FunctionEnd", 1)[0]

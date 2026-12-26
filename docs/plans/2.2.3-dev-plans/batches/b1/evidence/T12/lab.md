@@ -1,0 +1,137 @@
+# T12 · internal.538 隔离验收记录
+
+**当前网络（D-122）** · 2026-12-26 19:20 起 fresh-001 持续连接 Default Switch。后文的限时联网与断开均为历史记录。已移除与 Meta 合成地址冲突的出站拒绝规则 918，保留 Meta 本地网段、宿主地址和内网直连限制。现有 55 条规则允许公网 TCP 80、443 及必要的 DHCP、网关 DNS。未设断网计时器。复核网卡 Connected=True、Status=Ok，来宾显示有线连接，IPv4 为 `172.31.121.5`。见宿主 `fresh-net-online-01.log`。持续联网后的复测见下文。
+
+2026-12-26 · [D-115、D-116](../../../../DECISION.md) · [克隆步骤](hyperv.md) · [控制台预检](guest.md) · [安装和恢复条件](guard.md)
+
+## 同包依据
+
+[Actions 51815232964，第 1 次](https://github.com/Wifabric/AISC/actions/runs/51815232964/attempts/1) 对应提交 `fcc1a8a1b32571a4b7ae0a191579d2a4f0d9b3af`、Workbench `2.2.3-internal.538` 和 CLI `0.3.2`。安装器与清单在来宾 `C:\AISC-QA\51815232964-1`，源码在 `C:\AISC-QA\AISC`。预检应使用从该次运行独立取得的参数。
+
+| 文件 | SHA256 |
+|---|---|
+| candidate.json | `148426814de67e3cdf3c3aa80c2c92f51ae423ae0a7af8f09eb0458db181979f` |
+| AISC Workbench_2.2.3-internal.538_x64-setup.exe | `7aacd245b2a0a72013c61f0e784f08d8b06c30e4d523a719528d8d4b4ff914ff` |
+
+CI 迁移 9/9 通过。基线和宿主分别运行 `scripts/nsis-candidate.py verify` 成功。宿主在本工作树加载 `scripts/agent-env.ps1`，确认导入来自本仓 `src/aisc` 后运行 `python -m pytest -q tests/test_clone_hyperv.py tests/test_guest_acceptance.py tests/test_nsis_candidate.py`，43 项通过。模拟测试不能代替实机。
+
+宿主集成分支在上述提交执行 `pwsh -NoProfile -File scripts/agent-gates.ps1 -Scoped`，退出 0，记录为 `.tools/gates/556d3899339b/gate.log`。Python 2373 通过、76 跳过，Rust 441 通过、5 忽略，Vitest 1107 通过。类型、文档链接及计划一致性检查通过。此次检查未在宿主运行安装器。
+
+## 宿主与来宾
+
+- 宿主工作目录为 `F:\AISC-QA`，原始日志只留本机 `Evidence` 子目录。基线 `AISC-QA-Win11` 为第二代虚拟机，6 核、固定 12 GiB、动态 160 GiB 磁盘，启用嵌套虚拟化、Secure Boot 和 vTPM。
+- 验收账号为来宾本地管理员 `AiscQA`。宿主凭据存放在家目录仓根下的 `secrets/aisc-qa/AiscQA.clixml`，仅供该机保存凭据的 Windows 用户使用。用户名与受 Windows DPAPI 保护的密码由 PowerShell 保存。该目录已被 Git 忽略。不要把凭据文件复制到虚拟机、光盘、仓库或报告，不在命令行、日志或聊天中展开密码。登录克隆使用 VMConnect 基本会话。
+- Windows 11 专业版 x64 10.0.26300，WebView2 159.0.4402.78，PowerShell 7.6.0，Python 3.12.10，Git 2.56.1，Node 22.24.0。离线安装 CLI 开发依赖，Workbench 的 `npm ci --offline` 安装 214 包。
+- WSL 3.0.5、Docker Desktop 4.103.0、本地 `desktop-linux` 引擎 29.10.2。基线使用独占临时镜像在无网络、只读、无额外能力的 Linux 容器中运行 `uname -a`，内核为 `6.18.58.1-microsoft-standard-WSL2`。退出 0，已清理容器及镜像。见 `probe-20261226132539.log`。
+
+## 首测和干预复核
+
+1. 初查发现增强会话和一个 RDP 剪贴板进程。切换至基本会话后，来宾报告 `console`、零映射盘、零 RDP 剪贴板进程。仅在来宾内停止并禁用 `vmicrdv`，宿主全局策略未改。未读取剪贴板内容。见 `baseline-audit-20261226132649.log` 和 `console-guard-20261226133814.log`。
+2. 断网、卸载 ISO、确认未装 Workbench 且引擎空闲后正常关机。建立唯一 `Clean` 检查点。首次即时读回报错，未重建。独立进程复核基线与检查点均为 Off，磁盘有效。见 `clean-checkpoint-01.log`、`clean-inspect-01.log`、`clean-readback-02.log`。
+3. `clone-hyperv.ps1 -WhatIf` 通过且未写目标。正式导出和复制导入至 `F:\AISC-QA\fresh-001`。目标磁盘无父盘依赖，未共享，自动启动和自动检查点均已关闭。见 `fresh-dry-01.log`、`fresh-clone-01.log`、`fresh-verify-01.log`。
+4. **身份冲突**。原生导入分配了新 VM ID，但两套独立配置的 BIOS UUID 一致。`check-identity.ps1` 检查的是来宾 `Win32_ComputerSystemProduct.UUID`。仅查 VM ID 无法阻止误用基线 UUID。初测 `identity-red-01.log` 退出 1，`identity-compare-01.log` 排除了读错检查点和磁盘共享。
+5. 在关机状态下仅对这台克隆按[微软的 BIOS GUID 修改说明](https://learn.microsoft.com/en-us/windows-server/manage/windows-admin-center/use/vm-conversion-extension-faq)操作。辅助脚本首次解析失败，随后无花括号的参数被拒绝，使用带花括号的新 GUID 后成功。重新核验两台 VM 的 ID、磁盘和 BIOS UUID 均不同。仅启动克隆，约 38 秒收到心跳，基线仍 Off。见 `fresh-uuid-02.log`、`fresh-uuid-03.log`、`fresh-verify-02.log` 和 `fresh-heartbeat-01.log`。仓内克隆脚本尚未修复，每个新副本都需要重复核对。
+
+| 对象 | Hyper-V ID | 来宾 BIOS UUID |
+|---|---|---|
+| AISC-QA-Win11 | `8a61ac19-9376-46c5-8eb4-4801c21b87ab` | `03AE47BF-3AB5-4604-A868-68615CB59ABF` |
+| Clean 检查点 | `f2bb601e-6a09-4cb3-a5e0-ec6f7a3539dd` | 与基线相同 |
+| fresh-001 | `68a333ab-d3f0-4857-98b1-fc7252407118` | `68E36CB5-CF49-4A8E-8067-1A428B9E94FB` |
+| fresh-002 | `4c6a32b7-c5d5-439b-8ddf-284926eeced6` | `E00DC388-26B7-4699-8E1D-4111BA1C843C` |
+
+## 来宾验收
+
+首台克隆断网，基线保持关机。仅在克隆基本会话中启动 Docker Desktop，使用 PowerShell 7 运行只读数据光盘上的 `check.ps1`。先验证基线 UUID 被拒绝，再执行 `readiness.ps1` 和 `guest.ps1 -Scenario Preflight`。本机辅助脚本在 `F:\AISC-QA\Setup\fresh-media-01`，来宾报告在 `C:\AISC-QA\checks-<时间>`。预检后弹出光盘。
+
+首测时 PowerShell 7.6.0 拒绝加载未签名的光盘脚本，尚未执行来宾预检。保留首测记录 `fresh-console-01.md`。在[主开发 D-117、D-118 裁定](../../../../DECISION.md)后，换入只读 `fresh-acceptance-02.iso`。仅在本克隆的基本会话运行 `D:\go.cmd`。入口将脚本复制到来宾临时目录并核验 SHA256，使用现有执行策略。核对预检、授权及安装路径后才可启动 Fresh。构建缺失镜像期间才允许受限联网，结束或中断后立即断开。
+
+宿主执行 `scripts/acceptance/decision.py` 核对 D-117，允许 .538 的 `Fresh:C:/AISC Workbench`，拒绝 E 盘、ImageRetry、LowSpace 及 .537。该脚本不校验克隆身份，来宾入口另核对上表 UUID。
+
+## 宿主控制台权限复验
+
+1. 首次只授予当前宿主 Windows 账号对 fresh-001 的单机 VMConnect 连接权，记录由 0 变为 1。见 `fresh-console-access-01.log` 和 `fresh-access-02.log`。普通权限窗口通过名称、GUID 及实际宿主名查找该虚拟机均被拒绝。自动化工具可查看管理员基本会话，无法向它输入。
+2. 三次失败在 WMI-Activity 事件 5858 中均指向读取 `Msvm_VirtualSystemManagementService` 时返回 `0x80041003`。同一账号、同一路径，普通权限读取被拒，管理员读取成功。见 `fresh-permissions-diag-01.log` 和 `fresh-permissions-diag-02.log`。
+3. 2026-12-26 18:15 按 D-119 将当前宿主账号加入本机 Hyper-V Administrators 组（`S-1-5-32-578`）。独立查询确认成员资格存在，仅变更该账号，单机授权保留。当前普通进程的旧令牌仍未获得组权限，`Get-VM` 仍被拒绝。基线关机，克隆运行、断网，第二张只读光盘在位。见 `fresh-host-group-01.log`。光盘上的裁定副本只需 D-117、D-118，未替换候选或介质。
+4. 18:21 重新登录后普通进程报告 `GroupListed=True TokenEnabled=True Elevated=False`。VMMS 和按 ID 查询均成功。首次检查在要求克隆运行的步骤停止，见 `fresh-after-signin-01.log`。宿主 18:19 重启后克隆为 Saved，光盘摘要一致。在保存状态下核对关机基线、Clean、克隆磁盘、UUID、网络和光盘，仅恢复 fresh-001，再运行原检查通过，见 `fresh-after-signin-02.log`。
+5. 18:23 **普通权限控制台复验通过**。按克隆 ID 启动 VMConnect，关闭增强会话配置框，在基本会话的 AiscQA 桌面点击开始按钮打开菜单，按 Esc 关闭。选中 Docker Desktop 并按 Enter 成功打开。在节能模式点击 Resume 后，18:24 显示 Engine running、v4.103.0，本地镜像列表为空。界面观察见 `fresh-console-01.md`，来宾预检另行核实 UUID、本地 Linux 引擎和候选身份。
+
+## fresh-001 控制台预检
+
+18:26 在同一基本会话中由主开发启动 `D:\go.cmd`。仍使用 `RemoteSigned` 策略。控制台报告的来宾 UUID 与上表匹配，`Session=Console Redirection=none`，错误的基线 UUID 被拒绝。本地 desktop-linux 通过检查，Docker 29.10.2、WSL2 内核 6.18.58.1，运行容器 0 个。返回 `Readiness=READY Fresh=AUTH_REQUIRED`。
+
+18:27 **来宾预检通过**。控制台显示 `Preflight OK 2.2.3-internal.538 Preflight. No changes.`，随后 D-117 的入口与执行复核均通过。来宾证据目录 `C:\AISC-QA\checks-20261226182638`，宿主观察记录 `fresh-console-01.md`。本次宿主重启改变了默认交换机网关，已按当前地址断网预演构建期规则，见 `fresh-network-dry-03.log`。
+
+## 简体中文首装与首次启动
+
+- 18:28 主开发现场确认简体中文安装并启动。语言框默认中文（简体），安装目录自动带入 `C:\AISC Workbench`。向导显示需要 421.4 MB，可用 124.5 GB。
+- 来宾已有 Python 安装的独立 CLI。安装器提示为保留原环境而跳过向 PATH 添加 Workbench，界面中的 `C:\Python312\Scripts\\aisc.exe` 存在连续分隔符。18:41 来宾离线检查确认该文件仍存在，新进程解析 `aisc.exe` 仍命中该路径，用户和计算机 PATH 均未新增安装目录。见 `fresh-538-cli-check.jpeg`。文件内容是否不变、卸载后的共存及英文版仍待验证。
+- 安装成功页检测到 Docker Desktop。结束页默认勾选启动和创建桌面快捷方式。为先让安装器退出并完成资源校验，取消自动启动，仅保留快捷方式。18:30 脚本进入缺镜像提示，按 `guest.ps1` 的执行顺序，安装退出码、程序版本、随包资源摘要已通过检查。
+- 18:31 从桌面快捷方式启动成功。展开诊断可见 `\\?\C:\AISC Workbench\aisc.exe`、随包 CLI 0.3.2、Serve 4、资源匹配。18:32 新建来宾空目录 `C:\Users\AiscQA\Documents\b1`，本机工作区预检仅镜像一项为 `AISC_ERR_IMAGE_NOT_FOUND`，启动禁用，构建入口可用。
+- 18:33 核对镜像不存在，目标为本机 `super-claude:latest`，保留默认不使用构建缓存。按 D-118 为该克隆加入构建期出站规则并读回，随后连接并在 Workbench 内确认构建。见 `fresh-network-03.log`、`fresh-net-build-03.log`。
+
+## Fresh 首次构建失败
+
+18:36 构建耗时 165.0 秒。首测依次尝试 `docker.1ms.run`、`docker.m.daocloud.io`、`dockerproxy.net`，均未取得符合固定摘要的 `node:26.13.0-bookworm-slim`。摘要为 `sha256:bc0a2afd3b74ce12222fc8bab99271e66257f021078f5f4a5d687a77d280c1d9`。另有 cc-switch 使用 Dockerfile 默认版本的提示。未执行故障注入。来宾仍显示 Workbench 保留和重新检查入口，18:36:53 断网，18:36:56 再次读回断开状态。
+
+[构建实现](../../../../../../../src/aisc/cli/commands/build.py)将拉取失败、超时和未验证 RepoDigests 合并提示，不能单凭界面定性。宿主留存 `fresh-538-three-sources.jpeg`、`fresh-538-first-build-failure.jpeg`、`fresh-538-mirror-fallback.jpeg` 与断网日志。脚本在等待镜像，未将失败当作 ImageRetry 场景或补写成功证明。
+
+18:41 离线检查报告本地镜像条目为 0，未找到指定摘要。首次日志采集按文件修改时间过滤，入选文件为 0，不能作为 Docker 没有报错的证据。来宾预检和等待状态见 `fresh-538-guest-check.jpeg`。
+
+## Fresh 构建复测 1
+
+18:47 核对离线 `read.cmd` 结果。重新扫描 3 个文件，匹配 30 行。三个源均出现 `failed to do request` 和 `dial tcp`。本地镜像条目为 0，指定摘要不存在。原 Python CLI 仍可解析，Workbench 未加入 PATH。见 `fresh-538-engine-errors.jpeg`。脚本的 `HTTP? 500` 仅匹配数字，不能据此认定远端响应码。已移除临时诊断光盘，保留原首装窗口和介质。
+
+宿主解析三个镜像域名得到经 Meta 路由的三个合成地址，均落在克隆出站规则 918 拒绝的 `198.18.0.0/15`。首测来宾摘要未记录连接目标，不能单独认定根因。18:48 保留原安装、默认无缓存设置和固定摘要，仅为该克隆添加三个单地址 TCP 443 例外并重新构建。前两源仍失败，第三源 `dockerproxy.net` 后通过本地固定摘要检查，进入 desktop-linux 的 docker driver 构建，传输上下文 380.14 MB。见 `fresh-538-recheck-base.jpeg`。
+
+18:52 按 Dockerfile 添加构建依赖的单地址、单端口例外。apt 下载清华源软件包时出现 403，自动重试后取回 138 MB 并开始解包。见 `fresh-538-recheck-apt-fetched.jpeg`。18:53:43 在解包期间断网收回两组例外。第一组清理时另一组还在撤回，总数检查报错。18:54:05 独立读回确认克隆断网、规则共 56 条且权重 960 至 973 均已移除。见 `fresh-net-build-04.log` 和 `fresh-net-deps-04.log`。
+
+18:57:03 继续同一次构建，依赖目标临时例外共 11 条。主包安装已完成，随后下载 `zsh-autosuggestions` 时报告名称解析失败，下载 `zsh-syntax-highlighting` 时报告 403，目标为 `198.18.0.191:80`。构建步骤 3/70 退出 100，界面总耗时 589.7 秒。18:58:40 断开，18:58:46 回收例外，复查剩余 56 条。见 `fresh-net-build-05.log`、`fresh-538-recheck-zsh.jpeg` 和 `fresh-538-recheck-failure.jpeg`。
+
+两处待核对的问题归在 U-95 下。
+
+- [Dockerfile](../../../../../../../container/Dockerfile#L88) 对更新和安装主包有三轮重试，随后单独执行的两个 zsh 插件下载没有这层重试。尚不能确定 403 的响应方或名称解析错误的起因。
+- 中文首装时原目标镜像不存在，界面仍显示英文 `Build failed; original image preserved. See the build log.`。[失败分支](../../../../../../../src/aisc/application/image_rebuild.py#L136)没有区分是否曾有旧镜像。不能凭此提示判定旧镜像保留通过。
+
+## Fresh 构建复测 2
+
+18:59:26 仅该克隆在构建开始时接入受限网络，一次性准备镜像源和依赖目标的 14 条单地址、单端口例外。原安装和默认无缓存选项不变，直接进入本地固定摘要基础镜像构建。见 `fresh-net-build-06.log` 和 `fresh-538-second-recheck-base.jpeg`。
+
+构建 48.3 秒后失败。第一轮和第三轮 apt 获取软件包时收到 403，第二轮请求 InRelease 同样收到 403。步骤 3/70 用尽三轮重试后退出 1，未到达 zsh 插件下载。见 `fresh-538-second-recheck-apt.jpeg`、`fresh-538-second-recheck-failure.jpeg`。19:00:41 断开，19:00:49 复核断开，19:00:53 删除临时例外，独立读回 56 条规则，权重 960 至 973 均为空。基线仍关机，Clean 和原验收介质核验通过。
+
+首装脚本仍等待构建成功和 Workbench 完全退出。未按回车，未生成完整检查报告，D-120 的离线容器测试已授权、未执行。恢复、镜像重试、限额盘以及人工签收未完成。不记整批通过。
+
+## D-121 · 来宾侧 HTTP 与 HTTPS 对照
+
+只在 fresh-001 使用来宾 Windows 的 HEAD 请求，不跟随重定向，不下载软件包。目标为清华镜像和 Debian 官方源的 bookworm InRelease、xclip、zsh-syntax-highlighting。每次对照在原 56 条规则上添加默认出站拒绝和两个地址各 80、443 的四条例外，保留 DHCP 与网关 DNS，限时 90 秒。
+
+离线时脚本误把残留路由当成网络可用，12 条解析失败均作废。19:04:10 接通后重跑，清华源 InRelease HTTP 返回 403，确认此现象在 Docker 外也出现。首个 HTTPS 等到断网，其余请求不用于跨源比较。19:05:41 断网，重复写同一日志导致自动清理中断。19:05:55 另行撤回 5 条诊断规则，复核离线且剩余 56 条。见 `fresh-net-head-01.log`、`fresh-538-head-first.jpeg` 和 `fresh-538-head-cutoff.jpeg`。
+
+经主开发确认补测，19:07:32 再次按相同规则接通。改为等网关 DNS 响应后并行发起 HEAD，HTTPS 使用 Python 默认验证。清华源解析为 `198.18.0.191`，官方源为 `198.18.0.199`。以下为各站点 `/debian/` 下同一路径的状态码。
+
+| 路径 | 清华 HTTP | 清华 HTTPS | Debian HTTP | Debian HTTPS |
+|---|---:|---:|---:|---:|
+| dists/bookworm/InRelease | 200 | 403 | 200 | 200 |
+| pool/main/x/xclip/xclip_0.13-2_amd64.deb | 200 | 200 | 200 | 200 |
+| pool/main/z/zsh-syntax-highlighting/zsh-syntax-highlighting_0.7.1-2_all.deb | 403 | 403 | 200 | 200 |
+
+官方源两条 HTTP 日志并发交错，两条都是 200。清华源 InRelease 的 HTTP 两次结果不一致，同一插件的 HTTP 与 HTTPS 均出现 403。仅切换协议无法覆盖这次失败。样本不能区分镜像站或中间网络环节返回了 403，也不能替代容器内实际下载和验签。未修改候选或手动补包。
+
+19:07:46 断网，19:07:48 回收全部临时规则，独立核验剩余 56 条；已移除临时光盘，仅保留原首装介质。见 `fresh-net-head-02.log`、`fresh-net-head-02-stop.log` 与 `fresh-538-head-pair.jpeg`（SHA256 `43eb634a4c777b85bf46698a5f7383f581ea6a97539b4355f24bde539888d9f4`）。下一步待裁 U-97。
+
+## Fresh 构建复测 3 · D-122 持续联网
+
+2026-12-26 20:32（UTC+8）复核克隆身份和 Default Switch 连接，在原 Workbench 的 b1 工作区重新检查，`super-claude:latest` 仍缺失。20:33 保留默认无缓存选项重新构建，未重装、换源、改随包文件或运行限时断网脚本。desktop-linux 加载已校验的 Node 基础镜像。apt 取回 138 MB 主包并解包。见宿主 `fresh-538-online-start.jpeg`、`fresh-538-online-apt.jpeg`。20:39 两个 zsh 插件均已解包，步骤 3/70 完成。20:40 GitHub 下载源探测可用 4 个，预置文件复制完成。见 `fresh-538-online-zsh.jpeg` 和 `fresh-538-online-mirrors.jpeg`。
+
+同期在 `d675542e` 运行 `python -m pytest -q tests/test_clone_hyperv.py tests/test_guest_acceptance.py tests/test_nsis_candidate.py tests/test_agent_release.py tests/test_worktree_tools.py`，93 passed，宿主 `b1-T12-host-20261226203827.log`。这些测试仅覆盖工具及其拒绝路径，不替代来宾实机验收。
+
+Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 581.3 秒，在 50/70（71%）失败。Python 依赖层三轮后退出 1，末轮主仓、更新和安全索引均为 HTTP 403。后续 apt 签名提示出现在获取索引失败之后，不能据此认定签名损坏。见 `fresh-538-online-cli.jpeg`、`fresh-538-online-inrelease.jpeg`、`fresh-538-online-python.jpeg` 和 `fresh-538-online-failure.jpeg`。
+
+## Fresh 构建复测 4 · 启用缓存
+
+20:43 重新检查仍显示无旧镜像。仅取消勾选「不使用构建缓存」，其余条件保持。28.0 秒后仍在 50/70 失败，末轮索引可用但 Python 软件包多次返回 HTTP 403，三轮后退出 1。两次界面均保留 Workbench 和重新检查入口，仍误称保留原镜像。见 `fresh-538-cache-option.jpeg`、`fresh-538-cache-python.jpeg`、`fresh-538-cache-python-exit.jpeg`、`fresh-538-cache-failure.jpeg`。20:44 复核来宾仍联网，基线关机。未运行 D-123 测试，未签收。整改见 D-124。
+
+## D-126 · fresh-002 离线克隆
+
+2026-12-26 20:59 至 21:37（UTC+8）。使用仓内 clone-hyperv.ps1 从同一关机基线的 Clean 检查点导出，目标 F:\AISC-QA\fresh-002。先做 WhatIf，再复制导入。独立 VM ID 为 `4c6a32b7-c5d5-439b-8ddf-284926eeced6`。U-96 再次复现，原始 BIOS UUID 与基线相同。只修改本次关机副本，读回新 UUID `e00dc388-26b7-4699-8e1d-4111ba1c843c`，与基线及 fresh-001 不同。仓内克隆脚本未改。
+
+核验独立 VHDX 无父盘和共享挂载，磁盘有效。6 个虚拟处理器、12 GiB 静态内存、嵌套虚拟化开启，自动启动和自动检查点关闭。无网络连接、无挂载光盘。基线关机，fresh-001 保持连接 Default Switch，55 条扩展 ACL。记录见 `fresh002-clone.log`、`fresh002-bios.log`、`fresh002-verify.log`。新克隆从未启动，未验证来宾 UUID、WSL、Docker、安装或故障场景。

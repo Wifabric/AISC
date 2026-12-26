@@ -681,12 +681,19 @@ def _build_parser() -> _AiscArgumentParser:
     mtsub = mtp.add_subparsers(dest="maintenance_command", title="maintenance commands",
                                parser_class=_AiscArgumentParser)
 
+    cleanup = mtsub.add_parser("uninstall-data", help="Confirm selected NSIS data removal",
+                               allow_abbrev=False)
+    cleanup.add_argument("--docker", action="store_true")
+    cleanup.add_argument("--personal", action="store_true")
+    cleanup.add_argument("--toolchains", action="store_true")
+
     install = mtsub.add_parser("upgrade-install", help="Install a verified NSIS payload",
                                allow_abbrev=False)
     _add_global_args(install, is_subparser=True)
     for option in ("--install-dir", "--stage"):
         install.add_argument(option, type=Path, required=True)
 
+    install.add_argument("--fresh", action="store_true", help="Refuse existing program files")
     install.add_argument("--register", nargs=3, metavar=("VERSION", "PATH_ACTION", "SIZE_KB"))
 
     preflight = mtsub.add_parser("upgrade-preflight", help="Check installed offline packages",
@@ -2448,11 +2455,33 @@ def _cmd_maintenance(
     from aisc.domain.models import CliError
 
     sub = args.maintenance_command
+    if sub == "uninstall-data":
+        from aisc.application.uninstall_data import clean_user_data
+        import ctypes
+
+        def confirm(message):
+            # YES/NO, warning, default NO, foreground. Any dialog error cancels.
+            return ctypes.windll.user32.MessageBoxW(None, message, "AISC Workbench", 0x10134) == 6
+
+        def notify(message):
+            ctypes.windll.user32.MessageBoxW(None, message, "AISC Workbench", 0x10030)
+
+        if sys.platform != "win32" or not (args.personal or args.toolchains or args.docker):
+            return {}, 2, []
+        try:
+            accepted = clean_user_data(args.personal, args.toolchains, confirm,
+                                       docker=RealDockerExecutor() if args.docker else None, notify=notify)
+        except (OSError, ValueError, CliError, TypeError):
+            return {}, 1, []
+        return {}, 0 if accepted else 2, []
     if sub == "upgrade-install":
         from aisc.application.upgrade_install import CLEANUP_PENDING, install_payload
         from aisc.application.upgrade_registration import Registration, UserRegistry
         registration = Registration(UserRegistry(), *args.register) if args.register else None
-        result, code, warnings = install_payload(args.stage, args.install_dir, registration)
+        result, code, warnings = install_payload(args.stage, args.install_dir, registration, fresh=args.fresh)
+        if code and effective_format != "json":
+            # NSIS reads only this fixed stage identifier, never host details.
+            print(result["failed_step"], end="")
         if result.get("cleanup_pending"):
             code = CLEANUP_PENDING
         return result, code, warnings
@@ -3117,7 +3146,7 @@ def _cmd_data_root(
 # ---------------------------------------------------------------------------
 
 def _log_cli_exit(
-    command: str,
+    args: argparse.Namespace,
     exit_code: int,
     started: float,
     run_id: Optional[str],
@@ -3132,6 +3161,14 @@ def _log_cli_exit(
     applog never raises.
     """
     import time as _time
+
+    # NSIS probes and transactions must preserve user snapshots, including
+    # failures, and must never recreate a just-removed personal data root.
+    command = args.command
+    if command == "maintenance" and args.maintenance_command in (
+        "upgrade-preflight", "upgrade-install", "uninstall-data",
+    ):
+        return
 
     from aisc.applog import append_event
 
@@ -3541,7 +3578,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             return
 
     except CliError as exc:
-        _log_cli_exit(args.command, exc.exit_code, started, _run_id,
+        _log_cli_exit(args, exc.exit_code, started, _run_id,
                       error_code=exc.error_code)
         # --- unified terminal: main owns the single terminal event ---
         if emitter is not None and not emitter.terminated:
@@ -3571,7 +3608,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         return
 
     except KeyboardInterrupt:
-        _log_cli_exit(args.command, 130, started, _run_id)
+        _log_cli_exit(args, 130, started, _run_id)
         if emitter is not None and not emitter.terminated:
             cmd = event_command or "aisc"
             emitter.emit(f"{cmd}.cancelled", {"exit_code": 130}, terminal=True)
@@ -3580,7 +3617,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         sys.exit(130)
 
     # --- success: terminal event if events mode ---
-    _log_cli_exit(args.command, exit_code, started, _run_id)
+    _log_cli_exit(args, exit_code, started, _run_id)
     if emitter is not None and not emitter.terminated:
         cmd = event_command or "aisc"
         term_data = dict(data or {})

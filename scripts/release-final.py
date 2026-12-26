@@ -54,8 +54,8 @@ def preflight(args, plan):
     release.check_evidence(args.evidence, args.commit)
     require(args.reports, "Need original preview reports")
     require(acceptance["check"](plan, args.reports) == "ACCEPTED", "Unsigned preview")
-    require(re.search(r"^\*\*状态：阶段 5\b", (plan/"README.md").read_text(encoding="utf8"), re.M),
-            "Expected stage 5")
+    require(acceptance["plan_phase"]((plan/"README.md").read_text(encoding="utf8")) == "final",
+            "Expected final release phase")
     require(remote("v"+args.version) == (args.commit, None), "Branch or tag changed")
 
 

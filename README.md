@@ -381,11 +381,11 @@ Workbench 与 CLI 共享统一数据根：
 | uv tool | `uv tool uninstall aisc` |
 | pipx/pip | `pipx uninstall aisc-cli`（或 venv 内 `pip uninstall aisc-cli`）；**先**跑下面的 docker 清理，pip 卸载会把工具一起带走 |
 
-默认卸载会清理 **可证明属于 AISC 的** Docker 资源（容器 + 工作站镜像）；归属不明的仅报告不删除，绝不触碰非 AISC 容器/镜像、卷和网络。保留 Docker 资源：NSIS 卸载不勾选清理项（或 `/KEEPDOCKER`）；便携/POSIX 脚本加 `--keep-docker-resources`。
+从 2.2.3 起，Windows Workbench 卸载器默认保留个人数据、项目工具链和 Docker 资源。三项可分别勾选。删除个人数据或工具链前，请在确认框核对实际目录。取消确认会停止卸载。只删除已识别的 AISC 数据，外部工作区和独立安装的 CLI 保留。卸载旧版时请手动取消清理选项，支持 `/KEEPDOCKER` 的版本可用该参数保留 Docker 资源。便携/POSIX 脚本用 `--keep-docker-resources`。
 
 排障：多个渠道并存后「升级了但版本没变」→ `aisc doctor` 的 channel 检查列出 PATH 上全部 `aisc` 命中与自身来源；`aisc version` 也输出安装渠道。
 
-卸载器不删除工作区与用户配置。需要彻底清理时（谨慎，含登录态/凭据）：
+独立 CLI 需要手动清理时（谨慎，含登录态/凭据）：
 
 ```bash
 # 卸载顺序（pip 渠道尤其重要：pip uninstall 会把清理工具一起删掉）

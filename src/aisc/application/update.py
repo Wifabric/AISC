@@ -2,7 +2,8 @@
 
 Forms and behavior:
 
-- **frozen (Workbench sidecar / portable install)**: download the target
+- **Workbench sidecar**: installer-managed, including offline updates.
+- **frozen (portable install)**: download the target
   release archive (shared, verified path with ``bundle fetch``), verify the
   bundle + manifest gate, then atomically replace the executable and the
   adjacent ``aisc-bundle/``. The Windows rename dance: a RUNNING exe cannot
@@ -74,7 +75,10 @@ def detect_install_form(
     exe = Path(executable or sys.executable).resolve()
     adjacent = exe.parent / "aisc-bundle"
     return {
-        "form": "frozen",
+        "form": "workbench" if any(
+            (exe.parent / name).is_file()
+            for name in ("workbench.exe", "workbench", "wg-transcode.ps1")
+        ) else "frozen",
         "exe": str(exe),
         "adjacent_bundle": str(adjacent) if adjacent.is_dir() else None,
     }
@@ -149,6 +153,11 @@ def build_check_report(
         report["action"] = "refused: git checkout — update via git pull"
         return report
 
+    if form["form"] == "workbench":
+        report["update_available"] = None
+        report["action"] = "Use the AISC Workbench installer to update the bundled CLI and resources"
+        return report
+
     latest = fetcher.latest_final_version()
     report["latest_final"] = latest
     target = requested_version or latest
@@ -200,6 +209,9 @@ def perform_update(
             UPDATE_ERROR_USAGE,
             "source checkout: git owns the files — update via git pull, "
             "then rebuild the sidecar if needed")
+
+    if form["form"] == "workbench":
+        raise UpdateError(UPDATE_ERROR_USAGE, "Use the AISC Workbench installer to update the bundled CLI and resources")
 
     target = version or fetcher.latest_final_version()
     if target is None:
@@ -294,7 +306,9 @@ def perform_update(
             rebuild_root = str(adjacent) if adjacent is not None and not workdir else str(new_bundle)
             cmd = [str(exe), "maintenance", "docker-rebuild", "--root", rebuild_root,
                    "--format", "json"]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=2700)
+            proc = subprocess.run(
+                cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2700,
+            )
             report["rebuild_exit"] = proc.returncode
             if proc.returncode != 0:
                 report["status"] = "updated-rebuild-failed"

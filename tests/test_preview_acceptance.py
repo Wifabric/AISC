@@ -193,6 +193,13 @@ def test_preview_summary_and_index(tmp_path):
     index = tmp_path / "README.md"
     index.write_text("**状态：阶段 4 · blocked**\n**最新验收** [preview.5 · BLOCKED](preview5.md)", encoding="utf8")
     status["check"](tmp_path)
+    current = MARKER + index.read_text(encoding="utf8")
+    for number in (2, 4, 5):
+        index.write_text(current.replace("阶段 4", f"阶段 {number}"), encoding="utf8")
+        with pytest.raises(ValueError, match="preview"):
+            status["check"](tmp_path)
+    index.write_text(current.replace("阶段 4", "阶段 3"), encoding="utf8")
+    status["check"](tmp_path)
     index.write_text(index.read_text(encoding="utf8").replace("BLOCKED", "ACCEPTED"), encoding="utf8")
     with pytest.raises(ValueError, match="drift"):
         status["check"](tmp_path)
@@ -281,7 +288,35 @@ def test_desktop_matrix_needs_two_visible_runs_and_actual_interaction():
             merge(record, full, dom, gl)
 
 
-def test_signoff_requires_the_actual_matching_decision(tmp_path):
+MARKER = "<!-- version-cycle:phases=1-5 -->\n"
+
+
+@pytest.mark.parametrize("prefix, phases", [
+    ("", "opening planning batch preview final archive"),
+    (MARKER, "opening batch preview final archive"),
+])
+def test_plan_phase(prefix, phases):
+    import runpy
+    parse = runpy.run_path(str(HERE / "status.py"))["plan_phase"]
+    for number, expected in enumerate(phases.split(), 1):
+        assert parse(f"{prefix}**状态：阶段 {number}（说明）**") == expected
+
+
+@pytest.mark.parametrize("index", [
+    "", MARKER, MARKER + "**状态：阶段 6**", "**状态：阶段 40**",
+    MARKER * 2 + "**状态：阶段 3**", MARKER.replace("1-5", "1-6") + "**状态：阶段 3**",
+    MARKER + "\n**状态：阶段 3**", "**状态：阶段 3**\n**状态：阶段 4**",
+    MARKER + "**状态：阶段 4**", "**状态：阶段 5**",
+])
+def test_invalid_plan_without_preview(tmp_path, index):
+    import runpy
+    (tmp_path / "README.md").write_text(index, encoding="utf8")
+    with pytest.raises(ValueError, match="plan|missing preview"):
+        runpy.run_path(str(HERE / "status.py"))["check"](tmp_path)
+
+
+@pytest.mark.parametrize("marker, preview, final", [("", 4, 5), (MARKER, 3, 4)])
+def test_signoff_requires_the_actual_matching_decision(tmp_path, marker, preview, final):
     import runpy
     status = runpy.run_path(str(HERE / "status.py"))
     plan = tmp_path / "2.2.2-dev-plans"
@@ -292,7 +327,7 @@ def test_signoff_requires_the_actual_matching_decision(tmp_path):
     record.update(preview=6, version=version, release_decision="D-1", upgrade_decision="D-2", upgrade_target="X:/test", sha256=digest, image_id="sha256:"+"e"*64,
                   commit="f"*40, decision="ACCEPTED", decision_id="D-3", intervention="none")
     (plan/"preview6.md").write_text("<!-- acceptance\n"+json.dumps(record)+"\n-->", encoding="utf8")
-    (plan/"README.md").write_text("**状态：阶段 4**\n**最新验收** [preview.6 · ACCEPTED](preview6.md)",encoding="utf8")
+    (plan/"README.md").write_text(f"{marker}**状态：阶段 {preview}**\n**最新验收** [preview.6 · ACCEPTED](preview6.md)",encoding="utf8")
     prefix = (f"### D-1 · 发布\n主开发「发布」\ndecision|D-1|publish|{version}|主开发|develop|发布\n"
               f"### D-2 · 升级\n主开发「升级」\ndecision|D-2|upgrade|{version}|主开发|X:/test|升级\n")
     ok = f"### D-3 · 确认\n主开发「签收」\ndecision|D-3|accept|{version}|主开发|{digest}|签收\n"
@@ -305,7 +340,7 @@ def test_signoff_requires_the_actual_matching_decision(tmp_path):
     status["check"](plan)
 
     index = plan / "README.md"
-    index.write_text(index.read_text(encoding="utf8").replace("阶段 4", "阶段 5"), encoding="utf8")
+    index.write_text(index.read_text(encoding="utf8").replace(f"阶段 {preview}", f"阶段 {final}"), encoding="utf8")
     with pytest.raises(ValueError, match="decision ID"):
         status["check"](plan)
     record.update(close_decision="D-4", fresh="NOT RUN", waivers={"fresh": "D-5"},
@@ -387,7 +422,8 @@ def test_waivers_are_individual_and_never_replace_signoff(tmp_path):
             summarize(record, tmp_path)
 
 
-def test_close_and_batch_index(tmp_path):
+@pytest.mark.parametrize("marker, archive", [("", 6), (MARKER, 5)])
+def test_close_and_batch_index(tmp_path, marker, archive):
     import runpy
     check = runpy.run_path(str(HERE/"status.py"))["check"]
     plan = tmp_path/"1.2.3-dev-plans"
@@ -407,7 +443,7 @@ def test_close_and_batch_index(tmp_path):
     files = {
         "DECISION.md": decisions,
         "preview1.md": "<!-- acceptance\n"+json.dumps(record)+"\n-->",
-        "README.md": "**状态：阶段 6**\n**最新验收** [preview.1 · ACCEPTED](preview1.md)\n| 1 | [图](batch-1-tickets.md) |",
+        "README.md": f"{marker}**状态：阶段 {archive}**\n**最新验收** [preview.1 · ACCEPTED](preview1.md)\n| 1 | [图](batch-1-tickets.md) |",
         "batch-1-tickets.md": "# Batch",
         "final.md": f"[正式发布裁定](DECISION.md#D-5) [tag](https://github.com/Wifabric/AISC/releases/tag/v1.2.3) "
                     f"`v1.2.3` 指向 `{sha}` [sha](https://github.com/Wifabric/AISC/commit/{sha})",

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CliDiagnosis from "./CliDiagnosis.vue";
 /**
  * W2 (shell-redesign, user ruling a/b): the VS Code-style IN-WINDOW menu
  * bar — 操作 / 编辑 / 帮助. Dropdowns teleport to body (zoom-aware via
@@ -437,6 +438,7 @@ async function checkForUpdates(): Promise<void> {
           <div><dt>Python</dt><dd>{{ facade.capability?.version_info?.python_version || t("menubar.about.unknown") }}</dd></div>
           <div><dt>Platform</dt><dd>{{ aboutPlatform }}</dd></div>
         </dl>
+        <CliDiagnosis :report="facade.capability" />
       </div>
     </div>
   </div>

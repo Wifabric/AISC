@@ -117,6 +117,17 @@ describe("b5 explicit update confirmation", () => {
   }
   const installButton = (wrapper: ReturnType<typeof mount>) => wrapper.findAll("button").find((b) => b.text() === i18n.global.t("settings.about.install"))!;
 
+  it("explains uninstall and relaunch before opening setup", async () => {
+    const { wrapper } = await mountReady();
+    const steps = /卸载.*重新运行安装包|uninstall.*run .*installer again/i;
+    expect(wrapper.text()).toMatch(steps);
+    vi.mocked(confirm).mockResolvedValueOnce(false);
+    await installButton(wrapper).trigger("click");
+    await flushPromises();
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(steps));
+    wrapper.unmount();
+  });
+
   it("download waits for explicit confirmation, cancelling keeps ready", async () => {
     vi.mocked(confirm).mockResolvedValueOnce(false);
     const { update, wrapper } = await mountReady();

@@ -63,9 +63,13 @@ ARG GEODATA_COMMIT=10f120b9f0cd1bcae8b8ff88b3f999237b919702
 # ==========================================
 # 1. 网络环境优化：按 USE_CN_MIRROR 决定 apt 源
 # ==========================================
+COPY container/lib/build-apt.sh /usr/local/bin/lib/build-apt.sh
 RUN if [ "$USE_CN_MIRROR" = "1" ]; then \
-        sed -i 's/deb.debian.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || \
-        sed -i 's/deb.debian.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apt/sources.list 2>/dev/null || true ; \
+        for file in /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list; do \
+            if [ -f "$file" ]; then \
+                sed -i 's|://deb\.debian\.org/debian|://mirrors.tuna.tsinghua.edu.cn/debian|g' "$file" || exit 1; \
+            fi; \
+        done; \
         echo "apt: 清华镜像" ; \
     else echo "apt: 官方源" ; fi
 
@@ -83,24 +87,16 @@ RUN if [ "$USE_CN_MIRROR" = "1" ]; then \
 #   docker.io          — D-22：工作区容器内置 docker CLI；运行时由宿主经
 #                        -v /var/run/docker.sock 透传 daemon（开关
 #                        defaults.mount_docker_sock，默认开）。
-# T8d (2.1.9 D-9): apt 无重试 → 外层 3 次重试包住（瞬时抖动兜底；镜像源
-#   本身已由 USE_CN_MIRROR 选清华）。if 条件语境天然豁免 set -e。
+# 每个源最多尝试三次，回退官方源后后续层沿用该源。
 RUN set -eux; \
-    apt_ok=0; \
-    for apt_try in 1 2 3; do \
-        if apt-get update && apt-get install -y git curl tmux iptables iproute2 ca-certificates \
-                neovim ripgrep unzip procps file gh docker.io; then \
-            apt_ok=1; break; \
-        fi; \
-        echo "⚠️  apt 第 ${apt_try} 次失败，重试..."; sleep 3; \
-    done; \
-    [ "$apt_ok" = "1" ] || { echo "❌ apt 安装失败（连续 3 次；可检查网络，或 --build-arg USE_CN_MIRROR=0 切官方源重试）"; exit 1; }; \
+    sh /usr/local/bin/lib/build-apt.sh install -y git curl tmux iptables iproute2 ca-certificates \
+        neovim ripgrep unzip procps file gh docker.io; \
     docker --version; \
     # D-16 (b13): zsh 本体改走 release 二进制（见下方 zsh 段）。这里只取两个
     # zsh 插件的文件；apt-get download 不解析依赖，故不会拉入未 pin 的
     # Debian zsh。dpkg -x 只解包，不执行安装脚本。
     mkdir -p /tmp/zsh-plugins; cd /tmp/zsh-plugins; \
-    apt-get download zsh-autosuggestions zsh-syntax-highlighting; \
+    sh /usr/local/bin/lib/build-apt.sh download zsh-autosuggestions zsh-syntax-highlighting; \
     for deb in *.deb; do dpkg -x "$deb" /; done; \
     cd /; rm -rf /tmp/zsh-plugins; \
     rm -rf /var/lib/apt/lists/*
@@ -496,15 +492,8 @@ RUN sed -i 's/\r$//' \
 #   Debian 12 PEP 668 限制系统 pip install → 建默认 venv并挂 PATH 头。
 # ==========================================
 RUN set -eux; \
-    apt_ok=0; \
-    for apt_try in 1 2 3; do \
-        if apt-get update && apt-get install -y --no-install-recommends \
-                python3 python3-pip python3-venv python-is-python3; then \
-            apt_ok=1; break; \
-        fi; \
-        echo "⚠️  apt(python) 第 ${apt_try} 次失败，重试..."; sleep 3; \
-    done; \
-    [ "$apt_ok" = "1" ] || { echo "❌ apt(python) 安装失败（连续 3 次）"; exit 1; }; \
+    sh /usr/local/bin/lib/build-apt.sh install -y --no-install-recommends \
+        python3 python3-pip python3-venv python-is-python3; \
     rm -rf /var/lib/apt/lists/*
 
 # svc-1 可执行性冒烟：web gateway/注册三件套/共享注册库在此 py_compile
@@ -630,8 +619,7 @@ ARG ZSH_VERSION=5.9.2
 ARG ZSH_SRC_SHA256=36fa734374b44783582cec09bcd67822e2f992c779ec1624ab5596df078d2f81
 ARG ZSH_SRC_BYTES=3439480
 RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends build-essential libncurses-dev xz-utils \
+    sh /usr/local/bin/lib/build-apt.sh install -y --no-install-recommends build-essential libncurses-dev xz-utils \
         libncursesw6 libtinfo6; \
     zsh_src="zsh-${ZSH_VERSION}.tar.xz"; \
     zsh_preset="/tmp/dl/${zsh_src}"; \

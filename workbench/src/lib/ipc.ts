@@ -50,6 +50,8 @@ export const negotiateCapabilities = () => invoke<CapabilityReport>("negotiate_c
 export const cliDiscover = (explicitPath: string | null = null) =>
   invoke<DiscoveryReport>("cli_discover", { explicitPath });
 
+export const cliClearPin = () => invoke<void>("cli_clear_pin");
+
 export const cliPin = (path: string) => invoke<CapabilityReport>("cli_pin", { path });
 
 // --- S1.3: session data plane ---
@@ -500,6 +502,7 @@ export interface RemoteCliInfo {
   localVersion: string;
   verdict: string;
   serveProtocol: number;
+  restricted?: string[];
 }
 export const remoteCliInfo = (machine: string) =>
   invoke<RemoteCliInfo>("remote_cli_info", { machine });

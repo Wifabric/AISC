@@ -1,0 +1,35 @@
+complete-without-signoff 0 preview1.md PENDING
+remove-build 1 ValueError: incomplete or unknown migration check
+build FAIL 0 preview1.md BLOCKED
+build NOT RUN 0 preview1.md BLOCKED
+remove-fresh 1 ValueError: incomplete or unknown migration check
+fresh FAIL 0 preview1.md BLOCKED
+fresh NOT RUN 0 preview1.md BLOCKED
+remove-reject_overwrite 1 ValueError: incomplete or unknown migration check
+reject_overwrite FAIL 0 preview1.md BLOCKED
+reject_overwrite NOT RUN 0 preview1.md BLOCKED
+remove-cancel_unchanged 1 ValueError: incomplete or unknown migration check
+cancel_unchanged FAIL 0 preview1.md BLOCKED
+cancel_unchanged NOT RUN 0 preview1.md BLOCKED
+remove-confirm_uninstall 1 ValueError: incomplete or unknown migration check
+confirm_uninstall FAIL 0 preview1.md BLOCKED
+confirm_uninstall NOT RUN 0 preview1.md BLOCKED
+remove-separate_install 1 ValueError: incomplete or unknown migration check
+separate_install FAIL 0 preview1.md BLOCKED
+separate_install NOT RUN 0 preview1.md BLOCKED
+remove-data_restore 1 ValueError: incomplete or unknown migration check
+data_restore FAIL 0 preview1.md BLOCKED
+data_restore NOT RUN 0 preview1.md BLOCKED
+remove-file_conflict 1 ValueError: incomplete or unknown migration check
+file_conflict FAIL 0 preview1.md BLOCKED
+file_conflict NOT RUN 0 preview1.md BLOCKED
+remove-rollback 1 ValueError: incomplete or unknown migration check
+rollback FAIL 0 preview1.md BLOCKED
+rollback NOT RUN 0 preview1.md BLOCKED
+other-installer 1 ValueError: migration candidate identity mismatch
+removed-all-migration 0 preview1.md BLOCKED
+retest-after-failure-none 0 preview1.md BLOCKED
+retest-after-failure-files 0 preview1.md BLOCKED
+retest-after-failure-config 0 preview1.md BLOCKED
+retest-after-failure-dependency 0 preview1.md BLOCKED
+34 CLI replay cases PASS; synthetic only

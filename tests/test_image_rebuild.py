@@ -181,7 +181,17 @@ def test_guarded_rebuild_uses_verified_mirror_fallback_before_publication(setup_
     docker = PinnedDocker(); events = Events()
     with patch('aisc.application.image_rebuild.plan_build', side_effect=pinned_plan):
         if failure:
-            with pytest.raises(CliError): run(docker, setup_rebuild, pull=True, emitter=events)
+            with pytest.raises(CliError) as caught:
+                run(docker, setup_rebuild, pull=True, emitter=events)
+            assert caught.value.exit_code == 4
+            assert caught.value.data['previous_image_status'] == 'preserved'
+            assert caught.value.data['failure_stage'] == 'prepare'
+            log = (setup_rebuild / 'build.log').read_text(encoding='utf-8')
+            assert caught.value.message.startswith(log.splitlines()[-1])
+            if failure == 'unverified':
+                assert first in log and fallback in log
+                assert caught.value.data['node_image_digest'] == digest
+                assert caught.value.data['base_image_candidates'] == [first, fallback]
             assert docker.refs == {REF: OLD, 'super-claude:keep': OLD}
             assert not any(c[0] in ('build', 'tag') for c in docker.calls)
         else:
@@ -219,6 +229,31 @@ def test_guarded_cli_emits_build_terminal_protocol(tmp_path, monkeypatch, capsys
     assert events[-1]['type'] == ('build.failed' if failure else 'build.complete')
     assert events[-1]['command'] == 'build'
     assert len(events) == 1
+
+
+@pytest.mark.parametrize("previous,changed,status", [
+    ("", False, "absent"), (OLD, False, "preserved"), (OLD, True, "unknown"),
+])
+def test_failed_rebuild_reports_verified_previous_image(setup_rebuild, monkeypatch, capsys, previous, changed, status):
+    from aisc.cli.main import main
+    monkeypatch.setenv("AISC_DATA_ROOT", str(setup_rebuild / "data"))
+    docker = Docker()
+    docker.build_failure = True
+    if not previous:
+        docker.refs.pop(REF)
+    if changed:
+        docker.during_build = lambda: docker.refs.update({REF: NEW})
+    with patch("aisc.adapters.docker_.RealDockerExecutor", return_value=docker), pytest.raises(SystemExit) as result:
+        main(["maintenance", "docker-rebuild", "--root", str(setup_rebuild), "--tag", REF,
+              "--guarded", "--expected-image-id", previous, "--events"])
+    assert result.value.code == 6
+    terminal = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert terminal["type"] == "build.failed"
+    data = terminal["data"]
+    assert data["error_code"] == "AISC_ERR_BUILD_FAILED"
+    assert data["previous_image_status"] == status
+    assert ("preserved" in data["message"]) == (status == "preserved")
+    assert ("no previous image" in data["message"]) == (status == "absent")
 
 
 TEMP = 'aisc-rebuild:' + 'c' * 32

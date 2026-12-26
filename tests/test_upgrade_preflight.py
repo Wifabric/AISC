@@ -23,6 +23,22 @@ def run_preflight(tmp_path, candidate, history=None):
     return proc.returncode, json.loads(report.read_text(encoding="utf-8"))
 
 
+def test_independent_cli_and_helper_block_install_before_any_write(tmp_path):
+    target = tmp_path / "old"
+    target.mkdir()
+    original = {"aisc.exe": b"independent", "wg-transcode.ps1": b"private", "aisc-other.exe": b"user"}
+    for name, body in original.items():
+        (target / name).write_bytes(body)
+    status, report = run_preflight(tmp_path, {"country.mmdb": "0" * 64})
+    assert status != 0
+    assert set(report["conflicts"]) == {"aisc.exe", "wg-transcode.ps1"}
+    assert {p.name: p.read_bytes() for p in target.iterdir()} == original
+    (target / "aisc.exe").unlink()
+    (target / "wg-transcode.ps1").unlink()
+    assert run_preflight(tmp_path, {"country.mmdb": "0" * 64})[0] == 0
+    assert (target / "aisc-other.exe").read_bytes() == b"user"
+
+
 def test_modified_replacement_blocks_before_write(tmp_path):
     dl = tmp_path / "old" / DOWNLOADS
     dl.mkdir(parents=True)
