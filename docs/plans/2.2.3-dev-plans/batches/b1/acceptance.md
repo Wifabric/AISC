@@ -25,3 +25,11 @@
 2026-12-26 · [Batch 1 验收整改、双线复核及未验边界](remediation.md)。原始结果保留。
 
 2026-12-26 · [internal.538 的独立 Hyper-V 实测与后续入口](evidence/T12/lab.md)。保留上方 .537 历史结果，分包核验。Batch 1 验收仍未完成。
+
+## internal.538 · 本地证据复核
+
+2026-12-26 20:37（UTC+8），集成分支 `d675542e`。非文档文件与 .538 源提交 `fcc1a8a1b32571a4b7ae0a191579d2a4f0d9b3af` 一致。对 [Actions 51815232964 第 1 次](https://github.com/Wifabric/AISC/actions/runs/51815232964/attempts/1) 已下载的原包及迁移报告复验，未重新构建安装包。安装包 SHA256 为 `7aacd245b2a0a72013c61f0e784f08d8b06c30e4d523a719528d8d4b4ff914ff`。
+
+- `scripts/nsis-candidate.py verify` 指定完整提交、运行号、轮次和[独立清单摘要](evidence/T12/lab.md)后退出 0。用 `scripts/acceptance/candidate.py` 复算结果逐字段等于原 ci.json，CLI 0.3.2，三组基线为同版、2.1.19 和 2.2.2。CI 迁移 9/9 PASS，previous_preview 为 NOT RUN。
+- 仅修改临时目录中的报告副本。换入 .537 摘要、删除 rollback、将轮次改成 2，三次均退出 1，分别报告身份不匹配、迁移项缺失、运行身份不匹配。宿主记录 `F:\AISC-QA\Evidence\b1-538-ci-replay-20261226203718.log`。
+- 原 CI 汇总中 automation、desktop、recovery、manual 均为 NOT RUN，decision 为 PENDING。[P11 开发侧回放](evidence/T11/README.md)另行核对了 34 个命令行样本。样本不计入 .538 实机结果。

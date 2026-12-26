@@ -1,6 +1,6 @@
 # T12 · internal.538 隔离验收记录
 
-**当前网络（D-122）** · 2026-12-26 19:20 起 fresh-001 持续连接 Default Switch。后文的限时联网与断开均为历史记录。已移除与 Meta 合成地址冲突的出站拒绝规则 918，保留 Meta 本地网段、宿主地址和内网直连限制。现有 55 条规则允许公网 TCP 80、443 及必要的 DHCP、网关 DNS。未设断网计时器。复核网卡 Connected=True、Status=Ok，来宾显示有线连接，IPv4 为 `172.31.121.5`。见宿主 `fresh-net-online-01.log`。未再次构建或执行离线测试。
+**当前网络（D-122）** · 2026-12-26 19:20 起 fresh-001 持续连接 Default Switch。后文的限时联网与断开均为历史记录。已移除与 Meta 合成地址冲突的出站拒绝规则 918，保留 Meta 本地网段、宿主地址和内网直连限制。现有 55 条规则允许公网 TCP 80、443 及必要的 DHCP、网关 DNS。未设断网计时器。复核网卡 Connected=True、Status=Ok，来宾显示有线连接，IPv4 为 `172.31.121.5`。见宿主 `fresh-net-online-01.log`。持续联网后的复测见下文。
 
 2026-12-26 · [D-115、D-116](../../../../DECISION.md) · [克隆步骤](hyperv.md) · [控制台预检](guest.md) · [安装和恢复条件](guard.md)
 
@@ -116,3 +116,9 @@ CI 迁移 9/9 通过。基线和宿主分别运行 `scripts/nsis-candidate.py ve
 官方源两条 HTTP 日志并发交错，两条都是 200。清华源 InRelease 的 HTTP 两次结果不一致，同一插件的 HTTP 与 HTTPS 均出现 403。仅切换协议无法覆盖这次失败。样本不能区分镜像站或中间网络环节返回了 403，也不能替代容器内实际下载和验签。未修改候选或手动补包。
 
 19:07:46 断网，19:07:48 回收全部临时规则，独立核验剩余 56 条；已移除临时光盘，仅保留原首装介质。见 `fresh-net-head-02.log`、`fresh-net-head-02-stop.log` 与 `fresh-538-head-pair.jpeg`（SHA256 `43eb634a4c777b85bf46698a5f7383f581ea6a97539b4355f24bde539888d9f4`）。下一步待裁 U-97。
+
+## Fresh 构建复测 3 · D-122 持续联网
+
+2026-12-26 20:32（UTC+8）复核克隆身份和 Default Switch 连接，在原 Workbench 的 b1 工作区重新检查，`super-claude:latest` 仍缺失。20:33 保留默认无缓存选项重新构建，未重装、换源、改随包文件或运行限时断网脚本。desktop-linux 加载已校验的 Node 基础镜像。apt 取回 138 MB 主包并解包。见宿主 `fresh-538-online-start.jpeg`、`fresh-538-online-apt.jpeg`。20:39 两个 zsh 插件均已解包，步骤 3/70 完成。20:40 GitHub 下载源探测可用 4 个，预置文件复制完成。见 `fresh-538-online-zsh.jpeg` 和 `fresh-538-online-mirrors.jpeg`。
+
+同期在 `d675542e` 运行 `python -m pytest -q tests/test_clone_hyperv.py tests/test_guest_acceptance.py tests/test_nsis_candidate.py tests/test_agent_release.py tests/test_worktree_tools.py`，93 passed，宿主 `b1-T12-host-20261226203827.log`。这些测试仅覆盖工具及其拒绝路径，不替代来宾实机验收。
