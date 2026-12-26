@@ -82,4 +82,35 @@ CI 迁移 9/9 通过。基线和宿主分别运行 `scripts/nsis-candidate.py ve
 
 18:52 按 Dockerfile 添加构建依赖的单地址、单端口例外。apt 下载清华源软件包时出现 403，自动重试后取回 138 MB 并开始解包。见 `fresh-538-recheck-apt-fetched.jpeg`。18:53:43 在解包期间断网收回两组例外。第一组清理时另一组还在撤回，总数检查报错。18:54:05 独立读回确认克隆断网、规则共 56 条且权重 960 至 973 均已移除。见 `fresh-net-build-04.log` 和 `fresh-net-deps-04.log`。
 
-首装后的完整测试、恢复、镜像重试、限额盘以及人工签收未完成。不记整批通过。
+18:57:03 继续同一次构建，依赖目标临时例外共 11 条。主包安装已完成，随后下载 `zsh-autosuggestions` 时报告名称解析失败，下载 `zsh-syntax-highlighting` 时报告 403，目标为 `198.18.0.191:80`。构建步骤 3/70 退出 100，界面总耗时 589.7 秒。18:58:40 断开，18:58:46 回收例外，复查剩余 56 条。见 `fresh-net-build-05.log`、`fresh-538-recheck-zsh.jpeg` 和 `fresh-538-recheck-failure.jpeg`。
+
+两处待核对的问题归在 U-95 下。
+
+- [Dockerfile](../../../../../../../container/Dockerfile#L88) 对更新和安装主包有三轮重试，随后单独执行的两个 zsh 插件下载没有这层重试。尚不能确定 403 的响应方或名称解析错误的起因。
+- 中文首装时原目标镜像不存在，界面仍显示英文 `Build failed; original image preserved. See the build log.`。[失败分支](../../../../../../../src/aisc/application/image_rebuild.py#L136)没有区分是否曾有旧镜像。不能凭此提示判定旧镜像保留通过。
+
+## Fresh 构建复测 2
+
+18:59:26 仅该克隆在构建开始时接入受限网络，一次性准备镜像源和依赖目标的 14 条单地址、单端口例外。原安装和默认无缓存选项不变，直接进入本地固定摘要基础镜像构建。见 `fresh-net-build-06.log` 和 `fresh-538-second-recheck-base.jpeg`。
+
+构建 48.3 秒后失败。第一轮和第三轮 apt 获取软件包时收到 403，第二轮请求 InRelease 同样收到 403。步骤 3/70 用尽三轮重试后退出 1，未到达 zsh 插件下载。见 `fresh-538-second-recheck-apt.jpeg`、`fresh-538-second-recheck-failure.jpeg`。19:00:41 断开，19:00:49 复核断开，19:00:53 删除临时例外，独立读回 56 条规则，权重 960 至 973 均为空。基线仍关机，Clean 和原验收介质核验通过。
+
+首装脚本仍等待构建成功和 Workbench 完全退出。未按回车，未生成完整检查报告，D-120 的离线容器测试已授权、未执行。恢复、镜像重试、限额盘以及人工签收未完成。不记整批通过。
+
+## D-121 · 来宾侧 HTTP 与 HTTPS 对照
+
+只在 fresh-001 使用来宾 Windows 的 HEAD 请求，不跟随重定向，不下载软件包。目标为清华镜像和 Debian 官方源的 bookworm InRelease、xclip、zsh-syntax-highlighting。每次对照在原 56 条规则上添加默认出站拒绝和两个地址各 80、443 的四条例外，保留 DHCP 与网关 DNS，限时 90 秒。
+
+离线时脚本误把残留路由当成网络可用，12 条解析失败均作废。19:04:10 接通后重跑，清华源 InRelease HTTP 返回 403，确认此现象在 Docker 外也出现。首个 HTTPS 等到断网，其余请求不用于跨源比较。19:05:41 断网，重复写同一日志导致自动清理中断。19:05:55 另行撤回 5 条诊断规则，复核离线且剩余 56 条。见 `fresh-net-head-01.log`、`fresh-538-head-first.jpeg` 和 `fresh-538-head-cutoff.jpeg`。
+
+经主开发确认补测，19:07:32 再次按相同规则接通。改为等网关 DNS 响应后并行发起 HEAD，HTTPS 使用 Python 默认验证。清华源解析为 `198.18.0.191`，官方源为 `198.18.0.199`。以下为各站点 `/debian/` 下同一路径的状态码。
+
+| 路径 | 清华 HTTP | 清华 HTTPS | Debian HTTP | Debian HTTPS |
+|---|---:|---:|---:|---:|
+| dists/bookworm/InRelease | 200 | 403 | 200 | 200 |
+| pool/main/x/xclip/xclip_0.13-2_amd64.deb | 200 | 200 | 200 | 200 |
+| pool/main/z/zsh-syntax-highlighting/zsh-syntax-highlighting_0.7.1-2_all.deb | 403 | 403 | 200 | 200 |
+
+官方源两条 HTTP 日志并发交错，两条都是 200。清华源 InRelease 的 HTTP 两次结果不一致，同一插件的 HTTP 与 HTTPS 均出现 403。仅切换协议无法覆盖这次失败。样本不能区分镜像站或中间网络环节返回了 403，也不能替代容器内实际下载和验签。未修改候选或手动补包。
+
+19:07:46 断网，19:07:48 回收全部临时规则，独立核验剩余 56 条；已移除临时光盘，仅保留原首装介质。见 `fresh-net-head-02.log`、`fresh-net-head-02-stop.log` 与 `fresh-538-head-pair.jpeg`（SHA256 `43eb634a4c777b85bf46698a5f7383f581ea6a97539b4355f24bde539888d9f4`）。下一步待裁 U-97。
