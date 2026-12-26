@@ -55,6 +55,7 @@ export type WorkbenchAction =
   | "none";
 
 export interface WorkbenchError {
+  cleanup_tag?: string;
   code: string;
   message: string;
   technical_detail: string | null;
@@ -931,6 +932,11 @@ export interface LaunchConfig {
 }
 
 // --- S2.1.b: build events (05 §4.1) ---
+
+export interface BuildFailure {
+  status: "absent" | "preserved" | "unknown";
+  preparation: boolean;
+}
 
 export interface BuildEvent {
   protocol?: string;

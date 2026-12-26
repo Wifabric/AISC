@@ -31,6 +31,8 @@ pub struct WorkbenchError {
     pub code: String,
     pub message: String,
     pub technical_detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup_tag: Option<String>,
     pub retryable: bool,
     pub action: Action,
 }
@@ -41,6 +43,7 @@ impl WorkbenchError {
             code: code.to_string(),
             message: message.to_string(),
             technical_detail: None,
+            cleanup_tag: None,
             action,
             retryable,
         }
