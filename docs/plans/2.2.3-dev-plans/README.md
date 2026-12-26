@@ -1,7 +1,7 @@
 # Workbench 2.2.3 · 宿主代理与运行可靠性
 
 <!-- version-cycle:phases=1-5 -->
-**状态：阶段 2（b1 验收整改，D-114 至 D-116 已裁，blocked-at-gate · 新候选和隔离桌面待验）**
+**状态：阶段 2（b1 验收整改，D-114 至 D-119 已裁，blocked-at-gate · 宿主重新登录后复验控制台，internal.538 来宾验收待完成）**
 
 2026-12-18 · 主开发 wangyuncepu · 开题基线 `develop@6dc9282f` · 上版 [Workbench 2.2.2](../../archive/2.2.2-dev-plans/final.md) / CLI 0.3.2
 

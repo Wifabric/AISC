@@ -44,6 +44,11 @@ CI 迁移 9/9 通过。基线和宿主分别运行 `scripts/nsis-candidate.py ve
 
 宿主执行 `scripts/acceptance/decision.py` 核对 D-117，允许 .538 的 `Fresh:C:/AISC Workbench`，拒绝 E 盘、ImageRetry、LowSpace 及 .537。该脚本不校验克隆身份，来宾入口另核对上表 UUID。
 
-按主开发要求保留当前宿主 Windows 账号对 fresh-001 的单机 VMConnect 授权，未修改全局用户组。授权从 0 变为 1，见 `fresh-console-access-01.log` 和 `fresh-access-02.log`。普通权限窗口通过名称、GUID 及实际宿主名查找该虚拟机均被拒绝。保留原管理员基本会话，自动化工具可查看该窗口，无法向它输入。
+## 宿主控制台权限复验
+
+1. 首次只授予当前宿主 Windows 账号对 fresh-001 的单机 VMConnect 连接权，记录由 0 变为 1。见 `fresh-console-access-01.log` 和 `fresh-access-02.log`。普通权限窗口通过名称、GUID 及实际宿主名查找该虚拟机均被拒绝。自动化工具可查看管理员基本会话，无法向它输入。
+2. 三次失败在 WMI-Activity 事件 5858 中均指向读取 `Msvm_VirtualSystemManagementService` 时返回 `0x80041003`。同一账号、同一路径，普通权限读取被拒，管理员读取成功。见 `fresh-permissions-diag-01.log` 和 `fresh-permissions-diag-02.log`。
+3. 2026-12-26 18:15 按 D-119 将当前宿主账号加入本机 Hyper-V Administrators 组（`S-1-5-32-578`）。独立查询确认成员资格存在，仅变更该账号，单机授权保留。当前普通进程的旧令牌仍未获得组权限，`Get-VM` 仍被拒绝。基线关机，克隆运行、断网，第二张只读光盘在位。见 `fresh-host-group-01.log`。光盘上的裁定副本只需 D-117、D-118，未替换候选或介质。
+4. **待复验**。宿主注销并重新登录同一账号后，在普通权限进程核对组令牌、VMMS 和按 ID 查询克隆的结果。再次核对关机基线、克隆磁盘、UUID、网络和光盘。以普通权限打开该克隆的 VMConnect 基本会话，实测可见输入及响应。只有控制台和身份核实后才使用上文 `D:\go.cmd` 入口。保留首测与复测记录。
 
 首装、恢复、镜像重试、限额盘以及人工签收未完成。不记整批通过。

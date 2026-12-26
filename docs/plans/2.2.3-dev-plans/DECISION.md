@@ -108,6 +108,12 @@ decision|D-117|guest|2.2.3-internal.538|主开发|Fresh:C:/AISC Workbench|同意
 
 仅供该克隆在 Workbench 首次构建镜像时下载依赖。限制来宾访问宿主及内网，构建结束或中止立即断开并复核。基线保持关机。
 
+### D-119 · U-95 宿主 Hyper-V 管理权限
+
+2026-12-26 · 主开发原话「选 A，将当前宿主账号加入 Hyper-V Administrators 组，永久保留权限，重新登录后验证能否直接控制虚拟机，严格按照 version-cycle 继续 Batch 1 验收。」
+
+仅将本次验收所在 Windows 宿主的当前账号加入本机 Hyper-V Administrators 组，保留成员资格。该组管理范围覆盖宿主全部虚拟机。本轮首装与联网仍限于 D-117、D-118 指定的克隆和场景。见[权限与控制台复验记录](batches/b1/evidence/T12/lab.md)。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
