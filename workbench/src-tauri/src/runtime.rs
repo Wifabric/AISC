@@ -1850,9 +1850,30 @@ fn rebuild_temporary_tag(event: &BuildEvent) -> Option<String> {
         .then(|| tag.to_string())
 }
 
+fn record_cleanup_failure(error: &mut WorkbenchError, tag: String, cleanup_error: WorkbenchError) {
+    // Keep the primary error and backwards-compatible detail for older clients.
+    error.message.push_str(&format!("; 临时构建标签可能仍存在：{tag}"));
+    error.cleanup_tag = Some(tag);
+    let prior = error.technical_detail.take().unwrap_or_default();
+    let detail = cleanup_error.technical_detail.unwrap_or(cleanup_error.message);
+    error.technical_detail = Some(format!("{prior}; cleanup: {detail}"));
+}
+
 #[cfg(test)]
 mod rebuild_protocol_tests {
-    use super::{image_rebuild_argv, rebuild_temporary_tag};
+    use super::{image_rebuild_argv, rebuild_temporary_tag, record_cleanup_failure, WorkbenchError};
+
+    #[test]
+    fn cleanup_tag_is_structured_only_when_cleanup_failed() {
+        let tag = "aisc-rebuild:0123456789abcdef0123456789abcdef";
+        let mut error = WorkbenchError::map_aisc("AISC_ERR_BUILD_FAILED").with_detail("build");
+        assert!(serde_json::to_value(&error).unwrap().get("cleanup_tag").is_none());
+        record_cleanup_failure(&mut error, tag.into(), WorkbenchError::cli_protocol().with_detail("unavailable"));
+        let payload = serde_json::to_value(error).unwrap();
+        assert_eq!(payload["code"], "AISC_ERR_BUILD_FAILED");
+        assert_eq!(payload["cleanup_tag"], tag);
+        assert_eq!(payload["technical_detail"], "build; cleanup: unavailable");
+    }
 
     #[test]
     fn cache_choice_and_absent_identity_survive_the_streaming_protocol() {
@@ -1950,11 +1971,7 @@ pub async fn rebuild_image(app: AppHandle, window: tauri::WebviewWindow, tag: St
                 Duration::from_secs(75), CancellationToken::new()).await
                 .and_then(|env| envelope_error(&env).map_or(Ok(()), Err));
             if let (Err(error), Err(cleanup_error)) = (&mut result, cleanup) {
-                // Preserve cancellation/failure, but do not hide a cleanup
-                // failure behind the normal cancelled message.
-                error.message.push_str(&format!("; 临时构建标签可能仍存在：{temporary_tag}"));
-                let prior = error.technical_detail.take().unwrap_or_default();
-                error.technical_detail = Some(format!("{prior}; cleanup: {}", cleanup_error.technical_detail.unwrap_or(cleanup_error.message)));
+                record_cleanup_failure(error, temporary_tag, cleanup_error);
             }
         }
     }

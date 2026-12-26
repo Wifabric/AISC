@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { Channel } from "@tauri-apps/api/core";
-import type { BuildEvent, BuildProgressData, BuildStatus, WorkbenchError } from "../types";
+import type { BuildEvent, BuildFailure, BuildProgressData, BuildStatus, WorkbenchError } from "../types";
 import * as ipc from "../lib/ipc";
 import { useSettingsStore } from "./settings";
 import { i18n } from "../i18n";
@@ -25,6 +25,7 @@ export const useImageRebuildStore = defineStore("imageRebuild", () => {
   const buildDurationMs = ref<number | null>(null);
   const buildWarnings = ref<string[]>([]);
   const buildError = ref<WorkbenchError | null>(null);
+  const buildFailure = ref<BuildFailure | null>(null);
   const result = ref<{new_image_id: string; old_image_action: string} | null>(null);
   const dockerStarting = ref(false);
   let epoch = 0;
@@ -73,7 +74,7 @@ export const useImageRebuildStore = defineStore("imageRebuild", () => {
     references.value = [...new Set(refs)]; selected.value = refs[0] ?? "";
     expected = expectedId; refreshOrigin = onRefresh; targetSnapshot.value = targetKey();
     noCache.value = true; visible.value = true; buildStatus.value = "idle";
-    buildError.value = null; result.value = null;
+    buildError.value = null; buildFailure.value = null; result.value = null;
     await refresh();
   }
 
@@ -90,7 +91,7 @@ export const useImageRebuildStore = defineStore("imageRebuild", () => {
     cancelRequested = false;
     buildStatus.value = "building"; buildTag.value = snapshot.tag;
     buildLog.value = ""; buildLogPath.value = null; buildProgress.value = null;
-    buildWarnings.value = []; buildError.value = null; result.value = null;
+    buildWarnings.value = []; buildError.value = null; buildFailure.value = null; result.value = null;
     buildStartedAt.value = Date.now(); buildDurationMs.value = null;
     const channel = new Channel<BuildEvent>();
     channel.onmessage = event => {
@@ -103,6 +104,11 @@ export const useImageRebuildStore = defineStore("imageRebuild", () => {
       if (event.type === "build.start" && cancelRequested) void cancelBuild();
       if (event.type === "build.progress") buildProgress.value = event.data as unknown as BuildProgressData;
       if (event.type === "build.warning" && typeof event.data?.message === "string") buildWarnings.value.push(event.data.message);
+      if (event.type === "build.failed" && event.data?.error_code === "AISC_ERR_BUILD_FAILED") {
+        const status = event.data.previous_image_status;
+        if (status === "absent" || status === "preserved" || status === "unknown")
+          buildFailure.value = { status, preparation: event.data.failure_stage === "prepare" };
+      }
       if ((event.type === "build.result" || event.type === "build.complete") && typeof event.data?.new_image_id === "string")
         result.value = event.data as unknown as {new_image_id: string; old_image_action: string};
     };
@@ -144,6 +150,6 @@ export const useImageRebuildStore = defineStore("imageRebuild", () => {
   }
   return { offerUpgradeRetry, upgradeRetry, visible, references, selected, noCache, checking, check, error, busy, canStart, targetChanged,
     buildStatus, buildTag, buildLog, buildLogPath, buildProgress, buildStartedAt, buildDurationMs,
-    buildWarnings, buildError, dockerStarting, result, open, refresh, startBuild, cancelBuild,
+    buildWarnings, buildError, buildFailure, dockerStarting, result, open, refresh, startBuild, cancelBuild,
     close, backToSummaryFromBuild: close, revealBuildLog, startDockerAndRepreflight };
 });

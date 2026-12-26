@@ -96,7 +96,9 @@ def test_repo_dockerfile_pins_match_versions_env():
 def test_dockerfile_enforces_embedded_docker_cli_and_pins():
     """T4/T5: docker CLI is installed and CLI versions are asserted at build."""
     text = (REPO_ROOT / "container" / "Dockerfile").read_text(encoding="utf-8")
-    assert re.search(r"apt-get[^#]*install[^#]*docker\.io", text)
+    assert re.search(r"sh /usr/local/bin/lib/build-apt\.sh install[^;#]*\bdocker\.io\b", text)
+    helper = (REPO_ROOT / "container/lib/build-apt.sh").read_text(encoding="utf-8")
+    assert 'apt-get "$@"' in helper
     assert "docker --version" in text
     assert 'claude --version | grep -F "${CLAUDE_CODE_VERSION}"' in text
     assert 'codex --version | grep -F "${CODEX_VERSION}"' in text
