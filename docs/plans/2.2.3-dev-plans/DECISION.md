@@ -238,6 +238,14 @@ decision|D-128|guest|2.2.3-internal.539|主开发|Fresh:C:/AISC Workbench|同意
 
 沿用 D-127 的隔离方式。保存旧来宾和原有光盘、网卡配置。仅对新副本核对独立磁盘、身份与受限联网，使用只读光盘验证 D-139 的 2.2.3-internal.540。限 readiness 和 Preflight，首装、故障注入及实机回放另裁。
 
+### D-141 · U-95 / U-98 · fresh-003 的 .540 简体中文首装
+
+2026-12-27 · 主开发原话「选 A，严格按照 version-cycle 继续 AISC 2.2.3 Batch 1 验收，仅在 fresh-003 将 2.2.3-internal.540 简体中文首装到 C:\AISC Workbench，启动并执行首次无缓存镜像构建，保持受限联网，构建成功后再单独裁定 Fresh 完整检查及隔离故障测试。」
+
+decision|D-141|guest|2.2.3-internal.540|主开发|Fresh:C:/AISC Workbench|选 A，严格按照 version-cycle 继续 AISC 2.2.3 Batch 1 验收，仅在 fresh-003 将 2.2.3-internal.540 简体中文首装到 C:\AISC Workbench，启动并执行首次无缓存镜像构建，保持受限联网，构建成功后再单独裁定 Fresh 完整检查及隔离故障测试。
+
+仅限 [D-140 核对的 fresh-003](batches/b1/evidence/T12/lab.md) 和 [D-139 同包](batches/b1/acceptance.md)。复核来宾身份、隔离、空闲引擎、候选及首装条件，保持受限联网。首装后启动 Workbench 并执行首次无缓存构建。保留现场，禁止自动继续 `-Full`、故障注入或卸载，构建成功后另裁。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
