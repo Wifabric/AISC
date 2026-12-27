@@ -12,7 +12,7 @@
 | [internal.539](https://github.com/Wifabric/AISC/actions/runs/51953925398) | 4420b8b4 | CI 迁移 9/9 首测通过，无人工干预 | 本地复算一致，D-127 来宾预检通过，D-128 中文首装与构建成功，D-129 Fresh 13/14，native/claude FAIL |
 | [internal.540](https://github.com/Wifabric/AISC/actions/runs/51989777232) | 7e4b4a4c | CI 迁移 9/9 首测通过，无人工干预 | D-139 本地复算一致，U-98 两份路由文件清单已核对，[D-140 来宾预检](evidence/T12/lab.md)通过，D-141 首装及启动成功，无缓存构建 59/71 FAIL，U-99，完整检查未执行 |
 | [internal.541](https://github.com/Wifabric/AISC/actions/runs/52006932601) | 5ed28c57 | CI 迁移 9/9 首测通过，无人工干预 | D-143 本地复算一致，U-99 构建材料已核对，[D-144 来宾预检](evidence/T12/lab.md)通过，D-145 中文首装、启动和首次无缓存构建通过，[D-146 Fresh](evidence/T12/lab.md) 14/14 首测通过，无人工干预。D-147 可见桌面 DOM 和 WebGL 各 6/6 |
-| [internal.542](https://github.com/Wifabric/AISC/actions/runs/52095072310) | 66e02ff0 | CI 迁移 9/9 首测通过，无人工干预 | D-150 本地复算一致，16 份异常报告全部拦截。[D-152 预检](evidence/T12/lab.md)通过，待首装及 U-101 同包 DOM 和 WebGL 复验 |
+| [internal.542](https://github.com/Wifabric/AISC/actions/runs/52095072310) | 66e02ff0 | CI 迁移 9/9 首测通过，无人工干预 | D-150 本地复算一致，16 份异常报告全部拦截。[D-152 预检](evidence/T12/lab.md)通过，D-153 简体中文首装、启动及首次无缓存构建成功。待完整 Fresh 及 U-101 同包 DOM 和 WebGL 复验 |
 
 ## 安装包 SHA256
 
@@ -150,3 +150,7 @@ P10、P11、P12 的开发侧对照使用隔离临时目录的报告副本。原�
 ### D-152 · .542 预检
 
 [独立 fresh-005 来宾](evidence/T12/lab.md) 已通过只读预检。基本会话，受限联网，独立引擎空闲，无镜像。Fresh=AUTH_REQUIRED。D-152 到此结束。尚缺首装、首次镜像构建、完整 Fresh、可见桌面及恢复、U-101 双渲染核对、P01 至 P12 剩余实机与人工结果，继续阻塞签收。
+
+### D-153 · .542 简体中文首装和首次镜像构建
+
+[来宾界面及交叉核验](evidence/T12/lab.md) · fresh-005 按简体中文首装到 `C:\AISC Workbench` 并成功启动，随包 CLI 0.3.2、Serve 4、资源匹配。首次无缓存构建 863.7 秒完成，Docker Desktop 核对 `super-claude:latest` 短 ID `e79902e02dfe`，3.82 GB。保留 Debian 403、pip 解析重试和 U-100 回退提示。维持受限联网，未重建。未做 `-Full`、故障注入或 U-101 双渲染实机复验，首装脚本保留。验收门仍阻塞。

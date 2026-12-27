@@ -466,3 +466,28 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 - UUID 为 `365FF35C-F46E-4108-822B-E1BF8B309214`，Session=Console，Redirection=none。基线及 fresh-001 至 fresh-004 的五个 UUID 均被拒绝。Debian HTTPS 200。19:41:46 宿主再次确认一条 IPv4 和 55 条 ACL。
 - Docker 29.10.2，OS=linux，内核 6.18.58.1-microsoft-standard-WSL2，Busy=0、Images=0。
 - `Readiness=READY Fresh=AUTH_REQUIRED`，最终 `Preflight OK 2.2.3-internal.542 Preflight. No changes.`。D-152 通过。未执行首装、构建、完整检查、卸载或故障注入。[U-101](u101.md) 仍待同包 DOM 和 WebGL 复验。
+
+## D-153 · .542 简体中文首装及首次无缓存构建
+
+2026-12-27（UTC+8）· [D-153](../../../../DECISION.md) 限定 fresh-005、2.2.3-internal.542、简体中文和 `C:\AISC Workbench`。授权记录提交 `829e345f` 与 [D-150 候选提交](../../acceptance.md) `66e02ff0` 非文档内容一致。核对主开发原话和正式授权，校验脚本在主检出及介质归档内均通过。
+
+- 宿主生成首装材料时，首次拼接脚本产生语法错误，解析阶段终止，未在来宾执行。改用字面量替换后校验成功。对原脚本即将调用的 `-Full` 保留暂停保护，合成调用核实旧候选确认无效、仅向模拟目标转发。见 `F:\AISC-QA\Evidence\fresh005-guard153.log`。
+- 19:48:42 将只读光盘 AISC_FRESH542 挂到 fresh-005，`F:\AISC-QA\Media\fresh005-install542.iso` SHA256 `45d0935c3d81abd47d0c1c338d0f664a87fb33fb1dde6a6d01b4aaf470b78e9d`。回读五份文件一致，匹配清单及安装器摘要。挂载前确认原介质、UUID、55 条规则和其他克隆状态。详见宿主 fresh005-install542、fresh005-install-iso、fresh005-install-disc 日志。
+
+### 安装向导及首次启动
+
+主开发运行 `D:\fresh.cmd` 并现场确认「已启动 fresh.cmd，确认由你接手 .542 向导、启动和无缓存构建」。来宾记录目录 `C:\AISC-QA\install542-20261227194946`。基本控制台无重定向，基线及四台旧克隆身份均被拒绝。来宾 Docker 29.10.2，Linux / WSL2，Busy=0、Images=0，Readiness=READY、Fresh=AUTH_REQUIRED，Preflight OK 2.2.3-internal.542。两次授权记录校验通过。
+
+- 19:51 在向导选中文（简体），核对 `C:\AISC Workbench`。所需 421.6 MB，可用 120.7 GB。提示 PATH 已存在 Python312 下的 aisc.exe，安装程序跳过加入 PATH。提示中的 Scripts 与 aisc.exe 间仍显示两个反斜杠。未独立检查系统 PATH。
+- 19:52 安装器显示成功，已检测到 Docker Desktop。保留启动 Workbench 和创建桌面快捷方式的默认选项。启动页确认本机、随包、CLI 0.3.2、Serve 4、资源匹配，展开路径为 `\\?\C:\AISC Workbench\aisc.exe`。仅记录界面观察，未把安装后逐文件检查计作通过。
+- 19:54 选择 `C:\Users\AiscQA\Documents\b1-542`。Docker、工作区、网络、运行时冲突四项通过。镜像缺失 AISC_ERR_IMAGE_NOT_FOUND，启动禁用。确认本机 `super-claude:latest` 不存在，保持「不使用构建缓存」勾选，仅发起一次构建。准备阶段再次出现 `cc-switch not pinned; using the Dockerfile ARG fallback`，按 U-100 单列，未据此推断实际安装版本。
+
+### D-153 首次无缓存构建结果
+
+首次构建 **PASS**。Workbench 完成页显示 `super-claude:latest`、100%、耗时 863.7 秒，没有旧镜像需要清理。未再次发起构建，未手工换源、改动网络或干预安装包。以下为来宾界面观察，未导出完整日志。
+
+- Docker 使用 desktop-linux 引擎。构建上下文 380.15 MB。日志 #8 中清华 Debian 源多项 HTTP 403，之后可见包解压和配置。未截获完整的源选择过程，不据此判定是哪一源恢复。第 346.9 秒出现 zsh-autosuggestions 0.7.0-1 的配置记录，第 382.4 秒打印 `zsh 5.9 (x86_64-debian-linux-gnu)`，该层第 382.8 秒完成。
+- Claude Code 2.1.346、Codex CLI 0.177.4 与 versions.env 匹配。57/70 的 pip 更新出现域名解析重试提示，该层随后完成。后续到达镜像导出。未做插件交互或模型回放。
+- Workbench 显示新镜像 ID `sha256:e79902e02dfe9a748afcfce23b82ed3c612c0d10343c563b55da68512b131a5f`。20:09 在来宾 Docker Desktop 的本地镜像详情交叉核对名称、短 ID `e79902e02dfe`、3.82 GB、103 层。未从该页面启动容器。
+- 20:09:36 宿主复核 fresh-005 身份、运行状态、网卡 Ok、一条 IPv4、55 条网络限制、光盘及摘要一致。Clean 和基线保持关机，其他四台克隆均为 Saved。见 `F:\AISC-QA\Evidence\fresh005-built542.log`。
+- 保留完成页和原首装脚本窗口，未在该窗口按回车。未执行 Fresh 的 `-Full`、故障注入、U-101 双渲染实机复验或签收。后续各按主开发裁定执行，保留首测。
