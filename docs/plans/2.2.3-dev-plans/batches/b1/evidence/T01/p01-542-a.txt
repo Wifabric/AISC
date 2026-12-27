@@ -1,0 +1,17 @@
+2026-12-27T21:20:49.350677 install 2.2.3-internal.542 3a748638976766b60dd56c7d71167b02f2c49e8de947e5a7ee3c176b7c8a5a94
+2026-12-27T21:20:49.381561 CLI 0.3.2 d844a95f775d7a00c3e59fee8f9c4fd96f88c35959ca39d34fe25934be64ea00
+2026-12-27T21:20:52.900810 image sha256:e79902e02dfe9a748afcfce23b82ed3c612c0d10343c563b55da68512b131a5f net=none mounts=0
+2026-12-27T21:20:54.424207 id 1 usage rc 0
+2026-12-27T21:20:55.867948 id 2 network rc 0
+2026-12-27T21:20:56.017418 id 3 conversation rc 0
+2026-12-27T21:20:56.019442 id 4 version rc 0
+2026-12-27T21:20:56.024796 exec_start -> sent(us) 131 sent -> first reply(us) 75088
+2026-12-27T21:27:06.718523 NOT PASS fanout ValueError usage [('p01.py', 216), ('p01.py', 106), ('p01.py', 12)]
+2026-12-27T21:27:14.780672 standalone-0 actual 0 typed 1 paste 1 complete 1 bytes 230756
+2026-12-27T21:27:14.780672 PASS standalone-0
+2026-12-27T21:27:22.337020 standalone-7 actual 7 typed 1 paste 1 complete 1 bytes 230840
+2026-12-27T21:27:22.337020 PASS standalone-7
+2026-12-27T21:27:31.207999 standalone-130 actual 130 typed 1 paste 1 complete 1 bytes 1904
+2026-12-27T21:27:31.207999 PASS standalone-130
+2026-12-27T21:27:32.560066 probe container removed
+2026-12-27T21:27:32.565760 UI distinct Bash exits since D158: 0

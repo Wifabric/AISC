@@ -1,0 +1,30 @@
+2026-12-27T21:28:40.594036 install 2.2.3-internal.542 3a748638976766b60dd56c7d71167b02f2c49e8de947e5a7ee3c176b7c8a5a94
+2026-12-27T21:28:40.622558 CLI 0.3.2 d844a95f775d7a00c3e59fee8f9c4fd96f88c35959ca39d34fe25934be64ea00
+2026-12-27T21:28:43.279609 image sha256:e79902e02dfe9a748afcfce23b82ed3c612c0d10343c563b55da68512b131a5f net=none mounts=0
+2026-12-27T21:28:44.817626 id 1 usage rc 0
+2026-12-27T21:28:45.513784 id 2 network rc 0
+2026-12-27T21:28:45.665122 id 3 conversation rc 0
+2026-12-27T21:28:45.667636 id 4 version rc 0
+2026-12-27T21:28:45.674311 exec_start -> sent(us) 259 sent -> first reply(us) 164774
+2026-12-27T21:28:45.676051 usage workspaces 1 live True direct True empty True version match True
+2026-12-27T21:28:45.676643 usage=live mode=direct history=empty version=0.3.2
+2026-12-27T21:28:45.761728 id 5 conversation rc 0
+2026-12-27T21:28:45.799709 id 6 conversation rc 0
+2026-12-27T21:28:45.799709 explicit UTF8 LF readback exact 39 bytes
+2026-12-27T21:28:46.758120 id 7 session.open rc 0
+2026-12-27T21:28:47.495240 serve-0 actual 0 typed 1 paste 1 complete 1 bytes 230461
+2026-12-27T21:28:48.115180 id 8 session.open rc 0
+2026-12-27T21:28:48.384493 serve-7 actual 7 typed 1 paste 1 complete 1 bytes 230461
+2026-12-27T21:28:48.980980 id 9 session.open rc 0
+2026-12-27T21:28:50.041233 serve-130 actual 130 typed 1 paste 1 complete 1 bytes 1520
+2026-12-27T21:28:50.606223 EOF unique result IDs 1-9, 3 PTY exits, serve=0
+2026-12-27T21:28:50.607269 PASS serve-EOF
+2026-12-27T21:28:58.486467 standalone-0 actual 0 typed 1 paste 1 complete 1 bytes 230840
+2026-12-27T21:28:58.486467 PASS standalone-0
+2026-12-27T21:29:06.352468 standalone-7 actual 7 typed 1 paste 1 complete 1 bytes 230756
+2026-12-27T21:29:06.355518 PASS standalone-7
+2026-12-27T21:29:14.930925 standalone-130 actual 130 typed 1 paste 1 complete 1 bytes 1904
+2026-12-27T21:29:14.930925 PASS standalone-130
+2026-12-27T21:29:16.265464 probe container removed
+2026-12-27T21:29:16.270235 UI distinct Bash exits since D158: 0
+2026-12-27T21:29:16.270235 PASS installed serve + standalone only

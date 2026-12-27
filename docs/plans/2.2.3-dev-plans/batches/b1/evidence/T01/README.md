@@ -34,3 +34,47 @@
 ## 范围门禁
 
 `pwsh -File scripts/agent-gates.ps1 -Scoped -Base 2.2.3-wangyuncepu-integration` 在上述代码树运行，记录 b608539f053b，194.86 秒，PASS。Python 全量（排除 integration）2204 passed，76 skipped，50 warnings，281 subtests passed。计划一致性 PASS。证据补录后另核链接和差异。
+
+## D-158 · internal.542 安装版 P01 正常路径
+
+[主开发裁定](../../../../DECISION.md) · 2026-12-27（UTC+8），复用 [fresh-005](../T12/lab.md) 和 D-153 至 D-157 的原安装及镜像。运行 `52095072310-1`，候选提交 `66e02ff0a243dd76bd2087adae189ffb73f33bac`，安装包 SHA256 `3a748638976766b60dd56c7d71167b02f2c49e8de947e5a7ee3c176b7c8a5a94`，镜像 `sha256:e79902e02dfe9a748afcfce23b82ed3c612c0d10343c563b55da68512b131a5f`。不重建、不重装。引擎断开另裁。
+
+### 验收入口及判据
+
+- 21:13 核对基本控制台 T1。21:19 更换第二张只读光盘为 `AISC_D158`，保留 D 盘和原工作区。21:20 复核克隆 UUID、心跳、受限联网、55 条 ACL 和双光盘摘要。主机记录在 `F:\AISC-QA\Evidence\fresh005-d158-host.log`。介质 `F:\AISC-QA\Media\fresh005-d158.iso` SHA256 `D23CB18A2DBFE5B185B934B63C489BC52072E653703023D3E4FD154FB1E36FD6`，同名 Setup 目录下的 `p01.py` SHA256 `C29480282CF0AD6712A957912B6AD57A482ABAC4E59458B2D9EBFAA38AB5C603`。
+- 来宾 `E:\p01.cmd` 校验原 Fresh 报告、候选清单、安装资源、CLI 和镜像。检查程序用同版本源码准备独立工作区及运行登记，子进程清除 PYTHONPATH，用 `C:\AISC Workbench\aisc.exe`。仅新建一个断网、无挂载的临时容器，用唯一 ID 清理并比较容器集合。记录路径为 `C:\AISC-QA\d158-542\audit.txt`。
+- 等本容器用量查询的 `exec_start` 事件后连续发节点模式、历史和版本。记录首个响应相对发送完成的时间，不接受先收到响应才发后续请求。期望 live、direct、空历史、0.3.2。再导入并回读 39 字节双行中文，验证 LF，打开三个独立会话。核对 ID 1–9 的命令、状态、数据和次数直到 EOF。
+- 独立 CLI 和 serve PTY 分开验证。普通输入得 5，括号粘贴得 11。两轮分别核对中文、1 到 40000 逐行连续和末行 END=42，再核对退出 0、7。第三轮在 sleep 运行中发送 Ctrl+C，读取上一命令状态并按该值退出，期望 130。Workbench 界面键入和来宾剪贴板另验。自退出会关闭标签，`E:\exits.cmd` 仅摘录本轮之后的来宾 Bash 退出事件，核对时间、脱敏会话、原因和真实退出码。
+
+### 方法预检
+
+宿主集成分支 `9f59fc4e`，与候选提交的非文档部分一致，本地仅修改裁定记录。加载 `scripts/agent-env.ps1`，确认 `aisc` 源自 `E:\projects\projects\AISC\src`。运行 `python -B -m pytest -p no:cacheprovider -q tests/test_serve_stdin.py tests/test_interactive_exit.py tests/test_session_commands.py tests/test_resize_poll.py`，退出 0，63 passed，3 条既有弃用警告。源码 `python -B -m aisc serve --stdio` 临时数据根核对 ID 3–6，通过并退出 0。合成输出 3 组正确、12 组异常均按预期判定。模拟队列通过正常样本，拒绝重复 ID、命令错配、模式错配、尾部重复。以上只验方法，安装版结果单列。
+
+### 首轮 A · 验收准备失败，保留原件
+
+21:20 来宾启动 `p01.cmd`。原安装包、CLI 0.3.2、镜像、断网及零挂载核对通过。ID 1–4 按序收到 usage、network、conversation、version 各一帧，退出码均为 0。检查程序从读到 exec_start 到写完后续请求为 131 µs，至读到首个响应再过 75088 µs。最后可见此行，未看到实时来源通过或到达 EOF，不能判定本轮响应内容和唯一性通过。
+
+临时容器使用 sleep 作为 PID 1，漏设 CLAUDE_CONFIG_DIR 和 CC_SWITCH_CONFIG_DIR。[用量查询](../../../../../../../src/aisc/application/usage.py)从 PID 1 取这两个变量，缺失时包装命令返回 101，外层可仍返回 0。用临时 NUL 分隔样本执行同一包装代码，缺失时实测 101，补齐时为 0。`tests/test_usage_overview.py` 10 passed。首轮检查程序遇到异常会先结束进程再等输出管道关闭，可能遮挡异常。属本轮临时检查入口问题，保留首轮现场，未据此认定产品缺陷。
+
+### 复验 B · 保持原判据
+
+`AISC_D158B` 在同一原镜像的独立临时容器提供空白配置目录及 PID 1 变量。先写出脱敏异常和逐项匹配状态，再关输入、限时等待进程。另存至 `C:\AISC-QA\d158b-542`。介质 SHA256 `D98197482311724A9FE970D0C809FA1F832D6286E65ECEFEE0C6F17D3A4FAC93`，`p01.py` SHA256 `304F3C6ABFB4B44FB7DD3B0E66D4F00A9ADB503D843B6F8099C818CAA08D8E3C`。本地重复方法预检，额外用等待输入结束的临时子进程验证异常记录和收尾，通过。
+
+### D-159 · 自动核验结果
+
+[本次自动核验授权](../../../../DECISION.md)后用 PowerShell Direct 校验 fresh-005 的 VM ID、BIOS UUID、AiscQA 控制台 1 和桌面进程。未启用增强会话或共享。仅通过 PowerShell 加载已保存的凭据对象，不输出密码。下列时间均为来宾 UTC+8。
+
+- [首轮 A 原始脱敏日志](p01-542-a.txt) SHA256 `36C7AAEB96F3BB3731B73D46EB31A0292DB2A92C5165F9C98572959FBBBB4B68`。21:26 实查临时容器为断网、无挂载、两个要求的环境变量均缺失，无实时缓存。检查程序的 serve 父进程已结束，子进程仍在。经 PID、父进程、路径、参数、时间和首轮日志摘要核对，21:27 仅终止该孤立子进程。原脚本立即记录 `fanout ValueError usage`。未结束 Workbench 或 T1。随后独立 CLI 三组通过，容器已清理。
+- 首次自动启动在会话 1 因 SESSIONNAME 为空被前置检查阻止，退出 91，未进入 B 轮。来宾临时启动脚本改用 Windows 会话列表核对 AiscQA 的 console ID，核实当前进程、桌面外壳、原 Workbench 的进程和安装路径，仍拒绝非控制台及重定向。未伪造环境变量。该副本 `C:\AISC-QA\p01-launch-b\console.ps1` SHA256 `76470B36AB1B40D2F9631D2A1B20AAD896A556913136E7113639D7AC97BF341B`。使用登录用户普通权限的一次性任务，未改光盘程序、仓库预检、产品或门槛。
+- [复验 B 原始脱敏日志](p01-542-b.txt) SHA256 `CF533EE3AE703E05079A3EC0C3E2D07CC8D9F2FA525EA32C1310D77792ADFDB2`。21:28:40–21:29:16。安装版 CLI 0.3.2，协议 4，CLI SHA256 `d844a95f775d7a00c3e59fee8f9c4fd96f88c35959ca39d34fe25934be64ea00`。两个日志与各自来宾 audit.txt 逐字节一致。
+
+| 项目 | 复验实测 | 判定 |
+|---|---|---|
+| 并发 | 收到用量查询 exec_start 后 259 µs 发完 ID 2–4，再过 164774 µs 读到首个响应。用量来自该容器且为 live，节点模式 direct，历史为空，版本 0.3.2 | PASS |
+| 显式内容 | ID 5–6 双行中文含 LF 的 39 个 UTF-8 字节完整回读 | PASS |
+| serve PTY | ID 7–9 三次独立会话，普通键入和括号粘贴各返回一次预期值。两次双行中文、连续 40000 行和 END=42 完整，分别退出 0、7。中断 sleep 后取实际状态并退出 130 | PASS |
+| 全部响应 | 直到 EOF，ID 1–9 各有一条符合命令和数据的成功响应，无迟到重复，三条会话退出，serve 退出 0 | PASS |
+| 独立 CLI | 与上述 PTY 同判据。三次输出分别为 230840、230756、1904 字节，实际进程退出 0、7、130，三次均各命中一次输入、粘贴及完整内容 | PASS |
+| 收尾 | 两轮各四份标准错误文件均为空。B 检查和临时任务退出 0，原 Fresh 摘要及容器集合未变。已移除本次任务，剩余检查容器 0，原工作台进程在场 | PASS |
+
+两组 PTY 使用输入管道、括号粘贴序列和 Ctrl+C 字节。实际 Workbench 剪贴板及物理按键需独立证据，至 21:29:16 本轮未出现 Bash 标签退出事件。未执行引擎断开或账号相关操作。
