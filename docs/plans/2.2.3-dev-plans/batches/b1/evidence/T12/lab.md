@@ -541,3 +541,34 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 宿主加载本仓 agent-env，核实 Python 导入自当前工作树 src。执行 `python -B -m pytest -q -p no:cacheprovider tests/test_verify_image.py tests/test_guest_acceptance.py tests/test_migration_acceptance.py tests/test_preview_acceptance.py`，138 passed，退出 0。汇总演练首次误用宿主临时脚本的相对目录，在读取 migration 前停止。更正路径后用临时样本复核三份、五份报告，Recovery 分别 NOT RUN、PASS，manual 均 NOT RUN，evidence 均 BLOCKED，符合预期。宿主演练不计入来宾结果。
 
 20:52:14 复核两张光盘摘要、虚拟机心跳和网络限制，结果在宿主 `F:\AISC-QA\Evidence\fresh005-d157-host.log`。来宾入口为 AISC_D157 的 `E:\recovery.cmd`，目标证据目录 `C:\AISC-QA\d157-542`。截至准备完成时尚未观察到入口启动，以下实测另记。
+
+### D-157 来宾执行
+
+主开发反馈「已在 fresh-005 启动 recovery.cmd，请核对 DOM、WebGL Recovery 结果，严格按照 version-cycle 继续 AISC 2.2.3 Batch 1 验收。」20:54 通过基本控制台观察到两个命令窗口。前景一份显示 Fresh 首测通过，14 项，未干预，两份 SHA256 与 D-154 一致，随后在解压时遇到 `New-Item` 提示 `C:\AISC-QA\d157-542\AISC` 已存在。此窗口在启动 Recovery 前即停止。另一份已进入 D-157，保留两窗口，未删除目录、重启或追加回放。20:54:50 宿主复核原克隆、心跳、两张介质、55 条网络限制正常。
+
+20:55 第一组临时工作台出现，启动时被命令窗口遮挡，经来宾任务栏将 Workbench 切到前台。20:56 观察到 T5 的「终端显示恢复失败」提示，伴随「重新加载终端」「复制诊断信息」「关闭标签」，对应重复故障测试。[原入口](../../../../../../../scripts/acceptance/vm/guest.ps1)按 DOM、WebGL 顺序运行。第一组关闭后，20:58 观察到第二组工作台重新启动。未对探针窗口输入。第二组也在 T5 显示三项恢复控件。20:59 两组可见窗口均已关闭，20:59:58 宿主复核虚拟机、心跳、网络隔离及光盘摘要通过。
+
+21:01 通过来宾资源管理器打开 `C:\AISC-QA\d157-542\summary.txt`，核对 20:59:36 保存的 696 字节摘要。原件留在来宾，以下为基本控制台可见内容转录。两份 `desktop.json` 分别位于 `recovery\DOM`、`recovery\WebGL` 下。
+
+```text
+DOM PENDING 6/6 actual=DOM visible=True id=True errors=0
+faults=1/2/2 clipboard=PASS scroll=True bottom=True closed=True ended=True
+samples=5 keys=1,1,2,3,3 steps=13,93,97,342,344 scales=1.20000004768372,1
+sha256=48720E0B45C0C9A3A5284F1304A827312D9D9853C0C4BD34C9975D32964B332C
+WebGL PENDING 6/6 actual=WebGL visible=True id=True errors=0
+faults=1/2/2 clipboard=PASS scroll=True bottom=True closed=True ended=True
+samples=5 keys=1,1,2,3,3 steps=14,93,97,311,312 scales=1.20000004768372,1
+sha256=BC944E33D2356D2C87C16BE5AB0B3D69EC7307F640ACFCE2A9754CE2AF8353E0
+ci=PASS fresh=PASS auto=PASS desktop=PASS recovery=PASS manual=NOT RUN evidence=BLOCKED
+Evidence=C:\AISC-QA\d157-542 20:59:36
+```
+
+按[原始报告生成逻辑](../../../../../../../scripts/acceptance/desktop/run.py)和[汇总判据](../../../../../../../scripts/acceptance/status.py)核对。单组原始状态 PENDING，合并 Recovery **PASS**。两组均为指定的实际渲染器，候选提交、安装器与镜像匹配，终端检查各 6/6，错误为 0。每组单次、重复、关闭前故障分别命中 1、2、2 次。自动恢复和手动重载前后五个采样点通过会话、进程、按键计数和输出连续性校验。滚动、回到底部、缩放、专用剪贴板、任务结束及主动关闭均通过。未读取剪贴板正文。
+
+现场另核对 `before.csv`、`merged.json`、`inputs.csv` 及摘要均已生成，before.err、merged.err、recovery.err 均为 0 字节。D-157 入口仅在同包复算通过、原始输入摘要复核一致后写出 inputs.csv。CI、Fresh、自动化、可见桌面和 Recovery 均 PASS，manual 仍 NOT RUN。候选汇总按预期返回 1 和 BLOCKED，未写签收，未借用 .541 的结果。
+
+原窗口末尾可见另有红字，未完整读出。介质脚本在写完 inputs.csv 并复查空闲后尝试新建 `Documents\b1-542`。D-153 已使用这个目录，本轮从安装版文件夹选择器再次确认它存在。收尾脚本遗漏了复用已有目录的处理，不能据此宣称整条包装脚本无错退出。保留已有目录、脚本和原件，未为此重测 Recovery。
+
+### D-157 · 安装版交互前置
+
+21:01–21:04 从桌面启动原 Workbench，显示本机随包 CLI 0.3.2、Serve 4、资源匹配。选择器指向 D-153 已有的 `C:\Users\AiscQA\Documents\b1-542`。Docker、工作区、镜像、网络、运行时冲突五项预检均通过，直接启动，无重建。工作区就绪，只有 T1，提示符可见，标签未残留「启动中」。等待该终端实际输入 `print $ZSH_VERSION AISC542` 后新行键入 `pri` 的观察结果。D-154 成品镜像中函数已加载，交互颜色及历史建议仍单独判定。

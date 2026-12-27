@@ -175,3 +175,9 @@ P10、P11、P12 的开发侧对照使用隔离临时目录的报告副本。原�
 ### D-156 · P11 PASS
 
 2026-12-27 · [P11 回放记录](evidence/T11/README.md)与[逐行输出](evidence/T11/review-542.txt)。Codex 代启动，主开发 wangyuncepu 核对后[明确确认](../../DECISION.md)。归档索引及新旧样本符合预期，34 组汇总回放和 17 组候选对照均匹配。仅更新 P11。P01–P09 尚未完成，P12 的 Recovery、manual 仍 NOT RUN，evidence BLOCKED。
+
+### D-157 · .542 Recovery PASS
+
+[来宾实测及两份报告摘要](evidence/T12/lab.md) · fresh-005 原安装版，沿用 D-154 的 Fresh 首测和 D-154B 两份可见桌面结果，未重建、未重跑原用例。20:59:36 生成 `C:\AISC-QA\d157-542\summary.txt`。DOM、WebGL 各 6/6，实际渲染器匹配，错误均为 0，写入故障命中均为 1/2/2，五个采样点和专用剪贴板均通过。单份报告按原判据保留 PENDING，合并 recovery=PASS。另一个启动窗口在解压阶段因已有目录停止，未执行第二轮。原窗口末尾红字被遮挡。对照脚本和 D-153 记录，收尾步骤会重复创建已有交互目录，保留原目录及现场。
+
+同包 CI、Fresh、自动化、桌面与恢复均通过，manual=NOT RUN，evidence=BLOCKED。P11 人工确认只覆盖汇总规则。P01–P09、ImageRetry、LowSpace 等剩余矩阵和独立签收仍依[手测表](../../HANDTEST.md)跟踪。

@@ -29,7 +29,7 @@
 | P09 | T09 | 隔离 Windows 虚拟机，记录安装前文件、注册、PATH 和数据快照 | 分别注入文件占用、写入、注册、PATH、回滚核验及镜像构建失败 | 安装写入失败回到本次安装前，镜像失败保留程序并提供重建，回滚受阻保留备份、失败步骤、脱敏日志和重试入口 | 误报成功、丢失原始数据或自动重装已卸载旧版 | NOT RUN |
 | P10 | T10 | 无发布权限的隔离运行和手动触发条件测试 | 手动构建、下载并重算摘要，模拟标签引用、来源不一致及构建失败 | 提交、运行标识、版本、安装包与资源 SHA256 可追溯，手动任务不创建标签或 Release | 混用提交、校验缺失、失败仍放行或手动运行可进入发布任务 | [构建及下载 PASS](batches/b1/acceptance.md)，[异常模拟 PASS](batches/b1/evidence/T10/README.md) |
 | P11 | T11 | 脱敏旧报告和新版完整、混包、缺项、失败、干预复测样本 | 通过实际验收汇总入口回放，对照原结论，逐项移除新版迁移证据 | 旧版结论不变，新版分别验拒绝覆盖、取消不变、确认卸载、另行安装和恢复，首测和干预可追溯 | 旧覆盖成功或整项跳过能替代迁移，混包、必测缺失或失败被放行 | [开发侧报告回放 PASS](batches/b1/evidence/T11/README.md)，[D-156 主开发人工核对 PASS](DECISION.md) |
-| P12 | T12 | 上述依赖全部通过，准备同提交 Windows 候选、隔离桌面及 U-12 A 基线 | 在同一安装包上跑 CLI、安装迁移与恢复矩阵，汇总各类报告并替换一份为异包报告复核 | 记录同一提交及安装包 SHA256，完整证据通过对应检查，异包和缺测被拦截，首测与复测分列 | 重构建代替原包、自动化代替签收、未测记通过或内部候选触发发布 | [CI 迁移与异包拒绝 PASS](batches/b1/acceptance.md)，[.542 full 与双桌面 PASS](batches/b1/evidence/T12/lab.md)，双恢复及人工报告 NOT RUN |
+| P12 | T12 | 上述依赖全部通过，准备同提交 Windows 候选、隔离桌面及 U-12 A 基线 | 在同一安装包上跑 CLI、安装迁移与恢复矩阵，汇总各类报告并替换一份为异包报告复核 | 记录同一提交及安装包 SHA256，完整证据通过对应检查，异包和缺测被拦截，首测与复测分列 | 重构建代替原包、自动化代替签收、未测记通过或内部候选触发发布 | [CI 迁移与异包拒绝 PASS](batches/b1/acceptance.md)，[.542 full 与双桌面 PASS](batches/b1/evidence/T12/lab.md)，[D-157 双 Recovery 汇总 PASS](batches/b1/evidence/T12/lab.md)，整包人工报告 NOT RUN |
 
 详见[整改复验](batches/b1/remediation.md)。P01 已补独立 CLI 和 serve 中断及退出码实测。P12 已补不同候选及场景拒绝测试，专用来宾与人工验收仍待完成。
 
@@ -97,7 +97,7 @@ powershell.exe -NoProfile -File F:\AISC-QA\Evidence\P11-542.ps1
 | 09 · [回滚](batches/b1/evidence/T09/README.md) | CI 文件冲突与回滚通过，保留 .540 构建失败 | 隔离快照分别测试占用、写入、注册、PATH、回滚核验受阻。核对原数据、备份、脱敏错误和构建失败后程序保留、重试。联测 ImageRetry 和 LowSpace |
 | 10 · [构建](batches/b1/acceptance.md) | 手动构建、下载、摘要和异常模拟均 PASS，发布作业跳过 | 签收时对照运行 52095072310 第 1 次、提交、清单、安装包与发布隔离记录。现有实测无需重复派发 |
 | 11 · [汇总](batches/b1/evidence/T11/README.md) | D-156 主开发已核对三组结果，P11 PASS | [独立日志](batches/b1/evidence/T11/review-542.txt)已归档，无需重复执行 |
-| 12 · [同包](batches/b1/evidence/T12/lab.md) | CI 9/9、Fresh 14/14、可见 DOM 与 WebGL 各 6/6，U-101 通过。镜像内 zsh 5.9 和插件检查通过 | 复核 .542 交互建议与高亮，另裁双 Recovery、ImageRetry、LowSpace。补齐依赖和人工记录后复算七份报告 |
+| 12 · [同包](batches/b1/evidence/T12/lab.md) | CI 9/9、Fresh 14/14、可见 DOM 与 WebGL 各 6/6，U-101 通过。镜像内 zsh 5.9 和插件检查通过 | 复核 .542 交互建议与高亮，双 Recovery 已在 D-157 通过，另裁 ImageRetry、LowSpace。补齐依赖和人工记录后复算七份报告 |
 
 ### 执行和签收边界
 
@@ -108,3 +108,7 @@ powershell.exe -NoProfile -File F:\AISC-QA\Evidence\P11-542.ps1
 ## D-156 · P11 主开发核对通过
 
 2026-12-27 20:44:55–20:45:17（UTC+8）由 Codex 在宿主代启动，主开发 wangyuncepu 核对[原始输出转存](batches/b1/evidence/T11/review-542.txt)后[确认三组通过](DECISION.md)。旧版索引及新旧规则符合预期，34 组回放逐行匹配，.542 原件通过且 16 份异常副本全部拒绝，四份输入摘要未变。无异常、干预或复测。P12 仍需独立的整包人工报告。
+
+## D-157 · .542 同包双恢复
+
+[原来宾复验](batches/b1/evidence/T12/lab.md)核对实际 DOM、WebGL 各 6/6，单组 PENDING，合并 Recovery PASS。覆盖故障与恢复、按键及会话连续性、滚动、缩放、专用剪贴板和关闭。保留介质重复启动时的目录错误。原工作区 T1 已就绪，自动建议和语法高亮仍待交互核对。P12 缺整包人工报告及其余场景，仍为 BLOCKED。
