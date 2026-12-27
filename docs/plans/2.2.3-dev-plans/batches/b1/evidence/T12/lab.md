@@ -383,3 +383,36 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 17:32 在同一 T1 新行只输入 `pri`，未按回车。主开发确认「已看到灰色建议，保留画面」。基本控制台独立观察到前缀为红色，光标后的灰色建议为 `nt $ZSH_VERSION AISC541`，与上一条历史记录相符。完整命令 `print` 呈绿色。自动建议显示和语法高亮均通过。保留工作台、输入和现场，未接受或执行该建议。此时 T1 仍标示「启动中」。
 
 17:33 宿主复核 fresh-004 持续 Running，Default Switch 网卡 Ok、IPv4 一条、55 条出站规则仍在，旧三台克隆均为 Saved。未执行 Recovery、卸载或批次签收。
+
+## D-147 · fresh-004 同包桌面、Recovery 与双语核验
+
+2026-12-27（UTC+8）。[裁定](../../../../DECISION.md) 限 D-146 的安装目录、镜像和原始报告。[U-101 隔离诊断](u101.md) 已复现初始标签未清除启动状态。主开发确认「确认，关闭 b1-541 并清理其临时运行环境」。通过工作台关闭该工作区，退出应用。来宾显示分辨率从 1024×768 调至 1920×1080，原探针视口保持 1580×960。未启用增强会话或共享。
+
+只读光盘 `fresh004-d147.iso` 的 SHA256 为 `a00b39cdc54ce8651ba86a351df2d9dca3f034428fc4f2720367086e53d45426`。测试源码取自 `5ed28c57`，归档摘要 `d1a09fa3eb481f9116d577524847a470fbb500e9df445b41733eb31a6570b949`。主开发启动 `E:\desktop.cmd`。入口复核 UUID、控制台隔离、原来宾报告、14 项未干预的全套结果、安装器、程序及镜像，预检通过。使用来宾预置 Playwright 1.66.0 及候选源码，报告另存来宾 `C:\AISC-QA\d147-541`。
+
+17:44:28 启动 DOM，17:46:13 启动 WebGL，两个 `desktop.json` 均为 PASS，进程退出 0，实际渲染器各自匹配，窗口可见，候选提交、镜像和安装器一致。每组 6/6，覆盖供应商面板、Bash 中启动 Codex 和 Claude、直接打开 Codex 和 Claude 标签及普通 Bash。17:47:23 进入独立 Recovery。
+
+来宾原 `guest.ps1 -Scenario Recovery` 依次完成 DOM 和 WebGL，未走失败补跑分支。两份原始报告均为 PENDING，各 6/6，目标和实测渲染器一致，窗口可见，身份匹配。单次写入、重复写入和关闭前写入故障命中均为 1/2/2，两组均记录 clipboard=PASS、scroll=True、closed=True。复核期间，DOM 可见同一会话的连续输出与按键计数变化，第二轮结束切回 T4 时短暂显示窄窗提示。保留原始状态，任务连续性和缩放等由同包汇总入口另验。17:51:22 进入中文刷新检查。
+
+宿主独立复核 `5ed28c57` 与当前工作树的验收脚本及两份用例无差异，加载本仓源码后执行 `python -B -m pytest -p no:cacheprovider -q tests/test_migration_acceptance.py tests/test_preview_acceptance.py`，隔离临时目录 112 passed。结果在宿主临时目录 `AISC-147-review-6138b6dac3664034bd36f2b3199a3b68/result.txt`。单独的汇总演练拒绝缺身份的合成样本。这两项均不代替来宾实测。
+
+### U-102 · 双语刷新入口首测
+
+中文 17:51:22、英文 17:52:10 分别启动。两个独立临时目录都弹出 `AISC_DATA_ROOT` 的「无法识别数据目录」。两次均退出 1，各有一条 `desktop/setup FAIL Error`，候选身份匹配。此处 visible=True 也可能来自错误对话框。两语言各四个官方刷新用例均未进入，无法据此判断 Claude 或 Codex 刷新逻辑。未点击对话框，未改安装包或来宾原始报告。17:52:57 正常到达收尾检查，Workbench 已退出、专用引擎无运行容器，Fresh 原件摘要未变。
+
+[run.py](../../../../../../../scripts/acceptance/desktop/run.py#L52) 在显式临时数据根中预写 `config/settings.json`，仅含 schema_version 和 ui.language。[恢复识别逻辑](../../../../../../../workbench/src-tauri/src/recovery.rs#L129)检查非空目录，没有历史或引导记录时要有可识别的配置字段。该脚本缺少[默认设置](../../../../../../../workbench/src-tauri/src/settings.rs#L288)中的 `aisc_cli_path` 字段，且未设置 hostProxy.enabled。两组普通桌面和两组 Recovery 均从空数据目录启动，不触发此路径。应让验收材料符合既有归属识别规则，保留原有目录保护。
+
+### D-147 · 来宾原始报告合并复核
+
+主开发运行只读光盘 AISC_D147V 的 `audit.cmd`。介质 SHA256 `4b678cc04f5ec3073dfbc61896ae45b297beeec79ea8dd7a3de6314cb2df9e6f`，CI migration.json SHA256 `672a846c30a6d3642099d9d6a2b5a1b69a57a7dabb407944e53b6e12a39e3648`。未重跑现场用例。原 `candidate.py` 读取同包迁移、首次 full、可见桌面与两份恢复报告，未提供人工报告。两份官方刷新独立于该命令，另核对均为 setup FAIL，完整断言各 0/4。
+
+| 入口 | Bash 启动 Codex | Codex 标签 | Bash 启动 Claude | Claude 标签 | Bash |
+|---|---:|---:|---:|---:|---:|
+| DOM | 5718 | 3912 | 3606 | 3432 | 2747 |
+| WebGL | 3351 | 3506 | 3080 | 4268 | 3055 |
+| Recovery DOM | 3353 | 3399 | 2823 | 3954 | 2986 |
+| Recovery WebGL | 3635 | 3522 | 3089 | 3621 | 2648 |
+
+上表为启动至按键响应的毫秒数，均低于 30000。恢复各有 start、auto、repeatBefore、manual、end 五个连续采样，按键计数 1、1、2、3、3，任务结束和剪贴板均通过。汇总复核会话身份、进度、渲染器、缩放、滚动和关闭，CI、full、desktop、recovery 均为 PASS。原报告未改，首测 PASS、干预 none 指 full。manual=NOT RUN、decision=PENDING、evidence=BLOCKED，退出 1。未签收。
+
+来宾 `C:\AISC-QA\d147-review` 中留存 inputs.csv、merged.json 和 36 张截图的本地索引。控制台抄录两份摘要分别为 `6fd8fbdbe29d4abb130e4c5f6aee8a40299e00b6a45c37a1b2277df09840a6c6`、`fd480ca995245219f5c69147074b7d5b12b7350e53453d1ec3047b274a0d9968`。汇总前后源文件摘要无变化。
