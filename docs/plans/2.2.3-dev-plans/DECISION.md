@@ -260,6 +260,12 @@ decision|D-141|guest|2.2.3-internal.540|主开发|Fresh:C:/AISC Workbench|选 A�
 
 在 [D-142 本地整改](batches/b1/evidence/T12/u99.md) 基础上，仅推送 `2.2.3-wangyuncepu-integration`，在该分支手动触发一次 `nsis-installer.yml`。核对同一提交的构建、安装包、资源摘要及 CI 迁移报告。保留 .539 首测及 .540 无缓存构建 FAIL。新来宾、首装、实机复测及故障注入另行裁定。
 
+### D-144 · U-95 / U-99 · 保存 fresh-003 并预检 internal.541
+
+2026-12-27 · 主开发原话「选 A，保存 fresh-003 的状态，保留 .540 故障现场，从 Clean 基线创建并启动 fresh-004，保持受限联网，严格按照 version-cycle 继续 AISC 2.2.3 Batch 1 验收，先执行 .541 来宾预检。」
+
+沿用 D-140 的独立克隆及网络隔离。保留旧来宾、光盘、网卡及首测记录。核对新克隆磁盘、身份、基本控制台和受限联网，使用只读光盘检查 [D-143 同一候选](batches/b1/acceptance.md)。仅执行 readiness 和 Preflight，首装、构建、故障注入另裁。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
