@@ -1,6 +1,6 @@
 # T12 · internal.538 隔离验收记录
 
-**当前网络（D-140）** · fresh-003 正在运行，保持 Default Switch 受限联网。fresh-001 和 fresh-002 为 Saved，光盘和网卡配置保留，两台旧克隆均暂停运行。最新核验见本页 D-140。
+**当前网络（D-144）** · fresh-004 正在运行，保持 Default Switch 受限联网，不设断网计时器。fresh-001 至 fresh-003 均为 Saved，保留原有光盘、网卡和故障现场。最新核验见本页 D-144。
 
 **历史网络（D-122）** · 2026-12-26 19:20 起 fresh-001 持续连接 Default Switch。后文的限时联网与断开均为历史记录。已移除与 Meta 合成地址冲突的出站拒绝规则 918，保留 Meta 本地网段、宿主地址和内网直连限制。现有 55 条规则允许公网 TCP 80、443 及必要的 DHCP、网关 DNS。未设断网计时器。复核网卡 Connected=True、Status=Ok，来宾显示有线连接，IPv4 为 `172.31.121.5`。见宿主 `fresh-net-online-01.log`。持续联网后的复测见下文。
 
@@ -41,6 +41,7 @@ CI 迁移 9/9 通过。基线和宿主分别运行 `scripts/nsis-candidate.py ve
 | fresh-001 | `68a333ab-d3f0-4857-98b1-fc7252407118` | `68E36CB5-CF49-4A8E-8067-1A428B9E94FB` |
 | fresh-002 | `4c6a32b7-c5d5-439b-8ddf-284926eeced6` | `E00DC388-26B7-4699-8E1D-4111BA1C843C` |
 | fresh-003 | `8f7d2912-e085-4185-b42d-0228622c0869` | `5A1BD602-6854-42E5-866D-B8E3A91010BF` |
+| fresh-004 | `ddbe1f3e-17c2-4d6e-afc4-9f0e615eabfc` | `BDCFAE66-3671-444B-8AAB-4AEF0219A3E8` |
 
 ## 来宾验收
 
@@ -293,3 +294,17 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 简体中文提示正确说明标签此前没有镜像，Workbench 已安装且无需重装。技术详情为英文并同样说明无旧镜像。保留原失败对话框、Workbench、安装等待窗口和只读光盘，未发起第二次构建。04:07:32 复核 fresh-003 Running、心跳可用、网卡 Ok、IPv4 一条，55 条 ACL 与原有规则一致，见 `fresh003-build-failed.log`。此状态不能排除某次外网传输故障。fresh-001 和 fresh-002 保持 Saved，基线关机。
 
 构建条件未满足，未运行 Fresh 完整检查、故障注入或恢复测试。U-98 的真实派发及耗时仍未验证。.539 首测 FAIL 和本次构建 FAIL 分列保留。
+
+## D-144 · fresh-004 与 internal.541 预检
+
+2026-12-27（UTC+8）按[主开发裁定](../../../../DECISION.md)复核 [D-143 候选](../../acceptance.md)。两份压缩包、安装器、清单及 614 项依赖摘要再次通过，迁移报告复算一致。宿主日志位于 `F:\AISC-QA\Evidence`，文件名前缀为 `fresh004-`。
+
+- 预演确认目标目录未占用，基线及 Clean 均为 Off。12:48:22 复核 fresh-003 已 Saved、内存释放，.540 原始光盘、Default Switch 和 55 条规则保留。fresh-001 和 fresh-002 保持 Saved。未重跑旧包或改写首测。
+- 13:17:37 从 Clean 导出并独立复制导入完成。新盘 `F:\AISC-QA\fresh-004\guest\disks\windows-native.vhdx` 有效，无父盘或共享。静态内存 12 GiB，6 个虚拟处理器，嵌套虚拟化开启，自动启动及自动检查点关闭。U-96 再次出现，克隆继承基线 BIOS UUID。仅为关机断网的 fresh-004 分配新 UUID，13:18:03 回读确认与基线和三台旧克隆均不同。见 clone、verify 和 bios 日志。
+- 13:18:12 核实宿主地址、直连网段、网关及继承的 10 条规则，补齐到 55 条。与既有隔离规则逐字段比对后连接 Default Switch。允许 DHCP、指定网关 DNS、公网 TCP 80 和 443，保留宿主和内网限制。见 network 日志。
+- 只读光盘 `F:\AISC-QA\Media\fresh004-pre541.iso` 的 SHA256 为 `5e3d9caab8c2746db16c7b700b794a06811933693caffa2a2eb03a72091d2080`。回读五个文件均匹配，预检脚本取自提交 `5ed28c57`，绑定独立 UUID、运行 52006932601 第 1 次及作业日志中的清单摘要。入口只调用 readiness 和 Preflight。见 pre541、iso 和 iso-readback 日志。
+- 13:18:45 启动 fresh-004，13:19:58 核实心跳、网卡 Ok、IPv4 一条、55 条规则和只读光盘。已关闭增强会话选择框。见 boot 和 heartbeat 日志。
+
+### .541 来宾检查进度
+
+宿主在本次集成分支复跑 `python -B -m pytest -q --tb=short tests/test_clone_hyperv.py tests/test_guest_acceptance.py tests/test_nsis_candidate.py`，43 项通过。13:23 观察到 fresh-004 处于 Windows 锁屏，待 AiscQA 在来宾基本控制台登录并运行 `D:\go.cmd`。来宾 readiness 和 Preflight 均为 NOT RUN。未安装、未构建镜像、未执行故障注入。
