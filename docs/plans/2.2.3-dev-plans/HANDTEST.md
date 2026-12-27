@@ -86,7 +86,7 @@ powershell.exe -NoProfile -File F:\AISC-QA\Evidence\P11-542.ps1
 
 | 手测 | 已核对的范围 | 下一项人工操作及留证 |
 |---|---|---|
-| 01 · [协议](batches/b1/evidence/T01/README.md) | D-158 / D-159 原 .542 复验并发、唯一响应、显式中文、PTY 键入和括号粘贴通过，独立 CLI 和 serve 各 0、7、130 通过 | Workbench 真实键入、粘贴和退出手测，Claude/Codex、Linux 对照，引擎断开另裁 |
+| 01 · [协议](batches/b1/evidence/T01/README.md) | D-158 / D-159 原 .542 复验并发、唯一响应、显式中文、PTY 键入和括号粘贴通过，独立 CLI 和 serve 各 0、7、130 通过。D-160 主开发确认两次输出 542，Workbench 退出 7 通过 | 暂停其余手测。U-103 快捷键对照、Workbench 中文长尾及 0、物理中断退出，Claude/Codex、Linux 对照，引擎断开另裁 |
 | 02 · [兼容](batches/b1/evidence/T02/README.md) | 随包 CLI 0.3.2、协议 4。OpenSSH 回环已验证缺能力拦截 | 实测配套 0.4.0、旧端、后续兼容端、协议不符端、真实 SSH 和 2.2.2 连接 0.4.0，记录协商、拒绝、旧字段及错误语义 |
 | 03 · [来源](batches/b1/evidence/T03/README.md) | 随包资源匹配。源码侧路径配置修正后 Rust 对照 13/13，首测 11/13 保留 | 在安装版验证显式、已保存、随包的优先级及诊断。测试缺失、损坏、旧版修复提示，核对未偷换 PATH、独立安装未改 |
 | 04 · [安装](batches/b1/evidence/T04/README.md) | 简体中文 Fresh 与首次构建成功。CI 覆盖同版及两个历史基线 | 独立英文首装。双语核对高同低版本、矛盾状态、更新入口、不同目录、关闭与取消、各开关和退出码 42–50，保留文件、注册、PATH、数据前后快照 |

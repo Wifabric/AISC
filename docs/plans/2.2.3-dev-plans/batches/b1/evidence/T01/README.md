@@ -66,7 +66,7 @@
 
 - [首轮 A 原始脱敏日志](p01-542-a.txt) SHA256 `36C7AAEB96F3BB3731B73D46EB31A0292DB2A92C5165F9C98572959FBBBB4B68`。21:26 实查临时容器为断网、无挂载、两个要求的环境变量均缺失，无实时缓存。检查程序的 serve 父进程已结束，子进程仍在。经 PID、父进程、路径、参数、时间和首轮日志摘要核对，21:27 仅终止该孤立子进程。原脚本立即记录 `fanout ValueError usage`。未结束 Workbench 或 T1。随后独立 CLI 三组通过，容器已清理。
 - 首次自动启动在会话 1 因 SESSIONNAME 为空被前置检查阻止，退出 91，未进入 B 轮。来宾临时启动脚本改用 Windows 会话列表核对 AiscQA 的 console ID，核实当前进程、桌面外壳、原 Workbench 的进程和安装路径，仍拒绝非控制台及重定向。未伪造环境变量。该副本 `C:\AISC-QA\p01-launch-b\console.ps1` SHA256 `76470B36AB1B40D2F9631D2A1B20AAD896A556913136E7113639D7AC97BF341B`。使用登录用户普通权限的一次性任务，未改光盘程序、仓库预检、产品或门槛。
-- [复验 B 原始脱敏日志](p01-542-b.txt) SHA256 `CF533EE3AE703E05079A3EC0C3E2D07CC8D9F2FA525EA32C1310D77792ADFDB2`。21:28:40–21:29:16。安装版 CLI 0.3.2，协议 4，CLI SHA256 `d844a95f775d7a00c3e59fee8f9c4fd96f88c35959ca39d34fe25934be64ea00`。两个日志与各自来宾 audit.txt 逐字节一致。
+- [复验 B 原始脱敏日志](p01-542-b.txt) SHA256 `CF533EE3AE703E05079A3EC0C3E2D07CC8D9F2FA525EA32C1310D77792ADFDB2`。21:28:40–21:29:16。安装版 CLI 0.3.2，协议 4，CLI SHA256 `d844a95f775d7a00c3e59fee8f9c4fd96f88c35959ca39d34fe25934be64ea00`。上述两份 SHA256 对应来宾 audit.txt 与宿主 `F:\AISC-QA\Evidence` 中逐字节一致的 CRLF 原件。Git 归档时将 CRLF 规范为 LF，A、B 的仓库对象内容 SHA256 分别为 `170F6A7DC4B1AC2534CB185397C2E08D0CBCC84E18764859105D12E2E070C8BE`、`4A9F89F7B2B60C40657194A0C8B2D94D70DE630A40A9FCE3DC9EC664FA6D80F5`。复核换行还原后，17 行和 30 行均与各自原件逐字节相符。
 
 | 项目 | 复验实测 | 判定 |
 |---|---|---|
@@ -78,3 +78,9 @@
 | 收尾 | 两轮各四份标准错误文件均为空。B 检查和临时任务退出 0，原 Fresh 摘要及容器集合未变。已移除本次任务，剩余检查容器 0，原工作台进程在场 | PASS |
 
 两组 PTY 使用输入管道、括号粘贴序列和 Ctrl+C 字节。实际 Workbench 剪贴板及物理按键需独立证据，至 21:29:16 本轮未出现 Bash 标签退出事件。未执行引擎断开或账号相关操作。
+
+### D-160 · Workbench 首次手测与保留项
+
+- 主开发在 `b1-542` 进行手动键入、复制粘贴及 `exit 7` 检查，确认两次输出均为 `542`。在来宾应用日志按来源 app、事件 session_exit、代理 bash 和本次时间范围筛选，得到唯一记录 `2026-12-27T13:31:47.342Z B683F6BEC7 process_exit 7`（UTC，标识为会话 ID 摘要前十位）。对应本地 21:31:47，控制台可见原 T1 保留。退出码 7 核对通过。
+- U-103 · 主开发曾观察 Ctrl+V 输入字母 v，判断可能与宿主到虚拟机的传递有关。成功输出两次不能确定该快捷键正常。未读取剪贴板正文。[终端处理逻辑](../../../../../../../workbench/src/features/terminal/Terminal.vue)在收到 Ctrl+V 时调用粘贴。宿主 workbench 目录运行 `vitest run src/features/terminal/__tests__/terminalPasteKey.test.ts` 退出 0，6/6，jsdom 有 canvas 未实现提示。[组件用例](../../../../../../../workbench/src/features/terminal/__tests__/terminalPasteKey.test.ts)使用模拟按键，不能验证 VMConnect 转发。
+- 按[主开发决定](../../../../DECISION.md)暂停剩余手测。来宾内快捷键与菜单对照、Workbench 中文长尾及正常退出、物理中断退出、Claude/Codex 与 Linux 对照未齐。引擎断开未执行。本次 PowerShell Direct 连接均已释放，未配置常驻任务。
