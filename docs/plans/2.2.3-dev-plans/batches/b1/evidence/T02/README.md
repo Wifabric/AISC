@@ -28,3 +28,12 @@ providerConfig v1 对应供应商配置、揭示凭据及需要供应商的会�
 ## 待验
 
 P02 主开发使用同一候选安装包核对真实 SSH、配套端、后续兼容端、已安装旧端、协议不符端以及 2.2.2 Workbench 对 CLI 0.4.0 的实际操作，均 NOT RUN。上述源码与协议测试不替代安装版签收。
+
+### 2026-12-27 · 继续 Batch 1 自动化验收
+
+主开发选择「1」，保留手测，引擎断开另裁。P02 可独立开始。集成分支 `2.2.3-wangyuncepu-integration` 基线 `99b9e591`，开工检查通过，原工作树干净。Windows 原生，开发环境的 aisc 指向当前检出 src。当前检出与 [internal.542](../../acceptance.md) 的 src/aisc 和 workbench/src-tauri/src 无差异。
+
+- 分别将 v2.2.2 的 `579f3c63` 和 .542 的 `66e02ff0` 用 git archive 导出 src/aisc。在两个独立临时目录内设置 PYTHONPATH，隔离个人目录、数据根和临时路径。分别运行 `python -B -m aisc serve --stdio`，发送 cli 帧，依次请求 version、no-such-command、version 后关闭输入。两个进程均退出 0，标准错误为空。
+- 两端均为 CLI 0.3.2 和协议 4。v1、bad、v2 各响应一次，退出码 0、2、0。中间错误为 AISC_ERR_USAGE，后续 version 可用。对照三份响应的封装键、meta 键及错误数组，全部相同。version 七个字段保留，旧版五项能力原值保留。旧 ready 无能力表，.542 的 ready 与 version 同为九项能力，增加 networkConfig、providerConfig、sessionResume、workspaceMachine。
+- 在 `workbench/src-tauri` 运行 `cargo test --lib protocol_four`，退出 0，两项通过。使用合成对端检查实际目标的缺项拦截、升级指引、协议不符和未知能力修订。仓库根运行 `python -B -m pytest -p no:cacheprovider -q tests/test_serve.py tests/test_serve_cli.py tests/test_version_source.py --tb=line`，退出 0，44 项与 4 项子测试通过，32 条弃用警告。
+- 宿主只读核对 fresh-005，运行中，单网卡、55 条 ACL 和原光盘符合基线。此前四台克隆为 Saved，Clean 关机。以上数据只证明源码及环境核验，不能代替安装版或主开发手测。
