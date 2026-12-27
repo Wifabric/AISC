@@ -1,5 +1,7 @@
 # b1 · blocked-at-gate · 等待来宾验收和人工签收
 
+- U-105 · [T02 源码对照](batches/b1/evidence/T02/README.md)通过。现有 Hyper-V 工具只支持 P01，宿主预检 READY 及旧报告离线复算不构成新来宾执行。[P02 工具范围和单次凭据使用](DECISION.md)待裁。手测继续暂停，断开引擎另裁。
+
 2026-12-25，U-90 至 U-93 分别由 D-109 至 D-112 完成。父规格与十二张子工单已发布，[步骤记录](batches/b1/steps.txt)通过开工前结构检查。先前待确认工单事项已解除。
 
 [实施前检查](batches/b1/PREFLIGHT.md)记录主工作树与提交基线差异。主开发已按 D-113 触发实施，已提交基线并完成[十二张工单实现](batches/b1/HANDOFF.md)。
