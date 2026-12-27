@@ -171,3 +171,7 @@ P10、P11、P12 的开发侧对照使用隔离临时目录的报告副本。原�
 - [P11 主开发入口](../../HANDTEST.md) · 宿主本地 `F:\AISC-QA\Evidence\P11-542.ps1`，SHA256 `e23520cee4af0cf5806baa400797660baf02fe69a1cd6335480141f3e43296b7`。开发侧另加 `-DevVerify` 实跑，退出 0。同目录 `P11-542-dev-20261227-203918-140.log` 留证。脚本依赖同机原回放脚本、两个迁移原件、候选和拒绝对照，核对源码与摘要后执行。未写入产品或正式报告。
 - 旧版归档索引保持原判，合成旧版五份报告 PENDING，新版仅有旧覆盖证据 BLOCKED。[34 组临时报告](evidence/T11/entry-replay.txt) 经实际 status.py 入口逐行匹配。另经 candidate.py 验证原报告通过、异常副本 16/16 拒绝，退出码和结果与 `52095072310-1-p11-contrast.json` 一致。前后四份输入摘要相同。
 - P12 · [同包原件位置](evidence/T12/lab.md)为来宾 `C:\AISC-QA\install542-20261227194946\scenario\first.json` 及 `C:\AISC-QA\d154b-542` 下的可见双桌面报告和 merged.json。Recovery、manual 仍 NOT RUN，evidence BLOCKED。主开发确认 P11 尚未手测，未代填 maintainer 或签收。按[逐项缺口](../../HANDTEST.md)补验后再复算。
+
+### D-156 · P11 PASS
+
+2026-12-27 · [P11 回放记录](evidence/T11/README.md)与[逐行输出](evidence/T11/review-542.txt)。Codex 代启动，主开发 wangyuncepu 核对后[明确确认](../../DECISION.md)。归档索引及新旧样本符合预期，34 组汇总回放和 17 组候选对照均匹配。仅更新 P11。P01–P09 尚未完成，P12 的 Recovery、manual 仍 NOT RUN，evidence BLOCKED。
