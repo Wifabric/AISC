@@ -12,6 +12,7 @@
 | [internal.539](https://github.com/Wifabric/AISC/actions/runs/51953925398) | 4420b8b4 | CI 迁移 9/9 首测通过，无人工干预 | 本地复算一致，D-127 来宾预检通过，D-128 中文首装与构建成功，D-129 Fresh 13/14，native/claude FAIL |
 | [internal.540](https://github.com/Wifabric/AISC/actions/runs/51989777232) | 7e4b4a4c | CI 迁移 9/9 首测通过，无人工干预 | D-139 本地复算一致，U-98 两份路由文件清单已核对，[D-140 来宾预检](evidence/T12/lab.md)通过，D-141 首装及启动成功，无缓存构建 59/71 FAIL，U-99，完整检查未执行 |
 | [internal.541](https://github.com/Wifabric/AISC/actions/runs/52006932601) | 5ed28c57 | CI 迁移 9/9 首测通过，无人工干预 | D-143 本地复算一致，U-99 构建材料已核对，[D-144 来宾预检](evidence/T12/lab.md)通过，D-145 中文首装、启动和首次无缓存构建通过，[D-146 Fresh](evidence/T12/lab.md) 14/14 首测通过，无人工干预。D-147 可见桌面 DOM 和 WebGL 各 6/6 |
+| [internal.542](https://github.com/Wifabric/AISC/actions/runs/52095072310) | 66e02ff0 | CI 迁移 9/9 首测通过，无人工干预 | D-150 本地复算一致，16 份异常报告全部拦截。U-101 待同包 DOM 和 WebGL 复验 |
 
 ## 安装包 SHA256
 
@@ -112,3 +113,36 @@
 ### D-149 · U-101 本地整改
 
 [原探针对照](evidence/T12/u101.md)从 2/3 到 3/3，五项新增组件测试通过，[审查](remediation.md)后本地集成 `366191c1`。保留 .541 的标签异常和双语 FAIL。D-150 仅授权门禁通过后构建无标签内部候选。新包须从同包迁移核验开始，另验真实终端交互和标签，人工报告仍缺。
+
+## D-150 · internal.542 构建与补验
+
+2026-12-27（UTC+8）· 本地集成 `366191c1` 后，仅补录审查、测试入口和裁定。[待推提交](https://github.com/Wifabric/AISC/commit/66e02ff0a243dd76bd2087adae189ffb73f33bac) `66e02ff0a243dd76bd2087adae189ffb73f33bac` 的全量门禁 `b90edddccbf8` 在 18:29 通过。Python 2460 项通过、76 项跳过，Rust 442 项通过、5 项忽略，Vitest 117 个文件 1120 项通过。类型、依赖及计划一致性通过。保留编译和测试警告、i18n 孤立键。按 [D-150](../../DECISION.md) 快进推送集成分支 `5ed28c57..66e02ff0`。推送前后 develop 保持 `6dc9282f`。[手动构建第 542 次、第 1 次尝试](https://github.com/Wifabric/AISC/actions/runs/52095072310/attempts/1) 已核对提交和分支。没有创建标签或发布。
+
+### 开发侧补验
+
+以下均基于本次源码，日志存放在本机 `.tools/gates/b90edddccbf8/`。不计入新安装版的人工验收。
+
+- P01 · 使用既有 T01 临时镜像 `ef2baa4dbfbf`，每个探针独立容器，断网、无挂载、移除全部 capabilities，临时数据根与空工作区。中文加 1 至 40000 和 END=42 的两轮输出各 229736 字节，独立 CLI 退出 0、7，stderr 为空。向 sleep 发送 Ctrl+C 字节，返回 130。通过 serve 协议打开 PTY 两次均捕获 130，随后输出到 2000 和 END=42，退出码分别为 0、7。无新增容器残留。见 cli150-p01、ctrlProbe150-p01、ptySmoke150-p01 的 log。未做引擎断连和物理按键。
+- P02 · [OpenSSH 回环](../../../../../scripts/acceptance/peer_probe.py) 1/1，临时 Paramiko 5.1.0 对端只移除 session 能力，版本可查，会话命令在派发前拦截。保留断开时的 10054 提示，见 peer150.log。未使用外部 SSH 主机。
+- P02、P03、P07 · [既有 Rust 对照](evidence/review/README.md) 首跑 11/13。调用时 PowerShell 将 PATH 中三个同名程序的路径拼为一项，显式和已保存 CLI 两例均返回 WB_ERR_CLI_NOT_FOUND。限定本树单一开发启动器，在独立 HOME、APPDATA 和数据根复测 13/13，覆盖实际 serve、资源匹配、选择持久化、协议能力及数据恢复。见 cli150.log 和 cli150b.log。CLI 仍为 0.3.2。
+- 输入与退出、构建身份、迁移与报告、来宾预检、克隆隔离和双语临时设置八个 pytest 文件共 176/176，见 matrix150.log。未执行卸载、安装或来宾故障。
+
+### .542 · Actions 首测
+
+[Windows 作业](https://github.com/Wifabric/AISC/actions/runs/52095072310/job/161082683056) 于 18:52 成功。事件为 `workflow_dispatch`，发布作业跳过，旧版标签路径的冒烟、覆盖升级及证据上传未执行。核对迁移基线为 2.2.3-internal.542、2.1.19、2.2.2。构建、首装、拒绝覆盖、取消不变、确认卸载、另行安装、数据恢复、文件冲突、回滚均首次 PASS，无干预。前序预览 NOT RUN。CLI 0.3.2。full、desktop、recovery、manual 均未执行，decision 为 PENDING。
+
+| 同一轮记录 | SHA256 |
+|---|---|
+| 安装器，来自 ci.json | `3a748638976766b60dd56c7d71167b02f2c49e8de947e5a7ee3c176b7c8a5a94` |
+| candidate.json，来自独立作业日志 | `a9f76074fc492bbfa49d00cfff281812830bc262c4695945040deba0835058de` |
+| 安装器压缩包 17971151871 | `9d773033360282e7787e1fb63119178e7f47b6a02b1bf2940689411738fdede7` |
+| 迁移报告压缩包 17970928076 | `f16577a933b31947c1f368cd2fd7e6477e6e751b2dd61347e0952d51361de483` |
+| migration.json | `e49c7d07e9f0c24587e077513f2b9ca25d8de72926dbb05c817ffe043b60037c` |
+
+按 [D-151](../../DECISION.md) 保留运行中的 fresh-004 与原 .541。未准备新克隆或操作旧来宾。
+
+### .542 · 同包复算与拒绝对照
+
+19:01 核验。介质 `F:\AISC-QA\Media\52095072310-1`，报告 `F:\AISC-QA\Evidence\52095072310-1-reports`。本地 gh 不支持 api --output，改用二进制重定向。两份压缩包均核对长度、SHA256 和成员名。安装器及清单摘要与上表一致。[候选验证](../../../../../scripts/nsis-candidate.py) 核实提交、运行及轮次，清单 633 项，与 .541 相比仅 aisc.exe 摘要变化，614 项依赖均匹配。该清单不覆盖已编译的界面行为。用 [candidate.py](../../../../../scripts/acceptance/candidate.py) 复算迁移与 ci.json 一致。
+
+P10、P11、P12 的开发侧对照使用隔离临时目录的报告副本。原始迁移报告 1/1 PASS。换入 .541、逐一去掉九项中的一项、将回滚改为 FAIL 或 NOT RUN、标为干预复测、改轮次、改提交、改安装包摘要共 16/16 均拒绝。失败与未测返回 BLOCKED，其余报身份、步骤或首测记录不符。前后复算 .541 和 .542 的原始迁移文件、.542 安装包及清单，摘要不变。另存 `F:\AISC-QA\Evidence\52095072310-1-p11-contrast.json`，不用于人工签收。19:01:40 核实 fresh-004 仍 Running、Default Switch 已连接、55 条限制和一条 IPv4，尚无 fresh-005。
