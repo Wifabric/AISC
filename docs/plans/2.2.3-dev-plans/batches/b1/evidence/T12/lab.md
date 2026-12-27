@@ -319,3 +319,30 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 - 16:39:33 复核 fresh-004 正在运行，心跳可用，网卡 Ok、IPv4 一条，55 条出站规则和只读光盘摘要均匹配。基线及 Clean 关机，三台旧克隆保持 Saved。宿主证据见 `fresh004-preflight-host.log` 和 `fresh004-postflight.log`。
 
 仅 D-144 预检通过。首装按版本、场景和路径另裁。U-99 的真实安装和插件表现、U-98 的真实派发和耗时仍待验证。保留 .539 Fresh 首测 FAIL 和 .540 构建 FAIL。
+
+## D-145 · fresh-004 简体中文首装及首次无缓存构建
+
+2026-12-27（UTC+8）。[D-145](../../../../DECISION.md) 只覆盖 fresh-004 的 2.2.3-internal.541，目标 `C:\AISC Workbench`。首次本地决策校验发现正文缺少带引号的原答复，按主开发原话补齐后通过。授权记录提交 `6ead86d9` 与 [D-143 候选](../../acceptance.md) 的 `5ed28c57` 已核对非文档内容相同。
+
+16:42:12 向 fresh-004 挂载只读光盘 AISC_FRESH541，路径 `F:\AISC-QA\Media\fresh004-install541.iso`，SHA256 `edfcd00cd4d33e49407a2f096d6433f7c7c3b9d69e7504416b4411dc0cbe661b`。五份文件均已回读并与来源比对。核对独立来宾、原光盘、55 条网络规则及旧克隆状态后换盘。见宿主 `fresh004-install541.log`、`fresh004-install-iso.log` 和 `fresh004-install-disc.log`。
+
+沿用首装脚本中对 `pwsh ... -Full` 的暂停保护。用合成命令核对旧候选确认无效、只向模拟目标转发。见 `fresh004-guard145.log`。本轮完整检查和隔离故障测试尚未授权。
+
+### 安装向导及首次启动
+
+16:42:52 主开发在来宾运行 `D:\fresh.cmd` 并现场确认「已启动 fresh.cmd，确认由你接手 .541 向导、启动和无缓存构建」。来宾证据目录 `C:\AISC-QA\install541-20261227164252`。基本控制台无重定向，基线和三台旧克隆的身份被拒绝。独立 Linux 引擎 29.10.2，运行容器 0、镜像 0。readiness 为 READY，Fresh 为 AUTH_REQUIRED，.541 Preflight OK，两次决策校验均通过。
+
+- 16:44 选择中文（简体）和 `C:\AISC Workbench`。显示所需 421.6 MB，可用 117.5 GB。安装器提示已检测到 Python 目录中的 CLI，跳过将安装目录加入 PATH。提示中 Scripts 与 aisc.exe 之间仍有重复反斜杠。未独立核验系统 PATH。
+- 16:46 安装器报告成功。保留默认的启动及桌面快捷方式选项。首次启动诊断显示 `\\?\C:\AISC Workbench\aisc.exe`，CLI 0.3.2、随包、Serve 4、资源匹配。此处仅记录界面观察，尚未核实原脚本的安装后逐文件校验结果。
+- 本机工作区 `C:\Users\AiscQA\Documents\b1-541` 的 Docker、工作区、网络和运行时冲突检查通过。镜像检查返回 AISC_ERR_IMAGE_NOT_FOUND，启动禁用。16:47:52 确认目标 `super-claude:latest` 不存在，保留「不使用构建缓存」勾选，执行首次构建。
+- 界面再次出现 `cc-switch not pinned; using the Dockerfile ARG fallback`。与 .540 的清单差异一起按 U-100 单独跟踪。此提示无法证明成品中的实际工具版本。
+
+### .541 首次无缓存构建通过
+
+17:01 观察到 Workbench 显示 `super-claude:latest` 构建完成 100%，耗时 794.6 秒，提示没有旧镜像需要清理。未重试。以下依据来宾界面观察，未复制来宾日志原件。
+
+- 在 desktop-linux 上完成 380.15 MB 构建上下文传输。本次共 70 步，主依赖层 #8 通过 Debian apt 解包 zsh-common 5.9-4、zsh 5.9-4+b15、zsh-autosuggestions 0.7.0-1 和 zsh-syntax-highlighting 0.7.1-2。第 335.5 秒 `zsh --version` 输出 `zsh 5.9 (x86_64-debian-linux-gnu)`，该层于 335.9 秒完成。后续经过 51/70 Python 依赖安装及镜像导出。.540 的 zsh 源码下载失败未再出现。
+- Workbench 完成页显示新镜像 ID `sha256:1b727986e3fa70ea582f41e37ea861b53d16c8d8e286bd9bd3557ea32f5e69d4`。Docker Desktop 本地详情独立核对 `super-claude:latest`，短 ID `1b727986e3fa` 相同，大小 3.81 GB。未从 Docker Desktop 启动容器。
+- 17:01:30 宿主回读 fresh-004 运行中，心跳可用，网卡 Ok、IPv4 一条、55 条出站规则、UUID 和光盘摘要匹配。基线和 Clean 关机，三台旧克隆仍为 Saved。见 `fresh004-built541.log`。保留构建成功页、原首装脚本和受限联网。
+
+本次验证 U-99 的构建路径及 zsh 版本命令。成品镜像包记录、受管配置、插件实际加载和终端交互表现仍待核验。未执行 Fresh 完整检查、故障注入或 U-98 实际派发复验，未签收。

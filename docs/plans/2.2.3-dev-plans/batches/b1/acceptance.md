@@ -11,7 +11,7 @@
 | [internal.538](https://github.com/Wifabric/AISC/actions/runs/51815232964) | fcc1a8a1 | CI 迁移 9/9 通过，来宾完整构建失败 | [原始记录](evidence/T12/lab.md)保留，U-97 整改后换包 |
 | [internal.539](https://github.com/Wifabric/AISC/actions/runs/51953925398) | 4420b8b4 | CI 迁移 9/9 首测通过，无人工干预 | 本地复算一致，D-127 来宾预检通过，D-128 中文首装与构建成功，D-129 Fresh 13/14，native/claude FAIL |
 | [internal.540](https://github.com/Wifabric/AISC/actions/runs/51989777232) | 7e4b4a4c | CI 迁移 9/9 首测通过，无人工干预 | D-139 本地复算一致，U-98 两份路由文件清单已核对，[D-140 来宾预检](evidence/T12/lab.md)通过，D-141 首装及启动成功，无缓存构建 59/71 FAIL，U-99，完整检查未执行 |
-| [internal.541](https://github.com/Wifabric/AISC/actions/runs/52006932601) | 5ed28c57 | CI 迁移 9/9 首测通过，无人工干预 | D-143 本地复算一致，U-99 构建材料已核对，[D-144 来宾预检](evidence/T12/lab.md)通过，首装、无缓存构建和 Fresh 完整检查均未执行 |
+| [internal.541](https://github.com/Wifabric/AISC/actions/runs/52006932601) | 5ed28c57 | CI 迁移 9/9 首测通过，无人工干预 | D-143 本地复算一致，U-99 构建材料已核对，[D-144 来宾预检](evidence/T12/lab.md)通过，D-145 中文首装、启动和首次无缓存构建通过，Fresh 完整检查未执行 |
 
 ## 安装包 SHA256
 
@@ -97,4 +97,4 @@
 
 `scripts/acceptance/candidate.py` 本地复算与 ci.json 逐字段一致。基线为同版、2.1.19 和 2.2.2。构建、首装、拒绝覆盖、取消后保持、确认卸载、分开安装、数据恢复、文件冲突和回滚 9/9 首测通过，无人工干预。previous_preview、automation、desktop、recovery、manual 均为 NOT RUN，decision 为 PENDING。
 
-[D-144](evidence/T12/lab.md) 在 fresh-004 取得 `Readiness=READY` 和 `Preflight OK 2.2.3-internal.541`，`Fresh=AUTH_REQUIRED`。来宾尚未安装 .541。[U-99](evidence/T12/u99.md) 的首次无缓存构建、Debian 包版本和插件实测，以及 [U-98](evidence/T12/u98.md) 的实际派发与耗时复验仍待执行。.539 Fresh 首测 13/14 FAIL 和 .540 构建 FAIL 均保留。Batch 1 停在阶段 2 验收门。
+[D-144](evidence/T12/lab.md) 在 fresh-004 取得 `Readiness=READY` 和 `Preflight OK 2.2.3-internal.541`，`Fresh=AUTH_REQUIRED`。[D-145](evidence/T12/lab.md) 简体中文首装至 `C:\AISC Workbench` 并成功启动，首次无缓存构建 794.6 秒完成，镜像短 ID `1b727986e3fa`。Fresh 完整检查未执行。[U-99](evidence/T12/u99.md) 的成品镜像包记录和插件交互，以及 [U-98](evidence/T12/u98.md) 的实际派发与耗时复验仍待执行。.539 Fresh 首测 13/14 FAIL 和 .540 构建 FAIL 均保留。Batch 1 停在阶段 2 验收门。
