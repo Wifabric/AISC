@@ -37,3 +37,28 @@ P02 主开发使用同一候选安装包核对真实 SSH、配套端、后续兼
 - 两端均为 CLI 0.3.2 和协议 4。v1、bad、v2 各响应一次，退出码 0、2、0。中间错误为 AISC_ERR_USAGE，后续 version 可用。对照三份响应的封装键、meta 键及错误数组，全部相同。version 七个字段保留，旧版五项能力原值保留。旧 ready 无能力表，.542 的 ready 与 version 同为九项能力，增加 networkConfig、providerConfig、sessionResume、workspaceMachine。
 - 在 `workbench/src-tauri` 运行 `cargo test --lib protocol_four`，退出 0，两项通过。使用合成对端检查实际目标的缺项拦截、升级指引、协议不符和未知能力修订。仓库根运行 `python -B -m pytest -p no:cacheprovider -q tests/test_serve.py tests/test_serve_cli.py tests/test_version_source.py --tb=line`，退出 0，44 项与 4 项子测试通过，32 条弃用警告。
 - 宿主只读核对 fresh-005，运行中，单网卡、55 条 ACL 和原光盘符合基线。此前四台克隆为 Saved，Clean 关机。以上数据只证明源码及环境核验，不能代替安装版或主开发手测。
+
+### D-164 · fresh-005 原 .542 安装版 CLI 自动核验 PASS
+
+2026-12-27 23:20:50–23:21:17（UTC+8）。[裁定与边界](../../../../DECISION.md) · [宿主入口](../../../../../../../scripts/acceptance/README.md#hyper-v-安装版-p02-兼容检查) · [脱敏报告](p02-542-d164.json) · [脱敏日志](p02-542-d164.txt)
+
+[候选运行 52095072310](https://github.com/Wifabric/AISC/actions/runs/52095072310) 第 1 次，提交 `66e02ff0a243dd76bd2087adae189ffb73f33bac`。安装包 SHA256 `3a748638976766b60dd56c7d71167b02f2c49e8de947e5a7ee3c176b7c8a5a94`。本地工具 `060c6710` 通过[双线审查和门禁](../../remediation.md)后，在基本控制台以普通权限计划任务执行一次，无人工干预。宿主参数为 Scenario P02、Decision D-164、Version 2.2.3-internal.542，VMId 与 GuestUUID 见报告。运行 ID `e899bf65-ed6a-0b0a-717f-775a06e93906`。单次授权已用完，重放仅限已回收的本地文件。
+
+| 项目 | 预期与实测 |
+|---|---|
+| 绑定 | 原 Fresh 14 项和安装目录核验通过。安装包、CLI、注册版本、产品版本与随包资源匹配。核对原 Fresh 中的镜像摘要，未调用 Docker |
+| 兼容 | 原安装版 aisc.exe serve --stdio 报协议 4、CLI 0.3.2。ready 和 version 同为 9 项能力。版本结果 7 个字段、meta 6 个字段，旧字段类型及可空性符合预期，返回的 bundle 与已核验资源一致 |
+| 错误后继续 | 依次发送 version、no-such-command、version，每次收到响应再发下一条。v1、bad、v2 各一次，退出码 0、2、0，中间为 AISC_ERR_USAGE。两份版本数据相同，EOF 无多余帧，进程退出 0 |
+| 隔离和收尾 | 任务退出 0，临时数据目录清理，Fresh 摘要未变，任务注销，连接释放，宿主退出 0。前后核对 55 条 ACL、基本会话、原光盘与旧克隆。未操作 Workbench、SSH、引擎或其他候选 |
+| 离线复算 | 验收包解压校验及三份执行脚本比对通过。报告和日志按字节复算一致。错误场景、CLI 摘要、缺失能力、协议不符、响应 ID 重复、错误代码不符、缺失字段和收尾失败 8 组副本均拒绝 |
+
+宿主原件位于 `F:\AISC-QA\Evidence\D164-P02`，仓内文本按 Git 规则规范为 LF。
+
+| 原件 | SHA256 |
+|---|---|
+| request.json | 4a12e31aaf02610b21f590bc938ef3eacdef6edce1900cf75e3038bf23327f92 |
+| payload.zip | d3377a625db1c318061fc846a6876495d28ad69d888da86539656fc9d5132eb8 |
+| result.json | 538b7d95d04ac47458f2baf59f21992d21b85688ffa04343b9196e7254166e21 |
+| audit.txt | 6326d4a22f1b7f1773afeef568b38ff240512dfee362ec6250d7c243a8d6fc93 |
+
+仅本项安装版自动检查通过。配套 0.4.0、已安装旧端、后续兼容端、协议不符端的实际连接、外部 SSH、2.2.2 Workbench 连接 0.4.0 及操作限制手测仍 NOT RUN，不签收 P02 或批次。

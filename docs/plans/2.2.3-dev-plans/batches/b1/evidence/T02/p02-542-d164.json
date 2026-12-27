@@ -1,0 +1,66 @@
+{
+  "request": {
+    "version": "2.2.3-internal.542",
+    "decision": "D-164",
+    "vm": "7dec8b8f-c049-4e59-80a0-ef94d601024a",
+    "bios": "365ff35c-f46e-4108-822b-e1bf8b309214",
+    "fresh": "install542-20261227194946",
+    "first": "5abee159a303cb67279dce433fc3d6aa0f58183a74bbec7d91cc415072316da4",
+    "manifest": "a9f76074fc492bbfa49d00cfff281812830bc262c4695945040deba0835058de",
+    "cli": "d844a95f775d7a00c3e59fee8f9c4fd96f88c35959ca39d34fe25934be64ea00",
+    "run": "e899bf65-ed6a-0b0a-717f-775a06e93906",
+    "acl": "7e1287ffb444e93ff0990160c0ad021279ce85c2c29b2cc996b62356679d70b9",
+    "commit": "66e02ff0a243dd76bd2087adae189ffb73f33bac",
+    "installer": "3a748638976766b60dd56c7d71167b02f2c49e8de947e5a7ee3c176b7c8a5a94",
+    "image": "e79902e02dfe9a748afcfce23b82ed3c612c0d10343c563b55da68512b131a5f",
+    "scenario": "P02"
+  },
+  "stage": "done",
+  "status": "PASS",
+  "commit": "66e02ff0a243dd76bd2087adae189ffb73f33bac",
+  "installer": "3a748638976766b60dd56c7d71167b02f2c49e8de947e5a7ee3c176b7c8a5a94",
+  "cli": "d844a95f775d7a00c3e59fee8f9c4fd96f88c35959ca39d34fe25934be64ea00",
+  "checks": {
+    "protocol": 4,
+    "version": "0.3.2",
+    "capabilities": {
+      "runtime": "aisc.runtime/v1",
+      "session": "aisc.session/v1",
+      "providerStatus": "aisc.provider-status/v1",
+      "buildEvents": "aisc.build-events/v2",
+      "runtimeServices": "aisc.runtime-services/v1",
+      "providerConfig": "aisc.provider-config/v1",
+      "networkConfig": "aisc.network-config/v1",
+      "sessionResume": "aisc.session-resume/v1",
+      "workspaceMachine": "aisc.workspace-machine/v1"
+    },
+    "fields": [
+      "bundle_version",
+      "capabilities",
+      "claude_version",
+      "cli_version",
+      "contract_version",
+      "image_version",
+      "python_version"
+    ],
+    "meta": [
+      "command",
+      "exit_code",
+      "protocol",
+      "run_id",
+      "timestamp",
+      "version"
+    ],
+    "ids": [
+      "v1",
+      "bad",
+      "v2"
+    ],
+    "codes": [
+      0,
+      2,
+      0
+    ],
+    "error": "AISC_ERR_USAGE"
+  }
+}

@@ -27,3 +27,5 @@
 2026-12-26 · [Batch 1 验收整改、双线复核及未验边界](remediation.md)。原始结果保留。
 
 2026-12-27 · [U-104 双线审查、修正与回归](remediation.md)。[原 .542 实测](evidence/T12/u104.md)独立记录。
+
+2026-12-27 · [U-105 规格及规范双线审查、修正和复验](remediation.md) · [安装版单次实测](evidence/T02/README.md)。
