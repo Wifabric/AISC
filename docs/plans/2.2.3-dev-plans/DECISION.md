@@ -334,6 +334,12 @@ decision|D-153|guest|2.2.3-internal.542|主开发|Fresh:C:/AISC Workbench|选 A�
 
 仅继续 [D-153 原现场](batches/b1/evidence/T12/lab.md)。原首装脚本通过空闲检查后执行一次 `-Full`，沿用 [三线程原判据](../../../scripts/acceptance/collect_evidence.py)，容器使用 `--network none`、`--pull=never`、`--rm` 和只读测试材料。14/14 通过后在同一安装版依次验证 [U-101](batches/b1/evidence/T12/u101.md) 的 DOM、WebGL 首个 T1 标签及交互。两组分别留证，不含 Recovery、额外故障注入、卸载、重建和签收。
 
+### D-155 · U-95 · Batch 1 手测对账与 P11 入口
+
+2026-12-27 · 主开发原话「3」，对应上轮第 3 项「汇总 P01–P12 剩余缺项，完成人工验收与签收。」核对 P11 进度时主开发原话「尚未手测，保留 P11 待验并给出可直接执行的入口」。
+
+按[手测表](HANDTEST.md)和[同包证据](batches/b1/acceptance.md)准备人工核对。P11 保留主开发手测 NOT RUN。上述选择没有批准额外来宾操作、卸载、注入、豁免或整批签收。保留 U-95，阶段 2 验收门继续阻塞。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。

@@ -61,3 +61,46 @@
 ## D-154 · .542 同包补验
 
 [P12 开发侧记录](batches/b1/acceptance.md) 已复算 Fresh 首测 14/14，含两项 Codex 回退和两条原生回放。[U-101](batches/b1/evidence/T12/u101.md) 在 DOM、WebGL 两组均核对创建 T2 之前的 T1，标签、首屏和交互通过。可见桌面各 6/6，隐藏窗口未运行。仍缺同包 Recovery、剩余实机矩阵及人工报告。Recovery 涉及临时 WebView 写入故障和来宾剪贴板，超出 D-154 的故障范围。
+
+## D-155 · .542 人工验收缺项与执行顺序
+
+2026-12-27 · [主开发选择](DECISION.md) · [实测及摘要](batches/b1/acceptance.md) · [依赖图](batches/b1/TICKETS.md)。结果列沿用上表。P01–P09 整项仍为 NOT RUN，P10 两类验证已有结果，P11 缺主开发回放，P12 汇总 BLOCKED。下表按现有候选核对，保留以往失败和复测。
+
+### P11 主开发回放入口
+
+在本台 Windows **宿主机**的 PowerShell 运行一次。用本地 AISC 源码、历史索引、临时合成报告和迁移报告副本。无需打开虚拟机、启动安装器或改动原报告。
+
+```powershell
+powershell.exe -NoProfile -File F:\AISC-QA\Evidence\P11-542.ps1
+```
+
+按顺序核对输出。命令退出 0 表示对照符合预期，单个样本的拒绝也可能是预期结果。
+
+1. 旧版归档索引仍为 preview7 ACCEPTED，保留 D-58 的 NOT RUN 和 D-59 的 FAIL。归档没有原始报告。独立合成旧版五份报告应得 PENDING，新版仅有覆盖证据应得 BLOCKED。
+2. [34 组预期输出](batches/b1/evidence/T11/entry-replay.txt)中，七份齐全但未签收为 PENDING。逐项去掉九个迁移步骤、换安装包摘要均应拒绝。九项分别改 FAIL 或 NOT RUN、整份迁移缺失和四种首测失败后复测均应为 BLOCKED。
+3. .542 迁移原件应为 `original 0 PASS`。16 组异常副本应全部拒绝，末尾出现 `17/17` 和 `4/4`，代表与原对照一致、四份输入摘要未变。遇到报错或意外放行，保留首份日志，记录首个偏差。
+
+请回填实际时间、操作者、日志路径、以上三组实见结果、异常和干预情况。日志为宿主 `F:\AISC-QA\Evidence\P11-542-review-*.log`，每次独立生成。开发侧 `-dev-` 日志另存。此入口不生成 manual.json、不写签收裁定。
+
+### 逐项对账
+
+| 手测 | 已核对的范围 | 下一项人工操作及留证 |
+|---|---|---|
+| 01 · [协议](batches/b1/evidence/T01/README.md) | 独立 CLI、serve PTY 的 0、7、130 和长中文尾部输出通过。可见桌面交互通过 | 在安装版触发用量查询并并发取节点、历史和版本，核对每个 ID 唯一应答、显式输入、键入粘贴。按 D-114 复查 Workbench 与独立 CLI、Claude/Codex、Linux 对照，另在隔离来宾测试引擎断开 |
+| 02 · [兼容](batches/b1/evidence/T02/README.md) | 随包 CLI 0.3.2、协议 4。OpenSSH 回环已验证缺能力拦截 | 实测配套 0.4.0、旧端、后续兼容端、协议不符端、真实 SSH 和 2.2.2 连接 0.4.0，记录协商、拒绝、旧字段及错误语义 |
+| 03 · [来源](batches/b1/evidence/T03/README.md) | 随包资源匹配。源码侧路径配置修正后 Rust 对照 13/13，首测 11/13 保留 | 在安装版验证显式、已保存、随包的优先级及诊断。测试缺失、损坏、旧版修复提示，核对未偷换 PATH、独立安装未改 |
+| 04 · [安装](batches/b1/evidence/T04/README.md) | 简体中文 Fresh 与首次构建成功。CI 覆盖同版及两个历史基线 | 独立英文首装。双语核对高同低版本、矛盾状态、更新入口、不同目录、关闭与取消、各开关和退出码 42–50，保留文件、注册、PATH、数据前后快照 |
+| 05 · [数据](batches/b1/evidence/T05/README.md) | 开发侧测试。CI 卸载和恢复只覆盖部分路径 | Docker 清理关闭时遍历个人数据和工具链四种组合，核对二次确认与取消、独立 CLI、项目和外部 PATH |
+| 06 · [Docker](batches/b1/evidence/T06/README.md) | Fresh 后测试容器已回收，尚未验证卸载清理 | 三项八种组合，逐项记录运行中工作区、停止确认与取消、共享和未知资源、引擎不可用和部分失败。核对卷、网络、Docker Desktop、WSL 未受损 |
+| 07 · [重装](batches/b1/evidence/T07/README.md) | CI 分开安装、恢复数据和开发侧恢复对照通过 | 默认、自定义、多根、损坏、高版本及迁移失败分别核对备份、恢复内容、镜像复用或重建。全局 TUN 保持关闭，宿主代理启动随能力交付联验 |
+| 08 · [旧卸载器](batches/b1/evidence/T08/README.md) | CI 基线含 2.1.19、2.2.2 | 实测已知与未知卸载器的提示、拒绝、确认、支持时传 /KEEPDOCKER、失败及残留阻断。前序预览未测，按 SPEC 待有产物时补验 |
+| 09 · [回滚](batches/b1/evidence/T09/README.md) | CI 文件冲突与回滚通过，保留 .540 构建失败 | 隔离快照分别测试占用、写入、注册、PATH、回滚核验受阻。核对原数据、备份、脱敏错误和构建失败后程序保留、重试。联测 ImageRetry 和 LowSpace |
+| 10 · [构建](batches/b1/acceptance.md) | 手动构建、下载、摘要和异常模拟均 PASS，发布作业跳过 | 签收时对照运行 52095072310 第 1 次、提交、清单、安装包与发布隔离记录。现有实测无需重复派发 |
+| 11 · [汇总](batches/b1/evidence/T11/README.md) | 开发侧回放通过。主开发确认尚未手测 | 使用上方入口核对三个结果组，回填独立记录 |
+| 12 · [同包](batches/b1/evidence/T12/lab.md) | CI 9/9、Fresh 14/14、可见 DOM 与 WebGL 各 6/6，U-101 通过。镜像内 zsh 5.9 和插件检查通过 | 复核 .542 交互建议与高亮，另裁双 Recovery、ImageRetry、LowSpace。补齐依赖和人工记录后复算七份报告 |
+
+### 执行和签收边界
+
+- 可先独立核对 P10、P11。实机分两组，P01 与 P02 可分别开始，P02 后接 P03。P04 后接 P05、P07、P08、P09，P05 后接 P06。P05 的四种组合可复用 P06 中条件一致的逐项记录。
+- 使用独立快照，按场景确认卸载和故障范围。Recovery 需要临时 WebView 写入故障与来宾剪贴板，ImageRetry 用前版快照，LowSpace 用独立限额卷。D-154 未包含这些操作。保留 fresh-005 和历史首测。
+- 同包核对 [full、migration、manual、两份 desktop 和两份 recovery](../../../scripts/acceptance/README.md)。manual 的 maintainer 仅填写主开发实际结论。缺测或有失败时保留阻塞。不得沿用 .541 的交互、Recovery 或其他候选通过项。换包时按新摘要另验，证据完整后另请主开发明确签收。

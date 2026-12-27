@@ -160,3 +160,14 @@ P10、P11、P12 的开发侧对照使用隔离临时目录的报告副本。原�
 [原始记录](evidence/T12/lab.md) · fresh-005，保持受限联网，关闭 Workbench 并通过空闲复核。full 首测 14/14 PASS，无干预。锁占用、复制超时及两条原生回放均通过，故障仅限断网、只读挂载材料的一次性容器。首份桌面介质在报告导入时缺 plan-phase.py，补齐候选依赖后另存结果，未重跑 full。
 
 [U-101 实机复验](evidence/T12/u101.md) · 依次执行可见 DOM、WebGL，各 6/6 PASS，实际渲染器匹配，WebView 错误均为 0。两组 T1 在创建 T2 前已清除启动文字并接受输入。未运行隐藏窗口。候选汇总的 CI、Fresh、自动化及桌面均通过，Recovery、人工报告 NOT RUN，整体 BLOCKED。保留 .538 至 .541 历史失败。待同包补齐剩余矩阵并签收，未推进阶段。
+
+### D-155 · .542 证据复核与人工入口
+
+2026-12-27 20:35–20:40（UTC+8）· Windows，Python 3.12.7。集成分支 `df654013541f8ef266fc1edb0f46e35c07d9a829`，测试前工作树干净。加载 `. ./scripts/agent-env.ps1` 后 `python -B -c "import aisc; print(aisc.__file__)"` 指向本仓 `src/aisc/__init__.py`。与候选 `66e02ff0a243dd76bd2087adae189ffb73f33bac` 比较，文档外无差异。本轮只读核对宿主制品和临时样本，来宾结果引用 D-153、D-154，未操作来宾。
+
+- P10 · 运行 `52095072310-1`，宿主候选目录 `F:\AISC-QA\Setup\fresh005-install542\candidate`。用 [nsis-candidate.py](../../../../../scripts/nsis-candidate.py) 的 verify 指定提交、run-id、run-attempt 和清单摘要 `a9f76074fc492bbfa49d00cfff281812830bc262c4695945040deba0835058de`，退出 0。安装包 SHA256 `3a748638976766b60dd56c7d71167b02f2c49e8de947e5a7ee3c176b7c8a5a94`。与既有构建记录相符，未触发新构建。
+- P11 · [candidate.py](../../../../../scripts/acceptance/candidate.py) 读取同目录安装包及宿主 `F:\AISC-QA\Evidence\52095072310-1-reports\migration.json`，迁移 9/9 PASS，退出 0。迁移原件 SHA256 `e49c7d07e9f0c24587e077513f2b9ca25d8de72926dbb05c817ffe043b60037c`。本次仅给 CI 报告，缺省的 automation 和 desktop 不覆盖来宾合并结果。
+- 回归 · `python -B -m pytest -q tests/test_nsis_candidate.py tests/test_workflow_contract.py tests/test_migration_acceptance.py tests/test_preview_acceptance.py tests/packaging/test_release_notes.py` 142 passed，退出 0。单独复跑其中两组报告测试 112 passed，退出 0，数量不累加。
+- [P11 主开发入口](../../HANDTEST.md) · 宿主本地 `F:\AISC-QA\Evidence\P11-542.ps1`，SHA256 `e23520cee4af0cf5806baa400797660baf02fe69a1cd6335480141f3e43296b7`。开发侧另加 `-DevVerify` 实跑，退出 0。同目录 `P11-542-dev-20261227-203918-140.log` 留证。脚本依赖同机原回放脚本、两个迁移原件、候选和拒绝对照，核对源码与摘要后执行。未写入产品或正式报告。
+- 旧版归档索引保持原判，合成旧版五份报告 PENDING，新版仅有旧覆盖证据 BLOCKED。[34 组临时报告](evidence/T11/entry-replay.txt) 经实际 status.py 入口逐行匹配。另经 candidate.py 验证原报告通过、异常副本 16/16 拒绝，退出码和结果与 `52095072310-1-p11-contrast.json` 一致。前后四份输入摘要相同。
+- P12 · [同包原件位置](evidence/T12/lab.md)为来宾 `C:\AISC-QA\install542-20261227194946\scenario\first.json` 及 `C:\AISC-QA\d154b-542` 下的可见双桌面报告和 merged.json。Recovery、manual 仍 NOT RUN，evidence BLOCKED。主开发确认 P11 尚未手测，未代填 maintainer 或签收。按[逐项缺口](../../HANDTEST.md)补验后再复算。
