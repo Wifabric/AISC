@@ -302,6 +302,12 @@ decision|D-145|guest|2.2.3-internal.541|主开发|Fresh:C:/AISC Workbench|A，�
 
 纳入 [T12 验收整改](batches/b1/owners/wangyuncepu/tickets/T12.md)。按 [U-101 对照](batches/b1/evidence/T12/u101.md) 修复初始会话状态向标签的更新。保留启动提示阈值、会话身份保护和 .541 原始失败。先用真实 initTabs、TabBar 和模拟 IPC 核对两种顺序、启动失败、恢复分屏及旧事件，再对同一新安装版分别检查 DOM 和 WebGL 下的真实交互及标签。组件测试不能证明实机时序。远端构建、首装与故障注入按各自授权执行。U-10 仍按 D-11。
 
+### D-150 · U-101 · 构建无标签内部候选
+
+2026-12-27 · 主开发原话「A，门禁通过后推送集成分支并构建内部候选」。
+
+仅在 [D-149 组件回归](batches/b1/evidence/T12/u101.md)、[双线审查](batches/b1/remediation.md)和待推提交的全量门禁通过后，将本批整改及记录推送至 `2.2.3-wangyuncepu-integration`，手动触发一次 `nsis-installer.yml`。复核同提交构建、安装器、资源和 CI 迁移证据。不合入 develop、不打标签、不发布。本项不操作来宾。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
