@@ -1,0 +1,55 @@
+{
+  "request": {
+    "version": "2.2.3-internal.542",
+    "decision": "D-162",
+    "vm": "7dec8b8f-c049-4e59-80a0-ef94d601024a",
+    "bios": "365ff35c-f46e-4108-822b-e1bf8b309214",
+    "fresh": "install542-20261227194946",
+    "first": "5abee159a303cb67279dce433fc3d6aa0f58183a74bbec7d91cc415072316da4",
+    "manifest": "a9f76074fc492bbfa49d00cfff281812830bc262c4695945040deba0835058de",
+    "cli": "d844a95f775d7a00c3e59fee8f9c4fd96f88c35959ca39d34fe25934be64ea00",
+    "run": "a4f5b473-d81f-d024-a6df-4a3a78d0939c",
+    "acl": "7e1287ffb444e93ff0990160c0ad021279ce85c2c29b2cc996b62356679d70b9",
+    "commit": "66e02ff0a243dd76bd2087adae189ffb73f33bac",
+    "installer": "3a748638976766b60dd56c7d71167b02f2c49e8de947e5a7ee3c176b7c8a5a94",
+    "image": "e79902e02dfe9a748afcfce23b82ed3c612c0d10343c563b55da68512b131a5f"
+  },
+  "stage": "done",
+  "status": "PASS",
+  "commit": "66e02ff0a243dd76bd2087adae189ffb73f33bac",
+  "installer": "3a748638976766b60dd56c7d71167b02f2c49e8de947e5a7ee3c176b7c8a5a94",
+  "image": "e79902e02dfe9a748afcfce23b82ed3c612c0d10343c563b55da68512b131a5f",
+  "checks": {
+    "ids": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "live": true,
+    "direct": true,
+    "empty": true,
+    "utf8_bytes": 39,
+    "serve": [
+      0,
+      7,
+      130
+    ],
+    "standalone": [
+      0,
+      7,
+      130
+    ],
+    "input_count": 6,
+    "paste_count": 6,
+    "tails": 4,
+    "cleanup": true,
+    "dispatch_us": 281,
+    "overlap_us": 193794
+  }
+}

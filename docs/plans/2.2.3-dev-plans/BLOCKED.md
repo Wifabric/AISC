@@ -5,6 +5,7 @@
 [实施前检查](batches/b1/PREFLIGHT.md)记录主工作树与提交基线差异。主开发已按 D-113 触发实施，已提交基线并完成[十二张工单实现](batches/b1/HANDOFF.md)。
 
 - U-94 · 独立 session 退出异常与 serve 管道分开跟踪。基线与 31cb602f 均复现。D-114 纳入 T01 整改，须同时检查成功、非零退出和传输故障。[D-158 原 .542 安装版](batches/b1/evidence/T01/README.md)独立 CLI 和 serve 的 0、7、130 复验通过，保留首轮准备失败，Workbench 退出 7 通过。引擎断开另裁。
+- U-104 · [Hyper-V 自动验收](batches/b1/evidence/T12/u104.md)已实施，D-162 单次工具实测通过。P01 人工项及 U-103 继续保留。
 - U-103 · [P01 手测](batches/b1/evidence/T01/README.md)曾出现 Ctrl+V 输出字母 v。主开发随后确认两次输出 542，成功粘贴路径和异常原因未核实。[D-160](DECISION.md) 保留其余手测，未判定产品缺陷。
 - U-95 · [fresh-001 实机记录](batches/b1/evidence/T12/lab.md)。internal.538 的 CI 迁移 9/9 通过。普通权限控制台、来宾预检、中文安装和启动已核实。首次镜像构建未取得固定摘要的 Node 基础镜像。保留原安装复测，第三源已通过固定摘要检查，后续两次分别在 zsh 插件下载、apt 主包安装失败。清华源 HTTP 路径出现 403，首装无旧镜像却提示已保留原镜像。.538 的 Fresh 未运行完整检查，保留该次失败现场。.539 另按 D-128、D-129 记录。[.541 Fresh](batches/b1/evidence/T12/lab.md) D-146 全部 14 项首测通过，来宾状态 PENDING，尚未签收。不可在日常主机执行卸载清理或故障注入。仍需按[手测表](HANDTEST.md)核对中英文、独立 CLI 共存、数据及资源保留、失败恢复，并补外部 SSH 和配套版本矩阵。
 - U-96 · D-116 纳入 T12。实测 Hyper-V 复制导入分配了新 VM ID，但保留基线 BIOS UUID。[fresh-001 至 fresh-004](batches/b1/evidence/T12/lab.md) 已分别修正并独立核验，仓库克隆脚本仍缺少此项校验。每台新克隆都要独立核验身份。来宾预检不代替安装授权或故障注入条件。

@@ -84,3 +84,7 @@
 - 主开发在 `b1-542` 进行手动键入、复制粘贴及 `exit 7` 检查，确认两次输出均为 `542`。在来宾应用日志按来源 app、事件 session_exit、代理 bash 和本次时间范围筛选，得到唯一记录 `2026-12-27T13:31:47.342Z B683F6BEC7 process_exit 7`（UTC，标识为会话 ID 摘要前十位）。对应本地 21:31:47，控制台可见原 T1 保留。退出码 7 核对通过。
 - U-103 · 主开发曾观察 Ctrl+V 输入字母 v，判断可能与宿主到虚拟机的传递有关。成功输出两次不能确定该快捷键正常。未读取剪贴板正文。[终端处理逻辑](../../../../../../../workbench/src/features/terminal/Terminal.vue)在收到 Ctrl+V 时调用粘贴。宿主 workbench 目录运行 `vitest run src/features/terminal/__tests__/terminalPasteKey.test.ts` 退出 0，6/6，jsdom 有 canvas 未实现提示。[组件用例](../../../../../../../workbench/src/features/terminal/__tests__/terminalPasteKey.test.ts)使用模拟按键，不能验证 VMConnect 转发。
 - 按[主开发决定](../../../../DECISION.md)暂停剩余手测。来宾内快捷键与菜单对照、Workbench 中文长尾及正常退出、物理中断退出、Claude/Codex 与 Linux 对照未齐。引擎断开未执行。本次 PowerShell Direct 连接均已释放，未配置常驻任务。
+
+### D-162 · 自动工具单次实测
+
+[实测范围和摘要](../T12/u104.md) · [报告](p01-542-d162.json) · [脱敏事件](p01-542-d162.txt)。复用原 .542，自动项通过。D-160 暂停项未动，本次授权已结束。
