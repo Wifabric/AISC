@@ -308,3 +308,14 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 ### .541 来宾检查进度
 
 宿主在本次集成分支复跑 `python -B -m pytest -q --tb=short tests/test_clone_hyperv.py tests/test_guest_acceptance.py tests/test_nsis_candidate.py`，43 项通过。13:23 观察到 fresh-004 处于 Windows 锁屏，待 AiscQA 在来宾基本控制台登录并运行 `D:\go.cmd`。来宾 readiness 和 Preflight 均为 NOT RUN。未安装、未构建镜像、未执行故障注入。
+
+### .541 来宾预检通过
+
+16:35:36 主开发在 fresh-004 基本控制台启动 `D:\go.cmd`，16:39 从原窗口核实脚本已结束。来宾证据目录为 `C:\AISC-QA\pre541-20261227163536`，按入口写入 `preflight.txt` 和 `readiness.json`。本次读取控制台输出，没有导出或独立复读来宾文件。
+
+- 来宾 UUID `BDCFAE66-3671-444B-8AAB-4AEF0219A3E8` 与宿主回读相符。Session=Console，Redirection=none。基线及 fresh-001 至 fresh-003 四个错误身份均被拒绝。Debian bookworm InRelease 的 HTTPS HEAD 返回 200，仅证明该次 Windows 来宾请求可达。
+- 入口先等待 Docker Desktop。通过来宾桌面打开已有的 Docker Desktop 4.103.0，面板显示 Engine running。原脚本继续完成，未重跑。来宾独立 desktop-linux 引擎 29.10.2，Linux 内核 `6.18.58.1-microsoft-standard-WSL2`，运行容器 0，镜像 0。
+- `Readiness=READY Fresh=AUTH_REQUIRED`。使用 [D-143](../../acceptance.md) 的提交、运行号、轮次和独立清单摘要核对候选，返回 `Preflight OK 2.2.3-internal.541 Preflight. No changes.`。未首装、未构建镜像、未执行故障注入。
+- 16:39:33 复核 fresh-004 正在运行，心跳可用，网卡 Ok、IPv4 一条，55 条出站规则和只读光盘摘要均匹配。基线及 Clean 关机，三台旧克隆保持 Saved。宿主证据见 `fresh004-preflight-host.log` 和 `fresh004-postflight.log`。
+
+仅 D-144 预检通过。首装按版本、场景和路径另裁。U-99 的真实安装和插件表现、U-98 的真实派发和耗时仍待验证。保留 .539 Fresh 首测 FAIL 和 .540 构建 FAIL。
