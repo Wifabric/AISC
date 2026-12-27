@@ -32,7 +32,7 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def verify_original(request, report):
+def verify_installation(request, report):
     base = Path(r"C:\AISC-QA") / request["fresh"]
     first = base / "scenario/first.json"
     manifest = base / "candidate/candidate.json"
@@ -65,13 +65,18 @@ def verify_original(request, report):
 
     info = verify_install(EXE.parent, installer, EXE.parent / "aisc-bundle")
     check(info["version"] == request["version"] and info["cli"] == fresh["install"]["cli"], "installation")
-    image = fresh["image"]["id"]
+    report.update(installer=info["sha256"], commit=fresh["commit"])
+    return fresh["image"]["id"], info
+
+
+def verify_original(request, report):
+    image, info = verify_installation(request, report)
     check(
         re.fullmatch("sha256:[a-f0-9]{64}", image)
         and docker("image", "inspect", "super-claude:latest", "--format", "{{.Id}}") == image,
         "original image",
     )
-    report.update(image=image[7:], installer=info["sha256"], commit=fresh["commit"])
+    report["image"] = image[7:]
     return image, info["cli"]
 
 

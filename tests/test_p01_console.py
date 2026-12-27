@@ -1,5 +1,6 @@
 """Exercise the guest command with Windows PowerShell 5.1 and synthetic guest APIs."""
 import hashlib
+import json
 import shutil
 import subprocess
 import zipfile
@@ -14,7 +15,7 @@ RUN = "f0af913d-c442-4eb4-85ce-254b188621b6"
 DIR = Path("AISC-QA") / f"p01-{RUN}"
 
 
-def invoke(tmp_path, operation="Prepare", case="ok", digest="a" * 64):
+def invoke(tmp_path, operation="Prepare", case="ok", digest="a" * 64, scenario=None):
     # Redirect the fixed guest root in a private copy. No test-only path override on the guest.
     guest = tmp_path / "guest.ps1"
     source = SCRIPT.read_text(encoding="utf-8")
@@ -23,7 +24,7 @@ def invoke(tmp_path, operation="Prepare", case="ok", digest="a" * 64):
     fixture = tmp_path / "fixture.ps1"
     fixture.write_text(
         r'''
-param($Operation, $Case, $Run, $Digest)
+param($Operation, $Case, $Run, $Digest, $Scenario)
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = "$PSHOME\Modules"
 Import-Module Microsoft.PowerShell.Management,Microsoft.PowerShell.Utility
@@ -168,7 +169,8 @@ function Get-ScheduledTaskInfo {
     if ($state.Poll -lt 2 -or $Case -eq 'timeout') {
         return @{LastRunTime=[datetime]'1999-11-30'; LastTaskResult=0}
     }
-    '{}' | Out-File "$PSScriptRoot\AISC-QA\p01-$Run\result.json"
+    $prefix = if ($Scenario) { $Scenario } else { 'p01' }
+    '{}' | Out-File "$PSScriptRoot\AISC-QA\$prefix-$Run\result.json"
     $code = [int]($Case -eq 'failed')
     if ($Case -eq 'stale' -and $state.Poll -ge 3) { $code = 1 }
     @{LastRunTime=[datetime]::Today; LastTaskResult=$code}
@@ -192,17 +194,29 @@ if ($Case -in 'collision','orphan','unrelated','user') {
     $null = Register-ScheduledTask "AISC-P01-$Run" '\' $action $principal "AISC P01 $uuid $($Run.ToLower()) $Digest"
     if ($Case -eq 'unrelated') { $action.Arguments = 'unrelated' }
 }
-try { & "$PSScriptRoot\guest.ps1" $uuid $Run $Digest $Operation }
+try {
+    if ($Scenario) { & "$PSScriptRoot\guest.ps1" $uuid $Run $Digest $Operation $Scenario }
+    else { & "$PSScriptRoot\guest.ps1" $uuid $Run $Digest $Operation }
+}
 catch { $_.Exception.Message }
 ''',
         encoding="utf-8",
     )
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", fixture,
-         operation, case, RUN.upper(), digest],
+         operation, case, RUN.upper(), digest, *([scenario] if scenario else [])],
         capture_output=True, text=True, errors="replace", timeout=20, check=True,
     )
     return result.stdout.strip()
+
+
+def test_p02_uses_its_own_single_use_directory_and_never_cleans_containers(tmp_path):
+    assert invoke(tmp_path, scenario="P02") == "PREPARED"
+    assert (tmp_path / "AISC-QA" / f"p02-{RUN}").is_dir()
+    assert not (tmp_path / DIR).exists()
+    assert invoke(tmp_path, scenario="P02") == "P02 guest dispatch failed"
+    assert invoke(tmp_path, "Cleanup", "container", scenario="P02") == "CLEAN"
+    assert not (tmp_path / "docker.log").exists()
 
 
 def test_prepare_requires_a_fresh_directory(tmp_path):
@@ -221,13 +235,33 @@ def test_refuse_before_creating_directories(tmp_path, case):
     assert not (tmp_path / "AISC-QA").exists()
 
 
-def payload(tmp_path):
-    directory = tmp_path / DIR
+def payload(tmp_path, scenario="P01", declared=None):
+    directory = tmp_path / "AISC-QA" / f"{scenario.lower()}-{RUN}"
     directory.mkdir(parents=True)
     archive = directory / "payload.zip"
     with zipfile.ZipFile(archive, "w") as package:
         package.writestr("run.ps1", "exit 0")
+        request = {"run": RUN, "bios": "183e23de-08f6-4485-9281-904d8f234e64"}
+        if (declared or scenario) != "P01":
+            request["scenario"] = declared or scenario
+        package.writestr("request.json", json.dumps(request))
     return hashlib.sha256(archive.read_bytes()).hexdigest()
+
+
+def test_p02_dispatches_and_removes_only_the_p02_task(tmp_path):
+    digest = payload(tmp_path, "P02")
+    assert invoke(tmp_path, "Run", digest=digest, scenario="P02") == "FINISHED"
+    assert (tmp_path / "started").read_text().strip() == fr"\AISC-P02-{RUN} VM\qa Interactive Limited"
+    assert (tmp_path / "removed").read_text().strip() == fr"\AISC-P02-{RUN}"
+    assert not (tmp_path / "docker.log").exists()
+
+
+@pytest.mark.parametrize(("scenario", "declared"), [("P01", "P02"), ("P02", "P01")])
+def test_refuse_cross_scenario_payload_before_task(tmp_path, scenario, declared):
+    digest = payload(tmp_path, scenario, declared)
+    assert invoke(tmp_path, "Run", digest=digest, scenario=scenario) == f"{scenario} guest dispatch failed"
+    assert not (tmp_path / "started").exists()
+    assert not (tmp_path / "docker.log").exists()
 
 
 @pytest.mark.parametrize(("case", "user"), [
@@ -316,3 +350,64 @@ def test_unsafe_cleanup_never_removes_containers(tmp_path, case):
         assert " rm " not in log.read_text()
     if case == "user":
         assert (tmp_path / "removed").is_file()
+
+
+@pytest.mark.skipif(not shutil.which("pwsh"), reason="PowerShell 7 guest task")
+@pytest.mark.parametrize("case", ["ok", "fresh-changed", "wrong-path", "enhanced", "mapped"])
+def test_p02_console_task_guards_session_and_fresh_without_docker(tmp_path, case):
+    root = tmp_path / "AISC-QA"
+    directory = root / f"{'p01' if case == 'wrong-path' else 'p02'}-{RUN}"
+    directory.mkdir(parents=True)
+    first = root / "install542-20261227194946/scenario/first.json"
+    first.parent.mkdir(parents=True)
+    first.write_bytes(b"original")
+    request = dict(run=RUN, bios="183e23de-08f6-4485-9281-904d8f234e64", scenario="P02",
+                   fresh=first.parent.parent.name, first=hashlib.sha256(first.read_bytes()).hexdigest())
+    (directory / "request.json").write_text(json.dumps(request))
+    source = SCRIPT.with_name("p01-run.ps1").read_text(encoding="utf-8")
+    (directory / "run.ps1").write_text(source.replace(r"C:\AISC-QA", str(root)), encoding="utf-8")
+    fixture = directory / "fixture.ps1"
+    fixture.write_text(
+        r'''
+param($Case, $First)
+$ErrorActionPreference = 'Stop'
+$env:USERNAME = 'qa'
+$env:DOCKER_HOST = $null
+$env:DOCKER_CONTEXT = $null
+function docker { 'called' | Set-Content docker.log; throw 'Unexpected Docker command' }
+function Get-Process {
+    param($Name,$Id,$ErrorAction)
+    if ($Name -ne 'rdpclip') { @{SessionId=2} }
+}
+function quser.exe { $global:LASTEXITCODE=0; 'header'; ' qa console 2 Active' }
+function Get-Service { @{Status=if ($Case -eq 'enhanced') { 'Running' } else { 'Stopped' }} }
+function Get-CimInstance {
+    param($ClassName,$Filter)
+    if ($ClassName -eq 'Win32_ComputerSystemProduct') { @{UUID='183e23de-08f6-4485-9281-904d8f234e64'} }
+    elseif ($Case -eq 'mapped') { @{DriveType=4} }
+}
+function python {
+    $args -join ' ' | Set-Content probe.log
+    if ($Case -eq 'fresh-changed') { 'changed' | Set-Content -LiteralPath $First }
+    '{}' | Set-Content result.json
+    $global:LASTEXITCODE = 0
+}
+& "$PSScriptRoot\run.ps1"
+exit $LASTEXITCODE
+''',
+        encoding="utf8",
+    )
+    result = subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-File", fixture, case, first],
+        cwd=directory, capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == (0 if case == "ok" else 1), result.stderr
+    assert not (directory / "docker.log").exists()
+    if case in ("ok", "fresh-changed"):
+        assert (directory / "probe.log").read_text().strip() == r"-I -B -X utf8 .\p02.py"
+    else:
+        assert not (directory / "probe.log").exists()
+    if case != "ok":
+        report = json.loads((directory / "result.json").read_bytes())
+        assert report["status"] == "FAIL"
+        assert report["stage"] == ("postcheck" if case == "fresh-changed" else "console")

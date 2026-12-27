@@ -12,7 +12,9 @@ ROOT = HERE.parents[2]
 
 
 def pack(dest, version, decision, scope, run_id):
-    _, vm, bios, fresh, first, manifest, cli, acl, commit, installer, image = scope.split(":")
+    scenario, vm, bios, fresh, first, manifest, cli, acl, commit, installer, image = scope.split(":")
+    if scenario not in ("P01", "P02"):
+        raise ValueError("unknown scenario")
     request = dict(
         version=version,
         decision=decision,
@@ -28,6 +30,8 @@ def pack(dest, version, decision, scope, run_id):
         installer=installer,
         image=image,
     )
+    if scenario == "P02":
+        request["scenario"] = scenario
     (dest / "request.json").write_text(json.dumps(request, indent=2), encoding="utf8")
     payload = dest / "payload.zip"
     subprocess.run(
@@ -51,6 +55,8 @@ def pack(dest, version, decision, scope, run_id):
         bundle.write(dest / "request.json", "request.json")
         bundle.write(HERE / "p01-run.ps1", "run.ps1")
         bundle.write(HERE / "p01.py", "p01.py")
+        if scenario == "P02":
+            bundle.write(HERE / "p02.py", "p02.py")
 
 
 def guest_events(report):
@@ -98,6 +104,10 @@ def collect(dest, report, host_failed=False):
     expected = json.loads((dest / "request.json").read_bytes())
     if report["request"] != expected:
         raise ValueError("different request")
+    if expected.get("scenario") == "P02":
+        from p02 import collect_p02
+
+        return collect_p02(dest, expected, report, host_failed)
     stage = report["stage"]
     if stage not in (
         "console",
@@ -208,6 +218,6 @@ if __name__ == "__main__":
         try:
             sys.exit(0 if collect(Path(directory), json.load(sys.stdin), action == "failed") else 1)
         except (ValueError, KeyError, TypeError, OSError):
-            sys.exit("P01 invalid or missing evidence")
+            sys.exit("Invalid or missing guest evidence")
     else:
         sys.exit("Unknown action")

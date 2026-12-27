@@ -3,16 +3,18 @@ param(
     [Parameter(Mandatory)][guid]$GuestUUID,
     [Parameter(Mandatory)][guid]$RunId,
     [Parameter(Mandatory)][string]$ZipHash,
-    [Parameter(Mandatory)][ValidateSet('Prepare','Run','Cleanup')][string]$Operation
+    [Parameter(Mandatory)][ValidateSet('Prepare','Run','Cleanup')][string]$Operation,
+    [ValidateSet('P01','P02')][string]$Scenario='P01'
 )
 $ErrorActionPreference = 'Stop'
 $root = 'C:\AISC-QA'
-$directory = "$root\p01-$($RunId.ToString('D'))"
-$task = @{TaskPath='\'; TaskName="AISC-P01-$RunId"}
+$Scenario = $Scenario.ToUpperInvariant()
+$directory = "$root\$($Scenario.ToLowerInvariant())-$($RunId.ToString('D'))"
+$task = @{TaskPath='\'; TaskName="AISC-$Scenario-$RunId"}
 $account = "$env:USERDOMAIN\$env:USERNAME"
 $executable = 'C:\Program Files\PowerShell\7\pwsh.exe'
 $arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -File ""$directory\run.ps1"""
-$description = "AISC P01 $GuestUUID $RunId $ZipHash"
+$description = "AISC $Scenario $GuestUUID $RunId $ZipHash"
 
 function Assert-GuestPath($Path, $IsDirectory) {
     $item = Get-Item -LiteralPath $Path -Force
@@ -132,7 +134,7 @@ try {
     if ($Operation -eq 'Cleanup') {
         Remove-RunTask
         Assert-GuestConsole
-        Remove-RunContainer
+        if ($Scenario -eq 'P01') { Remove-RunContainer }
         return 'CLEAN'
     }
     if (Get-RunTask) { throw 'Task exists' }
@@ -145,6 +147,14 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($archive, $directory)
     Assert-GuestPath "$directory\run.ps1" $false
+    Assert-GuestPath "$directory\request.json" $false
+    $request = Get-Content -LiteralPath "$directory\request.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    $declared = if ($request.PSObject.Properties['scenario']) { $request.scenario } else { 'P01' }
+    if ($declared -isnot [string] -or $declared -cne $Scenario -or
+        $request.run -isnot [string] -or $request.run -ne $RunId.ToString('D') -or
+        $request.bios -isnot [string] -or $request.bios -ne $GuestUUID.ToString('D')) {
+        throw 'Wrong request binding'
+    }
     $action = New-ScheduledTaskAction -Execute $executable -Argument $arguments
     $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
     $null = Register-ScheduledTask @task -Action $action -Principal $principal -Description $description
@@ -171,5 +181,5 @@ try {
     }
     'FINISHED'
 } catch {
-    throw 'P01 guest dispatch failed'
+    throw "$Scenario guest dispatch failed"
 }

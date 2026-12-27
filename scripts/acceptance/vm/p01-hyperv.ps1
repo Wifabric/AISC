@@ -8,18 +8,21 @@ param(
     [string]$Plan,
     [switch]$Execute,
     [pscredential]$Credential,
-    [string]$OutputDir
+    [string]$OutputDir,
+    [ValidateSet('P01','P02')][string]$Scenario='P01'
 )
 $ErrorActionPreference = 'Stop'
+$Scenario = $Scenario.ToUpperInvariant()
+$kind = $Scenario.ToLowerInvariant()
 $root = (Resolve-Path "$PSScriptRoot/../../..").Path
 $release = $Version.Split('-')[0]
 if (!$Plan) { $Plan = "$root/docs/plans/$release-dev-plans" }
-$prefix = "decision|$Decision|p01|$Version|主开发|"
+$prefix = "decision|$Decision|$kind|$Version|主开发|"
 $rows = @(Get-Content -LiteralPath "$Plan/DECISION.md" | Where-Object { $_.StartsWith($prefix) })
-if ($rows.Count -ne 1) { throw 'Missing unique P01 decision' }
+if ($rows.Count -ne 1) { throw "Missing unique $Scenario decision" }
 $scope = $rows[0].Split('|')[5]
-python -B "$PSScriptRoot/../decision.py" $Plan $Decision p01 $Version $scope
-if ($LASTEXITCODE -or !$scope.StartsWith("P01:$VMId"+":$GuestUUID"+':')) { throw 'Wrong P01 scope' }
+python -B "$PSScriptRoot/../decision.py" $Plan $Decision $kind $Version $scope
+if ($LASTEXITCODE -or !$scope.StartsWith("$Scenario"+":$VMId"+":$GuestUUID"+':')) { throw "Wrong $Scenario scope" }
 $guest = Get-VM -Id $VMId
 if ($guest.Id -ne $VMId -or $guest.Name -cne "AISC-disposable-$VMId" -or
     $guest.State -ne 'Running' -or $guest.Generation -ne 2 -or $guest.AutomaticStartAction -ne 'Nothing') {
@@ -49,7 +52,7 @@ function Assert-ApprovedAcl {
     }
 }
 Assert-ApprovedAcl
-if (!$Execute) { Write-Output "P01 READY $Version $Decision $VMId (host only)"; return }
+if (!$Execute) { Write-Output "$Scenario READY $Version $Decision $VMId (host only)"; return }
 if ($Credential.UserName -notin 'AiscQA','.\AiscQA') { throw 'Requires AiscQA' }
 
 if (!$Credential -or !$OutputDir -or (Test-Path -LiteralPath $OutputDir)) {
@@ -63,32 +66,32 @@ $null = New-Item -ItemType Directory -Path $dest
 # One decision has one immutable directory on the guest, including failed attempts.
 $bytes = [Text.Encoding]::UTF8.GetBytes("$Decision|$Version|$scope")
 $runId = [guid]::new([byte[]]([Security.Cryptography.SHA256]::HashData($bytes)[0..15]))
-$remote = "C:\AISC-QA\p01-$runId"
+$remote = "C:\AISC-QA\$kind-$runId"
 $zip = Join-Path $dest 'payload.zip'
 $console = Join-Path $PSScriptRoot 'p01-console.ps1'
 $package = Join-Path $PSScriptRoot 'p01-package.py'
 python -B $package pack $dest $Version $Decision $scope $runId
-if ($LASTEXITCODE) { throw 'P01 packaging failed' }
+if ($LASTEXITCODE) { throw "$Scenario packaging failed" }
 $hash = (Get-FileHash -LiteralPath $zip).Hash.ToLowerInvariant()
-Write-Output "P01 run=$runId payload=$hash"
+Write-Output "$Scenario run=$runId payload=$hash"
 $session = $null
 $json = $null
 $prepared = $false
 $step = 'Connect'
 $failed = $null
-function Invoke-P01Step($Operation, $Expected) {
-    $reply = @(Invoke-Command -Session $session -FilePath $console -ArgumentList $GuestUUID,$runId,$hash,$Operation)
+function Invoke-GuestStep($Operation, $Expected) {
+    $reply = @(Invoke-Command -Session $session -FilePath $console -ArgumentList $GuestUUID,$runId,$hash,$Operation,$Scenario)
     if ($reply.Count -ne 1 -or $reply[0] -cne $Expected) { throw 'Guest operation rejected' }
 }
 try {
     $session = New-PSSession -VMId $VMId -Credential $Credential
     $step = 'Prepare'
-    Invoke-P01Step Prepare PREPARED
+    Invoke-GuestStep Prepare PREPARED
     $prepared = $true
     $step = 'Transfer'
     Copy-Item -LiteralPath $zip -Destination "$remote\payload.zip" -ToSession $session
     $step = 'Run'
-    Invoke-P01Step Run FINISHED
+    Invoke-GuestStep Run FINISHED
     $step = 'Evidence'
 } catch {
     $failed = $step
@@ -112,7 +115,7 @@ try {
                 if ($json -isnot [string]) { throw 'Incomplete report' }
             } catch { $failed = "$failed Evidence" }
         }
-        try { Invoke-P01Step Cleanup CLEAN } catch { $failed = "$failed Cleanup" }
+        try { Invoke-GuestStep Cleanup CLEAN } catch { $failed = "$failed Cleanup" }
     }
     if ($session) {
         try { Remove-PSSession -Session $session } catch { $failed = "$failed Disconnect" }
@@ -125,6 +128,6 @@ if ($json) {
     if ($LASTEXITCODE) { $failed = "$failed Evidence" }
 } else { $failed = "$failed Missing" }
 if ($failed) {
-    "P01 FAIL $failed" | Set-Content -LiteralPath "$dest/host-failure.txt"
-    throw "P01 failed at $failed (run $runId)"
+    "$Scenario FAIL $failed" | Set-Content -LiteralPath "$dest/host-failure.txt"
+    throw "$Scenario failed at $failed (run $runId)"
 }

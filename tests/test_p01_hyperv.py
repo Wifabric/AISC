@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -22,18 +23,19 @@ ACL = "\n".join(
 SCOPE += ":" + ":".join([hashlib.sha256(ACL.encode()).hexdigest(), "f" * 40, "d" * 64, "e" * 64])
 
 
-def run(tmp_path, case, decision="D-1"):
+def run(tmp_path, case, decision="D-1", *, approved="P01", scenario=""):
     shutil.copyfile(ROOT / "tests/fixtures/p01-events.txt", tmp_path / "events.txt")
     plan = tmp_path / "plans/2.2.3-dev-plans"
     plan.mkdir(parents=True)
     (plan / "DECISION.md").write_text(
-        f"### D-1 · P01\n「允许一次」\ndecision|D-1|p01|{VERSION}|主开发|{SCOPE}|允许一次\n",
+        f"### D-1 · {approved}\n「允许一次」\ndecision|D-1|{approved.lower()}|{VERSION}|主开发|"
+        f"{SCOPE.replace('P01:', approved + ':')}|允许一次\n",
         encoding="utf8",
     )
     script = tmp_path / "fixture.ps1"
     script.write_text(
         r"""
-param($Entry,$Case,$VmId,$Bios,$Version,$Decision)
+param($Entry,$Case,$VmId,$Bios,$Version,$Decision,$Scenario)
 $ErrorActionPreference='Stop'
 # Exercise real git archive independently of the parent test runner's Git overrides.
 $env:GIT_CONFIG_COUNT='0'
@@ -73,17 +75,20 @@ function Invoke-Command {param($Session,$FilePath,$ArgumentList,$ScriptBlock)
         } | ConvertTo-Json -Depth 5 -Compress)
     }
     if($ScriptBlock){return '{"status":"PASS","token":"private-error"}'}
-    $ArgumentList[-1] | Add-Content "$PSScriptRoot/trace"
-    if ($ArgumentList[-1] -eq 'Cleanup' -and $Case -eq 'orphan') {throw 'private-error'}
-    switch ($ArgumentList[-1]) {Prepare {'PREPARED'} Run {'FINISHED'} Cleanup {'CLEAN'}}
+    if ($Scenario -eq 'P02' -and $ArgumentList[4] -cne 'P02') {throw 'wrong task'}
+    $ArgumentList[3] | Add-Content "$PSScriptRoot/trace"
+    if ($ArgumentList[3] -eq 'Cleanup' -and $Case -eq 'orphan') {throw 'private-error'}
+    switch ($ArgumentList[3]) {Prepare {'PREPARED'} Run {'FINISHED'} Cleanup {'CLEAN'}}
 }
 function Copy-Item {param($LiteralPath,$Destination,$ToSession)
+    if ($Scenario -eq 'P02' -and $Destination -notlike 'C:\AISC-QA\p02-*\payload.zip') {throw 'wrong dir'}
     'copy'|Add-Content "$PSScriptRoot/trace"
     if ($Case -eq 'transfer') {throw 'private-error'}
 }
 function Remove-PSSession {param($Session) 'closed'|Add-Content "$PSScriptRoot/trace"}
 $opts=@{VMId=$VmId;GuestUUID=$Bios;Decision=$Decision;Version=$Version;Plan="$PSScriptRoot/plans/2.2.3-dev-plans"}
 if ($Case -eq 'wrong') {$opts.GuestUUID=[guid]::NewGuid()}
+if ($Scenario) {$opts.Scenario=$Scenario}
 if ($Case -in 'transfer','swapped','account','drift','clean','orphan') {
     $user=if ($Case -eq 'account') {'other'} else {'AiscQA'}
     $opts.Credential=[pscredential]::new($user,(ConvertTo-SecureString 'fixture' -AsPlainText -Force))
@@ -106,6 +111,7 @@ if ($Case -in 'transfer','swapped','account','drift','clean','orphan') {
             BIOS,
             VERSION,
             decision,
+            scenario,
         ],
         capture_output=True,
         text=True,
@@ -119,6 +125,27 @@ def test_preflight_without_session(tmp_path):
     result = run(tmp_path, "dry")
     assert result.returncode == 0, result.stderr
     assert "P01 READY" in result.stdout
+
+
+def test_p02_dry_run(tmp_path):
+    result = run(tmp_path, "dry", approved="P02", scenario="P02")
+    assert result.returncode == 0 and "P02 READY" in result.stdout
+
+
+@pytest.mark.parametrize(("approved", "scenario"), [("P01", "P02"), ("P02", ""), ("P02", "other")])
+def test_no_cross_authorization(tmp_path, approved, scenario):
+    result = run(tmp_path, "transfer", approved=approved, scenario=scenario)
+    assert result.returncode and not (tmp_path / "evidence").exists()
+
+
+def test_p02_transfer_is_separate_and_failure_still_cleans(tmp_path):
+    result = run(tmp_path, "transfer", approved="P02", scenario="P02")
+    assert result.returncode and "private-error" not in result.stderr
+    assert (tmp_path / "trace").read_text().splitlines() == ["Prepare", "copy", "Cleanup", "closed"]
+    with zipfile.ZipFile(tmp_path / "evidence/payload.zip") as payload:
+        assert json.loads(payload.read("request.json"))["scenario"] == "P02"
+        assert "p02.py" in payload.namelist()
+        assert not any(name.endswith(".clixml") for name in payload.namelist())
 
 
 @pytest.mark.parametrize("case", ["base", "wrong", "open", "unapproved"])

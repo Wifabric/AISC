@@ -147,3 +147,17 @@ $target = @{ VMId=$clone.Id; GuestUUID=$bios; Version=$version; Decision=$decisi
 
 3. 宿主传送固定程序、绑定信息和 Git HEAD 的校验依赖。来宾以已登录用户的普通权限运行单次任务。测试进程使用原安装版 CLI 和原镜像，临时容器断网、无挂载，退出后清理。相同裁定映射到同一来宾目录，拒绝重复执行。首测及失败目录保留在来宾 C:\AISC-QA 下。宿主保存 request.json、payload.zip、按字段筛选的 result.json 和 audit.txt。调度失败检查 host-failure.txt，未取得原件或清理异常均不能通过。
 4. 同时核对宿主退出 0、报告 PASS、候选与原件摘要、并发计时、九个唯一响应和两组 0/7/130。自动输入管道与括号粘贴只覆盖协议和进程。Workbench 手测及人工签收继续独立记录。
+
+## Hyper-V 安装版 P02 兼容检查
+
+复用上节的宿主入口和校验字段，另行登记 p02 类型、P02 作用范围以及本次新授权的原话，见 [D-164](../../docs/plans/2.2.3-dev-plans/DECISION.md)。脚本默认 P01。指定 P02 时必须使用对应的决定编号和新输出目录，不共享来宾任务或报告。先确认本机原件、受限联网和来宾基本会话，再核对预检输出。只在获准单次执行后提供本机 PSCredential。
+
+~~~powershell
+. ./scripts/agent-env.ps1
+$target = @{ Scenario='P02'; VMId=$clone.Id; GuestUUID=$bios; Version=$version; Decision=$decision }
+& ./scripts/acceptance/vm/p01-hyperv.ps1 @target
+# READY 仅说明宿主检查通过
+& ./scripts/acceptance/vm/p01-hyperv.ps1 @target -Execute -OutputDir $unusedPath -Credential $credential
+~~~
+
+固定检查已完成 Fresh 的 0.3.2 内部候选。使用安装目录下的 aisc.exe 和单独的临时数据根，按顺序验证 version、未知命令和再次 version。要求协议 4、旧字段、九项能力与请求 ID 相符，错误为 AISC_ERR_USAGE，响应退出码 0、2、0，EOF 无多余响应且进程正常退出。报告只保存批准的身份和脱敏断言。仅核对 Fresh 记录中的镜像摘要，全程不调用 Docker。未覆盖 SSH、图形窗口、后续兼容端和 0.4.0。
