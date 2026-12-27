@@ -1,0 +1,20 @@
+id 2 network ok True
+id 3 conversation ok True
+id 4 version ok True
+id 1 usage ok True
+exec_start -> sent(us) 25 sent -> first reply(us) 1200
+usage workspaces 1 live True direct True empty True version match True
+usage=live mode=direct history=empty version= 0.3.2
+id 5 conversation ok True
+id 6 conversation ok True
+explicit UTF8 LF readback exact 39 bytes
+id 7 session.open ok True
+serve expected 0 actual 0 typed 1 paste 1 complete 1 bytes 230461
+id 8 session.open ok True
+serve expected 7 actual 7 typed 1 paste 1 complete 1 bytes 230461
+id 9 session.open ok True
+serve expected 130 actual 130 typed 1 paste 1 complete 1 bytes 1520
+EOF unique result IDs 1-9, 3 PTY exits, serve=0
+standalone expected 0 actual 0 typed 1 paste 1 complete 1 bytes 230805
+standalone expected 7 actual 7 typed 1 paste 1 complete 1 bytes 230805
+standalone expected 130 actual 130 typed 1 paste 1 complete 1 bytes 1904

@@ -129,3 +129,21 @@ migration 与 manual 各用一个 JSON 对象。suite 为对应名称，commit �
 acceptance 块删除 upgrade 及其覆盖授权字段，改为 migration 对象，键为上述九项，值为各自结果。fresh 同步取 migration.fresh。automation 记录 full 当次结果，另抄 first_status、intervention、intervened，复测附 previous_sha256。缺项、失败、干预或首测未通过均阻止签收。缺整份支持报告时对应结果记 NOT RUN。旧版豁免不得沿用。记录一致不等于已获发布授权。
 
 内部候选的 Recovery 必须传入 -FreshReport 指向同包 Fresh 输出的 guest.json。缺少身份字段的历史记录须重新首装验证。执行前重新比对安装器、提交、运行轮次、清单、自有资源和程序摘要，不能用同版本的另一轮构建代替。
+
+## Hyper-V 已安装候选的 P01 自动复验
+
+仅用于已经通过同包 Fresh 的 Windows 内部候选。宿主需要 Windows PowerShell Direct、PowerShell 7、Git 和项目开发环境。来宾保持原 AiscQA 本地控制台、独立 desktop-linux、禁共享、已经核对的受限联网配置。无须关闭在场 Workbench。此入口只做正常路径，不能安装、卸载、断开引擎、操作用户终端或签收。
+
+1. 先核对主开发授权。在 DECISION.md 登记新的单次决定，按本版 D-162 的字段顺序绑定主开发原话、版本及作用范围。作用范围依次用冒号分隔 P01、VM ID、来宾 BIOS UUID、安装验收目录名、原 scenario/first.json 摘要、candidate/candidate.json 摘要、安装版 aisc.exe 摘要、已审查的网络 ACL 摘要、候选提交、安装包摘要和镜像 ID。GUID 用小写 D 格式，摘要为小写 SHA256，镜像去掉 sha256 前缀。ACL 先核对宿主地址、直连网段和放行例外，再按 [宿主入口](vm/p01-hyperv.ps1) 中 Assert-ApprovedAcl 的字段、权重排序、UTF-8 与 LF 算摘要。不可把当前未审查的策略直接当成批准策略。
+2. 从仓库根运行下列命令。先只核对宿主，READY 不代表已连接或执行。执行前独立核查本次授权，记录校验不认证授权人。供自动化调用时，参数 Credential 也可以接收本机授权保管程序提供的 PSCredential 对象。禁止传明文密码、提交凭据或复用其他场景授权。
+
+~~~powershell
+. ./scripts/agent-env.ps1
+$target = @{ VMId=$clone.Id; GuestUUID=$bios; Version=$version; Decision=$decision }
+& ./scripts/acceptance/vm/p01-hyperv.ps1 @target
+# 仅在明确允许本轮执行后，使用全新的本地输出目录
+& ./scripts/acceptance/vm/p01-hyperv.ps1 @target -Execute -OutputDir $unusedPath -Credential (Get-Credential -UserName AiscQA -Message P01)
+~~~
+
+3. 宿主传送固定程序、绑定信息和 Git HEAD 的校验依赖。来宾以已登录用户的普通权限运行单次任务。测试进程使用原安装版 CLI 和原镜像，临时容器断网、无挂载，退出后清理。相同裁定映射到同一来宾目录，拒绝重复执行。首测及失败目录保留在来宾 C:\AISC-QA 下。宿主保存 request.json、payload.zip、按字段筛选的 result.json 和 audit.txt。调度失败检查 host-failure.txt，未取得原件或清理异常均不能通过。
+4. 同时核对宿主退出 0、报告 PASS、候选与原件摘要、并发计时、九个唯一响应和两组 0/7/130。自动输入管道与括号粘贴只覆盖协议和进程。Workbench 手测及人工签收继续独立记录。

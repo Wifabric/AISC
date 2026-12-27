@@ -13,9 +13,14 @@ def decision_file(plan):
 
 
 def require_decision(plan, ref, kind, version, scope=None):
-    if kind not in ("batch", "publish", "upgrade", "accept", "close", "waive", "guest"):
+    if kind not in ("batch", "publish", "upgrade", "accept", "close", "waive", "guest", "p01"):
         raise ValueError("unknown decision type")
-    if kind == "guest":
+    if kind == "p01":
+        guid = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+        if not re.fullmatch(r"\d+\.\d+\.\d+-internal\.[1-9]\d*", version) or not re.fullmatch(
+                rf"P01:{guid}:{guid}:install[0-9]+-[0-9]{{14}}(?::[a-f0-9]{{64}}){{4}}:[a-f0-9]{{40}}(?::[a-f0-9]{{64}}){{2}}", scope or ""):
+            raise ValueError("invalid P01 binding")
+    elif kind == "guest":
         if not re.fullmatch(r"\d+\.\d+\.\d+-internal\.[1-9]\d*", version) or not re.fullmatch(
                 r"(Fresh|ImageRetry|LowSpace):[A-Z]:/AISC Workbench", scope or ""):
             raise ValueError("invalid internal guest scenario or target")
