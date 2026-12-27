@@ -1230,7 +1230,8 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
       activeAgent: opts.activeAgent,
     });
     const gates: Promise<void>[] = [];
-    for (const tab of created) {
+    // Session callbacks must update the reactive panes and tab observed by TabBar.
+    for (const tab of tabs.value) {
       for (const leaf of listLeaves(tab.tree)) {
         if (opts.openAgents && !opts.openAgents.includes(leaf.sessionType)) continue;
         // bash/cc-switch open synchronously ("starting"); claude/codex await a
