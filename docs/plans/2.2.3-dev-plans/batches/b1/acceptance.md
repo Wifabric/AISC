@@ -12,7 +12,7 @@
 | [internal.539](https://github.com/Wifabric/AISC/actions/runs/51953925398) | 4420b8b4 | CI 迁移 9/9 首测通过，无人工干预 | 本地复算一致，D-127 来宾预检通过，D-128 中文首装与构建成功，D-129 Fresh 13/14，native/claude FAIL |
 | [internal.540](https://github.com/Wifabric/AISC/actions/runs/51989777232) | 7e4b4a4c | CI 迁移 9/9 首测通过，无人工干预 | D-139 本地复算一致，U-98 两份路由文件清单已核对，[D-140 来宾预检](evidence/T12/lab.md)通过，D-141 首装及启动成功，无缓存构建 59/71 FAIL，U-99，完整检查未执行 |
 | [internal.541](https://github.com/Wifabric/AISC/actions/runs/52006932601) | 5ed28c57 | CI 迁移 9/9 首测通过，无人工干预 | D-143 本地复算一致，U-99 构建材料已核对，[D-144 来宾预检](evidence/T12/lab.md)通过，D-145 中文首装、启动和首次无缓存构建通过，[D-146 Fresh](evidence/T12/lab.md) 14/14 首测通过，无人工干预。D-147 可见桌面 DOM 和 WebGL 各 6/6 |
-| [internal.542](https://github.com/Wifabric/AISC/actions/runs/52095072310) | 66e02ff0 | CI 迁移 9/9 首测通过，无人工干预 | D-150 本地复算一致，16 份异常报告全部拦截。U-101 待同包 DOM 和 WebGL 复验 |
+| [internal.542](https://github.com/Wifabric/AISC/actions/runs/52095072310) | 66e02ff0 | CI 迁移 9/9 首测通过，无人工干预 | D-150 本地复算一致，16 份异常报告全部拦截。[D-152 预检](evidence/T12/lab.md)通过，待首装及 U-101 同包 DOM 和 WebGL 复验 |
 
 ## 安装包 SHA256
 
@@ -146,3 +146,7 @@
 19:01 核验。介质 `F:\AISC-QA\Media\52095072310-1`，报告 `F:\AISC-QA\Evidence\52095072310-1-reports`。本地 gh 不支持 api --output，改用二进制重定向。两份压缩包均核对长度、SHA256 和成员名。安装器及清单摘要与上表一致。[候选验证](../../../../../scripts/nsis-candidate.py) 核实提交、运行及轮次，清单 633 项，与 .541 相比仅 aisc.exe 摘要变化，614 项依赖均匹配。该清单不覆盖已编译的界面行为。用 [candidate.py](../../../../../scripts/acceptance/candidate.py) 复算迁移与 ci.json 一致。
 
 P10、P11、P12 的开发侧对照使用隔离临时目录的报告副本。原始迁移报告 1/1 PASS。换入 .541、逐一去掉九项中的一项、将回滚改为 FAIL 或 NOT RUN、标为干预复测、改轮次、改提交、改安装包摘要共 16/16 均拒绝。失败与未测返回 BLOCKED，其余报身份、步骤或首测记录不符。前后复算 .541 和 .542 的原始迁移文件、.542 安装包及清单，摘要不变。另存 `F:\AISC-QA\Evidence\52095072310-1-p11-contrast.json`，不用于人工签收。19:01:40 核实 fresh-004 仍 Running、Default Switch 已连接、55 条限制和一条 IPv4，尚无 fresh-005。
+
+### D-152 · .542 预检
+
+[独立 fresh-005 来宾](evidence/T12/lab.md) 已通过只读预检。基本会话，受限联网，独立引擎空闲，无镜像。Fresh=AUTH_REQUIRED。D-152 到此结束。尚缺首装、首次镜像构建、完整 Fresh、可见桌面及恢复、U-101 双渲染核对、P01 至 P12 剩余实机与人工结果，继续阻塞签收。

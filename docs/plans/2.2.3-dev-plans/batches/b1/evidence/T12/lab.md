@@ -458,3 +458,11 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 - 19:34:24 将继承的 10 条规则补至 55 条。核对网关、宿主地址和直连网段，逐字段比对原规则，通过后连接 Default Switch。保留 DHCP、指定网关 DNS 和公网 TCP 80/443，继续限制宿主和内网访问。见 network。
 - 介质绑定 `66e02ff0`、运行 52095072310 第 1 次，安装器及清单摘要再次匹配。首次 git archive 受本机自动换行影响，nsis-candidate.py 的 CRLF 与 Git 存储不符。保留 fresh005-checks-crlf.zip，仅对单次导出使用 core.autocrlf=false 后 6 份脚本与 Git 逐字节一致。光盘 `F:\AISC-QA\Media\fresh005-pre542.iso` SHA256 `d7ba630c096a5346d5abb4f5813ab5632ebaff6b18ada375d9d3b62a1cd55789`，五个文件回读一致。只含预检入口。见 preflight-host、iso、iso-readback。
 - 19:35:01 启动。19:35:40 首次心跳正常、尚无 IPv4，19:35:59 再查网卡 Ok、IPv4 一条、55 条规则和光盘均匹配。已关闭增强会话选择框，来宾脚本另验基本控制台、身份、无重定向及独立引擎。见 boot、heartbeat。
+
+### 来宾预检结果
+
+19:41:26 主开发在 fresh-005 运行 D 盘 go.cmd，控制台核对至 19:42。来宾证据目录 `C:\AISC-QA\pre542-20261227194126`。按来宾屏幕结果记录，未导出个人数据或启用共享。
+
+- UUID 为 `365FF35C-F46E-4108-822B-E1BF8B309214`，Session=Console，Redirection=none。基线及 fresh-001 至 fresh-004 的五个 UUID 均被拒绝。Debian HTTPS 200。19:41:46 宿主再次确认一条 IPv4 和 55 条 ACL。
+- Docker 29.10.2，OS=linux，内核 6.18.58.1-microsoft-standard-WSL2，Busy=0、Images=0。
+- `Readiness=READY Fresh=AUTH_REQUIRED`，最终 `Preflight OK 2.2.3-internal.542 Preflight. No changes.`。D-152 通过。未执行首装、构建、完整检查、卸载或故障注入。[U-101](u101.md) 仍待同包 DOM 和 WebGL 复验。
