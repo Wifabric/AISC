@@ -266,6 +266,14 @@ decision|D-141|guest|2.2.3-internal.540|主开发|Fresh:C:/AISC Workbench|选 A�
 
 沿用 D-140 的独立克隆及网络隔离。保留旧来宾、光盘、网卡及首测记录。核对新克隆磁盘、身份、基本控制台和受限联网，使用只读光盘检查 [D-143 同一候选](batches/b1/acceptance.md)。仅执行 readiness 和 Preflight，首装、构建、故障注入另裁。
 
+### D-145 · U-95 / U-99 · fresh-004 的 .541 简体中文首装
+
+2026-12-27 · 主开发原话「A，同意上述首装、启动和首次无缓存构建」。
+
+decision|D-145|guest|2.2.3-internal.541|主开发|Fresh:C:/AISC Workbench|A，同意上述首装、启动和首次无缓存构建
+
+本次选项仅限 [D-144 预检通过的 fresh-004](batches/b1/evidence/T12/lab.md)，使用 [D-143 原包](batches/b1/acceptance.md) 将 2.2.3-internal.541 简体中文首装到 `C:\AISC Workbench`，启动并执行首次无缓存镜像构建，保持受限联网。保留首测结果。构建成功后另裁 Fresh 完整检查及隔离故障测试。不得自动进入 `-Full`，不含卸载。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
