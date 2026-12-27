@@ -12,7 +12,7 @@
 | [internal.539](https://github.com/Wifabric/AISC/actions/runs/51953925398) | 4420b8b4 | CI 迁移 9/9 首测通过，无人工干预 | 本地复算一致，D-127 来宾预检通过，D-128 中文首装与构建成功，D-129 Fresh 13/14，native/claude FAIL |
 | [internal.540](https://github.com/Wifabric/AISC/actions/runs/51989777232) | 7e4b4a4c | CI 迁移 9/9 首测通过，无人工干预 | D-139 本地复算一致，U-98 两份路由文件清单已核对，[D-140 来宾预检](evidence/T12/lab.md)通过，D-141 首装及启动成功，无缓存构建 59/71 FAIL，U-99，完整检查未执行 |
 | [internal.541](https://github.com/Wifabric/AISC/actions/runs/52006932601) | 5ed28c57 | CI 迁移 9/9 首测通过，无人工干预 | D-143 本地复算一致，U-99 构建材料已核对，[D-144 来宾预检](evidence/T12/lab.md)通过，D-145 中文首装、启动和首次无缓存构建通过，[D-146 Fresh](evidence/T12/lab.md) 14/14 首测通过，无人工干预。D-147 可见桌面 DOM 和 WebGL 各 6/6 |
-| [internal.542](https://github.com/Wifabric/AISC/actions/runs/52095072310) | 66e02ff0 | CI 迁移 9/9 首测通过，无人工干预 | D-150 本地复算一致，16 份异常报告全部拦截。[D-152 预检](evidence/T12/lab.md)通过，D-153 简体中文首装、启动及首次无缓存构建成功。待完整 Fresh 及 U-101 同包 DOM 和 WebGL 复验 |
+| [internal.542](https://github.com/Wifabric/AISC/actions/runs/52095072310) | 66e02ff0 | CI 迁移 9/9 首测通过，无人工干预 | D-150 本地复算一致，16 份异常报告全部拦截。[D-152 预检](evidence/T12/lab.md)通过，D-153 简体中文首装、启动及首次无缓存构建成功。D-154 Fresh 首测 14/14，[U-101](evidence/T12/u101.md) 同包可见 DOM、WebGL 各 6/6，待 Recovery 与人工验收 |
 
 ## 安装包 SHA256
 
@@ -154,3 +154,9 @@ P10、P11、P12 的开发侧对照使用隔离临时目录的报告副本。原�
 ### D-153 · .542 简体中文首装和首次镜像构建
 
 [来宾界面及交叉核验](evidence/T12/lab.md) · fresh-005 按简体中文首装到 `C:\AISC Workbench` 并成功启动，随包 CLI 0.3.2、Serve 4、资源匹配。首次无缓存构建 863.7 秒完成，Docker Desktop 核对 `super-claude:latest` 短 ID `e79902e02dfe`，3.82 GB。保留 Debian 403、pip 解析重试和 U-100 回退提示。维持受限联网，未重建。未做 `-Full`、故障注入或 U-101 双渲染实机复验，首装脚本保留。验收门仍阻塞。
+
+### D-154 · .542 Fresh 和 U-101
+
+[原始记录](evidence/T12/lab.md) · fresh-005，保持受限联网，关闭 Workbench 并通过空闲复核。full 首测 14/14 PASS，无干预。锁占用、复制超时及两条原生回放均通过，故障仅限断网、只读挂载材料的一次性容器。首份桌面介质在报告导入时缺 plan-phase.py，补齐候选依赖后另存结果，未重跑 full。
+
+[U-101 实机复验](evidence/T12/u101.md) · 依次执行可见 DOM、WebGL，各 6/6 PASS，实际渲染器匹配，WebView 错误均为 0。两组 T1 在创建 T2 前已清除启动文字并接受输入。未运行隐藏窗口。候选汇总的 CI、Fresh、自动化及桌面均通过，Recovery、人工报告 NOT RUN，整体 BLOCKED。保留 .538 至 .541 历史失败。待同包补齐剩余矩阵并签收，未推进阶段。

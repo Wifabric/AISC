@@ -491,3 +491,43 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 - Workbench 显示新镜像 ID `sha256:e79902e02dfe9a748afcfce23b82ed3c612c0d10343c563b55da68512b131a5f`。20:09 在来宾 Docker Desktop 的本地镜像详情交叉核对名称、短 ID `e79902e02dfe`、3.82 GB、103 层。未从该页面启动容器。
 - 20:09:36 宿主复核 fresh-005 身份、运行状态、网卡 Ok、一条 IPv4、55 条网络限制、光盘及摘要一致。Clean 和基线保持关机，其他四台克隆均为 Saved。见 `F:\AISC-QA\Evidence\fresh005-built542.log`。
 - 保留完成页和原首装脚本窗口，未在该窗口按回车。未执行 Fresh 的 `-Full`、故障注入、U-101 双渲染实机复验或签收。后续各按主开发裁定执行，保留首测。
+
+## D-154 · .542 Fresh 完整检查与 U-101 可见桌面复验
+
+2026-12-27（UTC+8）· [授权](../../../../DECISION.md) 只覆盖 fresh-005 上 D-153 的原安装版、镜像和首测目录。宿主 20:13 及 20:19 再次核对来宾身份、心跳、单网卡 IPv4 和 55 条限制规则。Clean、基线关机，fresh-001 至 fresh-004 均保持 Saved。见 `F:\AISC-QA\Evidence\fresh005-full542-host.log`。
+
+- 20:14 构建完成页关闭，Docker、工作区、镜像、网络、运行时冲突五项通过。未启动 b1-542，关闭唯一工作台窗口，托盘无 Workbench。20:15 [原脚本](../../../../../../../scripts/acceptance/vm/guest.ps1) 已通过引擎空闲和进程退出复核，停在 `PAUSED before -Full`。主开发输入 `FULL-542` 后仅执行一次。
+- [采集器](../../../../../../../scripts/acceptance/collect_evidence.py) 使用三线程，以镜像 ID 启动短期容器，禁止拉取。冷启动用例另有独立的临时工作卷。观察到三个并发的 preview-qa 容器。20:17 至 20:19 在来宾 Docker Desktop Inspect 抽查锁占用 `082d3f24b59e`、Claude 原生回放 `365b7a63053f`、Codex 原生回放 `e04269bce3e1`，均为 NetworkMode=none、无映射端口、AutoRemove=true，/qa 下 tests、site、container、config、accept 均只读。锁占用时临时 CODEX_HOME 有 PATH 别名警告。其余用例依据脚本和首测报告判读，未逐个截图。
+- 复验材料由候选提交 `66e02ff0a243dd76bd2087adae189ffb73f33bac` 导出，含同次运行的迁移报告。宿主解析脚本、检查 Playwright 1.66.0 与原探针入口、复核候选身份、回读四份文件后在第二光驱挂载 AISC_D154，保留原 D 盘。ISO SHA256 `5c38f7541f29e5e0500fc945140edd2ec45e0a794761738235368956f53a6e4c`，见宿主 Evidence 下 fresh005-d154-iso.log 和 fresh005-d154-disc.log。入口要求原始完整 14 项首测通过、结果无干预，独立检查版本、摘要、镜像、基本会话和空闲状态。
+
+### .542 原始结果与复验介质更正
+
+20:23 末个验收容器已自动回收，Docker Desktop 列表为空。原首装入口正常返回 `C:\AISC-QA\install542-20261227194946`。20:24 在来宾核对 scenario 下 first.json、guest.json。full 首测 **14/14 PASS**，`first_status=PASS`、`unmodified_pass=true`，未缺项。该目录与 D-153 相同，未重跑。
+
+| 项目 | 首测 | 各用例总耗时（秒） |
+|---|---|---|
+| Codex 启动、删除默认项后启动 | 2/2 PASS | 16.33、23.22 |
+| manual 启动、删除默认项后启动 | 2/2 PASS | 15.74、22.83 |
+| GitHub MCP 自定义、禁用和删除状态 | 2/2 PASS | 10.72、13.86 |
+| Codex 安装锁占用、复制超时 | 2/2 PASS | 139.97、140.59 |
+| native/claude、native/codex | 2/2 PASS | 161.12、232.11 |
+| cold/fresh、implicit、single、empty | 4/4 PASS | 37.64、92.23、80.34、45.47 |
+
+桌面复验前将 **来宾** 显示调为 1920×1080、100%，与 .541 对照一致。主开发启动 E 盘 desktop.cmd。首份临时光盘漏带 status.py 间接依赖的 scripts/plan-phase.py，完成来宾 Preflight 后在导入阶段报 FileNotFoundError。末行 Fresh cases mismatch 为包装脚本的通用报错，未进入用例集合比较。保留 `C:\AISC-QA\d154-542`，此时两组桌面均未启动。未修改产品或仓内验收器。
+
+补齐同一候选提交的依赖，归档文件名对比仅新增 scripts/plan-phase.py。宿主独立临时目录用模拟报告验证原始用例集合及两次汇总入口，缺 Recovery 和人工报告时均正确拦截。模拟结果不作验收证据。20:25 重新核对来宾和两个光驱后仅更换第二光驱，AISC_D154B 的四个文件回读一致，ISO SHA256 `f1d1472cf520b2408fb60bcfb7fb95fb764fd3ceb6c28459ee62011070aeb070`。
+
+### D-154B · 原报告复算与常规可见桌面
+
+主开发在 fresh-005 启动 AISC_D154B 的 desktop.cmd。来宾 `C:\AISC-QA\d154b-542` 保存原报告摘要、Preflight、before.json 以及两组独立探针输出。初始复算与候选绑定通过，用户态安装报告仍为 Fresh PENDING，[候选汇总](../../../../../../../scripts/acceptance/candidate.py) 以 CI migration 的 fresh 字段、full 原件和其他套件分别判定。before.json 为 CI、fresh、automation PASS，desktop、recovery、manual NOT RUN，evidence BLOCKED（退出 1）。未将历史 .541 的通过项带入。
+
+- 原始 first.json SHA256 `5ABEE159A303CB67279DCE433FC3D6AA0F58183A74BBEC7D91CC415072316DA4`，guest.json SHA256 `EB49E40E7B936ED6C6587CD5AAD41A8FB23B84F2C002B36EDD490F787A9566D5`。
+- 20:25:59 开始 `python -B scripts/acceptance/desktop/run.py <安装目录> <原包> <新目录> --visible --renderer DOM`。退出 0，6/6 PASS，实际 DOM，窗口可见，身份匹配，WebView 错误 0。20:27 在 T2 创建前看到 T1 已显示 OpenAI Codex 0.177.4，标签无「启动中」。按 [探针顺序](../../../../../../../scripts/acceptance/desktop/probe.mjs) 记录 bash-codex、tab-codex、bash-claude、tab-claude、bash 从启动至响应耗时 5988、4994、4607、4425、4270 ms。供应商面板单独计为一项。
+
+20:27:36 同入口改用 `--visible --renderer WebGL`，6/6 PASS，实际 WebGL，窗口可见，身份匹配，WebView 错误 0。上述五项耗时依次为 3638、3662、3361、4066、3024 ms。20:28 现场可见首个 shell 提示符时只有 T1，标签无「启动中」。两组均未开启 Recovery、写入异常或剪贴板测试。隐藏窗口未运行。
+
+20:29 至 20:31 复核。主开发处理 Edge 首启后，逐页核对来宾 review.html 的 16 张截图，并打开 summary.txt 确认报告。两组均在创建 T2 前完成 [U-101 核对](u101.md)。两个 desktop.json 分别保存在 desktop-DOM、desktop-WebGL，inputs.csv 收录报告与截图摘要。汇总结束时已通过来宾空闲及输入文件摘要复核。宿主 20:29:34 再验两张光盘摘要、心跳和 55 条限制，通过。未更改网络和旧克隆。
+
+- 原件汇总时间为 20:15:40 至 20:22:52。Claude、Codex 的 HTTP 分别完成 39/39 和 41/41，active 均为 0，各自的 42 和 43 均为 1/1，按[原判据](../../../../../../../scripts/acceptance/collect_evidence.py) 核对模型、上游和唯一性。总时长不能推断单步耗时。
+- 镜像 ID 与 D-153 相同，版本为 Claude Code 2.1.346、Codex 0.177.4、cc-switch 5.13.0、yazi 26.9.1、mihomo 1.19.33、zsh 5.9（Debian 5.9-4+b15）。U-100 仍须核对构建时的解析和回退路径。
+- merged.json 为 ci、fresh、automation、desktop PASS，recovery、manual NOT RUN，evidence BLOCKED。按原汇总规则退出 1，保留全部旧候选失败、此次首测及第一次介质错误。未执行卸载、恢复故障或签收。

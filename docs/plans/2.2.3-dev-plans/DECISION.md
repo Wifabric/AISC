@@ -328,6 +328,12 @@ decision|D-153|guest|2.2.3-internal.542|主开发|Fresh:C:/AISC Workbench|选 A�
 
 仅限 [D-152 预检通过的 fresh-005](batches/b1/evidence/T12/lab.md) 和 [D-150 原包](batches/b1/acceptance.md)。保留首测及历史结果，不得自动进入 `-Full`。不含卸载、重试、完整检查、故障注入、双渲染实机复验或签收。
 
+### D-154 · U-95 / U-101 · fresh-005 的 .542 Fresh 完整检查与可见桌面复验
+
+2026-12-27 · 主开发原话「选 A，严格按照 version-cycle 继续 AISC 2.2.3 Batch 1 验收，完全退出 fresh-005 的 Workbench，执行 .542 Fresh 全部 14 项检查，虚拟机保持受限联网，故障注入仅限断网、只读挂载测试材料的一次性容器，保留历史失败记录。通过后分别执行 U-101 DOM 和 WebGL 实机复验。」
+
+仅继续 [D-153 原现场](batches/b1/evidence/T12/lab.md)。原首装脚本通过空闲检查后执行一次 `-Full`，沿用 [三线程原判据](../../../scripts/acceptance/collect_evidence.py)，容器使用 `--network none`、`--pull=never`、`--rm` 和只读测试材料。14/14 通过后在同一安装版依次验证 [U-101](batches/b1/evidence/T12/u101.md) 的 DOM、WebGL 首个 T1 标签及交互。两组分别留证，不含 Recovery、额外故障注入、卸载、重建和签收。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
