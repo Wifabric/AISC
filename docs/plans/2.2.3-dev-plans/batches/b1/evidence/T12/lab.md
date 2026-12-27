@@ -1,6 +1,6 @@
 # T12 · internal.538 隔离验收记录
 
-**当前网络（D-144）** · fresh-004 正在运行，保持 Default Switch 受限联网，不设断网计时器。fresh-001 至 fresh-003 均为 Saved，保留原有光盘、网卡和故障现场。最新核验见本页 D-144。
+**当前网络（D-152）** · fresh-005 正在运行，保持 Default Switch 受限联网，不设断网计时器。fresh-001 至 fresh-004 均为 Saved，保留原有光盘、网卡和现场。最新核验见本页 D-152。
 
 **历史网络（D-122）** · 2026-12-26 19:20 起 fresh-001 持续连接 Default Switch。后文的限时联网与断开均为历史记录。已移除与 Meta 合成地址冲突的出站拒绝规则 918，保留 Meta 本地网段、宿主地址和内网直连限制。现有 55 条规则允许公网 TCP 80、443 及必要的 DHCP、网关 DNS。未设断网计时器。复核网卡 Connected=True、Status=Ok，来宾显示有线连接，IPv4 为 `172.31.121.5`。见宿主 `fresh-net-online-01.log`。持续联网后的复测见下文。
 
@@ -42,6 +42,7 @@ CI 迁移 9/9 通过。基线和宿主分别运行 `scripts/nsis-candidate.py ve
 | fresh-002 | `4c6a32b7-c5d5-439b-8ddf-284926eeced6` | `E00DC388-26B7-4699-8E1D-4111BA1C843C` |
 | fresh-003 | `8f7d2912-e085-4185-b42d-0228622c0869` | `5A1BD602-6854-42E5-866D-B8E3A91010BF` |
 | fresh-004 | `ddbe1f3e-17c2-4d6e-afc4-9f0e615eabfc` | `BDCFAE66-3671-444B-8AAB-4AEF0219A3E8` |
+| fresh-005 | `7dec8b8f-c049-4e59-80a0-ef94d601024a` | `365FF35C-F46E-4108-822B-E1BF8B309214` |
 
 ## 来宾验收
 
@@ -447,3 +448,13 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 两组各 3/4。默认行和显式行单独准备，未把显式行成功算作默认行重试成功。U-102 的工具整改已实测，D-147 的两份 setup FAIL 原件保留。两项行为失败复现[既有 U-10](../../../../INTAKE.md)。[官方目标解析](../../../../../../../container/aisc-cc-provider#L3219) 仅对 Codex 重定向到当前官方行，Claude 的目标为显式行。[清除条件](../../../../../../../container/aisc-cc-provider#L3348) 还要求目标是当前行。该差异可解释 default 首次确认未清除的现象。按 D-11 留给第二批 04 R1 修复，未提前改产品。只测合成标记，没有使用真实账号，未覆盖完整登录隔离矩阵。
 
 18:11:53 入口完成。Fresh、D-147 双语失败和 merged.json 原件摘要未变，Workbench 已退出、专用引擎空闲。18:12 宿主复核 Default Switch 正常、一个 IPv4、55 条限制规则。保留来宾 1920×1080 显示和受限联网，未卸载、重建、注入额外故障或签收。
+
+## D-152 · fresh-005 与 internal.542
+
+2026-12-27（UTC+8）· [D-150 构建及迁移](../../acceptance.md)复算完成后依[主开发裁定](../../../../DECISION.md)执行。日志位于 `F:\AISC-QA\Evidence`，前缀 fresh005-。
+
+- 宿主预演核验 Clean 独立关机检查点、目标未占用、F 盘可用约 217 GiB。19:03:50 fresh-004 已 Saved，内存释放，保留 .541 两张光盘、原磁盘、网卡和 55 条规则。其余三台旧克隆保持 Saved。未操作基线启动或还原。
+- 19:34:02 完成 Clean 导出与独立导入。磁盘 `F:\AISC-QA\fresh-005\guest\disks\windows-native.vhdx` 校验通过，无父盘、无共享。第 2 代、12 GiB 静态内存、6 个虚拟处理器、嵌套虚拟化、禁用自动启动与自动检查点。首次断网关机核验复现 U-96，克隆继承了基线 BIOS UUID。仅为此克隆分配新 UUID，19:34:14 回读与基线和旧克隆均不同。详见 clone、verify、bios。
+- 19:34:24 将继承的 10 条规则补至 55 条。核对网关、宿主地址和直连网段，逐字段比对原规则，通过后连接 Default Switch。保留 DHCP、指定网关 DNS 和公网 TCP 80/443，继续限制宿主和内网访问。见 network。
+- 介质绑定 `66e02ff0`、运行 52095072310 第 1 次，安装器及清单摘要再次匹配。首次 git archive 受本机自动换行影响，nsis-candidate.py 的 CRLF 与 Git 存储不符。保留 fresh005-checks-crlf.zip，仅对单次导出使用 core.autocrlf=false 后 6 份脚本与 Git 逐字节一致。光盘 `F:\AISC-QA\Media\fresh005-pre542.iso` SHA256 `d7ba630c096a5346d5abb4f5813ab5632ebaff6b18ada375d9d3b62a1cd55789`，五个文件回读一致。只含预检入口。见 preflight-host、iso、iso-readback。
+- 19:35:01 启动。19:35:40 首次心跳正常、尚无 IPv4，19:35:59 再查网卡 Ok、IPv4 一条、55 条规则和光盘均匹配。已关闭增强会话选择框，来宾脚本另验基本控制台、身份、无重定向及独立引擎。见 boot、heartbeat。
