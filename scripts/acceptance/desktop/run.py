@@ -52,8 +52,11 @@ def run(args, report, root):
     if args.official_refresh:
         config = root / "data/config"
         config.mkdir(exist_ok=True)
-        (config / "settings.json").write_text(json.dumps(
-            {"schema_version": 1, "ui": {"language": args.official_refresh}}))
+        # Match Settings::default so recovery recognizes the preseeded data root.
+        (config / "settings.json").write_text(json.dumps({
+            "schema_version": 1, "revision": 0, "aisc_cli_path": None,
+            "ui": {"language": args.official_refresh},
+        }))
     app = sp.Popen([install / "workbench.exe", "--aisc-cli", install / "aisc.exe"],
                    env=env, cwd=root, startupinfo=startup, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     try:
