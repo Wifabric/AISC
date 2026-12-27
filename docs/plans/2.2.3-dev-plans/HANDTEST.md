@@ -97,7 +97,7 @@ powershell.exe -NoProfile -File F:\AISC-QA\Evidence\P11-542.ps1
 | 09 · [回滚](batches/b1/evidence/T09/README.md) | CI 文件冲突与回滚通过，保留 .540 构建失败 | 隔离快照分别测试占用、写入、注册、PATH、回滚核验受阻。核对原数据、备份、脱敏错误和构建失败后程序保留、重试。联测 ImageRetry 和 LowSpace |
 | 10 · [构建](batches/b1/acceptance.md) | 手动构建、下载、摘要和异常模拟均 PASS，发布作业跳过 | 签收时对照运行 52095072310 第 1 次、提交、清单、安装包与发布隔离记录。现有实测无需重复派发 |
 | 11 · [汇总](batches/b1/evidence/T11/README.md) | D-156 主开发已核对三组结果，P11 PASS | [独立日志](batches/b1/evidence/T11/review-542.txt)已归档，无需重复执行 |
-| 12 · [同包](batches/b1/evidence/T12/lab.md) | CI 9/9、Fresh 14/14、可见 DOM 与 WebGL 各 6/6，U-101 通过。镜像内 zsh 5.9 和插件检查通过 | 复核 .542 交互建议与高亮，双 Recovery 已在 D-157 通过，另裁 ImageRetry、LowSpace。补齐依赖和人工记录后复算七份报告 |
+| 12 · [同包](batches/b1/evidence/T12/lab.md) | CI 9/9、Fresh 14/14、可见 DOM 与 WebGL 各 6/6，U-101 通过。D-157 双 Recovery 和 [zsh 5.9 交互](batches/b1/evidence/T12/u99.md)通过 | 另裁 ImageRetry、LowSpace。补齐依赖和人工记录后复算七份报告 |
 
 ### 执行和签收边界
 
@@ -109,6 +109,6 @@ powershell.exe -NoProfile -File F:\AISC-QA\Evidence\P11-542.ps1
 
 2026-12-27 20:44:55–20:45:17（UTC+8）由 Codex 在宿主代启动，主开发 wangyuncepu 核对[原始输出转存](batches/b1/evidence/T11/review-542.txt)后[确认三组通过](DECISION.md)。旧版索引及新旧规则符合预期，34 组回放逐行匹配，.542 原件通过且 16 份异常副本全部拒绝，四份输入摘要未变。无异常、干预或复测。P12 仍需独立的整包人工报告。
 
-## D-157 · .542 同包双恢复
+## D-157 · .542 同包双恢复与终端交互
 
-[原来宾复验](batches/b1/evidence/T12/lab.md)核对实际 DOM、WebGL 各 6/6，单组 PENDING，合并 Recovery PASS。覆盖故障与恢复、按键及会话连续性、滚动、缩放、专用剪贴板和关闭。保留介质重复启动时的目录错误。原工作区 T1 已就绪，自动建议和语法高亮仍待交互核对。P12 缺整包人工报告及其余场景，仍为 BLOCKED。
+[原来宾复验](batches/b1/evidence/T12/lab.md)核对实际 DOM、WebGL 各 6/6，单组 PENDING，合并 Recovery PASS。覆盖故障与恢复、按键及会话连续性、滚动、缩放、专用剪贴板和关闭。保留介质重复启动时的目录错误。主开发在原工作区 T1 输入，控制台核对 `5.9 AISC542`、绿色 `print`、红色 `pri` 及灰色历史建议 `nt $ZSH_VERSION AISC542`，三项通过。P12 缺整包人工报告及其余场景，仍为 BLOCKED。
