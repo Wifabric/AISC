@@ -531,3 +531,13 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 - 原件汇总时间为 20:15:40 至 20:22:52。Claude、Codex 的 HTTP 分别完成 39/39 和 41/41，active 均为 0，各自的 42 和 43 均为 1/1，按[原判据](../../../../../../../scripts/acceptance/collect_evidence.py) 核对模型、上游和唯一性。总时长不能推断单步耗时。
 - 镜像 ID 与 D-153 相同，版本为 Claude Code 2.1.346、Codex 0.177.4、cc-switch 5.13.0、yazi 26.9.1、mihomo 1.19.33、zsh 5.9（Debian 5.9-4+b15）。U-100 仍须核对构建时的解析和回退路径。
 - merged.json 为 ci、fresh、automation、desktop PASS，recovery、manual NOT RUN，evidence BLOCKED。按原汇总规则退出 1，保留全部旧候选失败、此次首测及第一次介质错误。未执行卸载、恢复故障或签收。
+
+## D-157 · fresh-005 原 .542 双 Recovery 与终端交互复验
+
+2026-12-27（UTC+8）· [主开发裁定](../../../../DECISION.md)。沿用 D-153、D-154 的 `2.2.3-internal.542`、CLI 0.3.2、运行 `52095072310-1`、提交 `66e02ff0a243dd76bd2087adae189ffb73f33bac`、安装包 SHA256 `3a748638976766b60dd56c7d71167b02f2c49e8de947e5a7ee3c176b7c8a5a94` 和镜像 `e79902e02dfe`。宿主集成分支 `202fb988bf96d964c755bee016c7c0157e09e567`，开始时工作树干净，与候选提交的非文档部分一致。
+
+20:48:44 和 20:50:38 核对虚拟机、磁盘、来宾 UUID、心跳、Default Switch 和 55 条访问限制。单网卡、一条 IPv4，网关及宿主和内网排除范围匹配。Clean 和基线关机，前四台克隆 Saved。原 D 盘不动，E 盘由 AISC_D154B 切换到 AISC_D157，保留原 ISO。新介质 `F:\AISC-QA\Media\fresh005-d157.iso` 的 SHA256 为 `920da70d5afb6cfabba059bf4665c644ff2b3c40e09391c5826ad3b6b25d83b8`。宿主用 tar.exe 从介质逐个回读四个文件，结果在 `F:\AISC-QA\Evidence\fresh005-d157-disc.log`。沿用 D-154B 的 qa.zip，核对压缩包内 guest.ps1、run.py、status.py、candidate.py 和 plan-phase.py 与候选提交一致。
+
+宿主加载本仓 agent-env，核实 Python 导入自当前工作树 src。执行 `python -B -m pytest -q -p no:cacheprovider tests/test_verify_image.py tests/test_guest_acceptance.py tests/test_migration_acceptance.py tests/test_preview_acceptance.py`，138 passed，退出 0。汇总演练首次误用宿主临时脚本的相对目录，在读取 migration 前停止。更正路径后用临时样本复核三份、五份报告，Recovery 分别 NOT RUN、PASS，manual 均 NOT RUN，evidence 均 BLOCKED，符合预期。宿主演练不计入来宾结果。
+
+20:52:14 复核两张光盘摘要、虚拟机心跳和网络限制，结果在宿主 `F:\AISC-QA\Evidence\fresh005-d157-host.log`。来宾入口为 AISC_D157 的 `E:\recovery.cmd`，目标证据目录 `C:\AISC-QA\d157-542`。截至准备完成时尚未观察到入口启动，以下实测另记。
