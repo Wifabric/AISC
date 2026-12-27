@@ -12,5 +12,6 @@
 - U-99 · [D-141 首次无缓存构建](batches/b1/evidence/T12/lab.md)在 59/71 下载 zsh 5.9.2 源码失败。主站三次 404，SourceForge 三次传输不完整。阻塞 .540 Fresh 和 U-98 实机复验。[D-142 本地整改](batches/b1/evidence/T12/u99.md)改由 Debian apt 维护 zsh，保留 .540 FAIL。[D-143 internal.541](batches/b1/acceptance.md) 迁移和本地复算通过，[D-144 / D-145 fresh-004](batches/b1/evidence/T12/lab.md) 预检、中文首装、启动及首次无缓存构建通过。apt 解包 zsh 5.9-4+b15 及两项插件，版本命令返回 5.9。[D-146](batches/b1/evidence/T12/u99.md) 成品镜像、实际 zsh 版本、终端自动建议及语法高亮均通过。
 - U-100 · [cc-switch 清单和实际版本核对](batches/b1/evidence/T12/lab.md)。.540 的清单声明 v5.11.4，配置、Dockerfile 和预置归档为 v5.13.0。[.541 首次构建](batches/b1/evidence/T12/lab.md) 再次提示回退到 Dockerfile ARG。按 D-142 单独跟踪，先核对解析器选择、回退及成品版本。[D-146 成品镜像](batches/b1/evidence/T12/lab.md) 实测 5.13.0。清单与解析路径差异仍待查，未纳入 U-99 改码，也未另设发布门。
 - U-101 · [D-146 终端观察](DECISION.md) 中 T1 已能回显输入，但标签仍显示「启动中」。[D-147 组件对照](batches/b1/evidence/T12/u101.md)复现初始标签在回执先到时未更新。会话状态已为 running。未采集原来宾的事件顺序。仅诊断，是否整改待裁，未重开历史卡死事项。
-- U-102 · [D-147 双语刷新检查](batches/b1/evidence/T12/lab.md)使用仅含语言和格式号的临时设置。中英文均被安装版数据目录识别拦截，未执行 Claude 和 Codex 的刷新断言。保留原始失败，[D-148](DECISION.md) 仅授权验收工具整改及原 .541 双语补验。
-- 同包收集完整自动化、桌面、恢复和人工报告，核对摘要后交主开发签收。换包须重验，不能沿用旧候选的结论。未合入 develop，尚未复盘。
+- U-102 · [D-147 双语刷新检查](batches/b1/evidence/T12/lab.md)使用仅含语言和格式号的临时设置。中英文均被安装版数据目录识别拦截，未执行 Claude 和 Codex 的刷新断言。保留原始失败。[D-148](DECISION.md) 已修正验收工具，原 .541 两语言均进入实际检查，U-102 工具阻塞解除。
+- U-10 · [D-148 同包实测](batches/b1/evidence/T12/lab.md) 中英文各 3/4。仅 Claude 默认官方项确认刷新后合成登录标记未清除，两份结果均 FAIL。按 D-11 和原批次计划交第二批 04 R1。
+- [同包汇总](batches/b1/acceptance.md) full、desktop、recovery 均 PASS。补齐手测矩阵和人工报告后交主开发签收。换包须重验，不能沿用旧候选的结论。未合入 develop，尚未复盘。

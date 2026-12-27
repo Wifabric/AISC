@@ -416,3 +416,34 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 上表为启动至按键响应的毫秒数，均低于 30000。恢复各有 start、auto、repeatBefore、manual、end 五个连续采样，按键计数 1、1、2、3、3，任务结束和剪贴板均通过。汇总复核会话身份、进度、渲染器、缩放、滚动和关闭，CI、full、desktop、recovery 均为 PASS。原报告未改，首测 PASS、干预 none 指 full。manual=NOT RUN、decision=PENDING、evidence=BLOCKED，退出 1。未签收。
 
 来宾 `C:\AISC-QA\d147-review` 中留存 inputs.csv、merged.json 和 36 张截图的本地索引。控制台抄录两份摘要分别为 `6fd8fbdbe29d4abb130e4c5f6aee8a40299e00b6a45c37a1b2277df09840a6c6`、`fd480ca995245219f5c69147074b7d5b12b7350e53453d1ec3047b274a0d9968`。汇总前后源文件摘要无变化。
+
+### D-147 · 截图复核
+
+通过 fresh-004 本地静态索引分九页查看 36 张截图。普通桌面 12 张，恢复两组各 12 张。两种渲染器均能看到供应商面板、两处 Codex 的登录选项、两处 Claude 的信任提示以及 Bash 的 QA-READY 和 QA-INPUT。流式任务滚动、放大及恢复原比例后画面有内容。重复故障和关闭前均显示三个恢复操作，关闭后从五个标签减为四个并回到 Claude 的 T4，提示已消失。未见整屏空白。静态截图不能排除采样之间的短时重绘，亦不能代替人工签收。
+
+两组 WebGL 的 providers 和 bash-codex 画面均可见 T1 的启动状态文字仍在，同时终端已输出提示符或 Codex 页面。切到新的 T2 后，T1 已无启动文字。作为 [U-101](u101.md) 的补充观察，未定位到渲染器差异。
+
+## D-148 · U-102 双语临时配置修正和原包复验
+
+2026-12-27（UTC+8）。[主开发裁定](../../../../DECISION.md) 限验收工具。实施工作树 `a223-u102/AISC`，分支 `2.2.3-b1-u102`，基点 `f8091695`。两种语言的临时配置交付测试先在真实 `run()` 写出后、启动进程前截断。首次均因缺 `aisc_cli_path` 失败，2 failed。仅按 Workbench 默认值补 `revision=0`、`aisc_cli_path=null`，2 passed。未调用真实引擎。范围门禁 `3c52609b1a41` 通过，Python 2460 passed、76 skipped、56 warnings、292 subtests passed。无 Rust 和前端改动，对应检查 N/A。[双线审查](../../remediation.md)无阻塞。实施提交 `72fb7104`，本地集成 `3b5dd3fa`。合入后运行临时设置、迁移和旧报告三份测试，共 114 passed。
+
+只读光盘 AISC_D148，`fresh004-d148.iso` SHA256 `7f8438250c3c67de69d2db68e567697c3feafc37cbb72784704925cccc0d7c2e`。测试材料从已审查的 Git 树 `8225fa85cf8cfd210a57fd3b409cbedbd4366ddf` 导出，与本地集成提交的树相同。相较 .541 归档范围仅 `scripts/acceptance/desktop/run.py` 有改动。归档 SHA256 `f0c885b925b8362a85215e36acdd611428a1a2a2b69463f36f4ac5f255131f9b`。三件文件回读通过，在解包目录重跑两例均通过。使用 D-147 的原提交、安装器和镜像身份核对产品，测试工具修正独立记录，未重装或重跑故障。
+
+本地集成后运行 Windows 全量门禁 `a2fa574ffe6d`，基于 `3b5dd3fa` 及四份在编验收记录，457 秒 PASS。Python 2460 passed、76 skipped、52 warnings、292 subtests passed，Rust 库 442 passed、5 ignored，Vitest 117 个文件 1115 passed。类型、vendor 完整性、计划一致性通过，保留既有孤立翻译键提示。范围门禁的日志、结果与证据已逐份核对并归档至 `.tools/worktree-archive/a223-u102/72fb7104779bd309dfd11da4b8e7a19cf81aca1e/3c52609b1a41`。
+
+### D-148 · 实机复测结果
+
+全量门禁提示 Python CLI 变更。单独对照候选 `5ed28c57` 至本地集成 `3b5dd3fa`，`src/aisc`、`container`、`packaging`、`workbench` 无差异，文档外只改了验收脚本和测试。沿用原安装器、CLI 和镜像。
+
+主开发在 fresh-004 启动 `E:\refresh.cmd`。预检通过，D-147 两份失败与程序身份匹配。18:07:40 中文启动，18:10:12 英文启动。两轮均进入工作区，原临时目录识别阻塞已解除。两份报告均 visible=True、identity=OK，退出 1。结果分别在来宾 `C:\AISC-QA\d148-541\official-zh-CN\desktop.json` 与 `official-en-US\desktop.json`。控制台抄录 SHA256 依次为 `3310461600b977b475111fce1d9bafcf571dbe21950faf107fe9cb8521afb849`、`e753859392f4a55377c3e61139a14331cd7eb639ed09215da10bf7decf907b28`。
+
+| 官方行 | 中文 | 英文 | 列表刷新和取消 | 确认后当前端模拟标记 | 另一端标记 |
+|---|---|---|---|---|---|
+| Claude default | FAIL | FAIL | 保留 | 20 秒内未清除 | 保留 |
+| Claude claude-official | PASS | PASS | 保留 | 已清除 | 保留 |
+| Codex default | PASS | PASS | 保留 | 已清除 | 保留 |
+| Codex codex-official | PASS | PASS | 保留 | 已清除 | 保留 |
+
+两组各 3/4。默认行和显式行单独准备，未把显式行成功算作默认行重试成功。U-102 的工具整改已实测，D-147 的两份 setup FAIL 原件保留。两项行为失败复现[既有 U-10](../../../../INTAKE.md)。[官方目标解析](../../../../../../../container/aisc-cc-provider#L3219) 仅对 Codex 重定向到当前官方行，Claude 的目标为显式行。[清除条件](../../../../../../../container/aisc-cc-provider#L3348) 还要求目标是当前行。该差异可解释 default 首次确认未清除的现象。按 D-11 留给第二批 04 R1 修复，未提前改产品。只测合成标记，没有使用真实账号，未覆盖完整登录隔离矩阵。
+
+18:11:53 入口完成。Fresh、D-147 双语失败和 merged.json 原件摘要未变，Workbench 已退出、专用引擎空闲。18:12 宿主复核 Default Switch 正常、一个 IPv4、55 条限制规则。保留来宾 1920×1080 显示和受限联网，未卸载、重建、注入额外故障或签收。
