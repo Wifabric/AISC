@@ -346,3 +346,40 @@ Claude Code 2.1.346、Codex CLI 0.177.4 均与锁定版本匹配。构建耗时 
 - 17:01:30 宿主回读 fresh-004 运行中，心跳可用，网卡 Ok、IPv4 一条、55 条出站规则、UUID 和光盘摘要匹配。基线和 Clean 关机，三台旧克隆仍为 Saved。见 `fresh004-built541.log`。保留构建成功页、原首装脚本和受限联网。
 
 本次验证 U-99 的构建路径及 zsh 版本命令。成品镜像包记录、受管配置、插件实际加载和终端交互表现仍待核验。未执行 Fresh 完整检查、故障注入或 U-98 实际派发复验，未签收。
+
+## D-146 · .541 Fresh 完整检查与 Workbench 终端补验
+
+2026-12-27 17:09 至 17:10。仅继续 fresh-004 的 `C:\AISC-QA\install541-20261227164252`。复核受限联网及 55 条规则，构建后 Workbench 启动摘要五项均通过。关闭唯一工作台窗口，原脚本已到 `PAUSED before -Full`，即已通过 [来宾环境复核](../../../../../../../scripts/acceptance/vm/environment.ps1)，无 Workbench 进程，desktop-linux 引擎空闲。未再次首装。
+
+核对了 [14 项入口](../../../../../../../scripts/acceptance/collect_evidence.py)，包括两项 Codex 故障及两条 [原生路由回放](../../../../../../../tests/integration/docker/replay_native_route.py) 内置的端口冲突、守护进程异常、回滚和模拟上游失败等场景。三线程，按镜像 ID 执行，一次性容器断网、禁止拉取、测试挂载只读。原报告只记录每个原生用例的总耗时和请求计数，单步耗时不能用总时长推算。
+
+17:12 原脚本收到区分大小写的确认串，首次大小写不符时仍在等待，未执行测试。随后仅放行一次 `-Full`。先出现成品镜像核验容器，再出现三个并发的 `preview-qa` 容器。17:14 至 17:15 在来宾 Docker Desktop Inspect 抽查 `07d737e4897f` 的 `test_fallback[copy]` 和 `225272d05429` 的 `native/claude`，均为 `NetworkMode=none`、无端口映射、`AutoRemove=true`，`/qa/{container,config,accept,tests,site}` 全部为 `:ro`。复制用例日志提示临时目录中的 CODEX_HOME 无法创建 PATH 别名，回退结果按原报告核验。
+
+17:17 抽查 `4de07f839f0c` 的 `native/codex`，相同的断网、只读和自动回收设置。套件结束后确认 Docker Desktop 容器列表为空，再启动 Workbench 做交互补验。未更换安装文件或镜像，未执行卸载、恢复或追加回放。
+
+### .541 原始结果
+
+通过基本控制台在来宾记事本核对 `C:\AISC-QA\install541-20261227164252\scenario\first.json` 和同目录 `guest.json`，原件留在 fresh-004。2026-12-27 17:12:04.447 至 17:19:05.884（UTC+8），共 421.437 秒。full 首测 **14/14 PASS**，`first_status=PASS`、`intervened=false`、`unmodified_pass=true`、`not_run=[]`。安装进程退出码 0，guest 的 Fresh 状态为 `PENDING`，符合 [来宾脚本](../../../../../../../scripts/acceptance/vm/guest.ps1) 安装和完整检查成功后的约定，不代表人工签收。
+
+[候选](../../acceptance.md) 运行 52006932601-1，提交 `5ed28c57`，安装器、注册表、产品版本和清单身份匹配，Workbench SHA256 `c494554de839f4d6be19cd12cb181bd2463e02579c6b615b34d0aaccd81be1fc`。CLI 和资源包均为 0.3.2，artifact_verify PASS。镜像与构建结果一致，Claude Code 2.1.346、Codex 0.177.4、cc-switch 5.13.0、yazi 26.9.1、mihomo 1.19.33、zsh 5.9（Debian 5.9-4+b15）。
+
+| full 首测 | 结果 | 用例总秒数与核对项 |
+|---|---|---|
+| Codex 和 manual 启动、删除默认项后启动 | 4/4 PASS | 19.59、25.66、19.48、23.78 |
+| GitHub MCP 自定义、禁用和删除状态 | 2/2 PASS | 10.48、12.16 |
+| Codex 安装锁占用、复制超时 | 2/2 PASS | 138.34、142.98，回退计时 120230、120030 ms，状态 71、72 |
+| native/claude | PASS | 158.38，HTTP 完成 39/39 |
+| native/codex | PASS | 201.11，HTTP 完成 41/41 |
+| cold/fresh、implicit、single、empty | 4/4 PASS | 37.20、62.80、59.55、44.05 |
+
+[U-98](u98.md) 两引擎均通过原生路由回放。[U-99](u99.md) 成品镜像与受管 zsh 检查通过。保留 .538、.539、.540 原始记录及此前所有诊断结果。
+
+### 安装版终端补验
+
+17:25 重新打开原工作区 `C:\Users\AiscQA\Documents\b1-541`，使用随包 CLI 0.3.2，启动预检 5/5 通过。初始窗口显示约 51 列，低于提示的 60 列，最大化后出现工作台教学和 shell 提示符。17:31 主开发在 T1 输入 `print $ZSH_VERSION AISC541` 并回车，基本控制台观察到 `5.9 AISC541`。输入中命令为绿色，参数为常规颜色。实际运行 zsh 5.9，未回退到 bash。
+
+另记 [U-101](../../../../DECISION.md)。17:25 至 17:31 多次观察到工作区为「就绪」、T1 显示「启动中」。该标签能输入、执行并显示输出，未据此认定卡死。
+
+17:32 在同一 T1 新行只输入 `pri`，未按回车。主开发确认「已看到灰色建议，保留画面」。基本控制台独立观察到前缀为红色，光标后的灰色建议为 `nt $ZSH_VERSION AISC541`，与上一条历史记录相符。完整命令 `print` 呈绿色。自动建议显示和语法高亮均通过。保留工作台、输入和现场，未接受或执行该建议。此时 T1 仍标示「启动中」。
+
+17:33 宿主复核 fresh-004 持续 Running，Default Switch 网卡 Ok、IPv4 一条、55 条出站规则仍在，旧三台克隆均为 Saved。未执行 Recovery、卸载或批次签收。

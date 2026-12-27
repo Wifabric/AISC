@@ -280,6 +280,10 @@ decision|D-145|guest|2.2.3-internal.541|主开发|Fresh:C:/AISC Workbench|A，�
 
 仅继续 [D-145 已构建成功的现场](batches/b1/evidence/T12/lab.md)，在原首装脚本复核 Workbench 退出、专用引擎空闲后执行一次 `-Full`。沿用 [原入口](../../../scripts/acceptance/collect_evidence.py) 的三线程、超时与请求唯一性判据，含 Claude / Codex 原生回放及 Codex 锁占用、复制超时。容器使用 `--network none`、`--pull=never`、`--rm` 和只读测试材料。检查结束后再启动安装版进行 [终端补验](HANDTEST.md)。首测与补验分记，不含卸载、额外故障注入、重建或签收。
 
+### U-101 · D-146 补验观察，待核实
+
+2026-12-27 · [fresh-004 的 .541 终端](batches/b1/evidence/T12/lab.md) 已显示提示符和输入着色，T1 仍显示「启动中」。只记录可见现象，尚无证据表明终端卡死。建议在既定 U-11 / U-12 B 终端复验中核对标签生命周期与会话事件。未裁定新增整改或更改批次门槛。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
