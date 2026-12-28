@@ -142,8 +142,10 @@ module = importlib.util.module_from_spec(spec)
 loader.exec_module(module)
 original = module._agent_argv
 prompt = pathlib.Path(__file__).with_name("context.txt").read_text(encoding="utf-8")
-def topic_argv(agent, resume_id, fork_session=False):
-    binary, argv = original(agent, resume_id, fork_session)
+def topic_argv(agent, resume_id, fork_session=False, codex_home=None):
+    # Older session wrappers neither supply nor accept the fourth argument.
+    scope = (codex_home,) if codex_home is not None else ()
+    binary, argv = original(agent, resume_id, fork_session, *scope)
     if agent not in ("claude", "codex"):
         raise ValueError("Topic conversations require Claude or Codex")
     if agent == "claude":
@@ -151,7 +153,7 @@ def topic_argv(agent, resume_id, fork_session=False):
         return binary, argv + extra + ["--append-system-prompt", prompt]
     # Preserve existing additional instructions without editing config files.
     inherited = []
-    for config in (pathlib.Path(os.environ.get("CODEX_HOME", "/root/.codex"))/"config.toml", pathlib.Path.cwd()/".codex/config.toml"):
+    for config in (pathlib.Path(codex_home or os.environ.get("CODEX_HOME", "/root/.codex"))/"config.toml", pathlib.Path.cwd()/".codex/config.toml"):
         if config.is_file():
             value = tomllib.loads(config.read_text(encoding="utf-8")).get("developer_instructions", "")
             if value: inherited.append(value)

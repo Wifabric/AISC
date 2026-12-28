@@ -35,7 +35,8 @@ def _adapter_lacks_op(op: str, stderr: str) -> bool:
     genuine adapter failures stay visible and retryable."""
     return (
         "usage: aisc-cc-provider" in stderr
-        and f"invalid choice: '{op}'" in stderr
+        and (f"invalid choice: '{op}'" in stderr
+             or "unrecognized arguments: --require-provider-isolation" in stderr)
     )
 
 
@@ -89,6 +90,10 @@ def _exec_adapter(
     )
     if provider_id:
         argv.extend(["--id", provider_id])
+    if op not in ("list", "templates") and not (
+        op == "routing" and (request or {}).get("action", "get") == "get"
+    ):
+        argv.append("--require-provider-isolation")
     if reveal_id:
         # 2.1.11 P1: edit-time explicit view — the named provider's row
         # carries the FULL api_key (every other row stays masked).

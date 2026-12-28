@@ -85,6 +85,7 @@ class CliEnvelopeFixturesTests(unittest.TestCase):
             caps,
             {
                 "providerConfig": "aisc.provider-config/v1",
+                "providerIsolation": "aisc.provider-isolation/v1",
                 "networkConfig": "aisc.network-config/v1",
                 "sessionResume": "aisc.session-resume/v1",
                 "workspaceMachine": "aisc.workspace-machine/v1",

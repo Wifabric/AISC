@@ -140,3 +140,36 @@ def test_bridge_refuses_failed_install(tmp_path):
     executor.run_captured.return_value = SimpleNamespace(exit_code=1, stdout="", stderr="write failed")
     with pytest.raises(ValueError, match="write failed"):
         tc.bridge_argv(executor, "c", ["wrapper"], str(tmp_path), str(uuid.uuid4()), "codex")
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("with_home", [False, True])
+def test_bridge_launches_with_new_and_legacy_session_wrappers(tmp_path, agent, with_home):
+    import os
+    import subprocess
+    import sys
+
+    native, relay = tmp_path / "native", tmp_path / "relay"
+    for folder in (native, relay):
+        folder.mkdir()
+        (folder / "config.toml").write_text(f'developer_instructions = "{folder.name}"\n')
+    (tmp_path / "context.txt").write_text("fixture-topic")
+    wrapper = tmp_path / "wrapper"
+    parameter = ", codex_home" if with_home else ""
+    argument = ", 'relay'" if with_home else ""
+    wrapper.write_text(f"""
+import json
+def _agent_argv(agent, resume_id, fork_session{parameter}):
+    return agent, [agent, str(locals().get('codex_home', 'native'))]
+def main():
+    print(json.dumps(_agent_argv('{agent}', None, False{argument})))
+""")
+    bridge = tmp_path / "bridge.py"
+    bridge.write_text(tc.BRIDGE_SOURCE.replace("/usr/local/bin/aisc-session-wrapper", wrapper.as_posix()))
+    binary, args = json.loads(subprocess.check_output(
+        [sys.executable, bridge], cwd=tmp_path, env={**os.environ, "CODEX_HOME": str(native)}))
+    expected = "relay" if with_home else "native"
+    assert binary == agent and args[:2] == [agent, expected]
+    assert "fixture-topic" in args[-1]
+    if agent == "codex":
+        assert expected in args[-1]

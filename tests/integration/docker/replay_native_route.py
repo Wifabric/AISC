@@ -371,9 +371,15 @@ def show_menu():
     return wait_for("Select Model and Effort" if codex else "Select model")
 
 
+# The native config directory belongs to the workspace data root. If the
+# synthetic HOME also serves as cwd, Codex treats .codex as an untrusted
+# project override when its isolated CODEX_HOME points elsewhere.
+workspace = tempfile.mkdtemp() if codex else str(home)
+
+
 def launch():
-    command = "codex-real" if codex else "claude-real --permission-mode=default"
-    tmux("new-session", "-d", "-x", "130", "-y", "44", command)
+    command = "codex --no-daemon" if codex else "claude-real --permission-mode=default"
+    tmux("new-session", "-d", "-c", workspace, "-x", "130", "-y", "44", command)
     wait_for("for shortcuts")
 
 

@@ -31,13 +31,22 @@ case "${1:-}" in
     -a|--app) operation="${3:-} ${4:-}" ;;
     --app=*) operation="${2:-} ${3:-}" ;;
 esac
+# Entry-point recovery can launch the daemon before any tab or adapter
+# request. Keep it and external Codex proxy commands off native auth too.
+command=(cc-switch-real)
+if [[ -n ${CODEX_CONFIG_DIR:-} && ${AISC_CODEX_PROXY:-} != 1 ]]; then
+    case " $* " in
+        *" -a codex "*|*" --app codex "*|*" --app=codex "*|" daemon start "*|" settings codex-history "*)
+            command=(python3 /usr/local/bin/lib/codex_home.py cc-switch-real) ;;
+    esac
+fi
 case "$operation" in
     "mcp sync"|"mcp enable"|"mcp disable"|"mcp set-apps"|"provider switch"|"daemon start")
-        cc-switch-real "$@"
+        "${command[@]}" "$@"
         if [[ -n ${CC_SWITCH_CONFIG_DIR:-} && -n ${CODEX_HOME:-${CODEX_CONFIG_DIR:-}} ]]; then
             python3 /usr/local/bin/lib/default_mcp.py --repair-codex || :
         fi
         exit 0
         ;;
 esac
-exec cc-switch-real "$@"
+exec "${command[@]}" "$@"

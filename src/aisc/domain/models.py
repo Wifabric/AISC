@@ -96,9 +96,9 @@ class RuntimeExitCode:
 # what this CLI actually implements -- it must not guess from the version
 # string. Add a key here as each capability ships.
 WORKBENCH_CAPABILITIES = {
-    # Protocol 4, additive descriptions of existing operations. These do
-    # not promise provider isolation, host proxying or record restoration.
+    # Protocol 4, additive descriptions of supported operations.
     "providerConfig": "aisc.provider-config/v1",
+    "providerIsolation": "aisc.provider-isolation/v1",
     "networkConfig": "aisc.network-config/v1",
     "sessionResume": "aisc.session-resume/v1",
     "workspaceMachine": "aisc.workspace-machine/v1",
