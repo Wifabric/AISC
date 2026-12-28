@@ -349,6 +349,18 @@ class TestConversationRename:
 # ---------------------------------------------------------------------------
 
 class TestConversationRead:
+    def test_markdown_rejects_rewritten_prefix_even_when_file_grows(self, ws_env):
+        from aisc.application.conversation import conversation_markdown
+        ws, root = ws_env
+        _install_claude(root, "claude_normal.jsonl")
+        path = next((root / "claude").rglob("*.jsonl"))
+        document = json.dumps({"type": "user", "message": {"content": "a" * 300000}}) + "\n"
+        path.write_text(document, encoding="utf8")
+        first = conversation_markdown(str(ws), CLAUDE_ID, "claude", "start")
+        path.write_text(document.replace("a" * 300000, "b" * 300000) + document, encoding="utf8")
+        with pytest.raises(CliError, match="changed"):
+            conversation_markdown(str(ws), CLAUDE_ID, "claude", first["next"])
+
     def test_markdown_pages_preserve_long_content_and_initial_end(self, ws_env):
         from aisc.application.conversation import conversation_markdown
         ws, ws_dir = ws_env
@@ -732,6 +744,21 @@ class TestConversationImport:
                 import_conversation_markdown(str(ws), bad)
         assert len(list_conversations(str(ws))["conversations"]) == 1
 
+
+    @pytest.mark.parametrize("original", [True, False])
+    def test_import_redacts_reconstructed_parts_before_preview(self, ws_env, original):
+        from aisc.application.conversation import conversation_markdown, read_conversation
+        ws, _ = ws_env
+        raw = "Bearer synthetic-demo"
+        meta = dict(version=2, _id=0, role="user", kind="message", length=len(raw),
+                    input=dict(source="claude.command", original=original,
+                               reconstruction="reconstructed", parts=[4, len(raw) - 4]))
+        doc = "<!--aisc:entry " + json.dumps(meta) + "-->\n" + raw + "\n\n"
+        cid = import_conversation_markdown(str(ws), doc)["conversation_id"]
+        item, = read_conversation(str(ws), cid, "claude", cursor="latest")["messages"]
+        assert item["text"] == "[REDACTED]"
+        assert "synthetic-demo" not in json.dumps(item)
+        assert "synthetic-demo" not in conversation_markdown(str(ws), cid, "claude")["markdown"]
 
     def test_export_escapes_body_marker_and_redacts_all_projections(self, ws_env):
         from aisc.application.conversation import conversation_markdown, read_conversation

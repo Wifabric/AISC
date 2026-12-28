@@ -37,7 +37,7 @@ from urllib.parse import urlparse
 from typing import Any, Dict, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-from provider_credentials import claude_key, codex_fields
+from provider_credentials import claude_key, codex_fields, official_codex_row
 
 CONTEXT_PATH = "/run/aisc/runtime-context.json"
 
@@ -177,22 +177,26 @@ def _inspect_claude(ctx: Dict[str, Any], cc_dir: str) -> Dict[str, Any]:
 
 def _inspect_codex(ctx: Dict[str, Any], cc_dir: str) -> Dict[str, Any]:
     row = _current_provider(os.path.join(cc_dir, "cc-switch.db"), AGENT_CODEX)
-    sc = _parse_json_settings(row["settings_config"]) if row else {}
+    try:
+        settings = json.loads(row["settings_config"] or "{}") if row else {}
+    except (TypeError, ValueError):
+        settings = None
+    sc = settings if isinstance(settings, dict) else {}
     fields = codex_fields(sc, row["id"] if row else "")
     db_base = fields["base_url"]
     toml_api_key = fields["api_key"]
 
     codex_dir = ctx.get("codex_config_dir", "")
     route = _route_from_host(_host(db_base))
-    if row and row["id"] not in ("default", "codex-official") and not db_base:
+    if row and not db_base and not official_codex_row({
+        "id": row["id"], "settings": sc, "invalid_settings": not isinstance(settings, dict),
+    }):
         route = "cc-switch-proxy"  # unresolved relay, never infer the native account
     if route == "official-direct":
         # Only the official view consults the native login and inherited key.
         live_auth = _read_json_file(os.path.join(codex_dir, "auth.json"))
         oauth_login = bool(isinstance(live_auth.get("tokens"), dict) and live_auth["tokens"])
-        sc_auth = sc.get("auth")
-        sc_oauth = isinstance(sc_auth, dict) and isinstance(sc_auth.get("tokens"), dict) and sc_auth["tokens"]
-        configured = oauth_login or sc_oauth or os.environ.get("OPENAI_API_KEY")
+        configured = oauth_login or os.environ.get("OPENAI_API_KEY")
         auth = "configured" if configured else "login_required"
     else:
         # A native login or a key copied into live auth by an earlier version

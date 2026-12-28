@@ -129,9 +129,8 @@ def official_candidates(agent, *, snapshot=None):
     for row in snapshot if snapshot is not None else api["read_snapshot"](agent):
         view = api["provider_view"](agent, row)
         rid = str(row.get("id") or "")
-        official = (rid == canonical
-                    or (agent == "codex" and bool(api["_is_official_codex_row"](row)))
-                    or (rid == "default" and not view.get("base_url")
+        official = (bool(api["_is_official_codex_row"](row)) if agent == "codex" else
+                    rid == canonical or (rid == "default" and not view.get("base_url")
                         and not view.get("has_api_key") and not view.get("model")
                         and not view.get("model_catalog")))
         if not official:

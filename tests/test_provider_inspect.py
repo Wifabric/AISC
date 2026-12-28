@@ -155,6 +155,16 @@ class TestCodex(unittest.TestCase):
         'base_url = "https://api.deepseek.com/v1"\n'
     )
 
+    def test_invalid_default_cannot_inherit_codex_login(self):
+        _make_db(self.lay.cc, [("default", "codex", "default", True, "broken")])
+        _write_json(os.path.join(self.lay.codex, "auth.json"), {"tokens": {"id_token": "fixture"}})
+        assert inspector.inspect("codex", self.lay.ctx())["auth_status"] == "not_configured"
+
+    def test_codex_refresh_ignores_stale_database_tokens(self):
+        _make_db(self.lay.cc, [("codex-official", "codex", "OpenAI Official", True,
+                               {"auth": {"tokens": {"id_token": "fixture"}}, "config": ""})])
+        assert inspector.inspect("codex", self.lay.ctx())["auth_status"] == "login_required"
+
     def test_fresh_official_no_auth_is_login_required(self):
         _make_db(self.lay.cc, [("codex-official", "codex", "OpenAI Official", True,
                                 {"auth": {}, "config": ""})])

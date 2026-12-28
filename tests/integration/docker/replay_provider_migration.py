@@ -106,6 +106,23 @@ def scenario(agent, mode):
     else:
         op("routing", action="mode", mode="routing", has_open_tabs=False)
     verify()
+    if agent == "codex":
+        live = replay.home / ".codex/config.toml"
+        original = live.read_text()
+        count = len(replay.hits)
+        for changed in (None, 'model_provider="openai"', original.replace("15702", "17701")):
+            if changed is None:
+                live.unlink()
+            else:
+                live.write_text(changed)
+            try:
+                result = subprocess.run(["codex", "exec", "--skip-git-repo-check", "blocked"],
+                                        text=True, capture_output=True, timeout=25)
+                assert result.returncode and "verify" in result.stderr and len(replay.hits) == count, (
+                    "unexpected launch", result.returncode, len(replay.hits) - count)
+            finally:
+                live.write_text(original)
+        verify()
     sid = replay.turn(agent, "B", managed=mode == "direct")
     verify()
     replay.run("cc-switch", "daemon", "stop")

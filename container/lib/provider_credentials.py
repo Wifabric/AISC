@@ -82,6 +82,36 @@ def sync_codex(db_path, pid, settings):
     settings["auth"] = updated["auth"]
 
 
+def official_codex_row(row):
+    if not row or row.get("invalid_settings"):
+        return False
+    if row["id"] == "codex-official":
+        return True
+    if row["id"] != "default":
+        return False
+    settings = row.get("settings") or {}
+    try:
+        cfg = tomllib.loads(settings.get("config") or "")
+    except (ValueError, TypeError):
+        return False
+    # Upstream imports the native config as "default". Model names, profiles
+    # and inactive provider definitions are valid parts of an official config.
+    if cfg.get("profile"):
+        profile = cfg.get("profiles", {}).get(cfg["profile"])
+        if not isinstance(profile, dict):
+            return False
+        cfg = {**cfg, **profile}
+    provider = cfg.get("model_provider", "openai")
+    definitions = cfg.get("model_providers", {})
+    auth = settings.get("auth") or {}
+    if not isinstance(definitions, dict) or not isinstance(auth, dict):
+        return False
+    return (provider == "openai" and not cfg.get("openai_base_url") and not cfg.get("base_url")
+            and not definitions.get("openai")
+            and not auth.get("OPENAI_API_KEY")
+            and ("model_provider" in cfg or not definitions))
+
+
 def verify_launch(agent):
     """Do not let a failed startup repair fall through to a stale worker."""
     root = os.environ.get("CC_SWITCH_CONFIG_DIR")
@@ -90,25 +120,31 @@ def verify_launch(agent):
     try:
         with closing(sqlite3.connect(path, timeout=5)) as db:
             rows = db.execute("""
-                SELECT id, settings_config FROM providers
+                SELECT id, settings_config, is_current FROM providers
                 WHERE app_type=? AND (is_current=1 OR
                     (in_failover_queue=1 AND EXISTS (
                         SELECT 1 FROM proxy_config WHERE app_type=? AND auto_failover_enabled=1)))
             """, (agent, agent)).fetchall()
-        for pid, raw in rows:
+        selected = None
+        if rows and sum(bool(row[2]) for row in rows) != 1:
+            raise ValueError("Ambiguous provider")
+        for pid, raw, current in rows:
             settings = json.loads(raw)
             if agent == "codex":
                 fields = codex_fields(settings, pid)
-                if not fields["base_url"] and pid in ("codex-official", "default"):
+                if official_codex_row({"id": pid, "settings": settings}):
                     continue
                 key = fields["api_key"]
                 if key and settings.get("auth", {}).get("OPENAI_API_KEY") == key:
+                    if current:
+                        selected = key
                     continue
             else:
                 env = settings.get("env", {})
                 if not env.get("ANTHROPIC_BASE_URL") or claude_key(env):
                     continue
             raise SystemExit(f"{pid}: verify this provider's API key and retry")
+        return selected
     except (ValueError, TypeError, AttributeError, sqlite3.Error):
         raise SystemExit(f"Could not verify {agent} provider credentials") from None
 

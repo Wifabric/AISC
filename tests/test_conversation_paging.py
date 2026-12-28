@@ -108,6 +108,53 @@ def test_large_preamble_resumes_discovery_and_rejects_stale_file_offsets(history
         assert read()["revision"] != page["revision"]
 
 
+@pytest.mark.parametrize("history", ["codex"], indirect=True)
+def test_distant_session_metadata_keeps_completion_with_native_image(history):
+    from aisc.application.conversation import conversation_markdown
+    ws, path, agent, read = history
+    rows = (Path(__file__).parent / "fixtures/conversation/codex_image.jsonl").read_text(encoding="utf8").splitlines()
+    rows[1:1] = [json.dumps({"padding": "x" * 1000})] * 600
+    path.write_text("\n".join(rows), encoding="utf8")
+    question, = read()["messages"]
+    assert len(question["attachments"]) == 1
+    assert conversation_markdown(str(ws), SESSION, agent)["markdown"].count("<!--aisc:entry") == 1
+
+
+def test_explicit_parent_or_turn_survives_distant_pages_and_two_imports(history):
+    from aisc.application.conversation import conversation_markdown, import_conversation_markdown
+    ws, path, agent, read = history
+    if agent == "claude":
+        question = dict(type="user", uuid="origin", message=dict(content="ask"))
+        gap = dict(type="assistant", message=dict(role="assistant", content="x" * 28000))
+        last = dict(type="user", parentUuid="origin", isMeta=True,
+                    message=dict(content="Base directory for this skill: /demo\n\nhistorical"))
+    else:
+        question = dict(type="event_msg", payload=dict(type="user_message", message="ask", turn_id="origin"))
+        gap = dict(padding="x" * 28000)
+        last = dict(type="response_item", payload=dict(type="message", role="user", content="ask", turn_id="origin"))
+    path.write_text("\n".join(map(json.dumps, [question] + [gap] * 60 + [last])), encoding="utf8")
+    cid, source = SESSION, agent
+    for target in ("claude" if agent == "codex" else "codex", agent, None):
+        entries = []
+        cursor = "latest"
+        while cursor:
+            page = read_conversation(str(ws), cid, source, tail=13, cursor=cursor)
+            entries = page["messages"] + entries
+            cursor = page.get("earlier")
+        assert [e["text"] for e in entries if e["text"] == "ask"] == ["ask"]
+        if agent == "claude":
+            assert len(entries) == 62
+            assert entries[0]["input"]["skills"] == [{"name": "demo", "ordinal": entries[-1]["ordinal"]}]
+        if target:
+            cursor, doc = "start", ""
+            while cursor:
+                chunk = conversation_markdown(str(ws), cid, source, cursor)
+                cursor, doc = chunk["next"], doc + chunk["markdown"]
+            assert doc.count("<!--aisc:entry") == len(entries)
+            cid = import_conversation_markdown(str(ws), doc, agent=target)["conversation_id"]
+            source = target
+
+
 def test_window_keeps_a_native_turn_together(history):
     ws, path, agent, read = history
     original = "x" * 530000
@@ -131,6 +178,68 @@ def test_window_keeps_a_native_turn_together(history):
     else:
         question, = page["messages"]
         assert question["text"] == original[:65536]
+
+
+@pytest.mark.parametrize("before, after, visible", [
+    ("alpha ", "omega", ("alpha ", "omega")),
+    ("before Bear", "er synthetic after", ("before [REDACTED]", " after")),
+])
+def test_explicit_original_preserves_safe_blocks(history, before, after, visible):
+    _, path, agent, read = history
+    blocks = [{"type": "text", "text": before}, {"type": "image", "url": "a.png"},
+              {"type": "text", "text": after}]
+    obj = ({"type": "user", "originalText": before + after, "message": {"content": blocks}} if agent == "claude"
+           else {"type": "response_item", "payload": {"type": "message", "role": "user", "content": blocks}})
+    path.write_text(json.dumps(obj), encoding="utf8")
+    message, = read()["messages"]
+    assert message["input"]["parts"] == [{"text": visible[0]}, {"attachment": 0}, {"text": visible[1]}]
+    assert message["text"] == "".join(visible)
+
+
+def test_preview_redacts_attachments_tools_and_segmented_answers(history):
+    _, path, agent, read = history
+    secret = "Bearer synthetic"
+    answer = "x" * 65533 + secret
+    file = {"type": "file", "name": secret, "url": secret}
+    if agent == "claude":
+        records = [{"type": "user", "message": {"content": [file]}},
+                   {"type": "assistant", "message": {"role": "assistant", "content": answer}},
+                   {"type": "user", "message": {"role": "user", "content": [
+                       {"type": "tool_result", "content": secret}]}}]
+    else:
+        records = [{"type": "response_item", "payload": payload} for payload in (
+            {"type": "message", "role": "user", "content": [file]},
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": answer}]},
+            {"type": "function_call_output", "output": secret})]
+    path.write_text("\n".join(map(json.dumps, records)), encoding="utf8")
+    before = path.read_bytes()
+    question, message, tool = read()["messages"]
+    assert question["attachments"][0]["name"] == "[REDACTED]"
+    assert question["attachments"][0]["url"] == "[REDACTED]"
+    tail, = read(message["next_segment"])["messages"]
+    assert message["text"] + tail["text"] == "x" * 65533 + "[REDACTED]"
+    assert tool["text"] == "[REDACTED]"
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("history", ["codex"], indirect=True)
+@pytest.mark.parametrize("reverse", [True, False])
+def test_partial_codex_attachment_supplement_keeps_both_images(history, reverse):
+    from aisc.application.conversation import conversation_markdown, import_conversation_markdown
+    ws, path, agent, read = history
+    records = [
+        dict(type="event_msg", payload=dict(type="user_message", turn_id="x", message="ask", images=["a", "b"])),
+        dict(type="response_item", payload=dict(type="message", role="user", turn_id="x", content=[
+            dict(type="input_text", text="ask"), dict(type="input_image", url="a")]))]
+    path.write_text("\n".join(map(json.dumps, reversed(records) if reverse else records)), encoding="utf8")
+    cid = SESSION
+    for target in ("claude", "codex"):
+        question, = read_conversation(str(ws), cid, agent, cursor="latest")["messages"]
+        assert [item["url"] for item in question["attachments"]] == ["a", "b"]
+        assert question["input"]["reconstruction"] == "missing"
+        doc = conversation_markdown(str(ws), cid, agent)["markdown"]
+        cid = import_conversation_markdown(str(ws), doc, agent=target)["conversation_id"]
+        agent = target
 
 
 def test_long_input_keeps_interleaved_attachment_position(history):

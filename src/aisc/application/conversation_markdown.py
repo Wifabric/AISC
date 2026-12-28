@@ -210,10 +210,11 @@ def _validate(entry: dict, redact):
     _require(entry["kind"] in allowed[entry["role"]])
     if entry["kind"] in ("skill", "command"):
         _require(isinstance(entry["name"], str))
+    parts = entry.get("input", {}).get("parts")
     for key in ("name", "phase", "call_id", "ts", "text"):
         if entry.get(key) is not None:
             _require(isinstance(entry[key], str))
-            entry[key] = redact(entry[key])
+            entry[key] = redact(entry[key], parts) if key == "text" and parts else redact(entry[key])
     _require(isinstance(entry.get("attachments", []), list))
     for attachment in entry.get("attachments", []):
         _require(attachment["kind"] in ("file", "audio", "video", "image"))
@@ -223,8 +224,6 @@ def _validate(entry: dict, redact):
     if info := entry.get("input"):
         _require(entry["role"] == "user" and isinstance(entry["text"], str))
         if info["originalText"] is not None:
-            if info["originalText"] != entry["text"]:
-                info.pop("parts", None)
             info["originalText"] = entry["text"]
         for key in ("command", "arguments", "source"):
             if info[key] is not None:

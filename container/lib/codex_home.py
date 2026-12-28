@@ -75,18 +75,30 @@ def proxy_environment(env, enabled=True):
             live.symlink_to(config)
 
 
-def engine(native: Path) -> Path:
+def engine(native: Path, relay_key: str | None = None) -> Path:
     """Select the native or third-party view after cc-switch loads the profile."""
     native = native.resolve()
     config = native / "config.toml"
-    if not config.is_file():
-        return native
-    with config.open("rb") as file:
-        profile = tomllib.load(file)
-    if profile.get("profile"):
-        profile.update(profile["profiles"][profile["profile"]])
-    provider = profile.get("model_provider", "openai")
-    selected = profile.get("model_providers", {}).get(provider, {})
+    try:
+        if not config.is_file() and not relay_key:
+            return native
+        with config.open("rb") as file:
+            profile = tomllib.load(file)
+        if profile.get("profile"):
+            profile.update(profile["profiles"][profile["profile"]])
+        provider = profile.get("model_provider", "openai")
+        selected = profile.get("model_providers", {}).get(provider, {})
+        if relay_key and (
+            profile.get("openai_base_url") or profile.get("base_url")
+            or selected.get("base_url") != "http://127.0.0.1:15702/v1"
+            or selected.get("experimental_bearer_token") != "PROXY_MANAGED"
+            or selected.get("api_key", relay_key) not in (relay_key, "PROXY_MANAGED")
+            or any(selected.get(k) for k in (
+                "env_key", "http_headers", "env_http_headers", "auth"))
+        ):
+            raise ValueError("Invalid relay")
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        raise SystemExit("Could not verify Codex relay configuration. Re-select the provider and retry.") from None
     if not (profile.get("openai_base_url") or selected.get("base_url")):
         return native
     private = runtime(native) / "engine"
@@ -117,8 +129,7 @@ def engine(native: Path) -> Path:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--engine"]:
         from provider_credentials import verify_launch
-        verify_launch("codex")
-        print(engine(Path(os.environ["CODEX_CONFIG_DIR"])))
+        print(engine(Path(os.environ["CODEX_CONFIG_DIR"]), verify_launch("codex")))
         sys.exit(0)
     with proxy_environment(dict(os.environ)) as environment:
         status = subprocess.call(sys.argv[1:], env=environment)

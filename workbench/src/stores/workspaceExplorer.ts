@@ -288,6 +288,7 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
   }),
 
   getters: {
+    historyReadOnly: state => state.conversationInputDegraded || state.conversationPagingDegraded,
     rootNodes: (s) => s.tree[""] ?? [],
     artifactDeliverables: (s) => s.artifacts.filter((a) => a.kind === "deliverable"),
     artifactSourceChanges: (s) => s.artifacts.filter((a) => a.kind === "source_change"),
@@ -901,7 +902,13 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
       const cancel = () => { void conversationCancel(id).catch(() => {}); };
       signal?.addEventListener("abort", cancel, { once: true });
       try {
-        return await conversationRead(this.workspace, conversationId, agent, tail, before, cursor, id);
+        const workspace = this.workspace;
+        const page = await conversationRead(workspace, conversationId, agent, tail, before, cursor, id);
+        if (workspace === this.workspace && !signal?.aborted) {
+          this.conversationInputDegraded ||= !!page.input_degraded;
+          this.conversationPagingDegraded ||= !!page.paging_degraded;
+        }
+        return page;
       } finally {
         signal?.removeEventListener("abort", cancel);
       }
@@ -961,6 +968,7 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
      *  workspace runtime dir (the CLI owns the storage) and refreshes. */
     async renameConversation(c: ConversationSummary, title: string): Promise<void> {
       if (!this.workspace) return;
+      if (this.historyReadOnly) return;
       await conversationRename(this.workspace, c.conversation_id, c.agent, title);
       await this.loadConversations(true);
     },
@@ -969,6 +977,7 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
      *  refreshes so the row disappears immediately (手测反馈 #4). */
     async deleteConversation(c: ConversationSummary): Promise<void> {
       if (!this.workspace) return;
+      if (this.historyReadOnly) return;
       delete this.resumeErrors[c.conversation_id];
       await conversationDelete(this.workspace, c.conversation_id, c.agent);
       await this.loadConversations(true);

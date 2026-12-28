@@ -9,6 +9,7 @@ import { i18n } from "../../../i18n";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import {
   conversationDelete,
+  conversationRename,
   conversationList,
   conversationImport,
   conversationPreflight,
@@ -152,6 +153,36 @@ async function mountView() {
 }
 
 describe("WorkRecordsView", () => {
+  it("hides resume and fork in the read-only copy menu", async () => {
+    const { wrapper, explorer } = await mountView();
+    explorer.conversations = [{ ...provider, resumable: false }];
+    await flushPromises();
+    await wrapper.get('[data-record-key="' + member.member_key + '"]').trigger("contextmenu");
+    await flushPromises();
+    const menu = document.querySelector('[data-testid="work-record-context-menu"]')!;
+    expect(menu.textContent).toContain(i18n.global.t("workRecords.preview"));
+    expect(menu.textContent).not.toContain(i18n.global.t("workRecords.resume"));
+    expect(menu.textContent).not.toContain(i18n.global.t("workRecords.forkSession"));
+    wrapper.unmount();
+  });
+
+  it.each(["input_degraded", "paging_degraded"])("prevents history writes on %s reconnect", async flag => {
+    const { wrapper, explorer } = await mountView();
+    vi.mocked(conversationList).mockResolvedValueOnce({
+      schema_version: 1, conversations: [provider], [flag]: true,
+    });
+    await explorer.loadConversations(true);
+    expect(wrapper.get('[data-testid="import-markdown"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-testid="delete-active-1"]').attributes("disabled")).toBeDefined();
+    await explorer.deleteConversation(provider);
+    await explorer.renameConversation(provider, "attempt");
+    expect(conversationDelete).not.toHaveBeenCalled();
+    expect(conversationRename).not.toHaveBeenCalled();
+    await explorer.loadConversations(true);
+    expect(wrapper.get('[data-testid="import-markdown"]').attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
   it("lets the user choose an import engine and reports damaged markers", async () => {
     const { wrapper } = await mountView();
     vi.mocked(conversationImport).mockResolvedValueOnce(null).mockRejectedValueOnce({ code: "AISC_ERR_USAGE" });

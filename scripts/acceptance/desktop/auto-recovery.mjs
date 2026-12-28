@@ -13,12 +13,12 @@ export function sample(view) {
   return {sid, pid, session, step:+step, keys:+keys, ansi:+ansi, private:+priv, renderer:view.renderer};
 }
 
-export function safeDiagnostic(raw, version, renderer) {
+export function safeDiagnostic(raw, version, renderer, expectedError) {
   try {
     const d = JSON.parse(raw);
     return Object.keys(d).sort().join() === "error,renderer,version" &&
       d.version === version && d.renderer === renderer.toLowerCase() &&
-      ["write-error", "write-timeout", "refresh-error", "rebuild-error"].includes(d.error);
+      d.error === expectedError && ["write-error", "write-timeout", "refresh-error", "rebuild-error"].includes(d.error);
   } catch { return false; }
 }
 
@@ -172,7 +172,7 @@ export async function exercise(page, session, out, renderer, clipboard) {
       await buttons.nth(1).click();
       await pause(1000);
       const version = process.env.AISC_TEST_VERSION;
-      report.clipboard = safeDiagnostic(get("Get-Clipboard -Raw"), version, renderer) ? "PASS" : "FAIL";
+      report.clipboard = safeDiagnostic(get("Get-Clipboard -Raw"), version, renderer, "write-error") ? "PASS" : "FAIL";
     }
     hits.repeat = await fault(session, "clear");
     await buttons.first().click();

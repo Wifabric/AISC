@@ -633,11 +633,16 @@ pub async fn conversation_export_markdown(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn markdown_writes_require_the_actual_peers_input_and_paging_contracts() {
+    fn history_writes_require_the_actual_peers_input_and_paging_contracts() {
         use serde_json::json;
         let mut read = conversation_read_argv("/ws", "id", "codex", None, None);
         read.extend(["--markdown-cursor".into(), "start".into()]);
-        for argv in [conversation_import_argv("/ws", "claude", ""), read] {
+        for argv in [
+            conversation_import_argv("/ws", "claude", ""), read,
+            conversation_delete_argv("/ws", "id", "codex"),
+            vec!["work-record".into(), "delete".into()],
+            conversation_rename_argv("/ws", "id", "codex", "new title"),
+        ] {
             for capabilities in [
                 json!(null),
                 json!({"conversationInput":"aisc.conversation-input/v1"}),

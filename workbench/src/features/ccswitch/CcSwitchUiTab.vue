@@ -281,12 +281,12 @@ async function activateSelected(p: CcSwitchProvider): Promise<void> {
   const selectedAgent = agent.value;
   const view = viewGeneration;
   const sameView = () => view === viewGeneration && ws === store.workspace && rt === store.runtimeId && selectedAgent === agent.value;
-  const direct = isOfficialRow(p);
-  const crossing = direct
+  const targetIsOfficial = isOfficialRow(p);
+  const crossesAuthBoundary = targetIsOfficial
     ? !p.is_current
     : providers.value.some((x) => x.is_current && isOfficialRow(x));
   let target = p.id;
-  if (direct) {
+  if (targetIsOfficial) {
     // Only the special "official" target can reset a current login. Use
     // the ordinary row id for a switch, even if another client raced us.
     if (p.is_current) {
@@ -305,8 +305,8 @@ async function activateSelected(p: CcSwitchProvider): Promise<void> {
   const change = () => ui.activate(ws, rt, target, sameView);
   let ok: boolean;
   try {
-    if (crossing || !direct) {
-      const legacySwitch = selectedAgent === "codex" && crossing && !direct ? {
+    if (crossesAuthBoundary || !targetIsOfficial) {
+      const legacySwitch = selectedAgent === "codex" && crossesAuthBoundary && !targetIsOfficial ? {
         provider: target,
         current: sameView,
         choose: async (sources: LegacyCodexSource[], managedCount: number) => {
@@ -321,21 +321,21 @@ async function activateSelected(p: CcSwitchProvider): Promise<void> {
       } : undefined;
       ok = await store.switchAgentConnection(selectedAgent, change, true, legacySwitch, {
         current: sameView,
-        hot: !crossing,
+        hot: !crossesAuthBoundary,
         confirm: async count => {
           if (count) return confirm(t("ccswitch.reconnectConfirm", { count, name: p.name || p.id }));
-          if (direct && previous) return confirm(t("ccswitch.cancelProxyConfirm", { name: previous.name || previous.id }));
+          if (targetIsOfficial && previous) return confirm(t("ccswitch.cancelProxyConfirm", { name: previous.name || previous.id }));
           return true;
         },
         verify: async (before, resuming) => {
           const active = await ui.checkConnection(ws, rt, selectedAgent, before ? target : undefined);
           if (resuming && selectedAgent === "codex" && active?.unified !== true) throw new Error(t("ccswitch.legacyCodex"));
           if (!before && sameView()) markActive(active.provider_id, active.official);
-          if (active && active.official === (crossing && !direct) && (active.official || active.provider_id === previous?.id) &&
+          if (active && active.official === (crossesAuthBoundary && !targetIsOfficial) && (active.official || active.provider_id === previous?.id) &&
               (before || previous?.id !== target)) {
             return "previous";
           }
-          if (!before && active && active.official === direct && (active.official || active.provider_id === target)) {
+          if (!before && active && active.official === targetIsOfficial && (active.official || active.provider_id === target)) {
             return "target";
           }
           throw new Error(t(before ? "ccswitch.providerChanged" : "ccswitch.unknownProvider"));

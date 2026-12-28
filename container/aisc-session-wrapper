@@ -254,6 +254,10 @@ def _codex_resume_overrides(home=None) -> list:
     return argv
 
 
+_CODEX_RELAY = "http://127.0.0.1:15702/v1"
+_CODEX_RETRIES = ("request_max_retries=0", "stream_max_retries=0")
+
+
 def _codex_retry_overrides(home) -> list:
     """Do not replay a turn already exhausted by the local cc-switch proxy."""
     if not home:
@@ -266,10 +270,10 @@ def _codex_retry_overrides(home) -> list:
             cfg.update(cfg["profiles"][cfg["profile"]])
         provider = cfg["model_provider"]
         relay = cfg["model_providers"][provider]
-        if (relay.get("base_url") == "http://127.0.0.1:15702/v1"
+        if (relay.get("base_url") == _CODEX_RELAY
                 and re.fullmatch(r"[a-zA-Z0-9_-]+", provider)):
-            return ["-c", f"model_providers.{provider}.request_max_retries=0",
-                    "-c", f"model_providers.{provider}.stream_max_retries=0"]
+            return [arg for option in _CODEX_RETRIES
+                    for arg in ("-c", f"model_providers.{provider}.{option}")]
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         pass
     return []
@@ -436,9 +440,10 @@ def _cmd_open(args: argparse.Namespace) -> int:
                 adapter["remember_codex_launch"](args.runtime_id, args.session_id)
             elif adapter["custom_resume_allowed"](args.runtime_id, args.resume_id):
                 argv += ["-c", "model_provider=custom", "-c",
-                         'model_providers.custom={name="custom",base_url="http://127.0.0.1:15702/v1",'
-                         'wire_api="responses",experimental_bearer_token="PROXY_MANAGED",'
-                         'request_max_retries=0,stream_max_retries=0}']
+                         'model_providers.custom={name="custom",'
+                         f'base_url="{_CODEX_RELAY}",wire_api="responses",'
+                         'experimental_bearer_token="PROXY_MANAGED",'
+                         + ",".join(_CODEX_RETRIES) + "}"]
         # A user-installed older Codex can predate the background server.
         # Such versions already run in the foreground and reject --no-daemon.
         try:

@@ -33,6 +33,24 @@ function show(pinia: ReturnType<typeof createPinia>) {
   wrapper = mount(ConversationViewer, { attachTo: document.body, global: { plugins: [pinia, i18n] } });
 }
 describe("Work Record reader", () => {
+  it.each(["segment", "previous"])("retries the failed %s cursor without resetting the view", async kind => {
+    const { pinia, read } = setup();
+    const data = { ...page("retained"), revision: "v1", earlier: "older" };
+    data.messages[0].next_segment = "continuation";
+    const cursor = kind === "segment" ? "continuation" : "older";
+    read.mockResolvedValueOnce(data).mockRejectedValueOnce(new Error("retry-me"))
+      .mockResolvedValueOnce({ ...page("done"), revision: "v1",
+        messages: [{ ordinal: kind === "segment" ? 0 : -1, role: "user", kind: "message", text: "done" }] });
+    show(pinia); await flushPromises();
+    document.querySelector<HTMLButtonElement>(kind === "segment" ? ".cv-question .cv-more" : ".cv-earlier button")!.click();
+    await flushPromises();
+    document.querySelector<HTMLButtonElement>(".cv-note[role=alert] button")!.click();
+    await flushPromises();
+    expect(read.mock.calls.map(call => call[4]?.cursor)).toEqual(["latest", cursor, cursor]);
+    expect(document.body.textContent).toContain("retained");
+    expect(document.body.textContent).toContain("done");
+  });
+
   it("keeps each historical skill with its recorded owner even after another question", async () => {
     const { pinia, read } = setup();
     const data = page("final");

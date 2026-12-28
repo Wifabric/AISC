@@ -26,12 +26,13 @@ import hashlib
 import json
 import sqlite3
 import uuid
+from bisect import bisect_left
 from contextlib import closing
 from functools import lru_cache
 from collections import OrderedDict, deque
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -99,12 +100,44 @@ _CONTEXT_TITLE_RE = re.compile(
 )
 
 
-def _input_text(text: str) -> str:
-    """Apply title redaction without losing intentional whitespace."""
-    text = _ANSI_RE.sub("", text)
-    for pattern in _REDACT_PATTERNS:
-        text = pattern.sub("[REDACTED]", text)
-    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
+_INPUT_FILTERS = (
+    (_ANSI_RE, ""),
+    *((pattern, "[REDACTED]") for pattern in _REDACT_PATTERNS),
+    (re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"), ""),
+)
+
+
+def _input_text(text: str, parts: Optional[list] = None) -> str:
+    """Redact the whole input, projecting edits back onto its text blocks."""
+    blocks = [part for part in parts or () if "text" in part]
+    ends = []
+    for block in blocks:
+        ends.append((ends[-1] if ends else 0) + len(block["text"]))
+    for pattern, replacement in _INPUT_FILTERS:
+        if not ends:
+            text = pattern.sub(replacement, text)
+            continue
+        # A match crossing an attachment belongs to the block it began in.
+        index = delta = 0
+        if not pattern.search(text):
+            continue
+        for match in pattern.finditer(text):
+            while index < len(ends) and ends[index] <= match.start():
+                ends[index] += delta
+                index += 1
+            delta += len(replacement) - len(match[0])
+            while index < len(ends) and ends[index] <= match.end():
+                ends[index] = match.end() + delta
+                index += 1
+        while index < len(ends):
+            ends[index] += delta
+            index += 1
+        text = pattern.sub(replacement, text)
+    start = 0
+    for block, end in zip(blocks, ends):
+        block["text"] = text[start:end]
+        start = end
+    return text
 
 
 def sanitize_title(text: str) -> str:
@@ -200,12 +233,49 @@ def _claude_parent_thread_id(obj: Dict[str, Any], conversation_id: str) -> Optio
     return historical if historical.lower() != conversation_id.lower() else None
 
 
+def _history(path: Path, agent: str, start: int, *, summary=False):
+    if agent == "claude":
+        return _ClaudeHistory(summary=summary)
+    history = _CodexHistory(summary=summary)
+    if start and path.suffix != ".record":
+        history.session = _session_before(path, _revision(path, path.stat()), start)
+    return history
+
+
+@lru_cache(maxsize=128)
+def _session_before(path: Path, revision: str, start: int) -> str:
+    """Restore the most recent Codex scope without retaining transcript text."""
+    with path.open("rb") as fh:
+        while start:
+            left = max(0, start - _WINDOW)
+            fh.seek(left)
+            chunk = fh.read(start - left)
+            pos = len(chunk)
+            while (pos := chunk.rfind(b'"session_meta"', 0, pos)) >= 0:
+                boundary = chunk.rfind(b"\n", 0, pos)
+                origin = left
+                while boundary < 0 and origin:
+                    previous = max(0, origin - _WINDOW)
+                    fh.seek(previous)
+                    boundary = fh.read(origin - previous).rfind(b"\n")
+                    origin = previous
+                fh.seek(origin + boundary + 1)
+                try:
+                    row = json.loads(fh.readline())
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("type") == "session_meta" and isinstance(row.get("payload"), dict):
+                    return _identifier(row["payload"].get("id")) or _identifier(row["payload"].get("session_id"))
+            start = left + len(b'"session_meta"') if left else 0
+    return ""
+
+
 def _scan_file(path: Path, agent: str, head_only: bool, start: int = 0) -> _FileScan:
     """Stream a JSONL session file. ``head_only`` (oversized files) stops
     after HEAD_SCAN_PARSEABLE_LINES parseable lines — the file is never
     fully parsed (design §1a max_file_size)."""
     state = _FileScan(end=start, imported=path.suffix == ".record")
-    history = _ClaudeHistory(summary=True) if agent == "claude" else _CodexHistory(summary=True)
+    history = _history(path, agent, start, summary=True)
     first_input = None
     has_claude_history = False
     # 2.1.10 (field report #4): one unreadable session file (permissions,
@@ -401,6 +471,34 @@ def _session_files(base: Path, agent: str, wanted: str = "",
 
 
 _SEGMENT_CHARS = 65_536
+
+
+@dataclass(frozen=True)
+class _HistoryCursor:
+    kind: str
+    stamp: str
+    position: int
+    index: int = 0
+    offset: int = 0
+
+    def __str__(self):
+        return f"{self.kind}:{self.stamp}:{self.position}:{self.index}:{self.offset}"
+
+    @classmethod
+    def parse(cls, cursor: str):
+        try:
+            kind, stamp, pos, index, offset = cursor.split(":")
+            value = cls(kind, stamp, int(pos), int(index), int(offset))
+            if (kind not in ("title", "page", "text", "scan")
+                    or min(value.position, value.index, value.offset) < 0
+                    or value.offset % _SEGMENT_CHARS or (kind in ("page", "scan") and value.offset)
+                    or (kind in ("scan", "title") and value.index)):
+                raise ValueError
+            return value
+        except ValueError:
+            raise CliError(message="Invalid conversation cursor", exit_code=2,
+                           error_code="AISC_ERR_USAGE") from None
+
 _SUMMARY_CHARS = 256
 
 
@@ -425,11 +523,11 @@ def _scan_summary(agent: str, conv_id: str, size: int, revision: str, scan: _Fil
     if entry:
         entry["revision"] = revision
         if scan.first_offset is None and 0 < scan.end < size:
-            entry["scan_cursor"] = f"scan:{revision}:{scan.end}:0:0"
+            entry["scan_cursor"] = str(_HistoryCursor("scan", revision, scan.end))
         if len(entry["title"]) > _SUMMARY_CHARS:
             entry["title_key"] = hashlib.sha256(entry["title"].strip().encode()).hexdigest()
             entry["title"] = entry["title"][:_SUMMARY_CHARS]
-            entry["title_cursor"] = f"title:{revision}:{scan.first_offset}:0:0"
+            entry["title_cursor"] = str(_HistoryCursor("title", revision, scan.first_offset))
     return entry
 
 
@@ -760,12 +858,12 @@ def _read_attachment(block: Dict[str, Any]) -> Dict[str, Any]:
         url = f"data:{mime};base64,{source['data']}"
     attachment: Dict[str, Any] = {
         "kind": kind,
-        "name": _read_cap(block.get("filename") or block.get("title") or block.get("name") or bt, 256),
+        "name": _read_cap(_input_text(str(block.get("filename") or block.get("title") or block.get("name") or bt)), 256),
     }
     if isinstance(url, str) and len(url) <= 12_000_000:
-        attachment["url"] = url
+        attachment["url"] = _input_text(url)
     else:
-        attachment["detail"] = _read_cap(_read_as_text(block), _READ_TOOL_CAP)
+        attachment["detail"] = _read_cap(_input_text(_read_as_text(block)), _READ_TOOL_CAP)
     return attachment
 
 
@@ -969,20 +1067,21 @@ def _claude_input(obj: dict, *, summary: bool) -> Optional[dict]:
         arguments = match[1]
     command = _input_text(command) if isinstance(command, str) and command.strip() else None
     arguments = _input_text(arguments) if isinstance(arguments, str) else None
+    if summary or (original.strip() and original != text):
+        parts = []
     if original.strip():
-        source, original = "claude.originalText", _input_text(original)
+        source, original = "claude.originalText", _input_text(original, parts)
     elif command and arguments is not None:
         source, original = "claude.command", None
     elif text.strip() and not match:
-        source, original = "claude.content", _input_text(text)
+        source, original = "claude.content", _input_text(text, parts)
     elif command or arguments is not None:
         source, original = "claude.command", None
     elif attachments:
         source, original = "claude.content", ""
     else:
         return None
-    # If redaction crossed a block boundary, never expose the original parts.
-    if source != "claude.content" or original != text or summary:
+    if original is None:
         parts = []
     entry = _input_entry(source, ts, original=original, command=command,
                          arguments=arguments, attachments=attachments, parts=parts)
@@ -1029,11 +1128,18 @@ def _merge_codex_input(owner: dict, entry: dict) -> None:
     if extra.get("attachments"):
         # The completion carries local_image positions. The response
         # carries the embedded bytes, surrounded by synthetic XML.
-        if len(primary.get("attachments", [])) != len(extra["attachments"]):
-            info.pop("parts", None)
-        primary["attachments"] = extra["attachments"]
-        if primary["text"] == extra["text"] and "parts" in more:
-            info["parts"] = more["parts"]
+        existing = primary.get("attachments", [])
+        supplement = extra["attachments"]
+        if existing and len(existing) != len(supplement):
+            info["reconstruction"] = "missing"
+            # Only aligned lists establish positional correspondence. Keep
+            # the more complete view when one side is a partial event.
+        if len(existing) <= len(supplement):
+            if len(existing) != len(supplement):
+                info.pop("parts", None)
+            primary["attachments"] = supplement
+            if primary["text"] == extra["text"] and "parts" in more:
+                info["parts"] = more["parts"]
     owner.update(primary)
 
 
@@ -1061,7 +1167,16 @@ def _codex_blocks(content: Any, kinds: Any) -> list:
     return blocks
 
 
-def _bind_skill(skill: dict, pending: OrderedDict, session, uid: str, parent: str, owner) -> None:
+class _PendingInputs(OrderedDict):
+    """Bound retained user inputs and aliases in both provider readers."""
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        if len(self) > 2 * _READ_MAX_MESSAGES:
+            self.popitem(last=False)
+
+
+def _bind_skill(skill: dict, pending: _PendingInputs, session, uid: str, parent: str, owner) -> None:
     # Follow explicit skill-to-skill links to the original input. Keep these
     # aliases out of ordinary message/argument matching and scoped to one session.
     if owner is None and parent:
@@ -1071,8 +1186,6 @@ def _bind_skill(skill: dict, pending: OrderedDict, session, uid: str, parent: st
     skill["_owner"] = owner
     if uid:
         pending[session, "skill", uid] = owner
-        while len(pending) > 2 * _READ_MAX_MESSAGES:
-            pending.popitem(last=False)
 
 
 class _CodexHistory:
@@ -1082,7 +1195,7 @@ class _CodexHistory:
         self.summary = summary
         self.context_count = 0
         self.session = ""
-        self.pending: OrderedDict = OrderedDict()
+        self.pending = _PendingInputs()
 
     def read(self, obj: dict) -> list:
         payload = obj.get("payload")
@@ -1145,12 +1258,12 @@ class _CodexHistory:
         if not text.strip() and not attachments and not command and not arguments:
             return []
         ts = obj.get("timestamp") if isinstance(obj.get("timestamp"), str) else None
-        original = _input_text(text) if text.strip() or attachments else None
+        original = _input_text(text, None if self.summary else parts) if text.strip() or attachments else None
         if original is None or (legacy and command):
             source, original = "codex.command", None
         entry = _input_entry(source, ts, original=original, attachments=attachments,
                              command=command, arguments=arguments,
-                             parts=parts if not self.summary and text == original else None)
+                             parts=parts if not self.summary and original is not None else None)
         if damaged:
             entry["input"]["reconstruction"] = "missing"
         session = (_identifier(payload.get("session_id")) or _identifier(obj.get("session_id"))
@@ -1204,8 +1317,6 @@ class _CodexHistory:
             self.pending[message_key] = pending
         if turn:
             self.pending.setdefault(turn_key, pending)
-        while len(self.pending) > 2 * _READ_MAX_MESSAGES:
-            self.pending.popitem(last=False)
         return [] if owner else [entry]
 
 
@@ -1215,7 +1326,7 @@ class _ClaudeHistory:
     def __init__(self, *, summary: bool = False):
         self.summary = summary
         self.seen: set = set()
-        self.pending: OrderedDict = OrderedDict()
+        self.pending = _PendingInputs()
 
     def read(self, obj: dict) -> list:
         entry = _claude_input(obj, summary=self.summary)
@@ -1240,8 +1351,6 @@ class _ClaudeHistory:
             for field, value in (("uuid", uid), ("prompt", prompt)):
                 if value:
                     self.pending[session, field, value] = entry
-            while len(self.pending) > 2 * _READ_MAX_MESSAGES:
-                self.pending.popitem(last=False)
         elif info["originalText"] is None and info["arguments"] is not None:
             if owner and owner["input"]["command"] and owner["input"]["arguments"] is None:
                 owner["input"]["arguments"] = info["arguments"]
@@ -1373,8 +1482,14 @@ def _conversation_path(workspace: str, conversation_id: str, agent: str) -> Path
 
 def _conversation_entries(path: Path, agent: str, start: int = 0, end: Optional[int] = None) -> Iterator[Optional[Dict[str, Any]]]:
     """Read the provider stream once. None marks a malformed JSON line."""
-    extract = _READ_EXTRACTORS[agent]
-    history = _ClaudeHistory() if agent == "claude" else _CodexHistory()
+    def extract(obj):
+        for entry in _READ_EXTRACTORS[agent](obj):
+            for key in ("text", "name", "phase", "call_id", "ts"):
+                if isinstance(entry.get(key), str):
+                    entry[key] = _input_text(entry[key])
+            yield entry
+
+    history = _history(path, agent, start)
     try:
         fh = path.open("rb")
     except OSError as e:
@@ -1430,7 +1545,7 @@ def _export_window(path: Path, agent: str, workspace: str, start: int, end: int,
             stop = fh.tell()
             if stop == end:
                 break
-            split = _linked_start(fh, stop, end)
+            split = _linked_start(path, stop, end)
             if split > start:
                 stop = split
                 break
@@ -1444,6 +1559,20 @@ def _export_window(path: Path, agent: str, workspace: str, start: int, end: int,
         parts.append(encode_entry(entry, workspace, _input_text))
         sequence += 1
     return "".join(parts), stop, sequence
+
+
+@lru_cache(maxsize=16)
+def _export_prefix(path: Path, revision: str, end: int) -> str:
+    """Recheck the original bytes once per file revision, including growth."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while end:
+            block = stream.read(min(end, _WINDOW))
+            if not block:
+                raise CliError("Transcript changed during export", 3, ERROR_UNRESUMABLE)
+            digest.update(block)
+            end -= len(block)
+    return digest.hexdigest()[:32]
 
 
 def conversation_markdown(workspace: str, conversation_id: str, agent: str,
@@ -1461,8 +1590,16 @@ def conversation_markdown(workspace: str, conversation_id: str, agent: str,
             raise CliError("Invalid Markdown cursor", 2, ERROR_INVALID_ID)
         source, stamp, *fields = cursor.split(":")
         offset, skip, end, sequence = map(int, fields)
-        if source != identity or not 0 <= offset < end <= stat.st_size or (end == stat.st_size and stamp != revision):
+        if source != identity or not 0 <= offset < end <= stat.st_size or stamp != _export_prefix(path, revision, end):
             raise CliError("Transcript changed during export", 3, ERROR_UNRESUMABLE)
+    def page(next_cursor=None):
+        if _revision(path, path.stat()) != revision:
+            raise CliError("Transcript changed during export", 3, ERROR_UNRESUMABLE)
+        result = {"markdown": "".join(parts)}
+        if cursor is not None:
+            result["next"] = next_cursor
+        return result
+
     parts = []
     remaining = 256_000 if cursor is not None else None
     while offset < end:
@@ -1471,18 +1608,16 @@ def conversation_markdown(workspace: str, conversation_id: str, agent: str,
             raise CliError("Invalid Markdown cursor", 2, ERROR_INVALID_ID)
         if remaining is not None and len(chunk) - skip > remaining:
             parts.append(chunk[skip:skip + remaining])
-            return {"markdown": "".join(parts),
-                    "next": f"{identity}:{revision}:{offset}:{skip + remaining}:{end}:{sequence}"}
+            stamp = _export_prefix(path, revision, end)
+            return page(f"{identity}:{stamp}:{offset}:{skip + remaining}:{end}:{sequence}")
         parts.append(chunk[skip:])
         if remaining is not None:
             remaining -= len(parts[-1])
         offset, skip, sequence = stop, 0, next_id
         if remaining == 0 and offset < end:
-            return {"markdown": "".join(parts), "next": f"{identity}:{revision}:{offset}:0:{end}:{sequence}"}
-    result = {"markdown": "".join(parts)}
-    if cursor is not None:
-        result["next"] = None
-    return result
+            stamp = _export_prefix(path, revision, end)
+            return page(f"{identity}:{stamp}:{offset}:0:{end}:{sequence}")
+    return page()
 
 
 def _attachment_block(attachment: Dict[str, Any]) -> Dict[str, Any]:
@@ -1677,12 +1812,13 @@ def _pair_entries(entries, base: int = 0) -> list[dict]:
     return rendered
 
 
-def _segment(entry: dict, base: str, offset: int) -> dict:
+def _segment(entry: dict, cursor: _HistoryCursor) -> dict:
+    offset = cursor.offset
     text = entry.get("text") or ""
     end = offset + _SEGMENT_CHARS
     entry["text"] = text[offset:end]
     if end < len(text):
-        entry["next_segment"] = f"{base}:{end}"
+        entry["next_segment"] = str(replace(cursor, offset=end))
     if entry.get("name"):
         entry["name"] = _read_cap(entry["name"], _SEGMENT_CHARS)
     if info := entry.get("input"):
@@ -1713,60 +1849,79 @@ def _segment(entry: dict, base: str, offset: int) -> dict:
 _WINDOW = 512 * 1024
 
 
-def _linked_start(fh, start: int, stop: int) -> int:
-    """Keep related native records on the same side of the seek boundary.
+_LINK_FIELDS = (b'"turn_id"', b'"promptId"', b'"parentUuid"', b'"parent_id"',
+                b'"message_id"', b'"parent_message_id"', b'"call_id"', b'"owner_offset"',
+                b'"uuid"', b'"id"', b'"session_meta"')
 
-    Move the split only. Semantic pairing still goes through provider
-    history, including its checks for session, turn and message conflicts.
+
+@lru_cache(maxsize=8)
+def _link_ranges(path: Path, revision: str, end: int) -> list[tuple[int, int]]:
+    """Index possible JSONL joins, not message bodies. Each interval is a
+    range of unsafe split points. Provider parsing still decides ownership.
     """
+    first, ranges = {}, []
+    session = ""
+    with path.open("rb") as fh:
+        start = 0
+        while start < end:
+            raw = fh.readline(end - start)
+            if not raw:
+                raise CliError("Transcript changed during read", 3, ERROR_UNRESUMABLE)
+            pos, start = start, start + len(raw)
+            if not any(field in raw for field in _LINK_FIELDS):
+                continue
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            if path.suffix == ".record":
+                origin = row.get("owner_offset")
+                if isinstance(origin, int) and 0 <= origin < pos:
+                    ranges.append((origin, pos))
+                row = row.get("entry", {})
+            payload = row.get("payload")
+            payload = payload if isinstance(payload, dict) else {}
+            if row.get("type") == "session_meta":
+                session = _identifier(payload.get("id")) or _identifier(payload.get("session_id"))
+                continue
+            scope = (_identifier(payload.get("session_id")) or _identifier(row.get("session_id"))
+                     or _identifier(payload.get("thread_id")) or _identifier(row.get("sessionId")) or session)
+            for obj in (row, payload, payload.get("item"), payload.get("internal_chat_message_metadata_passthrough")):
+                if not isinstance(obj, dict):
+                    continue
+                for key in ("turn_id", "promptId", "uuid", "id", "message_id", "call_id",
+                            "parentUuid", "parent_id", "parent_message_id"):
+                    if not (value := _identifier(obj.get(key))):
+                        continue
+                    # The normal Claude assistant ancestry is not an input
+                    # association. Only user records own skills or arguments.
+                    if key in ("uuid", "parentUuid") and row.get("type") != "user":
+                        continue
+                    if key.startswith("parent"):
+                        origin = first.get((scope, "message", value), pos)
+                    else:
+                        group = "message" if key in ("id", "uuid", "message_id") else key
+                        origin = first.setdefault((scope, group, value), pos)
+                    if origin < pos:
+                        ranges.append((origin, pos))
+    merged = []
+    for left, right in sorted(ranges):
+        if merged and left <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], right))
+        else:
+            merged.append((left, right))
+    return merged
+
+
+def _linked_start(path: Path, start: int, end: int) -> int:
     if not start:
-        return start
-    fh.seek(start)
-    links = set()
-    copy_start = start
-    for _ in range(16):
-        if fh.tell() >= stop:
-            break
-        try:
-            row = json.loads(fh.readline())
-        except ValueError:
-            continue
-        if not isinstance(row, dict):
-            continue
-        if fh.name.endswith(".record") and isinstance(row.get("owner_offset"), int):
-            copy_start = min(copy_start, max(0, row["owner_offset"]))
-        payload = row.get("payload")
-        payload = payload if isinstance(payload, dict) else {}
-        item = payload.get("item")
-        meta = payload.get("internal_chat_message_metadata_passthrough")
-        for obj in (row, payload, item, meta):
-            if isinstance(obj, dict):
-                for key in ("turn_id", "promptId", "parentUuid", "parent_id",
-                            "message_id", "parent_message_id", "call_id"):
-                    if value := _identifier(obj.get(key)):
-                        links.add(value)
-    if not links:
-        return copy_start
-    pos = max(0, start - 2 * _WINDOW)
-    # The overlap can land in the middle of a single long input. Include
-    # the start of that row so a following skill still finds its owner.
-    while pos:
-        left = max(0, pos - _WINDOW)
-        fh.seek(left)
-        boundary = fh.read(pos - left).rfind(b"\n")
-        pos = left
-        if boundary != -1:
-            pos += boundary + 1
-            break
-    fh.seek(pos)
-    overlap = fh.read(start - pos)
-    for link in links:
-        value = re.escape(json.dumps(link, ensure_ascii=False).encode())
-        match = re.search(rb'"(?:turn_id|promptId|uuid|id|message_id|call_id)"\s*:\s*' + value, overlap)
-        if match:
-            boundary = overlap.rfind(b"\n", 0, match.start())
-            if boundary >= 0 or not pos:
-                start = min(start, pos + boundary + 1)
+        return 0
+    ranges = _link_ranges(path, _revision(path, path.stat()), end)
+    index = bisect_left(ranges, (start,)) - 1
+    if index >= 0 and start <= ranges[index][1]:
+        return ranges[index][0]
     return start
 
 
@@ -1790,7 +1945,12 @@ def _window(path: Path, agent: str, stop: int) -> tuple[int, list[dict], int]:
                 start = pos + boundary
                 break
             start = pos
-        start = _linked_start(fh, start, stop)
+        if start:
+            fh.seek(start)
+            window = fh.read(stop - start)
+            if any(field in window for field in _LINK_FIELDS):
+                start = _linked_start(path, start, path.stat().st_size)
+            del window
     entries, malformed = [], 0
     for item in _conversation_entries(path, agent, start, stop):
         if item is None:
@@ -1803,22 +1963,13 @@ def _window(path: Path, agent: str, stop: int) -> tuple[int, list[dict], int]:
 def _read_page(path: Path, agent: str, conversation_id: str, cursor: str, tail: int) -> dict:
     stat = path.stat()
     revision = _revision(path, stat)
-    if cursor == "latest":
-        cursor = f"page:{revision}:{stat.st_size}:0:0"
-    try:
-        kind, stamp, pos, index, offset = cursor.split(":")
-        pos, index, offset = int(pos), int(index), int(offset)
-        if (kind not in ("title", "page", "text", "scan") or min(pos, index, offset) < 0
-                or offset % _SEGMENT_CHARS or (kind in ("page", "scan") and offset)
-                or (kind in ("scan", "title") and index)):
-            raise ValueError
-    except ValueError:
-        raise CliError(message="Invalid conversation cursor", exit_code=2,
-                       error_code="AISC_ERR_USAGE") from None
+    position = (_HistoryCursor("page", revision, stat.st_size) if cursor == "latest"
+                else _HistoryCursor.parse(cursor))
+    kind, pos, index = position.kind, position.position, position.index
     result = dict(schema=CONVERSATION_READ_SCHEMA, conversation_id=conversation_id, agent=agent,
                   revision=revision, file_size=stat.st_size, total=0, start=0, messages=[],
                   malformed_lines=0, omitted_entries=0, degraded_reason=None)
-    if stamp != revision or pos > stat.st_size:
+    if position.stamp != revision or pos > stat.st_size:
         return {**result, "stale": True}
     if 0 < pos < stat.st_size:
         with path.open("rb") as fh:
@@ -1831,30 +1982,30 @@ def _read_page(path: Path, agent: str, conversation_id: str, cursor: str, tail: 
             result["summary"] = _scan_summary(agent, conversation_id, stat.st_size, revision, scan)
         elif scan.title:
             entry = dict(ordinal=0, role="user", kind="message", text=scan.title)
-            result.update(total=1, messages=[_segment(entry, cursor.rsplit(":", 1)[0], offset)])
+            result.update(total=1, messages=[_segment(entry, position)])
     else:
         start, entries, malformed = _window(path, agent, pos)
         if kind == "text":
             if index >= len(entries):
                 return {**result, "stale": True}
-            message = _segment(entries[index], cursor.rsplit(":", 1)[0], offset)
+            message = _segment(entries[index], position)
             result.update(total=1, messages=[message])
         else:
             right = max(0, len(entries) - index)
             left = max(0, right - min(100, max(1, tail)))
             for i in range(left, right):
                 item = entries[i]
-                base = f"text:{revision}:{pos}:{i}"
+                base = _HistoryCursor("text", revision, pos, i)
                 if item["kind"] == "skill":
-                    item.update(text="", next_segment=f"{base}:0")
+                    item.update(text="", next_segment=str(base))
                 else:
-                    _segment(item, base, 0)
+                    _segment(item, base)
                 result["messages"].append(item)
             result.update(start=left, total=len(entries), malformed_lines=malformed if not index else 0)
             if left:
-                result["earlier"] = f"page:{revision}:{pos}:{len(entries) - left}:0"
+                result["earlier"] = str(_HistoryCursor("page", revision, pos, len(entries) - left))
             elif start:
-                result["earlier"] = f"page:{revision}:{start}:0:0"
+                result["earlier"] = str(_HistoryCursor("page", revision, start))
     if _revision(path, path.stat()) != revision:
         return {**result, "stale": True, "messages": [], "summary": None}
     return result

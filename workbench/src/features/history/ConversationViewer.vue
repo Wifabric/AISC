@@ -33,7 +33,7 @@ const openSkills = ref(new Set<number>());
 const openSteps = ref(new Set<number>());
 const loading = ref(false);
 const loadingEarlier = ref(false);
-const error = ref("");
+const error = ref<{ message: string; retry: () => Promise<void> }>();
 const exportError = ref("");
 const exporting = ref(false);
 const bodyEl = ref<HTMLElement | null>(null);
@@ -66,7 +66,7 @@ async function loadInitial(retry = false) {
   earlier.value = revision.value = undefined;
   legacyPaging.value = false;
   loadingSegments.value = new Set();
-  loading.value = true; loadingEarlier.value = false; error.value = "";
+  loading.value = true; loadingEarlier.value = false; error.value = undefined;
   messages.value = []; total.value = 0; start.value = 0; omitted.value = 0; malformed.value = 0;
   legacyInput.value = false;
   openSkills.value.clear();
@@ -88,7 +88,7 @@ async function loadInitial(retry = false) {
     // A snapshot opens at the beginning of the loaded page; never follows output.
     await nextTick();
     if (request === generation && bodyEl.value) bodyEl.value.scrollTop = 0;
-  } catch (e) { if (request === generation) error.value = String(e); }
+  } catch (e) { if (request === generation) error.value = { message: String(e), retry: () => loadInitial(retry) }; }
   finally { if (request === generation) loading.value = false; }
 }
 
@@ -96,7 +96,7 @@ async function loadEarlier() {
   const cur = target.value;
   if (!cur || loadingEarlier.value || loading.value || !canLoadEarlier.value) return;
   const request = generation;
-  loadingEarlier.value = true; error.value = "";
+  loadingEarlier.value = true; error.value = undefined;
   const el = bodyEl.value;
   const oldHeight = el?.scrollHeight ?? 0;
   const oldTop = el?.scrollTop ?? 0;
@@ -111,7 +111,7 @@ async function loadEarlier() {
     messages.value = [...r.messages, ...messages.value]; start.value = r.start;
     await nextTick();
     if (request === generation && el) el.scrollTop = oldTop + el.scrollHeight - oldHeight;
-  } catch (e) { if (request === generation) error.value = String(e); }
+  } catch (e) { if (request === generation) error.value = { message: String(e), retry: loadEarlier }; }
   finally { if (request === generation) loadingEarlier.value = false; }
 }
 
@@ -126,7 +126,7 @@ async function loadSegment(message: ConversationReadMessage) {
   if (!cur || !cursor || loadingSegments.value.has(message.ordinal)) return;
   const request = generation;
   loadingSegments.value.add(message.ordinal);
-  error.value = "";
+  error.value = undefined;
   try {
     const r = await explorer.readConversationPage(cur.conversationId, cur.agent, 1, undefined,
       { cursor, signal: controller.signal });
@@ -140,7 +140,7 @@ async function loadSegment(message: ConversationReadMessage) {
     if (message.input?.originalText != null) message.input.originalText = message.text;
     if (message.input?.parts && part.input?.parts) message.input.parts.push(...part.input.parts);
     message.next_segment = part.next_segment;
-  } catch (e) { if (request === generation) error.value = String(e); }
+  } catch (e) { if (request === generation) error.value = { message: String(e), retry: () => loadSegment(message) }; }
   finally { if (request === generation) loadingSegments.value.delete(message.ordinal); }
 }
 
@@ -182,7 +182,7 @@ function keydown(event: KeyboardEvent) {
 watch(target, async (value, old) => {
   exportError.value = "";
   if (!value) {
-    controller.abort(); generation++; messages.value = []; error.value = "";
+    controller.abort(); generation++; messages.value = []; error.value = undefined;
     await nextTick(); if (opener?.isConnected) opener.focus(); opener = null;
   } else {
     if (!old) opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -218,7 +218,7 @@ onBeforeUnmount(() => { controller.abort(); generation++; });
           <div class="cv-reading-column">
             <div v-if="canLoadEarlier" class="cv-earlier"><button type="button" :disabled="loadingEarlier || loading" @click="loadEarlier">{{ loadingEarlier ? t('history.viewer.loading') : t('history.viewer.loadEarlier') }}</button></div>
             <p v-if="loading" class="cv-note" role="status">{{ t('history.viewer.loading') }}</p>
-            <div v-if="error" class="cv-note" role="alert"><p>{{ t('history.viewer.loadFailed') }}: {{ error }}</p><button type="button" @click="start > 0 && messages.length ? loadEarlier() : loadInitial()">{{ t('history.viewer.retry') }}</button></div>
+            <div v-if="error" class="cv-note" role="alert"><p>{{ t('history.viewer.loadFailed') }}: {{ error.message }}</p><button type="button" @click="error.retry()">{{ t('history.viewer.retry') }}</button></div>
             <p v-if="!loading && !error && !messages.length" class="cv-note">{{ t('history.viewer.empty') }}</p>
             <p v-if="changed" class="cv-note" role="status">{{ t('history.viewer.changed') }}</p>
             <p v-if="legacyPaging" class="cv-limit" role="status">{{ t('history.viewer.legacyPaging') }}</p>
@@ -282,7 +282,7 @@ onBeforeUnmount(() => { controller.abort(); generation++; });
           <span v-if="revision">{{ t("history.viewer.loaded", { count: messages.length }) }}</span>
           <span v-else>{{ t('history.viewer.count', { start: total ? start + 1 : 0, end: start + messages.length, total }) }}</span>
           <span v-if="exportError" role="alert">{{ exportError }}</span>
-          <button type="button" class="ui-button" :disabled="exporting" @click="exportCurrent">{{ t("workRecords.exportMarkdown") }}</button>
+          <button type="button" class="ui-button" :disabled="exporting || explorer.historyReadOnly || legacyInput || legacyPaging" @click="exportCurrent">{{ t("workRecords.exportMarkdown") }}</button>
         </footer>
       </section>
     </div>

@@ -11,6 +11,11 @@ routes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(routes)
 
 
+def test_invalid_default_cannot_reappear_as_official_in_routing():
+    row = dict(id="default", name="default", settings={}, is_current=True, meta={}, invalid_settings=True)
+    assert not routes.official_candidates("codex", snapshot=[row])
+
+
 def test_codex_mirrored_or_subscription_credentials_cannot_enter_queue(monkeypatch):
     settings = {"auth": {"OPENAI_API_KEY": "other-row"},
                 "config": 'model = "m"\n[model_providers.api]\nbase_url = "https://example.invalid"\n'}

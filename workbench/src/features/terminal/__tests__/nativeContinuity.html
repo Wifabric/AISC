@@ -18,9 +18,14 @@ const channels = new Map();
 window.dialogs = [];
 window.opens = [];
 window.writes = [];
+window.pastes = 0;
 window.deliver = ({sid, event}) => channels.get(sid).onmessage(event);
 mockWindows("main");
 mockIPC(async (cmd, args) => {
+  if (cmd === "plugin:clipboard-manager|read_text") {
+    window.pastes++;
+    return "tangerine88";
+  }
   if (cmd === "load_history") return {schema_version:1, revision:0, workspaces:[]};
   if (cmd === "get_provider_status") return {auth_status:"configured"};
   if (cmd === "conversation_list") return {conversations:[]};

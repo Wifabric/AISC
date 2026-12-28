@@ -46,6 +46,7 @@ from typing import Any, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import codex_home
 from provider_credentials import (
+    official_codex_row as _is_official_codex_row,
     _selected_codex_provider, claude_key, codex_fields as _codex_provider_fields, sync_codex,
 )
 
@@ -1696,36 +1697,6 @@ def _is_claude_login_row(row):
         settings.get("model") or any(k.startswith("ANTHROPIC_") and v for k, v in env.items()))
 
 
-def _is_official_codex_row(row):
-    if not row:
-        return False
-    if row["id"] == _OFFICIAL_ROW_ID["codex"]:
-        return True
-    if row["id"] != "default":
-        return False
-    settings = row.get("settings") or {}
-    try:
-        cfg = tomllib.loads(settings.get("config") or "")
-    except (ValueError, TypeError):
-        return False
-    # Upstream imports the native config as "default". Model names, profiles
-    # and inactive provider definitions are valid parts of an official config.
-    if cfg.get("profile"):
-        profile = cfg.get("profiles", {}).get(cfg["profile"])
-        if not isinstance(profile, dict):
-            return False
-        cfg = {**cfg, **profile}
-    provider = cfg.get("model_provider", "openai")
-    definitions = cfg.get("model_providers", {})
-    auth = settings.get("auth") or {}
-    if not isinstance(definitions, dict) or not isinstance(auth, dict):
-        return False
-    return (provider == "openai" and not cfg.get("openai_base_url") and not cfg.get("base_url")
-            and not definitions.get("openai")
-            and not auth.get("OPENAI_API_KEY")
-            and ("model_provider" in cfg or not definitions))
-
-
 def op_list(agent: str, reveal_id: str | None = None) -> list[dict[str, Any]]:
     _sweep_import_artifacts(agent)
     rows = read_snapshot(agent)
@@ -2123,23 +2094,19 @@ def _clear_local_login(agent: str) -> None:
     """D-20 (2.2.0 #45 refresh): drop the agent's LOCAL login credentials so
     the CLI (and the Workbench guide gate reading auth_status) asks for a
     fresh login. Only called when the user refreshes the ALREADY-current
-    official-direct row. Best-effort: absent files are fine, and unlink
-    errors never fail the switch itself."""
+    official-direct row. An absent marker already satisfies the operation."""
     paths: list[Path] = []
     if agent == "claude":
         root = os.environ.get("CLAUDE_CONFIG_DIR")
         if root:
             paths.append(Path(root) / ".credentials.json")
     else:
-        try:
-            paths.append(_codex_auth_path())
-        except AdapterError:
-            pass  # no codex config dir — nothing to clear
+        paths.append(_codex_auth_path())
     for path in paths:
         try:
-            path.unlink()
-        except OSError:
-            pass
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            raise AdapterError(ERR_SWITCH_FAILED, f"Could not clear {agent} login. Check permissions and retry.") from exc
 
 
 def _normalize_codex_row_auth(row: dict[str, Any]) -> None:
@@ -3204,6 +3171,10 @@ def _restore_shared_codex_config(provider_id: str) -> None:
 
 @_serialize_codex_mutation
 def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
+    return _activate_provider(agent, provider_id)
+
+
+def _activate_provider(agent: str, provider_id: str) -> list[dict[str, Any]]:
     """Activate a provider (IDEA-4): official non-interactive `provider switch`.
 
     ``official`` (pseudo target) = switch back to the agent's direct-official
@@ -3231,6 +3202,8 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
     if refresh_official and len(current) > 1:
         raise AdapterError(ERR_SWITCH_FAILED, "Cannot verify the current official account.")
     previous = current[0] if current else None
+    if agent == "codex" and refresh_official and previous and previous.get("invalid_settings"):
+        raise AdapterError(ERR_SWITCH_FAILED, "Cannot verify current Codex settings. Repair this provider first.")
     if agent == "codex" and provider_id == _OFFICIAL_ROW_ID["codex"] and _is_official_codex_row(previous):
         provider_id = previous["id"]
     elif agent == "claude" and refresh_official and _is_claude_login_row(previous):
@@ -3365,10 +3338,10 @@ def op_delete(agent: str, provider_id: str) -> list[dict[str, Any]]:
     row = next((r for r in snapshot if r["id"] == provider_id), None)
     if row is None:
         raise AdapterError(ERR_NOT_FOUND, f"provider not found: {provider_id}")
-    secrets = snapshot_secrets(agent, snapshot)
     if row["is_current"]:
         try:
-            _cli_switch(agent, _switch_away_target(agent, snapshot, provider_id), secrets)
+            # Reuse explicit activation under the existing mutation lock.
+            _activate_provider(agent, _switch_away_target(agent, snapshot, provider_id))
         except AdapterError as exc:
             if exc.code != ERR_NO_SWITCH_TARGET:
                 raise

@@ -4,6 +4,7 @@ import json
 import os
 import pty
 import re
+import sqlite3
 import subprocess
 import sys
 import termios
@@ -19,6 +20,8 @@ tasks = {}
 arrivals = []
 cancelled = []
 finished = {}
+invalidated = {}
+input_bytes = {}
 
 
 def emit(**data):
@@ -28,7 +31,7 @@ def emit(**data):
 
 def respond(handler, node, body):
     agent = "claude" if "/messages" in handler.path else "codex"
-    key = "fixture-" + node
+    key = f"fixture-{sys.argv[1]}-{agent}-{node}"
     if node != "official" and handler.headers.get("Authorization") != "Bearer " + key and (
             handler.headers.get("X-Api-Key") != key):
         replay.auth_errors.append((agent, node))
@@ -62,6 +65,9 @@ def operation(agent, op, *args, **payload):
     result = subprocess.run(["python3", "/product/aisc-cc-provider", op, "--agent", agent,
                              "--require-provider-isolation", *args],
                             input=json.dumps(payload), capture_output=True, text=True, timeout=35)
+    if result.returncode and agent in invalidated:
+        assert op in ("switch", "routing")
+        return {"fixture_failure": op}
     assert not result.returncode, (agent, op, result.returncode)
     return json.loads(result.stdout)
 
@@ -89,7 +95,7 @@ def install():
         for i, node in enumerate(["a", "b"]):
             url = f"http://127.0.0.1:{17701+i}" + ("/v1" if agent == "codex" else "")
             operation(agent, "add", id=node, name=node, mode="custom", base_url=url,
-                      api_key="fixture-" + node, model="model-" + node)
+                      api_key=f"fixture-{sys.argv[2]}-{agent}-{node}", model="model-" + node)
         replay.fixture_login(agent)
         replay.switch(agent, "a")
 
@@ -124,15 +130,34 @@ def start(sid, agent, resume):
 
 
 def handle(cmd, sessionId=None, agent=None, **args):
-    assert not replay.auth_errors, replay.auth_errors
+    if cmd == "identity_control":
+        return dict(arrivals=arrivals, wrong=sorted({agent for agent, node in replay.auth_errors}))
+    if sys.argv[1] == sys.argv[2]:
+        assert not replay.auth_errors, replay.auth_errors
+    if cmd in ("invalidate_on_switch", "restore_credentials"):
+        # In the disposable workspace only, invalidate both selected and
+        # destination rows after preflight. Keep the original worker alive.
+        with sqlite3.connect(replay.home / ".cc-switch/cc-switch.db") as db:
+            if cmd == "invalidate_on_switch":
+                rows = db.execute("SELECT settings_config, id FROM providers WHERE app_type=? AND id IN ('a','b')",
+                                  (agent,)).fetchall()
+                assert len(rows) == 2 and agent not in invalidated
+                invalidated[agent] = rows
+                db.execute("UPDATE providers SET settings_config=? WHERE app_type=? AND id IN ('a','b')",
+                           (json.dumps({"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1"}}), agent))
+            else:
+                db.executemany("UPDATE providers SET settings_config=? WHERE id=? AND app_type=?",
+                               [(raw, pid, agent) for raw, pid in invalidated.pop(agent)])
+        return
     if cmd == "open_session":
         start(sessionId, agent, args.get("resumeConversationId"))
     elif cmd == "write_session":
         if sessionId in tasks:
-            os.write(tasks[sessionId], bytes(args["bytes"]))
+            written = os.write(tasks[sessionId], bytes(args["bytes"]))
+            input_bytes[sessionId] = input_bytes.get(sessionId, 0) + written
     elif cmd == "live_session_conversations":
         return dict(sessions=json.loads(replay.run("python3", replay.helper, "list")),
-                    arrivals=arrivals, finished=finished, cancelled=cancelled)
+                    arrivals=arrivals, finished=finished, cancelled=cancelled, input_bytes=input_bytes)
     elif cmd == "resize_session":
         if sessionId in tasks:
             termios.tcsetwinsize(tasks[sessionId], (args["rows"], args["cols"]))
@@ -144,7 +169,8 @@ def handle(cmd, sessionId=None, agent=None, **args):
     elif cmd == "cc_switch_switch":
         return operation(agent, "switch", "--id", args["providerId"])
     elif cmd == "cc_switch_routing":
-        return operation(agent, "routing", **args["request"])["routing"]
+        result = operation(agent, "routing", **args["request"])
+        return result if "fixture_failure" in result else result["routing"]
     elif cmd == "close_session":
         replay.run("python3", replay.helper, "terminate", "--runtime-id", replay.runtime, "--session-id", sessionId)
         return dict(reason="user_close", exit_code=None, finished_at_ms=1)
@@ -155,6 +181,7 @@ def handle(cmd, sessionId=None, agent=None, **args):
 
 
 if __name__ == "__main__":
+    assert sys.argv[1] in ("main", "other") and sys.argv[2] in ("main", "other")
     install()
     emit(runtime=replay.runtime)
     for line in sys.stdin:

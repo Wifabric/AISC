@@ -1,4 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,20 +14,63 @@ import { useWorkspaceExplorerStore } from "../../../stores/workspaceExplorer";
 import WorkRecordsView from "../../workspace-explorer/WorkRecordsView.vue";
 import ConversationViewer from "../ConversationViewer.vue";
 
+// Keep the real protocol-4 reader resident across clicks, as Workbench does.
+// Each request keeps the original 15s deadline including pipe transport.
+function startCli(cwd: string, env: NodeJS.ProcessEnv) {
+  const proc = spawn(process.platform === "win32" ? "python" : "python3",
+    ["-m", "aisc", "serve", "--stdio"], { cwd, env, windowsHide: true });
+  const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
+  const closed = once(proc, "close");
+  let sequence = 0;
+  let queue = Promise.resolve();
+  async function frame() {
+    const line = await lines.next();
+    if (line.done) throw new Error("serve closed before replying");
+    return JSON.parse(line.value);
+  }
+  function request(argv: string[], stdin?: string) {
+    const result = queue.then(async () => {
+      const timer = setTimeout(() => proc.kill(), 15000);
+      try {
+        const id = String(++sequence);
+        if (id === "1") expect((await frame()).serve_protocol).toBe(4);
+        proc.stdin.write(JSON.stringify({ id, op: "cli", args: { argv, stdin } }) + "\n");
+        const reply = await frame();
+        expect(reply.id).toBe(id);
+        expect(reply.envelope.errors).toEqual([]);
+        return reply.envelope.data;
+      } finally { clearTimeout(timer); }
+    });
+    queue = result.then(() => {});
+    return result;
+  }
+  async function settle() {
+    // A completed read can enqueue the next title segment or export page.
+    let last;
+    do {
+      await flushPromises();
+      last = queue;
+      await last;
+      await flushPromises();
+    } while (last !== queue);
+  }
+  return { request, settle, async stop() { proc.stdin.end(); await closed; } };
+}
+
 it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list and the Workbench reader", async agent => {
   const temp = mkdtempSync(join(tmpdir(), "aisc-history-"));
   let viewer: VueWrapper | undefined;
   let list: VueWrapper | undefined;
+  let cli: ReturnType<typeof startCli> | undefined;
   try {
     const workspace = join(temp, "workspace");
     const data = join(temp, "data");
     mkdirSync(workspace);
     mkdirSync(data);
     const root = resolve(process.cwd(), "..");
-    let input = "";
+    const env = { ...process.env, AISC_DATA_ROOT: data, PYTHONPATH: join(root, "src"), PYTHONUTF8: "1" };
     const python = (...args: string[]) => execFileSync(process.platform === "win32" ? "python" : "python3", args, {
-      cwd: root, encoding: "utf8", timeout: 15000, input, maxBuffer: 5000000,
-      env: { ...process.env, AISC_DATA_ROOT: data, PYTHONPATH: join(root, "src"), PYTHONUTF8: "1" },
+      cwd: root, encoding: "utf8", timeout: 15000, env, maxBuffer: 5000000,
     });
     const folder = join(python("-c", [
       "import sys", "from pathlib import Path", "from aisc.application.data_root import DataRootResolver",
@@ -38,7 +83,7 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
       ? readFileSync(join(root, "tests/fixtures/conversation/codex_image.jsonl"), "utf8").trim().split("\n")
       : [
       "<command-name>/demo</command-name>\n<command-args>one\n  中文</command-args>",
-      [{ type: "text", text: "before" }, { type: "document", filename: "a.pdf", url: "a.pdf" },
+      [{ type: "text", text: "before" }, { type: "document", filename: "a.pdf Bearer synthetic-token", url: "a.pdf" },
         { type: "text", text: "after" }],
       "<command-args>remaining</command-args>",
     ].map(content => JSON.stringify({ type: "user", message: { role: "user", content } }));
@@ -73,20 +118,22 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
     let markdown = "";
     let imported = "";
     let pages = 0;
-    mockIPC((cmd, payload) => {
+    cli = startCli(root, env);
+    const { request, settle } = cli;
+    mockIPC(async (cmd, payload) => {
       const args = payload as Record<string, string>;
       if (cmd === "plugin:clipboard-manager|write_text") { copied.push(args.text); return; }
       if (cmd === "work_record_list" || cmd === "work_record_reconcile") {
-        return JSON.parse(python("-m", "aisc", "work-record", cmd === "work_record_list" ? "list" : "reconcile", "--workspace", args.workspace, "--format", "json")).data;
+        return request(["work-record", cmd === "work_record_list" ? "list" : "reconcile", "--workspace", args.workspace, "--format", "json"]);
       }
       if (cmd === "conversation_export_markdown") {
         markdown = "";
         pages = 0;
         let cursor = "start";
         while (cursor) {
-          const page = JSON.parse(python("-m", "aisc", "conversation", "read", "--agent", args.agent,
+          const page = await request(["conversation", "read", "--agent", args.agent,
             "--workspace", args.workspace, "--conversation-id", args.conversationId,
-            "--markdown-cursor", cursor, "--format", "json")).data;
+            "--markdown-cursor", cursor, "--format", "json"]);
           markdown += page.markdown;
           pages++;
           cursor = page.next;
@@ -94,25 +141,22 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
         return "sample.md";
       }
       if (cmd === "conversation_import") {
-        input = markdown;
-        try {
-          const data = JSON.parse(python("-m", "aisc", "conversation", "import", "--agent", args.agent,
-            "--workspace", args.workspace, "--format", "json")).data;
-          imported = data.conversation_id;
-          return data;
-        } finally { input = ""; }
+        const data = await request(["conversation", "import", "--agent", args.agent,
+          "--workspace", args.workspace, "--format", "json"], markdown);
+        imported = data.conversation_id;
+        return data;
       }
       if (cmd === "conversation_rename") {
-        return JSON.parse(python("-m", "aisc", "conversation", "rename", "--agent", args.agent, "--workspace", args.workspace,
-          "--conversation-id", args.conversationId, "--title", args.title, "--format", "json")).data;
+        return request(["conversation", "rename", "--agent", args.agent, "--workspace", args.workspace,
+          "--conversation-id", args.conversationId, "--title", args.title, "--format", "json"]);
       }
-      const cli = ["-m", "aisc", "conversation", cmd === "conversation_list" ? "list" : "read",
+      const argv = ["conversation", cmd === "conversation_list" ? "list" : "read",
         "--workspace", args.workspace, "--format", "json"];
       if (cmd === "conversation_read") {
-        if (args.cursor) cli.push("--cursor", args.cursor);
-        cli.push("--agent", args.agent, "--conversation-id", args.conversationId, "--tail", String(args.tail));
+        if (args.cursor) argv.push("--cursor", args.cursor);
+        argv.push("--agent", args.agent, "--conversation-id", args.conversationId, "--tail", String(args.tail));
       } else if (cmd !== "conversation_list") throw new Error(cmd);
-      return JSON.parse(python(...cli)).data;
+      return request(argv);
     });
     const pinia = createPinia();
     setActivePinia(pinia);
@@ -125,16 +169,16 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
     expect(item.title_cursor).toBeTruthy();
     expect(item.title).toBe(large.slice(0, 320));
     list = mount(WorkRecordsView, { props: { workspace }, global: { plugins: [pinia, i18n] } });
-    await flushPromises();
+    await settle();
     const row = () => list!.get('[data-record-key="' + agent + ':' + item.conversation_id + '"]');
     await row().trigger("click");
     viewer = mount(ConversationViewer, { attachTo: document.body, global: { plugins: [pinia, i18n] } });
-    await flushPromises();
+    await settle();
     const click = async (selector: string) => {
       const button = document.querySelector<HTMLButtonElement>(selector);
       expect(button, selector).toBeTruthy();
       button!.click();
-      await flushPromises();
+      await settle();
     };
     await click(".cv-title-toggle");
     expect(document.querySelector(".cv-full-title")?.textContent).toBe(large);
@@ -146,10 +190,10 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
     const buttons = document.querySelectorAll<HTMLButtonElement>(".cv-skill-toggle");
     expect([...buttons].map(b => b.textContent?.trim().split(" · ").pop())).toEqual(["outer", "nested", "outer"]);
     expect(document.body.textContent).toContain(pasted);
-    buttons[0].click(); await flushPromises();
+    buttons[0].click(); await settle();
     expect(document.body.textContent).toContain("archived <img src=x> [REDACTED] end");
     expect(document.querySelector(".cv-skill img")).toBeNull();
-    buttons[1].click(); await flushPromises();
+    buttons[1].click(); await settle();
     expect(document.body.textContent).not.toContain("last segment");
     await click(".cv-skill .cv-more");
     expect(document.body.textContent).toContain("last segment");
@@ -170,10 +214,10 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
     const rename = row().get("input");
     await rename.setValue("Custom & <new> Bearer fake-secret");
     await rename.trigger("keydown.enter");
-    await flushPromises();
+    await settle();
     const renamed = "Custom & <new> [REDACTED]";
     expect(row().text()).toContain(renamed);
-    await row().trigger("click"); await flushPromises();
+    await row().trigger("click"); await settle();
     await click(".cv-title-toggle");
     await click(".cv-title-copy");
     expect(copied[1]).toBe(renamed);
@@ -184,13 +228,13 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
     expect(first.textContent?.length).toBeLessThan(100000);
     for (let part = 0; part < 4; part++) {
       first.querySelector<HTMLButtonElement>(".cv-more")!.click();
-      await flushPromises();
+      await settle();
     }
     expect(first.querySelector(".cv-input-text")?.textContent).toBe(large);
     expect(readFileSync(path, "utf8")).toBe(rows.join("\n"));
     await click(".cv-close");
     for (const target of [agent, agent === "claude" ? "codex" : "claude"]) {
-      await row().trigger("click"); await flushPromises();
+      await row().trigger("click"); await settle();
       await click(".cv-foot .ui-button");
       expect(pages).toBeGreaterThan(1);
       expect(markdown).not.toContain("synthetic-token");
@@ -198,10 +242,10 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
       await click(".cv-close");
       await list.get('[data-testid="import-engine"]').setValue(target);
       await list.get('[data-testid="import-markdown"]').trigger("click");
-      await flushPromises();
+      await settle();
       const copy = list.get('[data-record-key="' + target + ':' + imported + '"]');
       expect(copy.get('[data-testid^="resume-"]').attributes("disabled")).toBeDefined();
-      await copy.trigger("click"); await flushPromises();
+      await copy.trigger("click"); await settle();
       expect(document.body.textContent).toContain(pasted);
       expect(document.querySelectorAll(".cv-skill-toggle")).toHaveLength(3);
       await click(".cv-skill-toggle");
@@ -209,7 +253,7 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
       await click(".cv-close");
     }
     const standalone = list.findAll(".unfiled-row").find(el => el.text().includes("archived-only"))!;
-    await standalone.trigger("click"); await flushPromises();
+    await standalone.trigger("click"); await settle();
     expect(document.querySelector("h1")?.textContent).toBe("archived-only");
     expect(document.querySelector(".cv-question")).toBeNull();
     await click(".cv-skill-toggle");
@@ -223,7 +267,8 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
     }
     expect(questions).toHaveLength(3);
     expect(questions[0].textContent).toContain("/demo one\n  中文");
-    expect(questions[1].textContent).toMatch(/before\s*a\.pdf\s*after/);
+    expect(questions[1].textContent).toMatch(/before\s*a\.pdf \[REDACTED\]\s*after/);
+    expect(questions[1].textContent).not.toContain("synthetic-token");
     expect(questions[2].textContent).toContain("remaining");
     for (const [i, status] of ["reconstructed", "original", "missing"].entries()) {
       expect(questions[i].textContent).toContain(i18n.global.t("history.viewer." + status));
@@ -232,6 +277,7 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
     list?.unmount();
     viewer?.unmount();
     clearMocks();
+    await cli?.stop();
     rmSync(temp, { recursive: true, force: true });
   }
 }, 45000);

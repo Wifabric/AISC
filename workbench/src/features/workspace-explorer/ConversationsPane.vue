@@ -156,6 +156,9 @@ async function deleteConversation(target: ConversationMenuTarget): Promise<void>
 }
 
 function menuItemsFor(target: ConversationMenuTarget): MenuAction[] {
+  const item = explorer.conversations.find(c => c.agent === target.agent && c.conversation_id === target.conversationId);
+  const unavailable = !item?.resumable;
+  const reason = unavailable ? reasonText(item?.unavailable_reason) : undefined;
   return [
     {
       id: "view",
@@ -166,31 +169,30 @@ function menuItemsFor(target: ConversationMenuTarget): MenuAction[] {
       },
     },
     {
-      id: "resume",
+      id: "resume", disabled: unavailable, reason,
       label: t("workRecords.resume"),
       run: () => {
         menu.value = null;
-        const item = explorer.conversations.find((c) => c.conversation_id === target.conversationId);
         if (item) void resume(item);
       },
     },
     {
       id: "rename",
+      disabled: explorer.historyReadOnly, reason: t("history.viewer.legacyPaging"),
       label: t("explorer.menu.rename"),
       run: () => beginRename({ conversation_id: target.conversationId, agent: target.agent, title: target.title } as ConversationSummary),
     },
     {
       id: "fork",
       label: t("explorer.conversations.menuFork"),
-      disabled: target.agent === "codex",
-      reason: target.agent === "codex" ? t("explorer.conversations.reason.codexNoFork") : undefined,
+      disabled: unavailable || target.agent === "codex",
+      reason: reason ?? (target.agent === "codex" ? t("explorer.conversations.reason.codexNoFork") : undefined),
       run: () => {
         menu.value = null;
-        const item = explorer.conversations.find((c) => c.conversation_id === target.conversationId);
         if (item?.agent === "claude") void resume(item, true);
       },
     },
-    { id: "delete", label: t("explorer.conversations.menuDelete"), run: () => void deleteConversation(target) },
+    { id: "delete", disabled: explorer.historyReadOnly, reason: t("history.viewer.legacyPaging"), label: t("explorer.conversations.menuDelete"), run: () => void deleteConversation(target) },
   ];
 }
 
@@ -216,7 +218,7 @@ function openMenu(item: ConversationSummary, clientX: number, clientY: number): 
 function reasonText(reason?: string): string {
   if (reason === "file_too_large") return t("explorer.conversations.reason.fileTooLarge");
   if (reason === "malformed") return t("explorer.conversations.reason.malformed");
-  return t("explorer.conversations.reason.unknown");
+  return reason ? t("explorer.conversations.reason.unknown") : t("history.viewer.readonly");
 }
 
 onMounted(() => { if (explorer.workspace) void explorer.loadConversations(true); });
@@ -253,8 +255,9 @@ onBeforeUnmount(() => { if (statusTimer !== null) window.clearTimeout(statusTime
           class="explorer-row artifact-row conversation-row"
           role="button"
           :style="{ paddingLeft: `${6 + entry.row.depth * 14}px` }"
-          :title="t('explorer.conversations.resumeTooltip')"
-          @click="resume(entry.row.conversation)"
+          :title="entry.row.conversation.resumable ? t('explorer.conversations.resumeTooltip') : t('history.viewTooltip')"
+          @click="entry.row.conversation.resumable ? resume(entry.row.conversation)
+            : explorer.openConversationViewer(entry.row.conversation.agent, entry.row.conversation.conversation_id, entry.row.conversation.title)"
           @contextmenu.prevent.stop="openMenu(entry.row.conversation, $event.clientX, $event.clientY)"
         >
           <button

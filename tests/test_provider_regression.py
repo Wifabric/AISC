@@ -136,7 +136,7 @@ def test_full_plan_counts_overlapping_points_once_and_never_drops_missing_specia
             if mode == "route":
                 assert "exhaustion" in {r["case"] for r in group}
     assert {"official-retry", "native-switch", "native-resume", "legacy", "refresh", "same-name", "busy",
-            "partial", "unknown", "cleanup", "continuity"} <= {r["case"] for r in rows}
+            "partial", "unknown", "cleanup", "continuity", "isolation", "exchange-keys"} <= {r["case"] for r in rows}
 
 
 def test_full_probes_absent_and_expired_native_login_separately(schedule):
@@ -235,6 +235,16 @@ def test_full_success_has_all_sixteen_base_cases_and_no_skipped_specials(schedul
         if cmd[:2] == ["docker", "rm"]:
             return result(cmd, [])
         if cmd[0] == "node":
+            if cmd[-1] == "--exchange-keys":
+                log = "".join(f"{ws} swapped identities detected [ 'claude', 'codex' ]\n" for ws in ("main", "other"))
+                return subprocess.CompletedProcess(cmd, 0, (log + "exchange-keys PASS").encode(), b"")
+            if cmd[-1] == "--isolation":
+                log = "".join(f"{engine} paused: no PTY bytes or arrivals\n" for engine in ("claude", "codex"))
+                turns = [[["claude", "a", 11], ["codex", "a", 21], ["claude", "a", 31], ["claude", "a", 41],
+                         ["claude", "a", 73], ["claude", "b", 74], ["codex", "a", 83], ["codex", "b", 84]],
+                        [["claude", "a", 51], ["codex", "a", 61], ["claude", "a", 52], ["codex", "a", 62]]]
+                log += "isolation arrivals " + json.dumps(turns) + "\nisolation PASS"
+                return subprocess.CompletedProcess(cmd, 0, log.encode(), b"")
             if cmd[-1].endswith("nativeContinuity.mjs"):
                 arrivals = [[engine, node, n] for engine, turns in (
                     ("claude", [11, 19, 12, 13, 14, 15, 16, 31, 32, 33, 41, 51, 52]),

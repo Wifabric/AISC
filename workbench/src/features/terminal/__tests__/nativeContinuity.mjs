@@ -7,7 +7,9 @@ import { fault, observe } from "../../../../../scripts/acceptance/desktop/screen
 import { chromium } from "playwright";
 import { createServer } from "vite";
 
-function bridge(page) {
+const isolation = process.argv.includes("--isolation");
+const exchange = process.argv.includes("--exchange-keys");
+function bridge(page, workspace, credentialOwner) {
   const root = resolve("..");
   const bundle = process.env.AISC_RESUME_BUNDLE;
   assert.ok(bundle, "set AISC_RESUME_BUNDLE to the Linux x64 bundle downloads");
@@ -18,7 +20,7 @@ function bridge(page) {
     "-v", root + "/container/aisc-cc-provider:/usr/local/bin/aisc-cc-provider:ro",
     "-v", root + "/container/lib:/usr/local/bin/lib:ro",
     "-v", root + "/tests/integration/docker:/tests:ro", "-v", root + "/config/versions.env:/versions.env:ro",
-    "--entrypoint", "python3", "super-claude:latest", "-u", "/tests/native_continuity.py"]);
+    "--entrypoint", "python3", "super-claude:latest", "-u", "/tests/native_continuity.py", workspace, exchange ? credentialOwner : workspace]);
   const closed = once(docker, "close");
   const pending = new Map();
   const runtime = Promise.withResolvers();
@@ -63,8 +65,8 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1360, height: 980 } });
 const errors = [];
 page.on("pageerror", error => { errors.push(error.message); console.error(error); });
-const main = bridge(page);
-const other = bridge(page);
+const main = bridge(page, "main", "other");
+const other = bridge(page, "other", "main");
 const owners = new Map();
 const reports = new Map([[main,[]],[other,[]]]);
 const report = (which=main) => which.request("live_session_conversations");
@@ -180,12 +182,74 @@ function changed(before,after) {
   assert.ok(before[2]);
   assert.equal(after[2],before[2]);
 }
+let faultAgent;
+const failed = [];
+async function swappedCredentials() {
+  for (const [workspace, names, owner] of [["main", ["claude", "codex"], main],
+                                           ["other", ["peerClaude", "peerCodex"], other]]) {
+    await page.evaluate(w => window.activate(w), workspace);
+    for (const name of names) {
+      await focus(name);
+      await see(name, /for shortcuts|bypass permissions on/);
+      await send(name, "tangerine77");
+    }
+    const result = await until(() => owner.request("identity_control"),
+      r => r.arrivals.length >= 2, "swapped keys " + workspace);
+    assert.deepEqual(result.wrong.sort(), ["claude", "codex"], "swapped workspace keys were accepted");
+    console.log(workspace, "swapped identities detected", result.wrong);
+  }
+}
+async function checkIsolation(claude, codex, peerClaude, peerCodex) {
+  for (const [name, original, first] of [["claude", claude, 73], ["codex", codex, 83]]) {
+    if (name === "codex") await page.locator('.agent-toggle button[aria-label="Codex"]').click();
+    await page.locator(".card.current .name[title=a]").waitFor();
+    faultAgent = name;
+    failed.length = 0;
+    await clickProvider("b");
+    await page.locator("button.recheck:enabled").waitFor();
+    assert.deepEqual(failed, ["switch", "routing"]);
+    await focus(name);
+    await page.waitForTimeout(500);
+    const count = (await report()).input_bytes[original[0]];
+    const pastes = await page.evaluate(() => window.pastes);
+    await page.keyboard.type("tangerine87");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Control+Shift+v");
+    await page.waitForFunction(n => window.pastes > n, pastes);
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(1000);
+    const blocked = await report();
+    assert.equal(blocked.input_bytes[original[0]], count);
+    assert.deepEqual(blocked.arrivals, reports.get(main));
+    assert.deepEqual(await native(name), original);
+    await main.request("restore_credentials", {agent:name});
+    await page.locator("button.recheck").click();
+    await page.locator("button.recheck").waitFor({state:"hidden"});
+    assert.deepEqual(await turn(name, first), original);
+    await change("b", 0);
+    assert.deepEqual(await turn(name, first+1, "b"), original);
+    console.log(name, "paused: no PTY bytes or arrivals, rechecked and resumed");
+  }
+  await page.evaluate(() => window.activate("other"));
+  assert.deepEqual(await turn("peerClaude",52),peerClaude);
+  assert.deepEqual(await turn("peerCodex",62),peerCodex);
+  console.log("isolation arrivals", JSON.stringify([...reports.values()]));
+}
 try {
   await Promise.all([main.request("runtime"), other.request("runtime")]);
-  await page.exposeFunction("request", (cmd,args) => {
+  await page.exposeFunction("request", async (cmd,args) => {
     const owner = owners.get(args.sessionId) ?? (args.workspace === "/other" ? other : main);
     if (cmd === "open_session") owners.set(args.sessionId,owner);
-    return owner.request(cmd,args);
+    if (cmd === "cc_switch_switch" && faultAgent === args.agent) {
+      await owner.request("invalidate_on_switch", {agent:faultAgent});
+      faultAgent = undefined;
+    }
+    const result = await owner.request(cmd,args);
+    if (result?.fixture_failure) {
+      failed.push(result.fixture_failure);
+      throw Error("fixture rejected " + result.fixture_failure);
+    }
+    return result;
   });
   await server.listen();
   await page.goto(server.resolvedUrls.local[0] + "src/features/terminal/__tests__/nativeContinuity.html");
@@ -196,6 +260,23 @@ try {
   const bash = await native("bash",false);
   const step = async () => Number([...(await screen("bash").innerText()).matchAll(/STEP=(\d+)/g)].at(-1)?.[1]);
   const firstStep = await step();
+  if (exchange) await swappedCredentials();
+  else await continuity(bash, step, firstStep);
+  assert.deepEqual(errors, []);
+} catch (err) {
+  console.error(err);
+  console.log(await dialogs(), await writes(), await page.locator(".card .name,.banner").allInnerTexts());
+
+  throw err;
+} finally {
+  await browser.close();
+  await server.close();
+  await Promise.all([main.stop(),other.stop()]);
+}
+console.log(exchange ? "exchange-keys PASS" : isolation ? "isolation PASS" : "native continuity PASS");
+
+
+async function continuity(bash, step, firstStep) {
   const claude = await turn("claude",11);
   const codex = await turn("codex",21);
   const second = await turn("second",31);
@@ -204,6 +285,7 @@ try {
   const peerClaude = await turn("peerClaude",51);
   const peerCodex = await turn("peerCodex",61);
   await page.evaluate(() => window.activate("main"));
+  if (isolation) return checkIsolation(claude, codex, peerClaude, peerCodex);
   {
     const previous = await page.locator(".cards").elementHandle();
     await page.locator('.agent-toggle button[aria-label="Codex"]').click();
@@ -286,15 +368,4 @@ try {
     ["codex","codex-official"],["codex","b"],["codex","a"]]);
   for (const [owner,expected] of reports) assert.deepEqual((await report(owner)).arrivals,expected);
   console.log("arrivals", ...reports.values());
-  assert.deepEqual(errors, []);
-} catch (err) {
-  console.error(err);
-  console.log(await dialogs(), await writes(), await page.locator(".card .name,.banner").allInnerTexts());
-
-  throw err;
-} finally {
-  await browser.close();
-  await server.close();
-  await Promise.all([main.stop(),other.stop()]);
 }
-console.log("native continuity PASS");

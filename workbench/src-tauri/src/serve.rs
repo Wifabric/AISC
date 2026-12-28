@@ -124,8 +124,8 @@ impl ReadyBanner {
                         require(RESUME);
                     }
                 }
-                ("conversation", operation, _) if operation == "import"
-                    || (operation == "read" && (flag("--markdown-cursor") || flag("--markdown"))) => {
+                ("work-record", "delete", _) | ("conversation", "import" | "delete" | "rename" | "read", _)
+                    if word(1) != "read" || flag("--markdown-cursor") || flag("--markdown") => {
                     require(("conversationInput", "aisc.conversation-input/v1"));
                     require(("conversationPaging", "aisc.conversation-paging/v1"));
                 }
@@ -780,6 +780,56 @@ pub(crate) async fn pooled_local_session(
     Ok(session)
 }
 
+/// A provider transcript can contain a single very large JSON line. Lease
+/// an idle reader exclusively so cancellation can terminate that serve
+/// process without losing any other request, mutation or PTY.
+async fn history_read(
+    pool: &ServePool,
+    target: &CliTarget,
+    args: &serde_json::Value,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<Envelope, WorkbenchError> {
+    let (key, mtime) = match target {
+        CliTarget::Local(path) => (
+            local_target_key(path), std::fs::metadata(path).and_then(|m| m.modified()).ok(),
+        ),
+        CliTarget::Remote(ssh) => (target_key(ssh), None),
+    };
+    let key = format!("history:{key}");
+    let mut idle = pool.0.lock().await.remove(&key).filter(|entry| {
+        entry.spawned_exe_mtime == mtime && !entry.session._reader.is_finished()
+    });
+    for attempt in 0..2 {
+        let session = match idle.take() {
+            Some(entry) => entry.session,
+            None => tokio::select! {
+                _ = cancel.cancelled() => return Err(WorkbenchError::cli_cancelled()),
+                reader = ServeSession::start_for(target) => Arc::new(reader?),
+            },
+        };
+        let result = session.request("cli", args, timeout, cancel).await;
+        match &result {
+            Err(err) if matches!(err.code.as_str(), "WB_ERR_CLI_CANCELLED" | "WB_ERR_CLI_TIMEOUT") => {
+                let child = Arc::clone(&session.child);
+                // A Windows launcher may own the actual Python worker.
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::cli::sigint_or_kill(&mut child.blocking_lock());
+                }).await;
+                let _ = session.child.lock().await.kill().await;
+            }
+            Err(err) if attempt == 0 && err.code != "WB_ERR_CAPABILITY_UNSUPPORTED" => continue,
+            _ => {
+                pool.0.lock().await.entry(key).or_insert(PooledSession {
+                    session, spawned_exe_mtime: mtime,
+                });
+            }
+        }
+        return result;
+    }
+    unreachable!()
+}
+
 /// Unified `cli` op dispatch over the pooled serve transport (2.1.11 r6):
 /// Remote rides ssh exactly as before; LOCAL now rides a pooled resident
 /// `serve --stdio` instead of a per-op process spawn. Same request shape,
@@ -796,6 +846,9 @@ pub async fn cli_op_target(
     let mut args = serde_json::json!({ "argv": argv, "run_id": run_id });
     if let Some(s) = input {
         args["stdin"] = serde_json::json!(s);
+    }
+    if matches!(argv, [cmd, op, ..] if cmd == "conversation" && op == "read") {
+        return history_read(pool, target, &args, timeout, cancel).await;
     }
     let (key, first) = match target {
         CliTarget::Remote(t) => {
@@ -1260,6 +1313,67 @@ mod tests {
     async fn base64_roundtrip_helpers() {
         let bytes = b"\x1b[2Jraw \xe4\xb8\xad";
         assert_eq!(base64_decode(&base64_encode(bytes)).unwrap(), bytes);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires AISC_TEST_CLI and an empty isolated AISC_DATA_ROOT"]
+    async fn real_cancel_history() {
+        let target = CliTarget::Local(PathBuf::from(std::env::var_os("AISC_TEST_CLI").unwrap()));
+        let root = PathBuf::from(std::env::var_os("AISC_DATA_ROOT").unwrap());
+        assert!(root.read_dir().unwrap().next().is_none());
+        let ws = tempfile::tempdir().unwrap();
+        let dir = crate::data_root::resolve_data_root(ws.path()).unwrap().workspace_dir()
+            .join("claude").join("projects");
+        std::fs::create_dir_all(&dir).unwrap();
+        let small = "c8931e67-2321-492d-8557-4158e3ef2ee7";
+        let large = "c8931e67-2321-492d-8557-4158e3ef2ee8";
+        for (id, count) in [(small, 3), (large, 64 * 1024 * 1024)] {
+            let row = format!(r#"{{"type":"user","message":{{"content":"{}"}}}}"#, "x".repeat(count));
+            std::fs::write(dir.join(format!("{id}.jsonl")), row).unwrap();
+        }
+        let argv = |id: &str| [
+            "conversation", "read", "--workspace", ws.path().to_str().unwrap(),
+            "--conversation-id", id, "--agent", "claude", "--tail", "1",
+            "--format", "json", "--cursor", "latest",
+        ].map(String::from);
+        let timeout = Duration::from_secs(15);
+        let steady = CancellationToken::new();
+        let fast = argv(small);
+        let slow = argv(large);
+        let mut times = Vec::new();
+        for _ in 0..20 {
+            let ready = cli_op_target(&target, &fast, None, timeout, &steady, "warm").await.unwrap();
+            assert_eq!(ready.data.unwrap()["messages"][0]["text"], "xxx");
+            let cancel = CancellationToken::new();
+            let pending = cli_op_target(&target, &slow, None, timeout, &cancel, "old");
+            tokio::pin!(pending);
+            tokio::select! {
+                _ = &mut pending => panic!("long read not in flight"),
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+            let start = std::time::Instant::now();
+            cancel.cancel();
+            // The reader starts B immediately after signalling cancellation.
+            // Time A through actual process termination and B through its reply.
+            let (stopped, (next, elapsed)) = tokio::join!(async {
+                assert_eq!(pending.await.unwrap_err().code, "WB_ERR_CLI_CANCELLED");
+                start.elapsed()
+            }, async {
+                let next = cli_op_target(&target, &fast, None, timeout, &steady, "new").await.unwrap();
+                (next, start.elapsed())
+            });
+            assert_eq!(next.data.unwrap()["messages"][0]["text"], "xxx");
+            eprintln!("cancel={stopped:?} next={elapsed:?}");
+            assert!(elapsed < Duration::from_secs(1));
+            times.push((stopped, elapsed));
+        }
+        drain_pool().await;
+        times.sort();
+        let cancel = times[18].0;
+        times.sort_by_key(|v| v.1);
+        eprintln!("P95 cancelled={cancel:?} next response={:?}", times[18].1);
+        assert!(cancel <= Duration::from_millis(300));
+        assert!(times[18].1 <= Duration::from_millis(500));
     }
 
     /// A4's real-process leg: runs ONLY when AISC_TEST_CLI points at a real

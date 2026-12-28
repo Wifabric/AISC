@@ -205,16 +205,38 @@ def workbench(rows, bundle):
             test, row["expected"] = NATIVE_UI[case]
         cmd.append(f"src/features/ccswitch/__tests__/{test}.test.ts")
         suite(row, cmd, vitest, root, AISC_RESUME_BUNDLE=str(bundle), AISC_PROVIDER_REPORT="1")
-    row = rows["continuity"]
-    row["expected"] = "18+4 turns"
     script = "src/features/terminal/__tests__/nativeContinuity.mjs"
-    if (root / script).is_file():
-        suite(row, ["node", script], continuity, root, AISC_RESUME_BUNDLE=str(bundle))
-    else:
-        row.update(error="continuity-script")
+    for case, expected in (("exchange-keys", "4 rejected identities"), ("isolation", "8+4 turns"),
+                           ("continuity", "18+4 turns")):
+        row = rows[case]
+        row["expected"] = expected
+        cmd = ["node", script] + ([] if case == "continuity" else ["--" + case])
+        if (root / script).is_file():
+            suite(row, cmd, continuity, root, AISC_RESUME_BUNDLE=str(bundle))
+        else:
+            row.update(error="continuity-script")
 
 
 def continuity(row, log, _stderr):
+    if row["case"] == "exchange-keys":
+        if (not log.rstrip().endswith("exchange-keys PASS")
+                or any(f"{workspace} swapped identities detected [ 'claude', 'codex' ]" not in log
+                       for workspace in ("main", "other"))):
+            raise ValueError("missing identity controls")
+        row.update(actual="4 rejected identities", status="PASS", turn="complete", error="-")
+        return
+    if row["case"] == "isolation":
+        if (not log.rstrip().endswith("isolation PASS")
+                or any(f"{agent} paused: no PTY bytes or arrivals" not in log for agent in ENGINES)):
+            raise ValueError("missing input pause evidence")
+        main, peer = json.loads(log.rsplit("isolation arrivals ", 1)[1].splitlines()[0])
+        expected = [[["claude", "a", 11], ["codex", "a", 21], ["claude", "a", 31], ["claude", "a", 41],
+                     ["claude", "a", 73], ["claude", "b", 74], ["codex", "a", 83], ["codex", "b", 84]],
+                    [["claude", "a", 51], ["codex", "a", 61], ["claude", "a", 52], ["codex", "a", 62]]]
+        if [main, peer] != expected:
+            raise ValueError("missing isolation turns")
+        row.update(actual="8+4 turns", count=12, requests=main + peer, status="PASS", turn="complete", error="-")
+        return
     # T16 prints the two received arrays only after comparing the live
     # workspace reports with the exact ordered requests, including Ctrl+C.
     if not log.rstrip().endswith("\nnative continuity PASS") or "arrivals " not in log:
@@ -340,7 +362,7 @@ def main(argv=None):
                           "routing" if mode == "route" else "direct"), native)
     if options.full:
         extra = {case: scenario("both", f"claude {versions['claude']}, codex {versions['codex']}", "direct", case, "contract")
-                 for case in ("native-switch", *NATIVE_UI, *UI, "same-name", "cleanup", "continuity")}
+                 for case in ("native-switch", *NATIVE_UI, *UI, "same-name", "cleanup", "continuity", "isolation", "exchange-keys")}
         for case, agent in (("legacy", "codex"), ("cleanup", "codex"), ("busy", "claude"),
                             ("partial", "claude"), ("unknown", "claude")):
             extra[case].update(engine=agent, version=versions[agent])

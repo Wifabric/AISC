@@ -151,6 +151,7 @@ async function commitCollectionRename(id: string) {
 }
 
 async function requestCollectionDelete(id: string, title: string) {
+  if (explorer.historyReadOnly) return;
   const members = records.byId(id)?.members ?? [];
   // D-23: a member open in a live tab blocks the collection delete too — the
   // same protection as single-record delete. Never force-close tabs silently.
@@ -171,6 +172,7 @@ async function requestCollectionDelete(id: string, title: string) {
 }
 
 async function performCollectionDelete(id: string) {
+  if (explorer.historyReadOnly) return;
   // D-23: live-tab protection happens in requestCollectionDelete, which
   // blocks deletion and asks the user to close the tab first.
   await records.delete(id);
@@ -190,6 +192,7 @@ async function refreshWorkRecords() {
  *  no-op. */
 const importAgent = ref<"claude" | "codex">("claude");
 async function importMarkdown() {
+  if (explorer.historyReadOnly) return;
   if (!props.workspace) return;
   sessionLaunchError.value = null;
   const workspace = props.workspace;
@@ -268,6 +271,7 @@ async function commitConversationRename(item: ConversationSummary) {
 }
 
 async function requestConversationDelete(item: ConversationSummary, collectionId?: string | null) {
+  if (explorer.historyReadOnly) return;
   // b2 (反馈 #11): deleting a session deletes every same-titled session of the
   // same agent — including rows currently folded away or filtered out. A
   // cross-agent title collision must NOT be cascaded.
@@ -275,7 +279,7 @@ async function requestConversationDelete(item: ConversationSummary, collectionId
   const matches = explorer.conversations.filter(
     (candidate) => {
       if (candidate.agent !== item.agent || candidate.scan_cursor || item.scan_cursor
-          || explorer.conversationPagingDegraded || !title || title === "(无法读取)") return false;
+          || !title || title === "(无法读取)") return false;
       if (item.title_cursor || candidate.title_cursor || item.title_key || candidate.title_key) {
         return !!item.title_key && candidate.title_key === item.title_key;
       }
@@ -868,7 +872,7 @@ watch(() => props.workspace, async (workspace) => {
         <button
           class="ui-button sm"
           type="button"
-          data-testid="import-markdown"
+          :disabled="explorer.historyReadOnly" data-testid="import-markdown"
           :title="t('workRecords.importMarkdown')"
           :aria-label="t('workRecords.importMarkdown')"
           @click="importMarkdown"
@@ -919,7 +923,7 @@ watch(() => props.workspace, async (workspace) => {
             <button class="ui-icon-button sm" type="button" :title="t('workRecords.rename')" :aria-label="t('workRecords.rename')" :data-testid="'rename-' + collection.id" @click.stop="beginCollectionRename(collection)">✎</button>
             <button v-if="collection.status === 'active'" class="ui-icon-button sm" type="button" :title="t('workRecords.archive')" :aria-label="t('workRecords.archive')" @click.stop="records.archive(collection.id)">🗄</button>
             <button v-else class="ui-icon-button sm" type="button" :title="t('workRecords.restore')" :aria-label="t('workRecords.restore')" @click.stop="records.restore(collection.id)">♻</button>
-            <button class="ui-icon-button sm danger" type="button" :title="t('workRecords.delete')" :aria-label="t('workRecords.delete')" :data-testid="'delete-' + collection.id" @click.stop="requestCollectionDelete(collection.id, collection.title)">✕</button>
+            <button class="ui-icon-button sm danger" type="button" :title="t('workRecords.delete')" :aria-label="t('workRecords.delete')" :disabled="explorer.historyReadOnly" :data-testid="'delete-' + collection.id" @click.stop="requestCollectionDelete(collection.id, collection.title)">✕</button>
           </span>
         </header>
 
@@ -947,8 +951,8 @@ watch(() => props.workspace, async (workspace) => {
               <input v-if="renamingConversationKey === row.member.member_key" v-model="renameValue" class="title-input member-title-input" type="text" data-testid="conversation-rename-input" @click.stop @keydown.enter.prevent="commitConversationRename(memberConversation(row.member.member_key)!)" @keydown.esc.prevent="renamingConversationKey = null" @blur="commitConversationRename(memberConversation(row.member.member_key)!)">
               <span v-else class="member-title">{{ records.numbers.get(row.member.member_key) }} {{ memberTitle(row.member.member_key) }}</span>
               <span class="member-agent">{{ row.member.agent }}</span>
-              <button class="ui-icon-button sm" type="button" :data-testid="'resume-' + row.member.member_key" :disabled="!memberConversation(row.member.member_key)?.resumable" :title="t('workRecords.resume')" :aria-label="t('workRecords.resume')" @click.stop="resumeMember(row.member.member_key)">▶</button>
-              <button class="ui-icon-button sm" type="button" :title="t('workRecords.rename')" :aria-label="t('workRecords.rename')" @click.stop="beginConversationRename(row.member.member_key)">✎</button>
+              <button class="ui-icon-button sm" type="button" :data-testid="'resume-' + row.member.member_key" :disabled="!memberConversation(row.member.member_key)?.resumable" :title="t(memberConversation(row.member.member_key)?.resumable ? 'workRecords.resume' : 'history.viewer.readonly')" :aria-label="t('workRecords.resume')" @click.stop="resumeMember(row.member.member_key)">▶</button>
+              <button class="ui-icon-button sm" type="button" :title="t('workRecords.rename')" :aria-label="t('workRecords.rename')" :disabled="explorer.historyReadOnly" @click.stop="beginConversationRename(row.member.member_key)">✎</button>
               <button class="ui-icon-button sm danger" type="button" :title="t('workRecords.remove')" :aria-label="t('workRecords.remove')" @click.stop="removeMember(collection.id, row.member.agent, row.member.conversation_id)">✕</button>
             </li>
             <li v-if="memberVisible(row) && explorer.resumeErrors[row.member.conversation_id]" class="record-resume-error" role="alert">{{ explorer.resumeErrors[row.member.conversation_id] }}</li>
@@ -990,8 +994,8 @@ watch(() => props.workspace, async (workspace) => {
               <input v-if="renamingConversationKey === unfiledKey(row.conversation)" v-model="renameValue" class="title-input member-title-input" type="text" data-testid="conversation-rename-input" @click.stop @keydown.enter.prevent="commitConversationRename(row.conversation)" @keydown.esc.prevent="renamingConversationKey = null" @blur="commitConversationRename(row.conversation)">
               <span v-else class="member-title">{{ records.numbers.get(unfiledKey(row.conversation)) }} {{ row.conversation.title }}</span>
               <span class="member-agent">{{ row.conversation.agent }}</span>
-              <button class="ui-icon-button sm" type="button" :disabled="!row.conversation.resumable" :title="t('workRecords.resume')" :aria-label="t('workRecords.resume')" :data-testid="'resume-' + unfiledKey(row.conversation)" @click.stop="explorer.resumeConversation(row.conversation)">▶</button>
-              <button class="ui-icon-button sm" type="button" :title="t('workRecords.rename')" :aria-label="t('workRecords.rename')" @click.stop="beginConversationRename(unfiledKey(row.conversation))">✎</button>
+              <button class="ui-icon-button sm" type="button" :disabled="!row.conversation.resumable" :title="t(row.conversation.resumable ? 'workRecords.resume' : 'history.viewer.readonly')" :aria-label="t('workRecords.resume')" :data-testid="'resume-' + unfiledKey(row.conversation)" @click.stop="explorer.resumeConversation(row.conversation)">▶</button>
+              <button class="ui-icon-button sm" type="button" :title="t('workRecords.rename')" :aria-label="t('workRecords.rename')" :disabled="explorer.historyReadOnly" @click.stop="beginConversationRename(unfiledKey(row.conversation))">✎</button>
             </div>
             <p v-if="unfiledVisible(row) && explorer.resumeErrors[row.conversation.conversation_id]" class="record-resume-error" role="alert">{{ explorer.resumeErrors[row.conversation.conversation_id] }}</p>
           </template>
@@ -1017,14 +1021,15 @@ watch(() => props.workspace, async (workspace) => {
     <SessionLaunchMenu v-if="sessionMenu" :key="sessionMenu.collectionId" :anchor="sessionMenu.anchor" @close="sessionMenu = null" @choose="createSessionInRecord" />
     <Teleport to="body">
       <div v-if="contextMenu" ref="menuEl" class="work-record-menu" role="menu" :aria-label="t('workRecords.title')" :style="{ ...menuLimits, left: menuPosition.x + 'px', top: menuPosition.y + 'px', visibility: menuReady ? 'visible' : 'hidden' }" data-testid="work-record-context-menu" @click.stop>
-        <button v-if="contextMenu.collectionOnly" role="menuitem" type="button" @click="deleteMenuCollection">{{ t("workRecords.delete") }}</button>
+        <button v-if="contextMenu.collectionOnly" role="menuitem" type="button" :disabled="explorer.historyReadOnly" @click="deleteMenuCollection">{{ t("workRecords.delete") }}</button>
         <template v-else>
-        <button role="menuitem" type="button" @click="resumeMember(contextMenu.memberKey); closeMenu()">{{ t("workRecords.resume") }}</button>
+        <span v-if="menuConversation()?.resumable === false" class="explorer-empty">{{ t("history.viewer.readonly") }}</span>
+        <button v-if="menuConversation()?.resumable" role="menuitem" type="button" @click="resumeMember(contextMenu.memberKey); closeMenu()">{{ t("workRecords.resume") }}</button>
         <button role="menuitem" v-if="menuConversation()" type="button" @click="previewConversation(menuConversation()); closeMenu()">{{ t("workRecords.preview") }}</button>
-        <button role="menuitem" v-if="menuConversation()" type="button" @click="exportFromMenu">{{ t("workRecords.exportMarkdown") }}</button>
+        <button role="menuitem" v-if="menuConversation()" type="button" :disabled="explorer.historyReadOnly" @click="exportFromMenu">{{ t("workRecords.exportMarkdown") }}</button>
         <button role="menuitem" v-if="menuConversation()?.resumable" type="button" @click="forkSessionFromMenu()">{{ t("workRecords.forkSession") }}</button>
-        <button role="menuitem" type="button" @click="beginConversationRename(contextMenu.memberKey); closeMenu()">{{ t("workRecords.rename") }}</button>
-        <button role="menuitem" type="button" @click="requestConversationDelete(memberConversation(contextMenu.memberKey)!, contextMenu.collectionId); closeMenu()">{{ t("workRecords.delete") }}</button>
+        <button role="menuitem" type="button" :disabled="explorer.historyReadOnly" @click="beginConversationRename(contextMenu.memberKey); closeMenu()">{{ t("workRecords.rename") }}</button>
+        <button role="menuitem" type="button" :disabled="explorer.historyReadOnly" @click="requestConversationDelete(memberConversation(contextMenu.memberKey)!, contextMenu.collectionId); closeMenu()">{{ t("workRecords.delete") }}</button>
         <button role="menuitem" v-if="contextMenu.collectionId" type="button" @click="moveFromMenu(null)">{{ t("workRecords.moveOut") }}</button>
         <!-- b9 手测 #4: 扁平「移入 测试 / 移入 Test …」收敛为单个子菜单入口 -->
         <div v-if="records.unarchivedCollections.some((c) => c.id !== (contextMenu?.collectionId ?? ''))" class="menu-sub" @mouseenter="openMoveSubmenu()" @mouseleave="leaveMoveSubmenu">

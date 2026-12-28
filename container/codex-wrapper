@@ -14,7 +14,7 @@ CODEX_SETTINGS="${CODEX_CONFIG_DIR}/settings.json"
 # login overrides before the update/factory paths diverge.
 native_dir="$CODEX_CONFIG_DIR"
 engine_dir="${CODEX_HOME:-$native_dir}"
-if [[ -n ${CC_SWITCH_CONFIG_DIR:-} && -f $native_dir/config.toml ]]; then
+if [[ -n ${CC_SWITCH_CONFIG_DIR:-} ]]; then
     engine_dir="$(CODEX_CONFIG_DIR="$native_dir" python3 /usr/local/bin/lib/codex_home.py --engine)"
 fi
 

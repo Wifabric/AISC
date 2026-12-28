@@ -258,8 +258,8 @@ test("stream records only the most recent complete counter line", () => {
 
 test("diagnostics have an exact schema and candidate identity", () => {
   const base = {version:"2.2.2-preview.6", renderer:"webgl", error:"write-error"};
-  const accepts = d => safeDiagnostic(JSON.stringify(d),base.version,"WebGL");
+  const accepts = d => safeDiagnostic(JSON.stringify(d),base.version,"WebGL","write-error");
   assert.ok(accepts(base));
-  for (const extra of [{text:"private"}, {error:"/home/test"}, {version:"older"}, {renderer:"dom"}])
+  for (const extra of [{text:"private"}, {error:"/home/test"}, {error:"refresh-error"}, {version:"older"}, {renderer:"dom"}])
     assert.ok(!accepts({...base,...extra}));
 });

@@ -986,6 +986,29 @@ class RouteGuardTests(AdapterTestCase):
 
 
 class SwitchTests(AdapterTestCase):
+    def test_refresh_reports_unremovable_login(self):
+        seed_provider(self.dir, "codex-official", {}, agent="codex", is_current=True)
+        (self.dir / "auth.json").mkdir()
+        with self.assertRaisesRegex(A.AdapterError, "clear.*login"):
+            A.op_switch("codex", "official")
+
+    def test_invalid_codex_default_cannot_be_refreshed_or_folded(self):
+        marker = self.dir / "auth.json"
+        marker.write_text('{"tokens":{"id_token":"sample"}}')
+        seed_provider(self.dir, "codex-official", {}, agent="codex")
+        seed_provider(self.dir, "default", {}, agent="codex", is_current=True)
+        with catalog_test_db(self.dir / "cc-switch.db") as db:
+            db.execute("UPDATE providers SET settings_config='{' WHERE id='default'")
+        rows = A.op_list("codex")
+        self.assertEqual({r["id"]: r["is_current"] for r in rows},
+                         {"default": True, "codex-official": False})
+        with self.assertRaises(A.AdapterError):
+            A.op_switch("codex", "official")
+        self.assertTrue(marker.exists())
+        self.assertFalse(self.cli.calls)
+        with catalog_test_db(self.dir / "cc-switch.db") as db:
+            self.assertEqual(db.execute("SELECT settings_config FROM providers WHERE id='default'").fetchone()[0], "{")
+
     def test_manual_switch_disables_an_existing_failover_queue(self):
         seed_provider(self.dir, "a", CLAUDE_ENV, is_current=True)
         seed_provider(self.dir, "b", {"ANTHROPIC_BASE_URL": "https://b", "ANTHROPIC_AUTH_TOKEN": "fixture-b"})
@@ -1541,9 +1564,20 @@ class SwitchTests(AdapterTestCase):
 
 
 class DeleteTests(AdapterTestCase):
+    def test_delete_current_rejects_borrowed_fallback(self):
+        seed_provider(self.dir, "a", {}, agent="codex", is_current=True)
+        seed_provider(self.dir, "b", {}, agent="codex", settings={
+            "config": '[model_providers.b]\nbase_url="https://b.test"\n',
+            "auth": {"OPENAI_API_KEY": "fixture-copy"}})
+        before = A.read_snapshot("codex")
+        with self.assertRaisesRegex(A.AdapterError, "b:.*API key"):
+            A.op_delete("codex", "a")
+        self.assertFalse(self.cli.calls)
+        self.assertEqual(A.read_snapshot("codex"), before)
+
     def test_delete_current_switches_away_first(self):
         seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)
-        seed_provider(self.dir, "zhipu", {"ANTHROPIC_BASE_URL": "https://z"})
+        seed_provider(self.dir, "zhipu", {**CLAUDE_ENV, "ANTHROPIC_BASE_URL": "https://z"})
         A.op_delete("claude", "deepseek")
         # switch via CLI, delete via adapter DB transaction.
         self.assertEqual(
