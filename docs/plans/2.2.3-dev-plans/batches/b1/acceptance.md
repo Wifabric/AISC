@@ -251,3 +251,14 @@ fresh-005 原 .542 的[安装版 T1 复验](evidence/T12/u99.md)通过。主开�
 ### 2026-12-28 · D-181、D-182 · U-108、U-109 本地整改
 
 [源码、双线审查及门禁](remediation.md#u-108-与-u-109-迁移验收整改) · 5480cdee。U-108 两项保护和 U-109 条件迁移门禁已接入，验证了本地回放和异常阻断。真实 Windows Actions 仍 NOT RUN，不使用旧 .542 代替。高版仅取已有、摘要可核验的官方发布包，缺少时阻塞。U-110 两项隔离分派 FAIL 按裁定保留，不改产品。整批仍 BLOCKED，未授权远端或实机操作。
+
+### 2026-12-28 · U-108 与 U-109 构建前基线核查
+
+15:04（UTC+8）· 按主开发「1+2」读取 GitHub 发布、工作流和产物元数据。集成分支本地 820a5751，远端 66e02ff0，分别领先和落后 35、0 个提交。产品目录、安装模板和版本事实源无变化。新门禁尚未推送，直接派发现有远端分支无法验证新代码。
+
+- 本机 gh 未登录，首次大页读取失败。改用 GitHub 连接器读取[发布列表第 1 页](https://api.github.com/repos/Wifabric/AISC/releases?per_page=10&page=1)和[第 2 页](https://api.github.com/repos/Wifabric/AISC/releases?per_page=10&page=2)，分别 10、7 条。保留 tag_name、draft、安装包名称和摘要，传给工作树的 [catalog 和 select](../../../../../scripts/acceptance/release_baselines.py)。全 17 条可见发布记录均为正式版，10 条匹配标准安装包名称且有摘要，3 条名称不同，4 条无对应安装器。按脚本排序序列化的目录 SHA256 为 `1c70dfe1f0b28b710a5f142334ca2da4e140f36ca7229f574338eb86f82b48df`。未在本机验证 gh 登录路径。
+- [2.1.19](https://github.com/Wifabric/AISC/releases/tag/v2.1.19) 和 [2.2.2](https://github.com/Wifabric/AISC/releases/tag/v2.2.2) 的官方安装器资产 SHA256 均与脚本固定值相符，未重新下载或执行。最高发布版为 2.2.2，[v2.2.3 标签前缀](https://api.github.com/repos/Wifabric/AISC/git/matching-refs/tags/v2.2.3)无匹配。
+- [最新 NSIS 运行](https://github.com/Wifabric/AISC/actions/runs/52095072310) 为手动 internal.542 第 1 次。安装器及迁移归档 17971151871、17970928076 均未过期，远端归档摘要与[首次记录](#L134)一致。使用本机原件再次执行 nsis-candidate.py verify，核对同一提交、运行、轮次、清单及安装器通过，迁移报告摘要未变。未将归档摘要当作 EXE 摘要。
+- 真实发布目录回放结果为 internal.542、假设的 internal.543、preview.1 和正式 2.2.3 均无适用前序及更高版本。按目前目录模拟 preview.2 则明确报缺前序。实际以构建时重新获取的目录为准。前序不适用遵循 D-175，高版本缺失按 D-181 使 reject_downgrade 保持 NOT RUN，CI 阻断。即便生成归档也不能作为通过候选。发布任务依赖 NSIS 成功，发布目标本身也不能作为自己的更高版本。上述为本地判定，无实际新构建、发布或虚拟机操作。
+
+[D-183](../../DECISION.md#L571) 暂缓构建，仅安排[原 .542 的 P02 与 P04](acceptance-scope.md#d-183-原-542-验收顺序)。P02 四个真实连接、P04 英文首装、四个可准备的版本场景均未启动。P04 两个低版场景及 U-108 的高版本基线另议。

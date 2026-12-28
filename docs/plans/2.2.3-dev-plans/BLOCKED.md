@@ -11,7 +11,7 @@
 - D-172 · [P05](batches/b1/acceptance-scope.md#p05-卸载保留与四种组合) 四组安装版实测及双语确认、取消均待 P04 通过。P05 未签收，P06 前置未满足。
 - D-170 · [P04](batches/b1/acceptance-scope.md#p04-安装保护与双语矩阵) 六组双语版本核心验证、按语言分别覆盖的交互及英文首装仍待验。P04 未签收，故障注入未授权。
 - D-169 · [P03](batches/b1/acceptance-scope.md#p03-cli-来源与资源校验) 四组安装版验证待 P02 本批四项通过。按相同条件复用 P02、P05 的证据，缺项单补。故障注入未授权。
-- U-108 · [D-171](batches/b1/acceptance-scope.md#u-108-整改归属) 已将低版禁止直接降级、已安装时异目录不得绕过检测两项 Actions 自动化纳入本批验收整改。D-181 已本地实施，真实 Actions 均 NOT RUN。仅使用已有、可核验的高版本，缺少时阻断结批。
+- U-108 · [D-171](batches/b1/acceptance-scope.md#u-108-整改归属) 已将低版禁止直接降级、已安装时异目录不得绕过检测两项 Actions 自动化纳入本批验收整改。D-181 已本地实施，真实 Actions 均 NOT RUN。仅使用已有、可核验的高版本，缺少时阻断结批。[远端基线核查](batches/b1/acceptance.md#L255)发现最高已发布版本为 2.2.2，无可供 2.2.3 候选降级验证的更高版本。同一缺口阻塞 P04 双语低版两格，尚未放行 P05、P07、P08、P09。 [D-183](batches/b1/acceptance-scope.md#d-183-原-542-验收顺序) 暂缓新构建，保留 D-181。P02、P04 仅排期，基线另议。
 - U-107 · [D-167](DECISION.md) 保留在 Batch 1。[活动会话期间 Docker 引擎异常断开](batches/b1/acceptance-scope.md#引擎异常断开的归属)仅补一次隔离环境开发侧实测。NOT RUN，故障注入未授权。P01 整项仍阻塞。
 
 - U-105 · [P02 已有证据](batches/b1/evidence/T02/README.md)按 D-168 分层采纳。D-164 原 .542 单次授权已结束。安装版 Workbench 对旧端、后续兼容测试端、协议不符端和独立外部 SSH 的实际连接均 NOT RUN，P02 仍阻塞 P03 实测。
