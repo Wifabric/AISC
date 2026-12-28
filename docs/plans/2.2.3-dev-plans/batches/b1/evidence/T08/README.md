@@ -23,3 +23,7 @@ P08 真实 2.1.19、2.2.2、前序预览和未知卸载器的中英文桌面、�
 范围门禁首测 FAIL（4719af2ef721，400.23 秒）。Python 2263 passed / 76 skipped，Rust 438 passed / 2 ignored，Vitest 1106 passed，vue-tsc 通过。计划检查发现 T08 证据目录为空。将草稿移入正式证据目录后重跑门禁。
 
 范围门禁复测 PASS（9e9eead10646，299.49 秒，-Scoped -Base 2.2.3-wangyuncepu-integration）。Python 2263 passed / 76 skipped，Rust 438 passed / 2 ignored，Vitest 1106 passed，vue-tsc 和计划检查通过。
+
+### D-175 · 证据使用范围
+
+2026-12-28 · [P08 已裁范围](../../acceptance-scope.md#p08-历史基线与旧卸载器)仅复用原记录覆盖的断言。[.542 迁移核对](../../acceptance.md#L132)不能替代双语交互、实际调用参数、Docker 资源前后核对或三项隔离故障。前序 Preview 只认同系列适用的正式发布预览包。当前无适用基线，保留 NOT RUN。
