@@ -36,6 +36,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from aisc.application.conversation_markdown import (
+    _attachment_line, decode_entries, encode_entry,
+)
 from aisc.application.data_root import DataRootResolver
 from aisc.domain.models import CliError
 
@@ -141,6 +144,7 @@ def is_conversation_uuid(value: str) -> bool:
 
 @dataclass
 class _FileScan:
+    imported: bool = False
     parseable: int = 0
     user_messages: int = 0
     first_ts: Optional[str] = None
@@ -200,7 +204,7 @@ def _scan_file(path: Path, agent: str, head_only: bool, start: int = 0) -> _File
     """Stream a JSONL session file. ``head_only`` (oversized files) stops
     after HEAD_SCAN_PARSEABLE_LINES parseable lines — the file is never
     fully parsed (design §1a max_file_size)."""
-    state = _FileScan(end=start)
+    state = _FileScan(end=start, imported=path.suffix == ".record")
     history = _ClaudeHistory(summary=True) if agent == "claude" else _CodexHistory(summary=True)
     first_input = None
     has_claude_history = False
@@ -242,6 +246,16 @@ def _scan_file(path: Path, agent: str, head_only: bool, start: int = 0) -> _File
                 if state.first_ts is None:
                     state.first_ts = ts
                 state.last_ts = ts
+            if state.imported:
+                item = obj["entry"]
+                if item["role"] == "user":
+                    state.user_messages += 1
+                    if item["kind"] == "skill":
+                        state._first_raw = state._first_raw or item["name"]
+                    elif first_input is None and item.get("text"):
+                        first_input = item
+                        state.first_offset = offset
+                continue
             # Preserve the historic counts for SDK-only and injected user rows.
             if agent == "claude" and obj.get("type") == "user" and not obj.get("isSidechain"):
                 has_claude_history = True
@@ -286,7 +300,7 @@ def _summarize(agent: str, conv_id: str, file_size: int,
                scan: _FileScan) -> Optional[Dict[str, Any]]:
     """Apply §1e filtering/annotation. Returns None when the entry is
     excluded from the list (zero parseable user messages)."""
-    if scan.user_messages == 0 and not (file_size > MAX_JSONL_BYTES and 0 < scan.end < file_size):
+    if not scan.imported and scan.user_messages == 0 and not (file_size > MAX_JSONL_BYTES and 0 < scan.end < file_size):
         return None
     message_count: Optional[int] = scan.user_messages
     if file_size > MAX_JSONL_BYTES:
@@ -301,7 +315,7 @@ def _summarize(agent: str, conv_id: str, file_size: int,
         "file_size": file_size,
         # The list's parser budget is not a provider resume limit. A partial
         # final write after a crash must not grey out the Resume action.
-        "resumable": True,
+        "resumable": not scan.imported,
         "parent_thread_id": scan.parent_thread_id,
     }
     return entry
@@ -483,6 +497,16 @@ def _save_titles(ws_dir: Path, titles: Dict[str, str]) -> None:
     os.replace(tmp, path)  # atomic — readers never see a partial file
 
 
+def _copy_path(ws_dir: Path, agent: str, cid: str) -> Path:
+    # Never put imported records under provider-owned sessions or projects.
+    return ws_dir / "imports" / agent / f"{cid.lower()}.record"
+
+
+def reject_import_resume(workspace: str, agent: str, cid: str) -> None:
+    if _copy_path(_workspace_dir(workspace), agent, cid).is_file():
+        raise CliError("Imported conversation is read-only", 3, ERROR_UNRESUMABLE)
+
+
 def list_conversations(workspace: str) -> Dict[str, Any]:
     """List agent history conversations for a workspace (design §1b).
 
@@ -493,6 +517,17 @@ def list_conversations(workspace: str) -> Dict[str, Any]:
     entries: List[Dict[str, Any]] = []
     entries.extend(_scan_agent_dir(ws_dir / "claude" / "projects", "claude"))
     entries.extend(_scan_agent_dir(ws_dir / "codex" / "sessions", "codex"))
+    for agent in _AGENTS:
+        for path in (ws_dir / "imports" / agent).glob("*.record"):
+            if not is_conversation_uuid(path.stem) or path.is_symlink():
+                continue
+            try:
+                stat = path.stat()
+                entry = _summary(path, agent, path.stem, stat.st_size, _revision(path, stat))
+                if entry:
+                    entries.append(entry.copy())
+            except OSError:
+                continue
     entries.sort(
         key=lambda e: (e["last_at"] or "", e["conversation_id"]),
         reverse=True,
@@ -516,6 +551,9 @@ def _find_conversation_file(ws_dir: Path, agent: str,
     Claude: filename stem == id. Codex: rollout filename's trailing id,
     case-insensitive. Returns None when absent — never a glob substring."""
     base = ws_dir / agent / ("projects" if agent == "claude" else "sessions")
+    copy = _copy_path(ws_dir, agent, conversation_id)
+    if copy.is_file() and not copy.is_symlink():
+        return copy
     paths = _session_files(base, agent, conversation_id).get(conversation_id.lower())
     return paths[0] if paths else None
 
@@ -539,6 +577,7 @@ def preflight_conversation(workspace: str, conversation_id: str,
         )
 
     ws_dir = _workspace_dir(workspace)
+    reject_import_resume(workspace, agent, conversation_id)
     if _find_conversation_file(ws_dir, agent, conversation_id) is None:
         raise CliError(
             message=f"Conversation {conversation_id} not found for agent {agent}",
@@ -573,7 +612,8 @@ def delete_conversation(workspace: str, conversation_id: str,
         )
     ws_dir = _workspace_dir(workspace)
     base = ws_dir / agent / ("projects" if agent == "claude" else "sessions")
-    paths = _session_files(base, agent, conversation_id).get(conversation_id.lower(), [])
+    copy = _copy_path(ws_dir, agent, conversation_id)
+    paths = [copy] if copy.is_file() else _session_files(base, agent, conversation_id).get(conversation_id.lower(), [])
     if not paths:
         raise CliError(
             message=f"Conversation {conversation_id} not found for agent {agent}",
@@ -1346,7 +1386,7 @@ def _conversation_entries(path: Path, agent: str, start: int = 0, end: Optional[
     with fh:
         fh.seek(start)
         while end is None or fh.tell() < end:
-            raw = fh.readline()
+            raw = fh.readline(-1 if end is None else end - fh.tell())
             if not raw:
                 break
             line = raw.decode("utf8", errors="replace").strip()
@@ -1359,7 +1399,9 @@ def _conversation_entries(path: Path, agent: str, start: int = 0, end: Optional[
                 continue
             if not isinstance(obj, dict):
                 continue
-            if agent == "codex":
+            if path.suffix == ".record":
+                yield obj["entry"]
+            elif agent == "codex":
                 yield from history.read(obj)
                 if not _codex_user_response(obj):
                     yield from extract(obj)
@@ -1375,117 +1417,72 @@ def _conversation_entries(path: Path, agent: str, start: int = 0, end: Optional[
                 yield from extract(obj)
 
 
-# b29 (D-21 full fidelity): exported Markdown carries the turn boundaries the
-# preview renders — one invisible HTML-comment marker per normalized entry,
-# then the entry's user-facing body. Ordinary Markdown viewers hide the
-# comments; ``import_conversation_markdown`` consumes them to rebuild the same
-# role/kind/turn stream instead of flattening everything into one user turn.
-_ENTRY_MARKER_RE = re.compile(r"<!--aisc:entry (\{.*\})-->\n")
-_ENTRY_MARKER_KEYS = ("name", "call_id", "phase", "ts", "attachments")
-
-
-def _entry_marker(entry: Dict[str, Any]) -> str:
-    meta: Dict[str, Any] = {"role": entry.get("role"), "kind": entry.get("kind")}
-    for key in _ENTRY_MARKER_KEYS:
-        if entry.get(key) is not None:
-            meta[key] = entry[key]
-    payload = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
-    return f"<!--aisc:entry {payload}-->"
-
-
-def _attachment_path(url: str, workspace: str) -> str:
-    """Resolve an attachment's local path to an absolute, normalized path.
-
-    D-21: the exported/previewed link must stay clickable even when the agent
-    CLI printed only a bare filename. Real URLs and data URIs pass through."""
-    if not url:
-        return url
-    if re.match(r"^[a-zA-Z]:[\\/]", url):  # Windows drive, not a URL scheme
-        return os.path.normpath(url).replace("\\", "/")
-    if re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I):
-        return url
-    path = os.path.join(workspace, url.replace("\\", "/"))
-    return os.path.normpath(path).replace("\\", "/")
-
-
-def _attachment_line(attachment: Dict[str, Any], workspace: str = "") -> str:
-    """The user-visible ``label: url`` row b24 showed for each attachment.
-
-    Local paths are absolute and normalized (D-21) so the preview can open
-    them; web/data URLs are left untouched."""
-    label = attachment.get("name") or attachment.get("kind") or "Attachment"
-    url = str(attachment.get("url") or "")
-    if workspace:
-        url = _attachment_path(url, workspace)
-    return f"{label}: {url}"
-
-
-def _markdown_line(raw: bytes, agent: str, workspace: str) -> str:
-    if not raw.strip():
-        return ""
-    try:
-        obj = json.loads(raw.decode("utf-8", errors="replace"))
-    except ValueError:
-        return ""
-    if not isinstance(obj, dict):
-        return ""
+def _export_window(path: Path, agent: str, workspace: str, start: int, end: int,
+                   sequence: int) -> tuple[str, int, int]:
+    """Finish pending event/response and command/skill links before formatting."""
+    with path.open("rb") as fh:
+        fh.seek(min(start + _WINDOW, end))
+        stop = fh.tell()
+        while stop < end:
+            fh.readline(end - stop)
+            if fh.tell() == stop:
+                raise CliError("Transcript changed during export", 3, ERROR_UNRESUMABLE)
+            stop = fh.tell()
+            if stop == end:
+                break
+            split = _linked_start(fh, stop, end)
+            if split > start:
+                stop = split
+                break
+            fh.seek(stop)
+    entries = [e for e in _conversation_entries(path, agent, start, stop) if e]
     parts = []
-    for entry in _READ_EXTRACTORS[agent](obj):
-        # b24 (Q3) keeps the body user-facing; b29 adds an invisible turn
-        # marker so the round-trip can restore role and kind. Attachments
-        # stay visible as ``label: url`` rows too (b24), while the marker
-        # also carries them for machine fidelity.
-        body_parts = []
-        text = entry.get("text") or ""
-        if text:
-            body_parts.append(text)
-        body_parts.extend(_attachment_line(a, workspace) for a in entry.get("attachments") or [])
-        body = "\n\n".join(body_parts)
-        parts.append(f"{_entry_marker(entry)}\n{body}\n\n")
-    return "".join(parts)
+    for entry in entries:
+        entry["_id"] = sequence
+        if owner := entry.pop("_owner", None):
+            entry["_owner_id"] = owner["_id"]
+        parts.append(encode_entry(entry, workspace, _input_text))
+        sequence += 1
+    return "".join(parts), stop, sequence
 
 
 def conversation_markdown(workspace: str, conversation_id: str, agent: str,
                           cursor: Optional[str] = None) -> Dict[str, Any]:
-    """Page from a fixed end-of-file using raw byte and rendered line offsets.
-
-    The visible Markdown is the user-facing record: message bodies plus
-    ``label: url`` attachment rows, with no source-id header or
-    role/name/timestamp annotations. Each turn also carries an invisible
-    ``<!--aisc:entry ...-->`` marker so b29 import can rebuild the stream.
-    """
+    """Page forward over bounded JSONL windows, pinned to the initial EOF."""
     path = _conversation_path(workspace, conversation_id, agent)
-    with path.open("rb") as stream:
-        size = os.fstat(stream.fileno()).st_size
-        if cursor is None:
-            return {"markdown": "".join(_markdown_line(line, agent, workspace) for line in stream)}
-        if cursor == "start":
-            offset, skip, end = 0, 0, size
-            parts = []
-        else:
-            if not re.fullmatch(r"\d{1,20}:\d{1,20}:\d{1,20}", cursor):
-                raise CliError("Invalid Markdown cursor", 2, ERROR_INVALID_ID)
-            offset, skip, end = map(int, cursor.split(":"))
-            if not 0 <= offset <= end <= size:
-                raise CliError("Transcript changed during export", 3, ERROR_UNRESUMABLE)
-            parts = []
-        remaining = 256_000
-        stream.seek(offset)
-        while offset < end:
-            raw = stream.readline(end - offset)
-            if not raw:
-                raise CliError("Transcript changed during export", 3, ERROR_UNRESUMABLE)
-            line = _markdown_line(raw, agent, workspace)
-            part = line[skip:skip + remaining]
-            parts.append(part)
-            remaining -= len(part)
-            if skip + len(part) < len(line):
-                return {"markdown": "".join(parts), "next": f"{offset}:{skip + len(part)}:{end}"}
-            offset, skip = stream.tell(), 0
-            if remaining == 0 and offset < end:
-                return {"markdown": "".join(parts), "next": f"{offset}:0:{end}"}
-    return {"markdown": "".join(parts), "next": None}
-
+    stat = path.stat()
+    revision = _revision(path, stat)
+    offset = skip = sequence = 0
+    end = stat.st_size
+    # A live transcript may grow. Its file identity must still match.
+    identity = hashlib.sha256(repr((str(path), stat.st_dev, stat.st_ino)).encode()).hexdigest()[:16]
+    if cursor not in (None, "start"):
+        if not re.fullmatch(r"[0-9a-f]{16}:[0-9a-f]{32}(:[0-9]{1,20}){4}", cursor):
+            raise CliError("Invalid Markdown cursor", 2, ERROR_INVALID_ID)
+        source, stamp, *fields = cursor.split(":")
+        offset, skip, end, sequence = map(int, fields)
+        if source != identity or not 0 <= offset < end <= stat.st_size or (end == stat.st_size and stamp != revision):
+            raise CliError("Transcript changed during export", 3, ERROR_UNRESUMABLE)
+    parts = []
+    remaining = 256_000 if cursor is not None else None
+    while offset < end:
+        chunk, stop, next_id = _export_window(path, agent, workspace, offset, end, sequence)
+        if skip > len(chunk):
+            raise CliError("Invalid Markdown cursor", 2, ERROR_INVALID_ID)
+        if remaining is not None and len(chunk) - skip > remaining:
+            parts.append(chunk[skip:skip + remaining])
+            return {"markdown": "".join(parts),
+                    "next": f"{identity}:{revision}:{offset}:{skip + remaining}:{end}:{sequence}"}
+        parts.append(chunk[skip:])
+        if remaining is not None:
+            remaining -= len(parts[-1])
+        offset, skip, sequence = stop, 0, next_id
+        if remaining == 0 and offset < end:
+            return {"markdown": "".join(parts), "next": f"{identity}:{revision}:{offset}:0:{end}:{sequence}"}
+    result = {"markdown": "".join(parts)}
+    if cursor is not None:
+        result["next"] = None
+    return result
 
 
 def _attachment_block(attachment: Dict[str, Any]) -> Dict[str, Any]:
@@ -1592,79 +1589,22 @@ def _codex_entry_line(entry: Dict[str, Any]) -> Dict[str, Any]:
     return line
 
 
-def _parse_exported_entries(markdown: str, workspace: str = "") -> Optional[List[Dict[str, Any]]]:
-    """Turn-marker stream → normalized entries, or None for a plain Markdown
-    file (b17 external import keeps its single-user-turn fallback).
-
-    A present ``aisc:entry`` marker that cannot be parsed is corruption, not
-    plain Markdown: raise instead of silently flattening the comment into a
-    user turn (b29 round-trip must never lose the stream that way)."""
-    matches = list(_ENTRY_MARKER_RE.finditer(markdown))
-    if not matches:
-        if "<!--aisc:entry" in markdown:
-            raise CliError(
-                message="Corrupted AISC turn marker in Markdown",
-                exit_code=2,
-                error_code=ERROR_INVALID_AGENT,
-            )
-        return None
-    entries: List[Dict[str, Any]] = []
-    for index, match in enumerate(matches):
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(markdown)
-        body = markdown[match.end():end]
-        if body.endswith("\n\n"):
-            body = body[:-2]
-        try:
-            meta = json.loads(match.group(1))
-        except (ValueError, TypeError):
-            raise CliError(
-                message="Corrupted AISC turn marker in Markdown",
-                exit_code=2,
-                error_code=ERROR_INVALID_AGENT,
-            )
-        if not isinstance(meta, dict):
-            raise CliError(
-                message="Corrupted AISC turn marker in Markdown",
-                exit_code=2,
-                error_code=ERROR_INVALID_AGENT,
-            )
-        # Drop the visible attachment rows emitted after the text; the marker
-        # already carries the same attachments, so text stays body-only.
-        visible = "\n\n".join(
-            _attachment_line(a, workspace) for a in meta.get("attachments") or []
-            if isinstance(a, dict))
-        if visible:
-            if body == visible:
-                body = ""
-            elif body.endswith("\n\n" + visible):
-                body = body[:-(len(visible) + 2)]
-        meta["text"] = body
-        entries.append(meta)
-    return entries
-
-
-def _import_title(entries: Optional[List[Dict[str, Any]]], markdown: str) -> str:
+def _import_title(entries: List[Dict[str, Any]]) -> str:
     if entries:
         for entry in entries:
-            if entry.get("role") == "user" and (entry.get("text") or "").strip():
+            if entry.get("role") == "user" and entry.get("kind") != "skill" and (entry.get("text") or "").strip():
                 return sanitize_title(entry["text"])
         for entry in entries:
+            if entry.get("kind") == "skill":
+                return sanitize_title(entry["name"])
             if (entry.get("text") or "").strip():
                 return sanitize_title(entry["text"])
-    return sanitize_title(markdown)
+    return UNREADABLE_TITLE
 
 
 def import_conversation_markdown(workspace: str, markdown: str, *,
                             agent: str = "claude", title: str = "") -> Dict[str, Any]:
-    """b17 (T5): import an external Markdown work record as a new unfiled
-    conversation.
-
-    b29 (D-21 full fidelity): AISC-exported Markdown carries invisible turn
-    markers; they are rebuilt into the same normalized turn stream so the
-    preview (``RecordContent`` + ``recordMarkdown`` over the transcript)
-    renders identically. A plain external Markdown file keeps the b17
-    single-user-turn fallback. The provider never owns this file, so it is
-    display + list compatible only (no live resume)."""
+    """Save a normalized, display-only copy outside both provider trees."""
     if agent not in _AGENTS:
         raise CliError(
             message=f"Unsupported agent: {agent}",
@@ -1675,37 +1615,37 @@ def import_conversation_markdown(workspace: str, markdown: str, *,
         raise CliError(
             message="Markdown content is empty",
             exit_code=2,
-            error_code=ERROR_INVALID_AGENT,
+            error_code="AISC_ERR_USAGE",
         )
     ws_dir = _workspace_dir(workspace)
-    base = ws_dir / agent / ("projects" if agent == "claude" else "sessions")
-    base.mkdir(parents=True, exist_ok=True)
     conversation_id = str(uuid.uuid4())
-    now = datetime.now(timezone.utc)
-    ts = now.isoformat()
-    entries = _parse_exported_entries(markdown, workspace)
+    ts = datetime.now(timezone.utc).isoformat()
+    try:
+        entries = decode_entries(markdown, workspace, _input_text)
+    except (KeyError, ValueError, TypeError, IndexError, RecursionError):
+        raise CliError("Corrupted AISC turn marker in Markdown", 2, "AISC_ERR_USAGE") from None
     if entries is None:
-        lines = [{
-            "type": "user",
-            "message": {"role": "user", "content": [{"type": "text", "text": markdown}]},
-            "timestamp": ts,
-        }]
+        entries = [_input_entry("markdown", ts, original=_input_text(markdown))]
+    path = _copy_path(ws_dir, agent, conversation_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    try:
+        with temporary.open("x", encoding="utf8", newline="\n") as out:
+            positions = {}
+            for entry in entries:
+                row = {"timestamp": ts, "entry": entry}
+                if "_id" in entry and "input" in entry:
+                    positions[entry["_id"]] = out.tell()
+                if "_owner_id" in entry:
+                    row["owner_offset"] = positions[entry["_owner_id"]]
+                out.write(json.dumps(row, ensure_ascii=False) + "\n")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    if title.strip():
+        display_title = rename_conversation(workspace, conversation_id, agent, title)["title"]
     else:
-        build = _claude_entry_line if agent == "claude" else _codex_entry_line
-        lines = [build(entry) for entry in entries]
-        for line in lines:
-            line.setdefault("timestamp", ts)
-    if agent == "codex":
-        # Codex ids are derived from the rollout filename, so an imported
-        # record must use the native shape to be listable/resumable-checkable.
-        filename = f"rollout-{now.strftime('%Y-%m-%dT%H-%M-%S')}-{conversation_id}.jsonl"
-    else:
-        filename = f"{conversation_id}.jsonl"
-    (base / filename).write_text(
-        "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines),
-        encoding="utf-8",
-    )
-    display_title = sanitize_title(title) if title.strip() else _import_title(entries, markdown)
+        display_title = _import_title(entries)
     return {"conversation_id": conversation_id, "agent": agent, "title": display_title}
 
 
@@ -1724,7 +1664,12 @@ def _pair_entries(entries, base: int = 0) -> list[dict]:
                     call["result_attachments"] = entry["attachments"]
                 entry["consumed"] = True
     rendered = [e for e in entries if not e.get("consumed")]
+    owners = {}
     for i, entry in enumerate(rendered, base):
+        if "_id" in entry:
+            owners[entry.pop("_id")] = entry
+        if "_owner_id" in entry:
+            entry["_owner"] = owners.get(entry.pop("_owner_id"))
         entry["ordinal"] = i
         owner = entry.pop("_owner", None)
         if owner and "ordinal" in owner:
@@ -1778,6 +1723,7 @@ def _linked_start(fh, start: int, stop: int) -> int:
         return start
     fh.seek(start)
     links = set()
+    copy_start = start
     for _ in range(16):
         if fh.tell() >= stop:
             break
@@ -1787,6 +1733,8 @@ def _linked_start(fh, start: int, stop: int) -> int:
             continue
         if not isinstance(row, dict):
             continue
+        if fh.name.endswith(".record") and isinstance(row.get("owner_offset"), int):
+            copy_start = min(copy_start, max(0, row["owner_offset"]))
         payload = row.get("payload")
         payload = payload if isinstance(payload, dict) else {}
         item = payload.get("item")
@@ -1798,8 +1746,18 @@ def _linked_start(fh, start: int, stop: int) -> int:
                     if value := _identifier(obj.get(key)):
                         links.add(value)
     if not links:
-        return start
+        return copy_start
     pos = max(0, start - 2 * _WINDOW)
+    # The overlap can land in the middle of a single long input. Include
+    # the start of that row so a following skill still finds its owner.
+    while pos:
+        left = max(0, pos - _WINDOW)
+        fh.seek(left)
+        boundary = fh.read(pos - left).rfind(b"\n")
+        pos = left
+        if boundary != -1:
+            pos += boundary + 1
+            break
     fh.seek(pos)
     overlap = fh.read(start - pos)
     for link in links:
