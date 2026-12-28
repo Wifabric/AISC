@@ -1,6 +1,6 @@
-# b2 · blocked-at-gate · 等待主开发正式宣布开批
+# b2 · blocked-at-gate · 等待主开发选择实施流程
 
-[D-191](DECISION.md#L637) 八项范围已确认。[D-192](DECISION.md#L658) 已逐项核对主开发原话，U-113 已解决。核对[开批清单](batches/b2/INTAKE.md#开批清单)及步骤，下一步为 start-batch。尚未宣布开批或选择流程，不执行仓库 batch-start。
+[D-191](DECISION.md#L637) 八项范围已确认。[D-192](DECISION.md#L658) 已逐项核对主开发原话，U-113 已解决。[D-193](DECISION.md#L680) 已按[开批清单](batches/b2/INTAKE.md#开批清单)正式开批。待主开发明确选择 Matt、自定义或其他成熟流程。流程及后续规格和工单确认完成前不执行仓库 batch-start。
 
 ## b1 · incomplete · 已跳过剩余验收
 
