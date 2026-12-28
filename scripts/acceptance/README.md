@@ -91,6 +91,7 @@ pwsh -File scripts/acceptance/vm/readiness.ps1 -Version $version > "$out/readine
 内部候选和 Preview 都需要专用 Windows x64 来宾、本地控制台、独立的 Docker Desktop Linux 引擎和独立测试账号。清洁基线内预装 WSL2、WebView2、Git、PowerShell 7、Node 22、Python 3.11+、测试依赖与 workbench 的 npm ci。禁用共享剪贴板、文件夹和驱动器重定向。禁止将开发机或已有个人虚拟机用作基线。
 
 - Hyper-V 使用关闭状态的第 2 代专用基线。断开虚拟交换机、卸载 ISO 后建立离线检查点。用 [clone-hyperv.ps1](vm/clone-hyperv.ps1) 指定基线 ID、检查点及全新目录，先加 -WhatIf，复核后再创建。核对新 ID、磁盘位置和断网状态，只用基本会话。
+- 创建时仍须预留导出和导入两份磁盘空间。脚本确认新虚拟机关机、配置和磁盘均位于本次 guest、磁盘数量匹配且每块盘独立可用后，自动清理本次 export。校验失败时保留现场。若清理中断，先复核剩余文件与磁盘引用，不要对父目录递归清理。日后退役 guest 需单独核对证据和授权。
 - 内部构建保留原始 candidate.json 和安装包，清单摘要、提交、运行号和轮次从 Actions 独立取得。用 [guest.ps1](vm/guest.ps1) 传 -ManifestSha256、-Commit、-RunId、-RunAttempt 及来宾预检参数，先运行 -Scenario Preflight。实际安装还需 -Decision 指向本候选 guest 授权，范围为场景名、冒号和斜杠形式安装路径，不生成 Preview 标签。2.2.3 起 ImageRetry 使用已安装前版、保留合成工作区、无 super-claude:latest 的基线，确认卸载后另行安装，记录首次构建失败及重试结果。
 - Preview 继续核验标签和摘要。2.2.3 起也要按卸载、重装分步核对。恢复探针仍需隔离剪贴板和同包安装。
 

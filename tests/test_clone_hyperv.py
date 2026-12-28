@@ -30,6 +30,8 @@ $point = [pscustomobject]@{VMId=$id; Name='Clean'; State='Off'}
 $clone = [pscustomobject]@{
     Id=[guid]::NewGuid(); State='Off'; AutomaticStartAction='Start'
     Name=$baseline.Name; DynamicMemoryEnabled=$true; Nested=$false
+    Path="$PSScriptRoot\clone\guest"; AutomaticCheckpointsEnabled=$false
+    SnapshotFileLocation="$PSScriptRoot\clone\guest"; SmartPagingFilePath="$PSScriptRoot\clone\guest"
 }
 function Get-VM { param($Id) if ($Id -eq $clone.Id) { $clone } else { $baseline } }
 if ($Case -eq 'running') { $point.State='Running' }
@@ -52,13 +54,30 @@ function Get-VMHardDiskDrive {
     [pscustomobject]@{
         Path=$file; SupportPersistentReservations=($Case -eq 'shared')
     }
+    if ($VMSnapshot -and $Case -eq 'missing') {
+        [pscustomobject]@{Path="$PSScriptRoot\baseline\other.vhdx"; SupportPersistentReservations=$false}
+    }
 }
 function Export-VMSnapshot {
     param($VMSnapshot, $Path)
-    if ($Case -notin 'ok','reused','failed','outside' -or $VMSnapshot -ne $point) {
+    if ($Case -notin 'ok','reused','failed','outside','linked','invalid','extra','redirect',
+        'config','attached','import','missing','changed' -or $VMSnapshot -ne $point) {
         throw 'Unexpected export'
     }
     New-Item -ItemType File -Path "$Path\AISC-QA-Win11\Virtual Machines\guest.vmcx" -Force | Out-Null
+    New-Item -ItemType File -Path "$Path\AISC-QA-Win11\Virtual Hard Disks\os.vhdx" -Force | Out-Null
+}
+function Get-VHD {
+    param($Path)
+    $exported = $Path.StartsWith("$target\export\")
+    [pscustomobject]@{
+        Path=$Path; VhdType='Dynamic'; Attached=($exported -and $Case -eq 'attached')
+        ParentPath=if (!$exported -and $Case -eq 'linked') { "$target\export\AISC-QA-Win11\Virtual Hard Disks\os.vhdx" }
+    }
+}
+function Test-VHD {
+    param($Path)
+    (Test-Path -LiteralPath $Path -PathType Leaf) -and $Case -ne 'invalid'
 }
 function Import-VM {
     param($Path,[switch]$Copy,[switch]$GenerateNewId,$VirtualMachinePath,$VhdDestinationPath,
@@ -68,6 +87,14 @@ function Import-VM {
         if (!$dir.StartsWith("$target\")) { throw 'Storage outside clone' }
     }
     if ($Case -eq 'reused') { return $baseline }
+    if ($Case -eq 'import') { throw 'Import failed' }
+    if ($Case -eq 'config') { $clone.Path="$target\export" }
+    if ($Case -eq 'extra') { Set-Content "$target\export\keep.txt" 'unexpected' }
+    if ($Case -eq 'changed') { Set-Content -LiteralPath $Path -Value 'changed after export' }
+    if ($Case -eq 'redirect') {
+        New-Item -ItemType Junction -Path "$target\export\redirect" -Target $VirtualMachinePath | Out-Null
+    }
+    Set-Content -LiteralPath "$VhdDestinationPath\os.vhdx" -Value 'independent'
     $clone
 }
 function Rename-VM {
@@ -126,6 +153,9 @@ def test_offline_clone_is_unique_and_isolation_is_checked(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "AISC-disposable-" in result.stdout
     assert "basic session" in result.stdout
+    assert not (tmp_path / "clone/export").exists()
+    assert (tmp_path / "clone/guest/disks/os.vhdx").read_text().strip() == "independent"
+    assert (tmp_path / "host.ps1").is_file()
 
 
 @pytest.mark.parametrize(("case", "message"), [
@@ -136,3 +166,24 @@ def test_invalid_import_is_never_reported_ready(tmp_path, case, message):
     result = run(tmp_path, case)
     assert result.returncode != 0
     assert message in result.stderr, result.stderr
+    assert (tmp_path / "clone/export/AISC-QA-Win11/Virtual Hard Disks/os.vhdx").is_file()
+
+
+@pytest.mark.parametrize(("case", "message"), [
+    ("linked", "standalone"), ("invalid", "standalone"), ("extra", "Unexpected file"),
+    ("redirect", "Unexpected link"), ("config", "isolation check failed"),
+    ("attached", "still in use"), ("import", "Import failed"),
+    ("missing", "disk count"), ("changed", "contents changed"),
+])
+def test_export_retained_when_copy_or_cleanup_is_unsafe(tmp_path, case, message):
+    result = run(tmp_path, case)
+    assert result.returncode != 0, result.stdout
+    assert "Offline clone" not in result.stdout
+    assert message in result.stderr, result.stderr
+    export = tmp_path / "clone/export"
+    assert (export / "AISC-QA-Win11/Virtual Hard Disks/os.vhdx").is_file()
+    assert (export / "AISC-QA-Win11/Virtual Machines/guest.vmcx").is_file()
+    if case != "import":
+        assert (tmp_path / "clone/guest/disks/os.vhdx").read_text().strip() == "independent"
+    if case == "extra":
+        assert (export / "keep.txt").read_text().strip() == "unexpected"
