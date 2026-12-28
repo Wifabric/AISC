@@ -32,13 +32,13 @@ from functools import lru_cache
 from collections import OrderedDict, deque
 import os
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from aisc.application.conversation_markdown import (
-    _attachment_line, decode_entries, encode_entry,
+    _attachment_line, copy_entry, decode_entries, encode_entry,
 )
 from aisc.application.data_root import DataRootResolver
 from aisc.domain.models import CliError
@@ -317,7 +317,10 @@ def _scan_file(path: Path, agent: str, head_only: bool, start: int = 0) -> _File
                     state.first_ts = ts
                 state.last_ts = ts
             if state.imported:
-                item = obj["entry"]
+                item = copy_entry(obj, _input_text)
+                if item is None:
+                    state.malformed_seen = True
+                    continue
                 if item["role"] == "user":
                     state.user_messages += 1
                     if item["kind"] == "skill":
@@ -1134,6 +1137,12 @@ def _merge_codex_input(owner: dict, entry: dict) -> None:
             info["reconstruction"] = "missing"
             # Only aligned lists establish positional correspondence. Keep
             # the more complete view when one side is a partial event.
+        if existing and len(existing) == len(supplement):
+            supplement = list(supplement)
+            for i, (prior, candidate) in enumerate(zip(existing, supplement)):
+                if prior.get("url") and not candidate.get("url"):
+                    supplement[i] = prior
+                    info["reconstruction"] = "missing"
         if len(existing) <= len(supplement):
             if len(existing) != len(supplement):
                 info.pop("parts", None)
@@ -1480,16 +1489,39 @@ def _conversation_path(workspace: str, conversation_id: str, agent: str) -> Path
     return path
 
 
-def _conversation_entries(path: Path, agent: str, start: int = 0, end: Optional[int] = None) -> Iterator[Optional[Dict[str, Any]]]:
+def _conversation_entries(path: Path, agent: str, start: int = 0, end: Optional[int] = None,
+                          links: Optional[_SkillLinks] = None) -> Iterator[Optional[Dict[str, Any]]]:
     """Read the provider stream once. None marks a malformed JSON line."""
     def extract(obj):
         for entry in _READ_EXTRACTORS[agent](obj):
-            for key in ("text", "name", "phase", "call_id", "ts"):
+            if (call := entry.get("call_id")) and (safe := _input_text(call)) != call:
+                entry["_private_call"] = call
+                entry["call_id"] = safe
+            for key in ("text", "name", "phase", "ts"):
                 if isinstance(entry.get(key), str):
                     entry[key] = _input_text(entry[key])
             yield entry
 
     history = _history(path, agent, start)
+
+    def render(obj):
+        if path.suffix == ".record":
+            yield copy_entry(obj, _input_text)
+        elif agent == "codex":
+            yield from history.read(obj)
+            if not _codex_user_response(obj):
+                yield from extract(obj)
+        elif obj.get("type") == "user" and not obj.get("isCompactSummary"):
+            yield from history.read(obj)
+            msg = obj.get("message")
+            content = msg.get("content") if isinstance(msg, dict) else None
+            if isinstance(content, list):
+                tools = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"]
+                if tools:
+                    yield from extract({**obj, "message": {"role": "user", "content": tools}})
+        else:
+            yield from extract(obj)
+
     try:
         fh = path.open("rb")
     except OSError as e:
@@ -1501,7 +1533,8 @@ def _conversation_entries(path: Path, agent: str, start: int = 0, end: Optional[
     with fh:
         fh.seek(start)
         while end is None or fh.tell() < end:
-            raw = fh.readline(-1 if end is None else end - fh.tell())
+            pos = fh.tell()
+            raw = fh.readline(-1 if end is None else end - pos)
             if not raw:
                 break
             line = raw.decode("utf8", errors="replace").strip()
@@ -1514,26 +1547,18 @@ def _conversation_entries(path: Path, agent: str, start: int = 0, end: Optional[
                 continue
             if not isinstance(obj, dict):
                 continue
-            if path.suffix == ".record":
-                yield obj["entry"]
-            elif agent == "codex":
-                yield from history.read(obj)
-                if not _codex_user_response(obj):
-                    yield from extract(obj)
-            elif obj.get("type") == "user" and not obj.get("isCompactSummary"):
-                yield from history.read(obj)
-                msg = obj.get("message")
-                content = msg.get("content") if isinstance(msg, dict) else None
-                if isinstance(content, list):
-                    tools = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"]
-                    if tools:
-                        yield from extract({**obj, "message": {"role": "user", "content": tools}})
-            else:
-                yield from extract(obj)
+            for index, entry in enumerate(render(obj)):
+                if links is not None and entry:
+                    entry["_pos"] = pos + index
+                    if index == 0 and pos in links.owners:
+                        entry.pop("_owner", None)
+                        entry.pop("_owner_id", None)
+                    if index == 0 and pos in links.skills and "input" in entry:
+                        entry["input"]["skills"] = list(links.skills[pos])
+                yield entry
 
 
-def _export_window(path: Path, agent: str, workspace: str, start: int, end: int,
-                   sequence: int) -> tuple[str, int, int]:
+def _export_batch(path, agent, start, end, links):
     """Finish pending event/response and command/skill links before formatting."""
     with path.open("rb") as fh:
         fh.seek(min(start + _WINDOW, end))
@@ -1545,15 +1570,43 @@ def _export_window(path: Path, agent: str, workspace: str, start: int, end: int,
             stop = fh.tell()
             if stop == end:
                 break
-            split = _linked_start(path, stop, end)
+            split = _linked_start(path, stop, end, agent)
             if split > start:
                 stop = split
                 break
             fh.seek(stop)
-    entries = [e for e in _conversation_entries(path, agent, start, stop) if e]
+    return stop, [e for e in _conversation_entries(path, agent, start, stop, links) if e]
+
+
+def _export_window(path: Path, agent: str, workspace: str, start: int, end: int,
+                   sequence: int) -> tuple[str, int, int]:
+    links = _window_skills(path, agent, end)
+    stop, entries = _export_batch(path, agent, start, end, links)
     parts = []
+    # Distinct sensitive call IDs must not collapse into the same marker on
+    # re-import. Only a document-local sequence number survives serialization.
+    private_calls = {}
     for entry in entries:
+        if call := entry.pop("_private_call", None):
+            entry["call_id"] = private_calls.setdefault(call, f"[REDACTED]#{sequence}")
         entry["_id"] = sequence
+        if links is not None:
+            pos = entry.pop("_pos")
+            if pos in links.skills and "input" in entry:
+                links.export_ids[pos] = sequence
+            if pos in links.owners:
+                origin = links.owners[pos]
+                if origin not in links.export_ids:
+                    # A cursor can resume in a fresh serve process.
+                    offset = number = 0
+                    while offset <= origin:
+                        offset, previous = _export_batch(path, agent, offset, end, links)
+                        for row in previous:
+                            if row["_pos"] in links.skills and "input" in row:
+                                links.export_ids[row["_pos"]] = number
+                            number += 1
+                if origin in links.export_ids:
+                    entry["_owner_id"] = links.export_ids[origin]
         if owner := entry.pop("_owner", None):
             entry["_owner_id"] = owner["_id"]
         parts.append(encode_entry(entry, workspace, _input_text))
@@ -1789,10 +1842,11 @@ def _pair_entries(entries, base: int = 0) -> list[dict]:
     # unpaired results stay standalone so nothing is silently dropped.
     open_calls: Dict[str, Dict[str, Any]] = {}
     for entry in entries:
-        if entry["kind"] == "tool_use" and entry.get("call_id"):
-            open_calls[entry["call_id"]] = entry
-        elif entry["kind"] == "tool_result" and entry.get("call_id"):
-            call = open_calls.get(entry["call_id"])
+        key = entry.pop("_private_call", entry.get("call_id"))
+        if entry["kind"] == "tool_use" and key:
+            open_calls[key] = entry
+        elif entry["kind"] == "tool_result" and key:
+            call = open_calls.get(key)
             if call is not None and "result" not in call:
                 call["result"] = entry.pop("text")
                 if entry.get("attachments"):
@@ -1805,6 +1859,7 @@ def _pair_entries(entries, base: int = 0) -> list[dict]:
             owners[entry.pop("_id")] = entry
         if "_owner_id" in entry:
             entry["_owner"] = owners.get(entry.pop("_owner_id"))
+        i = entry.pop("_pos", i)
         entry["ordinal"] = i
         owner = entry.pop("_owner", None)
         if owner and "ordinal" in owner:
@@ -1849,63 +1904,153 @@ def _segment(entry: dict, cursor: _HistoryCursor) -> dict:
 _WINDOW = 512 * 1024
 
 
-_LINK_FIELDS = (b'"turn_id"', b'"promptId"', b'"parentUuid"', b'"parent_id"',
-                b'"message_id"', b'"parent_message_id"', b'"call_id"', b'"owner_offset"',
-                b'"uuid"', b'"id"', b'"session_meta"')
+@dataclass
+class _SkillLinks:
+    """Sparse offsets only. A distant skill never pulls intervening rows
+    into a preview or export window."""
+    owners: dict[int, int] = field(default_factory=dict)
+    skills: dict[int, list] = field(default_factory=dict)
+    export_ids: dict[int, int] = field(default_factory=dict)
+
+    def attach(self, owner, pos, name):
+        self.owners[pos] = owner
+        self.skills.setdefault(owner, []).append({"name": name, "ordinal": pos})
+
+
+_SKILL_MARKERS = (b'"isMeta"', b'Base directory for this skill:')
+_CLAUDE_ID = re.compile(rb'"(?:uuid|promptId)"\s*:\s*"([^"]*)"')
+
+
+def _candidate_rows(path, end, markers):
+    """Skip blocks with no possible links, even when every row has a UUID."""
+    with path.open("rb") as fh:
+        start = 0
+        while start < end:
+            data = fh.read(min(_WINDOW, end - start))
+            if not data:
+                raise CliError("Transcript changed during read", 3, ERROR_UNRESUMABLE)
+            if not data.endswith(b"\n") and start + len(data) < end:
+                data += fh.readline(end - start - len(data))
+            if not any(marker in data for marker in markers):
+                start += len(data)
+                continue
+            for raw in data.splitlines(keepends=True):
+                pos, start = start, start + len(raw)
+                if any(marker in raw for marker in markers):
+                    yield pos, raw
 
 
 @lru_cache(maxsize=8)
-def _link_ranges(path: Path, revision: str, end: int) -> list[tuple[int, int]]:
+def _skill_links(path, revision, end):
+    links = _SkillLinks()
+    if path.suffix == ".record":
+        for pos, raw in _candidate_rows(path, end, (b'"owner_offset"',)):
+            try:
+                row = json.loads(raw)
+                owner = row["owner_offset"]
+                entry = copy_entry(row, _input_text)
+                if type(owner) is int and 0 <= owner < pos and entry and entry["kind"] == "skill":
+                    links.attach(owner, pos, entry["name"])
+            except (ValueError, TypeError, KeyError):
+                continue
+        return links
+
+    # Collect only identifiers actually referenced by skill rows. Normal
+    # parentUuid chains describe conversation ancestry, not skill ownership.
+    targets, children = set(), {}
+    for pos, raw in _candidate_rows(path, end, _SKILL_MARKERS):
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            continue
+        entry = _claude_input(obj, summary=True) if isinstance(obj, dict) else None
+        if entry and entry["kind"] == "skill":
+            ref = (_identifier(obj.get("parentUuid")) or _identifier(obj.get("uuid"))
+                   or _identifier(obj.get("promptId")))
+            if ref:
+                targets.add(ref.encode("utf8"))
+            if not obj.get("parentUuid") and (prompt := _identifier(obj.get("promptId"))):
+                targets.add(prompt.encode("utf8"))
+            children[pos] = entry["name"]
+    if not targets:
+        return links
+
+    owners = {}
+    for pos, raw in _candidate_rows(path, end, (b'"uuid"', b'"promptId"', b'"parentUuid"')):
+        if pos not in children and not any(value in targets or b"\\" in value
+                                           for value in _CLAUDE_ID.findall(raw)):
+            continue
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        session = (_identifier(obj.get("sessionId")), _identifier(obj.get("session_id")))
+        uid = _identifier(obj.get("uuid"))
+        prompt = _identifier(obj.get("promptId"))
+        if pos in children:
+            parent = _identifier(obj.get("parentUuid"))
+            owner = owners.get((session, "uuid", parent or uid))
+            if owner is None and not parent and prompt:
+                owner = owners.get((session, "prompt", prompt))
+            if owner is not None:
+                links.attach(owner, pos, children[pos])
+                if uid:
+                    owners[session, "uuid", uid] = owner
+        elif (entry := _claude_input(obj, summary=True)) and (
+            entry["input"]["command"] or entry["input"]["originalText"] is not None
+        ):
+            for key, value in (("uuid", uid), ("prompt", prompt)):
+                if value and value.encode("utf8") in targets:
+                    owners[session, key, value] = pos
+    return links
+
+
+_LINK_FIELDS = (b'"turn_id"', b'"parent_id"', b'"message_id"', b'"parent_message_id"',
+                b'"call_id"', b'"id"', b'"session_meta"')
+
+
+@lru_cache(maxsize=8)
+def _link_ranges(path: Path, revision: str, end: int, agent: str) -> list[tuple[int, int]]:
     """Index possible JSONL joins, not message bodies. Each interval is a
     range of unsafe split points. Provider parsing still decides ownership.
     """
     first, ranges = {}, []
     session = ""
-    with path.open("rb") as fh:
-        start = 0
-        while start < end:
-            raw = fh.readline(end - start)
-            if not raw:
-                raise CliError("Transcript changed during read", 3, ERROR_UNRESUMABLE)
-            pos, start = start, start + len(raw)
-            if not any(field in raw for field in _LINK_FIELDS):
+    fields = _COMMAND_MARKERS if agent == "claude" else _LINK_FIELDS
+    for pos, raw in _candidate_rows(path, end, fields):
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        payload = row.get("payload")
+        payload = payload if isinstance(payload, dict) else {}
+        if row.get("type") == "session_meta":
+            session = _identifier(payload.get("id")) or _identifier(payload.get("session_id"))
+            continue
+        scope = (_identifier(payload.get("session_id")) or _identifier(row.get("session_id"))
+                 or _identifier(payload.get("thread_id")) or _identifier(row.get("sessionId")) or session)
+        for obj in (row, payload, payload.get("item"), payload.get("internal_chat_message_metadata_passthrough")):
+            if not isinstance(obj, dict):
                 continue
-            try:
-                row = json.loads(raw)
-            except ValueError:
-                continue
-            if not isinstance(row, dict):
-                continue
-            if path.suffix == ".record":
-                origin = row.get("owner_offset")
-                if isinstance(origin, int) and 0 <= origin < pos:
-                    ranges.append((origin, pos))
-                row = row.get("entry", {})
-            payload = row.get("payload")
-            payload = payload if isinstance(payload, dict) else {}
-            if row.get("type") == "session_meta":
-                session = _identifier(payload.get("id")) or _identifier(payload.get("session_id"))
-                continue
-            scope = (_identifier(payload.get("session_id")) or _identifier(row.get("session_id"))
-                     or _identifier(payload.get("thread_id")) or _identifier(row.get("sessionId")) or session)
-            for obj in (row, payload, payload.get("item"), payload.get("internal_chat_message_metadata_passthrough")):
-                if not isinstance(obj, dict):
+            for key in ("turn_id", "promptId", "uuid", "id", "message_id", "call_id",
+                        "parentUuid", "parent_id", "parent_message_id"):
+                if not (value := _identifier(obj.get(key))):
                     continue
-                for key in ("turn_id", "promptId", "uuid", "id", "message_id", "call_id",
-                            "parentUuid", "parent_id", "parent_message_id"):
-                    if not (value := _identifier(obj.get(key))):
-                        continue
-                    # The normal Claude assistant ancestry is not an input
-                    # association. Only user records own skills or arguments.
-                    if key in ("uuid", "parentUuid") and row.get("type") != "user":
-                        continue
-                    if key.startswith("parent"):
-                        origin = first.get((scope, "message", value), pos)
-                    else:
-                        group = "message" if key in ("id", "uuid", "message_id") else key
-                        origin = first.setdefault((scope, group, value), pos)
-                    if origin < pos:
-                        ranges.append((origin, pos))
+                # The normal Claude assistant ancestry is not an input
+                # association. Only user records own skills or arguments.
+                if key in ("uuid", "parentUuid") and row.get("type") != "user":
+                    continue
+                if key.startswith("parent"):
+                    origin = first.get((scope, "message", value), pos)
+                else:
+                    group = "message" if key in ("id", "uuid", "message_id") else key
+                    origin = first.setdefault((scope, group, value), pos)
+                if origin < pos:
+                    ranges.append((origin, pos))
     merged = []
     for left, right in sorted(ranges):
         if merged and left <= merged[-1][1]:
@@ -1915,10 +2060,21 @@ def _link_ranges(path: Path, revision: str, end: int) -> list[tuple[int, int]]:
     return merged
 
 
-def _linked_start(path: Path, start: int, end: int) -> int:
+_COMMAND_MARKERS = (b'"command"', b'"arguments"', b"<command-name>", b"<command-args>")
+
+
+def _window_skills(path, agent, end):
+    if end > _WINDOW and (agent == "claude" or path.suffix == ".record"):
+        return _skill_links(path, _revision(path, path.stat()), end)
+    return None
+
+
+def _linked_start(path: Path, start: int, end: int, agent: str) -> int:
+    if path.suffix == ".record":
+        return start
     if not start:
         return 0
-    ranges = _link_ranges(path, _revision(path, path.stat()), end)
+    ranges = _link_ranges(path, _revision(path, path.stat()), end, agent)
     index = bisect_left(ranges, (start,)) - 1
     if index >= 0 and start <= ranges[index][1]:
         return ranges[index][0]
@@ -1932,6 +2088,8 @@ def _window(path: Path, agent: str, stop: int) -> tuple[int, list[dict], int]:
     until at least that last row is complete, without copying the prefix.
     """
     start = stop
+    end = path.stat().st_size
+    links = None
     with path.open("rb") as fh:
         while start:
             pos = max(0, start - _WINDOW)
@@ -1948,11 +2106,23 @@ def _window(path: Path, agent: str, stop: int) -> tuple[int, list[dict], int]:
         if start:
             fh.seek(start)
             window = fh.read(stop - start)
-            if any(field in window for field in _LINK_FIELDS):
-                start = _linked_start(path, start, path.stat().st_size)
+            fields = _COMMAND_MARKERS if agent == "claude" else _LINK_FIELDS
+            if any(field in window for field in fields):
+                start = _linked_start(path, start, end, agent)
+            if stop < end or any(marker in window for marker in (*_SKILL_MARKERS, b'"owner_offset"')):
+                links = _window_skills(path, agent, end)
+                if links and start in links.owners:
+                    # Include a directly adjacent owner even if its single
+                    # input exceeds the window. Never expand across a gap.
+                    origin = links.owners[start]
+                    fh.seek(origin)
+                    if len(fh.readline(start - origin)) == start - origin:
+                        start = origin
             del window
+    if not start and stop < end:
+        links = _window_skills(path, agent, end)
     entries, malformed = [], 0
-    for item in _conversation_entries(path, agent, start, stop):
+    for item in _conversation_entries(path, agent, start, stop, links):
         if item is None:
             malformed += 1
         else:

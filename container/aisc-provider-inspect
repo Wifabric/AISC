@@ -178,7 +178,7 @@ def _inspect_claude(ctx: Dict[str, Any], cc_dir: str) -> Dict[str, Any]:
 def _inspect_codex(ctx: Dict[str, Any], cc_dir: str) -> Dict[str, Any]:
     row = _current_provider(os.path.join(cc_dir, "cc-switch.db"), AGENT_CODEX)
     try:
-        settings = json.loads(row["settings_config"] or "{}") if row else {}
+        settings = json.loads(row["settings_config"]) if row else {}
     except (TypeError, ValueError):
         settings = None
     sc = settings if isinstance(settings, dict) else {}

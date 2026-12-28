@@ -997,17 +997,19 @@ class SwitchTests(AdapterTestCase):
         marker.write_text('{"tokens":{"id_token":"sample"}}')
         seed_provider(self.dir, "codex-official", {}, agent="codex")
         seed_provider(self.dir, "default", {}, agent="codex", is_current=True)
-        with catalog_test_db(self.dir / "cc-switch.db") as db:
-            db.execute("UPDATE providers SET settings_config='{' WHERE id='default'")
-        rows = A.op_list("codex")
-        self.assertEqual({r["id"]: r["is_current"] for r in rows},
-                         {"default": True, "codex-official": False})
-        with self.assertRaises(A.AdapterError):
-            A.op_switch("codex", "official")
-        self.assertTrue(marker.exists())
-        self.assertFalse(self.cli.calls)
-        with catalog_test_db(self.dir / "cc-switch.db") as db:
-            self.assertEqual(db.execute("SELECT settings_config FROM providers WHERE id='default'").fetchone()[0], "{")
+        for raw in ('{', '', '{"config":false}', '{"config":null}', '{"config":[]}', '{"auth":false}'):
+            with self.subTest(raw=raw):
+                with catalog_test_db(self.dir / "cc-switch.db") as db:
+                    db.execute("UPDATE providers SET settings_config=? WHERE id='default'", (raw,))
+                rows = A.op_list("codex")
+                self.assertEqual({r["id"]: r["is_current"] for r in rows},
+                                 {"default": True, "codex-official": False})
+                with self.assertRaises(A.AdapterError):
+                    A.op_switch("codex", "official")
+                self.assertTrue(marker.exists())
+                self.assertFalse(self.cli.calls)
+                with catalog_test_db(self.dir / "cc-switch.db") as db:
+                    self.assertEqual(db.execute("SELECT settings_config FROM providers WHERE id='default'").fetchone()[0], raw)
 
     def test_manual_switch_disables_an_existing_failover_queue(self):
         seed_provider(self.dir, "a", CLAUDE_ENV, is_current=True)

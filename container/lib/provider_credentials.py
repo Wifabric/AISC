@@ -82,22 +82,29 @@ def sync_codex(db_path, pid, settings):
     settings["auth"] = updated["auth"]
 
 
+def valid_codex_settings(settings):
+    return (isinstance(settings, dict) and isinstance(settings.get("config", ""), str)
+            and isinstance(settings.get("auth", {}), dict))
+
+
 def official_codex_row(row):
-    if not row or row.get("invalid_settings"):
+    if not row or row.get("invalid_settings") or not valid_codex_settings(row.get("settings")):
         return False
     if row["id"] == "codex-official":
         return True
     if row["id"] != "default":
         return False
-    settings = row.get("settings") or {}
+    settings = row["settings"]
     try:
-        cfg = tomllib.loads(settings.get("config") or "")
+        cfg = tomllib.loads(settings.get("config", ""))
     except (ValueError, TypeError):
         return False
     # Upstream imports the native config as "default". Model names, profiles
     # and inactive provider definitions are valid parts of an official config.
-    if cfg.get("profile"):
-        profile = cfg.get("profiles", {}).get(cfg["profile"])
+    if "profile" in cfg:
+        if not isinstance(cfg["profile"], str) or not isinstance(cfg.get("profiles"), dict):
+            return False
+        profile = cfg["profiles"].get(cfg["profile"])
         if not isinstance(profile, dict):
             return False
         cfg = {**cfg, **profile}
@@ -131,6 +138,8 @@ def verify_launch(agent):
         for pid, raw, current in rows:
             settings = json.loads(raw)
             if agent == "codex":
+                if not valid_codex_settings(settings):
+                    raise ValueError("Invalid Codex settings")
                 fields = codex_fields(settings, pid)
                 if official_codex_row({"id": pid, "settings": settings}):
                     continue

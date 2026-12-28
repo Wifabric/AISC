@@ -224,13 +224,16 @@ def test_preview_redacts_attachments_tools_and_segmented_answers(history):
 
 @pytest.mark.parametrize("history", ["codex"], indirect=True)
 @pytest.mark.parametrize("reverse", [True, False])
-def test_partial_codex_attachment_supplement_keeps_both_images(history, reverse):
+@pytest.mark.parametrize("damaged", [False, True])
+def test_partial_codex_attachment_supplement_keeps_both_images(history, reverse, damaged):
     from aisc.application.conversation import conversation_markdown, import_conversation_markdown
     ws, path, agent, read = history
     records = [
         dict(type="event_msg", payload=dict(type="user_message", turn_id="x", message="ask", images=["a", "b"])),
         dict(type="response_item", payload=dict(type="message", role="user", turn_id="x", content=[
             dict(type="input_text", text="ask"), dict(type="input_image", url="a")]))]
+    if damaged:
+        records[1]["payload"]["content"].append(dict(type="input_image"))
     path.write_text("\n".join(map(json.dumps, reversed(records) if reverse else records)), encoding="utf8")
     cid = SESSION
     for target in ("claude", "codex"):
@@ -253,3 +256,87 @@ def test_long_input_keeps_interleaved_attachment_position(history):
     assert head["input"]["parts"] == [{"text": "x" * 65536}]
     tail, = read(head["next_segment"])["messages"]
     assert tail["input"]["parts"] == [{"text": "x"}, {"attachment": 0}, {"text": "after"}]
+
+
+def test_private_tool_ids_never_alias_after_redaction(history):
+    from aisc.application.conversation import conversation_markdown, import_conversation_markdown
+    ws, path, agent, read = history
+    rows = []
+    for call in (True, False):
+        for name in ("first", "second"):
+            key = "Bearer " + name
+            if agent == "codex":
+                item = (dict(type="function_call", call_id=key, name="run", arguments=name)
+                        if call else dict(type="function_call_output", call_id=key, output="ok " + name))
+                rows.append(dict(type="response_item", payload=item))
+            else:
+                item = (dict(type="tool_use", id=key, name="run", input=name)
+                        if call else dict(type="tool_result", tool_use_id=key, content="ok " + name))
+                rows.append(dict(type="assistant" if call else "user", message=dict(content=[item])))
+    path.write_text("\n".join(map(json.dumps, rows)), encoding="utf8")
+    cid = SESSION
+    for target in ("codex", "claude"):
+        messages = read_conversation(str(ws), cid, agent, cursor="latest")["messages"]
+        assert "Bearer" not in json.dumps(messages)
+        assert [m.get("result") for m in messages] == ["ok first", "ok second"]
+        doc = conversation_markdown(str(ws), cid, agent)["markdown"]
+        assert "Bearer" not in doc
+        cid = import_conversation_markdown(str(ws), doc, agent=target)["conversation_id"]
+        agent = target
+
+
+@pytest.mark.parametrize("history", ["claude"], indirect=True)
+def test_skill_owner_survives_more_than_eight_thousand_aliases(history):
+    from aisc.application.conversation import _skill_links, conversation_markdown, import_conversation_markdown
+    ws, path, agent, read = history
+    with path.open("w", encoding="utf8") as out:
+        def emit(content, **fields):
+            out.write(json.dumps(dict(type="user", message=dict(content=content), **fields)) + "\n")
+        emit("ask", uuid="origin")
+        for i in range(4051):
+            emit("x" * 250, uuid=f"u{i}", promptId=f"p{i}")
+        emit("Base directory for this skill: /demo\n\nold", parentUuid="origin", isMeta=True)
+    cid = SESSION
+    for _ in range(2):
+        messages = []
+        cursor = "latest"
+        while cursor:
+            page = read_conversation(str(ws), cid, agent, cursor=cursor, tail=100)
+            messages = page["messages"] + messages
+            cursor = page.get("earlier")
+        assert len(messages) == 4053
+        assert messages[0]["input"]["skills"] == [{"name": "demo", "ordinal": messages[-1]["ordinal"]}]
+        doc, cursor = "", "start"
+        while cursor:
+            if len(doc) > 1_000_000:
+                _skill_links.cache_clear()  # cursor resumed by a different serve process
+            chunk = conversation_markdown(str(ws), cid, agent, cursor)
+            doc += chunk["markdown"]
+            cursor = chunk.get("next")
+        assert doc.count('"_owner_id":0') == 1
+        cid = import_conversation_markdown(str(ws), doc, agent=agent)["conversation_id"]
+
+
+@pytest.mark.parametrize("history", ["claude"], indirect=True)
+@pytest.mark.parametrize("linked", [False, True])
+def test_uuid_preview_only_decodes_one_window_and_sparse_links(history, linked, monkeypatch):
+    _, path, _, read = history
+    with path.open("wb") as out:
+        for i in range(9000):
+            out.write((json.dumps(dict(type="user", uuid=f"u{i}", promptId=f"p{i}",
+                                       message=dict(content="x" * 1024))) + "\n").encode())
+        if linked:
+            out.write(json.dumps(dict(type="user", parentUuid="u0", isMeta=True,
+                                      message=dict(content="Base directory for this skill: /demo\n\nold"))).encode())
+    count = 0
+    loads = json.loads
+
+    def counted(*args, **kwargs):
+        nonlocal count
+        count += 1
+        return loads(*args, **kwargs)
+    monkeypatch.setattr(json, "loads", counted)
+    page = read()
+    assert len(page["messages"]) == 100
+    assert count < 600
+    assert page["total"] < 600

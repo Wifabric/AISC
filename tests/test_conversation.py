@@ -760,6 +760,31 @@ class TestConversationImport:
         assert "synthetic-demo" not in json.dumps(item)
         assert "synthetic-demo" not in conversation_markdown(str(ws), cid, "claude")["markdown"]
 
+    @pytest.mark.parametrize("parts", [["Bear", "er synthetic-demo"], ["unrelated", " split"]])
+    def test_old_copy_rechecks_parts_and_attachments(self, ws_env, parts):
+        from aisc.application.conversation import conversation_markdown, read_conversation
+        ws, root = ws_env
+        cid = import_conversation_markdown(str(ws), "[REDACTED]")["conversation_id"]
+        path = next(root.rglob("*.record"))
+        row = json.loads(path.read_text(encoding="utf8"))
+        entry = row["entry"]
+        entry["attachments"] = [dict(kind="file", name="Bearer synthetic-demo", url="Bearer synthetic-demo")]
+        entry["input"].update(originalText=None, reconstruction="reconstructed",
+                              parts=[{"text": parts[0]}, {"attachment": 0}, {"text": parts[1]}])
+        path.write_text(json.dumps(row) + "\n", encoding="utf8")
+        before = path.read_bytes()
+        for _ in range(2):
+            item, = read_conversation(str(ws), cid, "claude", cursor="latest")["messages"]
+            assert item["text"] == "[REDACTED]"
+            assert item["attachments"][0]["name"] == "[REDACTED]"
+            assert "synthetic-demo" not in json.dumps(item) and "unrelated" not in json.dumps(item)
+            if parts[0] == "Bear":
+                assert item["input"]["parts"][1] == {"attachment": 0}
+            doc = conversation_markdown(str(ws), cid, "claude")["markdown"]
+            assert "synthetic-demo" not in doc
+            cid = import_conversation_markdown(str(ws), doc)["conversation_id"]
+        assert path.read_bytes() == before
+
     def test_export_escapes_body_marker_and_redacts_all_projections(self, ws_env):
         from aisc.application.conversation import conversation_markdown, read_conversation
         ws, root = ws_env

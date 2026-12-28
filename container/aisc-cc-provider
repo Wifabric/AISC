@@ -46,7 +46,7 @@ from typing import Any, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import codex_home
 from provider_credentials import (
-    official_codex_row as _is_official_codex_row,
+    official_codex_row as _is_official_codex_row, valid_codex_settings,
     _selected_codex_provider, claude_key, codex_fields as _codex_provider_fields, sync_codex,
 )
 
@@ -189,8 +189,10 @@ def read_snapshot(agent: str) -> list[dict[str, Any]]:
     snapshot: list[dict[str, Any]] = []
     for pid, name, raw, is_current, sort_index, raw_meta, notes, website, icon, icon_color, category, queued in rows:
         try:
-            settings = json.loads(raw) if raw else {}
-        except json.JSONDecodeError:
+            settings = json.loads(raw)
+            if agent == "codex" and not valid_codex_settings(settings):
+                settings = None
+        except (TypeError, ValueError):
             settings = None
         try:
             meta = json.loads(raw_meta) if raw_meta else {}

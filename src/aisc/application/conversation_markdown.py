@@ -230,6 +230,34 @@ def _validate(entry: dict, redact):
                 info[key] = redact(info[key])
 
 
+def copy_entry(row, redact):
+    """Older records may store pre-redaction text blocks beside a safe body."""
+    try:
+        entry = row["entry"]
+        info = entry.get("input", {})
+        parts = info.pop("parts", None)
+        _validate(entry, redact)
+        if info:
+            info["skills"] = []
+        if isinstance(parts, list):
+            blocks, index = [], 0
+            for part in parts:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    blocks.append({"text": part["text"]})
+                elif isinstance(part, dict) and part.get("attachment") == index:
+                    blocks.append({"attachment": index})
+                    index += 1
+                else:
+                    break
+            else:
+                text = "".join(b.get("text", "") for b in blocks)
+                if index == len(entry.get("attachments", [])) and redact(text, blocks) == entry["text"]:
+                    info["parts"] = blocks
+        return entry
+    except (KeyError, ValueError, AttributeError, TypeError):
+        return None
+
+
 def _unique_fields(pairs):
     fields = dict(pairs)
     _require(len(fields) == len(pairs))
