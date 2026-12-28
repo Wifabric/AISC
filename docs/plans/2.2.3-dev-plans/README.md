@@ -1,9 +1,11 @@
 # Workbench 2.2.3 · 宿主代理与运行可靠性
 
 <!-- version-cycle:phases=1-5 -->
-**状态：阶段 2（Batch 1 incomplete，D-189 跳过剩余验收，未签收。U-112 延期，Batch 2 尚未开批）**
+**状态：阶段 2（Batch 2 开批准备，D-190 依赖和范围初判完成，04a 已诊断待澄清，尚未开批。Batch 1 incomplete，D-189、U-112 延期未签收）**
 
-[主开发裁定 D-189 与延期记录 U-112](DECISION.md#L619) · 停止追加 Batch 1 验收，保留已有实现及证据。下次接续先核对[Batch 2 运行可靠性](#实施安排)对任务 01 的依赖，不自动重启旧矩阵。
+[Batch 2 候选与依赖](batches/b2/INTAKE.md) · [04a 诊断](batches/b2/04a.md) · [独立步骤](batches/b2/steps.txt)。按 [D-190](DECISION.md#L631) 将完整安装版矩阵与主开发手测集中到 Preview，保留必要的开发侧实测。
+
+[主开发裁定 D-189 与延期记录 U-112](DECISION.md#L619) · 停止追加 Batch 1 验收，保留已有实现及证据。已核对[Batch 2 运行可靠性](#实施安排)对任务 01 的依赖，不自动重启旧矩阵。
 
 <details>
 <summary>跳过前的验收进度快照（截至 D-188）</summary>

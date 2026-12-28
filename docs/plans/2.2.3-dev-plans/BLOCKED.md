@@ -1,4 +1,8 @@
-# b1 · incomplete · 已跳过剩余验收
+# b2 · blocked-at-gate · 开批前逐项澄清
+
+[D-190](DECISION.md#L631) 已完成[依赖初判](batches/b2/INTAKE.md)。[04a](batches/b2/04a.md) 已复现定位，等待主开发调用本项 /grill-with-docs 或明确仅跳过本次调用并裁定范围。其余项依次办理。未宣布开批、未选流程，不执行 batch-start。
+
+## b1 · incomplete · 已跳过剩余验收
 
 [D-189、U-112](DECISION.md#L619) · 以下为跳过时的未决项，保留原判和依赖，不再按旧顺序自动补验。
 

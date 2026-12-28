@@ -1,0 +1,5 @@
+intake|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|b2 plan 04a 04b 04c 05a 05b 05c 06a 06b
+fix|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|04a U-10 Claude 首次刷新
+diagnosing-bugs|docs/plans/2.2.3-dev-plans/batches/b2/04a.md|04a 临时数据库、空标记、适配器单次刷新
+reproduced|docs/plans/2.2.3-dev-plans/batches/b2/04a.md|04a Claude default 两轮未调用清理且标记仍在
+cause|docs/plans/2.2.3-dev-plans/batches/b2/04a.md|04a 固定行与当前官方行不符，单改映射后清理一次
