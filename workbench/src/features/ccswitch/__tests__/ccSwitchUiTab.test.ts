@@ -680,7 +680,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
 
   it.each([
     ["claude", true], ["claude", false], ["codex", true], ["codex", false],
-  ] as const)("blocks %s official crossing without reconnecting, toOfficial=%s", async (agent, toOfficial) => {
+  ] as const)("confirms and resumes %s in place, toOfficial=%s", async (agent, toOfficial) => {
     const s = setup();
     setTabState(s, "running", agent);
     const tab = s.tabs[0]!;
@@ -689,24 +689,129 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     snapshot.providers[1]!.is_current = toOfficial;
     vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
     vi.mocked(ipc.liveSessionConversations).mockResolvedValue({ sessions: [{
-      session_id: "sess-1", agent, conversation_id: "actual", native_idle: true, managed_codex: true,
+      session_id: "sess-1", agent, state: "running", conversation_id: "actual", native_idle: true, managed_codex: true,
     }] });
     const { message, confirm } = await import("@tauri-apps/plugin-dialog");
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     if (agent === "codex") await w.get('button[aria-label="Codex"]').trigger("click");
     await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(3));
-    const current = w.get(".card.current .name").text();
+    const after = structuredClone(snapshot);
+    after.providers[0]!.is_current = toOfficial;
+    after.providers[1]!.is_current = !toOfficial;
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(async (_ws, _rt, _a, req: any) => {
+      if (req.action !== "switch-check") return { mode: "direct", providers: [] };
+      const official = vi.mocked(ipc.ccSwitchSwitch).mock.calls.length ? toOfficial : !toOfficial;
+      return { provider_id: official ? agent + "-official" : "deepseek", official, unified: true };
+    });
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(after);
+    vi.mocked(ipc.closeSession).mockResolvedValue({ reason: "user_close", exit_code: null, finished_at_ms: 1 });
+    vi.mocked(ipc.conversationPreflight).mockResolvedValue({ agent, conversation_id: "actual" });
     await w.findAll(".card")[toOfficial ? 0 : 1]!.get("button.start").trigger("click");
-    await vi.waitFor(() => expect(message).toHaveBeenCalledWith(
-      expect.stringContaining("关闭当前工作区的全部会话标签"), expect.anything()));
-    expect(confirm).not.toHaveBeenCalled();
-    expect(ipc.liveSessionConversations).not.toHaveBeenCalled();
-    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
-    expect(ipc.closeSession).not.toHaveBeenCalled();
-    expect(ipc.openSession).not.toHaveBeenCalled();
-    expect(w.get(".card.current .name").text()).toBe(current);
+    await vi.waitFor(() => expect(ipc.openSession).toHaveBeenCalledTimes(1));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(ipc.conversationPreflight).toHaveBeenCalledBefore(vi.mocked(confirm));
+    expect(ipc.liveSessionConversations).toHaveBeenCalledTimes(2);
+    expect(ipc.ccSwitchSwitch).toHaveBeenCalledTimes(1);
+    expect(ipc.closeSession).toHaveBeenCalledExactlyOnceWith("sess-1");
+    expect(ipc.openSession).toHaveBeenCalledWith(s.runtimeId, expect.any(String), agent,
+      s.workspace, expect.anything(), "actual", false);
+    expect(message).not.toHaveBeenCalled();
+    expect(tab.sessionId).not.toBe("sess-1");
     expect(s.tabs[0]).toBe(tab);
     expect(tab.sessionState).toBe("running");
+    w.unmount();
+  });
+
+  it.each(["previous", "target", "unknown"])("checks the actual provider after a transport failure (%s)", async actual => {
+    const s = setup();
+    setTabState(s, "running");
+    const snapshot = resultWithOfficial();
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot);
+    vi.mocked(ipc.liveSessionConversations).mockResolvedValue({ sessions: [{
+      session_id: "sess-1", agent: "claude", state: "running", conversation_id: "one", native_idle: true,
+    }] });
+    vi.mocked(ipc.conversationPreflight).mockResolvedValue({ agent: "claude", conversation_id: "one" });
+    vi.mocked(ipc.closeSession).mockResolvedValue({ reason: "user_close", exit_code: null, finished_at_ms: 1 });
+    vi.mocked(ipc.ccSwitchSwitch).mockRejectedValueOnce(new Error("timeout"));
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(async (_ws, _rt, _a, req: any) => {
+      if (req.action !== "switch-check") return { mode: "direct", providers: [] };
+      if (!req.target && actual === "unknown") throw new Error("no answer");
+      const official = !req.target && actual === "target";
+      return { provider_id: official ? "claude-official" : "deepseek", official, unified: false };
+    });
+    const { message } = await import("@tauri-apps/plugin-dialog");
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(3));
+    await w.findAll(".card")[0]!.get("button.start").trigger("click");
+    await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
+    expect(ipc.ccSwitchSwitch).toHaveBeenCalledTimes(1);
+    if (actual === "unknown") {
+      expect(w.text()).toContain("暂停派发");
+      expect(w.find(".card.current").exists()).toBe(false);
+      s.reopenTab("tab-1");
+      expect(ipc.openSession).not.toHaveBeenCalled();
+      actual = "previous";
+      await w.get(".recheck").trigger("click");
+      await vi.waitFor(() => expect(w.text()).not.toContain("暂停派发"));
+      s.reopenTab("tab-1");
+    }
+    expect(ipc.openSession).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(ipc.openSession).mock.calls[0]![5]).toBe("one");
+    expect(w.get(".card.current .name").text()).toContain(actual === "target" ? "default" : "deepseek");
+    w.unmount();
+  });
+
+  it.each(["busy", "unknown", "stale", "cancel", "partial"])("protects a split in the background (%s)", async outcome => {
+    const s = setup();
+    setTabState(s, "running");
+    const tab = s.tabs[0]!;
+    tab.tree = { kind: "split", axis: "horizontal", ratio: 0.4, first: tab.tree,
+      second: { kind: "pane", paneId: "split", sessionType: "claude" } };
+    tab.panes.split = { sessionId: "sess-2", sessionState: "running", exit: null };
+    s.tabs.push({ ...tab, tabId: "retained", activePaneId: "retained", sessionState: "exited",
+      tree: { kind: "pane", paneId: "retained", sessionType: "claude" },
+      panes: { retained: { sessionId: "old", sessionState: "exited", exit: { reason: "process_exit", exitCode: 0 } } } });
+    s.openCcSwitchUiTab();
+    const focus = s.activeTabId;
+    const sessions = [1, 2].map(n => ({ agent: "claude", session_id: "sess-" + n,
+      state: "running", conversation_id: "c" + n, native_idle: n === 1 || outcome !== "busy" }));
+    vi.mocked(ipc.liveSessionConversations).mockResolvedValue({ sessions });
+    vi.mocked(ipc.conversationPreflight).mockImplementation(async (_ws, id) => ({ agent: "claude", conversation_id: id }));
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(resultWithOfficial());
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(async (_ws, _rt, _a, req: any) => {
+      if (req.action !== "switch-check") return { mode: "direct", providers: [] };
+      if (outcome === "unknown") throw new Error("providerSwitch unavailable");
+      return { provider_id: req.target ? "deepseek" : "claude-official", official: !req.target };
+    });
+    vi.mocked(ipc.closeSession).mockResolvedValue({ reason: "user_close", exit_code: null, finished_at_ms: 1 });
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(resultWithOfficial());
+    const { confirm, message } = await import("@tauri-apps/plugin-dialog");
+    if (outcome === "partial") vi.mocked(ipc.openSession).mockImplementationOnce(async () => ({} as any))
+      .mockRejectedValueOnce(new Error("resume refused"));
+    if (outcome === "cancel") vi.mocked(confirm).mockResolvedValueOnce(false);
+    if (outcome === "stale") vi.mocked(confirm).mockImplementationOnce(async () => {
+      sessions[1]!.conversation_id = "replacement";
+      return true;
+    });
+    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(3));
+    await w.findAll(".card")[0]!.get("button.start").trigger("click");
+    await vi.waitFor(() => expect(outcome === "cancel" ? confirm : message).toHaveBeenCalledTimes(1));
+    expect(s.activeTabId).toBe(focus);
+    expect(s.tabs[1]!.panes.retained!.sessionState).toBe("exited");
+    if (outcome !== "partial") {
+      expect(ipc.closeSession).not.toHaveBeenCalled();
+      expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    } else {
+      expect(tab.panes.split!.sessionState).toBe("failed");
+      expect(message).toHaveBeenCalledWith(expect.stringContaining("resume refused"), expect.anything());
+      expect(tab.panes["pane-1"]!.sessionState).toBe("running");
+      s.setActivePane("tab-1", "split");
+      s.reopenTab("tab-1");
+      await vi.waitFor(() => expect(tab.panes.split!.sessionState).toBe("running"));
+      expect(vi.mocked(ipc.openSession).mock.calls.map(call => call[5])).toEqual(["c1", "c2", "c2"]);
+      expect(ipc.ccSwitchSwitch).toHaveBeenCalledTimes(1);
+    }
     w.unmount();
   });
 
@@ -787,20 +892,24 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
-  it("blocks a third-party switch while the conversation stays open (D-20)", async () => {
+  it("hot switches between third parties without reconnecting the active conversation", async () => {
     const s = setup();
     setTabState(s, "running");
     const tab = s.tabs[0]!;
     s.activeTabId = tab.tabId;
     const snapshot = RESULT(["zhipu", "deepseek"]);
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(async (_ws, _rt, _a, req: any) =>
+      req.action === "switch-check" ? { provider_id: req.target ? "deepseek" : "zhipu", official: false } :
+        { mode: "direct", providers: [] });
     vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(snapshot);
     const { message } = await import("@tauri-apps/plugin-dialog");
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await vi.waitFor(() => expect(w.findAll(".card").length).toBe(2));
     await w.findAll(".card")[1]!.find("button.start").trigger("click");
-    // D-20 subitem 1: an open tab blocks the switch with a close-first prompt.
-    await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
-    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledTimes(1));
+    expect(ipc.closeSession).not.toHaveBeenCalled();
+    expect(ipc.openSession).not.toHaveBeenCalled();
+    expect(message).not.toHaveBeenCalled();
     expect(s.tabs[0]).toBe(tab);
     expect(tab.sessionState).toBe("running");
     w.unmount();
@@ -855,7 +964,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(3));
     await w.findAll(".card")[0]!.get("button.start").trigger("click");
     await vi.waitFor(() => expect(message).toHaveBeenCalledWith(
-      expect.stringContaining("关闭当前工作区的全部会话标签"), expect.anything()));
+      expect.stringContaining("完成当前轮次"), expect.anything()));
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
     expect(s.tabs).toHaveLength(1);
     w.unmount();

@@ -54,6 +54,7 @@ impl Default for ReadyBanner {
 
 // Existing protocol-4 operations only. Unknown keys are additive. An absent
 // or unrecognised value never authorises a protected operation.
+const SWITCH: (&str, &str) = ("providerSwitch", "aisc.provider-switch/v1");
 const ISOLATION: (&str, &str) = ("providerIsolation", "aisc.provider-isolation/v1");
 const PROVIDER: (&str, &str) = ("providerConfig", "aisc.provider-config/v1");
 const NETWORK: (&str, &str) = ("networkConfig", "aisc.network-config/v1");
@@ -63,7 +64,7 @@ const MACHINE: (&str, &str) = ("workspaceMachine", "aisc.workspace-machine/v1");
 
 impl ReadyBanner {
     pub fn restricted(&self) -> Vec<&'static str> {
-        [PROVIDER, ISOLATION, NETWORK, RESUME, MACHINE, SESSION].into_iter()
+        [PROVIDER, ISOLATION, SWITCH, NETWORK, RESUME, MACHINE, SESSION].into_iter()
             .filter_map(|(key, value)| (self.capabilities[key] != value).then_some(key))
             .collect()
     }
@@ -85,6 +86,7 @@ impl ReadyBanner {
             }
             if !args["resume_conversation_id"].is_null() || args["fork_session"] == true {
                 require(RESUME);
+                require(SWITCH);
             }
         } else if op == "cli" {
             let argv = args["argv"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -98,6 +100,10 @@ impl ReadyBanner {
                 ("cc-switch", "list" | "templates", _) if !flag("--reveal-id") => {}
                 ("session", "open", _) => {
                     require(SESSION);
+                    if flag("--resume-id") || flag("--fork-session") {
+                        require(RESUME);
+                        require(SWITCH);
+                    }
                     if !argv.iter().enumerate().any(|(i, _)| word(i) == "--agent=bash"
                         || (word(i) == "--agent" && word(i + 1) == "bash")) {
                         require(PROVIDER);
@@ -105,6 +111,19 @@ impl ReadyBanner {
                     }
                 }
                 ("session", _, _) => require(SESSION),
+                ("cc-switch", "switch" | "routing" | "new-thread", _) => {
+                    require(PROVIDER);
+                    require(ISOLATION);
+                    let request = args["stdin"].as_str()
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+                    if word(1) != "routing" || !request.as_ref().is_some_and(|body| body["action"] == "get") {
+                        require(SWITCH);
+                    }
+                    if word(1) == "routing" && request.is_some_and(|body| body["action"] == "switch-check") {
+                        require(SESSION);
+                        require(RESUME);
+                    }
+                }
                 ("provider", "current", _) => {}
                 ("provider" | "cc-switch", _, _) => {
                     require(PROVIDER);
@@ -989,7 +1008,7 @@ mod tests {
         let mut peer: ReadyBanner = serde_json::from_value(json!({
             "serve_protocol":4, "cli_version":"99",
             "capabilities":{"providerConfig": PROVIDER.1, "session": SESSION.1,
-                            "networkConfig": NETWORK.1}
+                            "networkConfig": NETWORK.1, "providerSwitch": SWITCH.1}
         })).unwrap();
         peer.check_operation("cli", &json!({"argv":["cc-switch","list"]})).unwrap();
         peer.check_operation("session.open", &json!({"agent":"bash"})).unwrap();
@@ -1011,6 +1030,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn protocol_four_checks_safe_switch_before_mutating_or_resuming() {
+        let mut peer: ReadyBanner = serde_json::from_value(json!({
+            "serve_protocol":4, "cli_version":"99",
+            "capabilities":{"providerConfig": PROVIDER.1, "session": SESSION.1,
+                            "providerIsolation": ISOLATION.1, "sessionResume": RESUME.1}
+        })).unwrap();
+        for missing in [json!(null), json!("aisc.provider-switch/v2")] {
+            peer.capabilities["providerSwitch"] = missing;
+            peer.check_operation("cli", &json!({"argv":["cc-switch","routing"], "stdin":r#"{"action":"get"}"#})).unwrap();
+            peer.check_operation("cli", &json!({"argv":["cc-switch","list"]})).unwrap();
+            peer.check_operation("session.open", &json!({"agent":"bash"})).unwrap();
+            for (op, args) in [
+                ("cli", json!({"argv":["cc-switch","switch"]})),
+                ("cli", json!({"argv":["cc-switch","routing"], "stdin":r#"{"action":"switch-check"}"#})),
+                ("cli", json!({"argv":["cc-switch","new-thread"]})),
+                ("cli", json!({"argv":["session","open","--agent=claude","--resume-id=abc"]})),
+                ("session.open", json!({"agent":"codex","resume_conversation_id":"id"})),
+            ] {
+                let err = peer.check_operation(op, &args).unwrap_err();
+                assert!(err.message.contains("providerSwitch"));
+            }
+        }
+    }
+
     #[tokio::test]
     async fn protocol_four_rejects_wrong_protocol_and_unknown_capability_revisions() {
         let mut old = BufReader::new(&br#"{"type":"ready","serve_protocol":3,"cli_version":"99"}
@@ -1019,7 +1063,7 @@ mod tests {
         let mut next = BufReader::new(&br#"{"type":"ready","serve_protocol":4,"cli_version":"99","capabilities":{"providerConfig":"aisc.provider-config/v2","sessionResume":"aisc.session-resume/v1","new":true}}
 "#[..]);
         let peer = ServeSession::handshake(&mut next).await.unwrap();
-        assert_eq!(peer.restricted(), ["providerConfig", "providerIsolation", "networkConfig", "workspaceMachine", "session"]);
+        assert_eq!(peer.restricted(), ["providerConfig", "providerIsolation", "providerSwitch", "networkConfig", "workspaceMachine", "session"]);
         peer.check_operation("cli", &json!({"argv":["cc-switch","list"]})).unwrap();
         assert!(peer.check_operation("cli", &json!({"argv":["cc-switch","list","--reveal-id=x"]})).is_err());
         let e = peer.check_operation("session.open", &json!({"agent":"codex","resume_conversation_id":"id"})).unwrap_err();

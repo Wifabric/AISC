@@ -1433,6 +1433,36 @@ class SwitchTests(AdapterTestCase):
             A.op_switch("claude", "ghost")
         self.assertEqual(ctx.exception.code, A.ERR_NOT_FOUND)
 
+    def test_switch_check_requires_a_live_profile_and_owned_destination(self):
+        seed_provider(self.dir, "codex-official", {}, agent="codex", is_current=True,
+                      settings={"auth": {}, "config": ""})
+        relay = 'model_provider="a"\n[model_providers.a]\nbase_url="https://a"\n'
+        seed_provider(self.dir, "a", {}, agent="codex", settings={
+            "config": relay + 'api_key="fixture-a"\n', "auth": {"OPENAI_API_KEY": "wrong-row"}})
+        seed_provider(self.dir, "b", {}, agent="codex", settings={
+            "config": relay, "auth": {"OPENAI_API_KEY": "copied"}})
+        home = self.dir / "native"
+        home.mkdir()
+        cfg = home / "config.toml"
+        cfg.write_text('model_provider="custom"\n[model_providers.custom]\nname="OpenAI"\n'
+                       'wire_api="responses"\nsupports_websockets=true\nrequires_openai_auth=true\n')
+        (self.dir / "settings.json").write_text('{"unifyCodexSessionHistory":true}')
+        def check(target):
+            doc = json.dumps(dict(action="switch-check", target=target))
+            out = io.StringIO()
+            with mock.patch.object(sys, "stdin", io.StringIO(doc)), redirect_stdout(out):
+                A.main(["routing", "--agent", "codex"])
+            self.assertNotIn("fixture-a", out.getvalue())
+            return json.loads(out.getvalue())
+        with mock.patch.dict(A.os.environ, {"CODEX_CONFIG_DIR": str(home)}), mock.patch.object(
+                A, "native_proxy_state", return_value=(15702, False, False)):
+            self.assertEqual(check("a")["routing"], {
+                "provider_id": "codex-official", "official": True, "unified": True})
+            self.assertFalse(check("b")["ok"])
+            cfg.write_text(relay)
+            self.assertFalse(check("a")["ok"])
+        self.assertEqual(stored_settings(self.dir, "a", "codex")["auth"]["OPENAI_API_KEY"], "wrong-row")
+
     def test_main_switch_envelope(self):
         seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)
         seed_provider(self.dir, "zhipu", {"ANTHROPIC_BASE_URL": "https://z", "ANTHROPIC_AUTH_TOKEN": "fixture-z"})

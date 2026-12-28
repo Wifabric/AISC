@@ -285,6 +285,7 @@ class CliOpSubprocessTests(unittest.TestCase):
         data = frame["envelope"]["data"]
         self.assertIn("cli_version", data)
         self.assertEqual(banner["capabilities"], data["capabilities"])
+        self.assertEqual(data["capabilities"]["providerSwitch"], "aisc.provider-switch/v1")
         self.assertEqual(data["capabilities"]["providerIsolation"], "aisc.provider-isolation/v1")
         self.assertEqual(data["capabilities"]["providerConfig"], "aisc.provider-config/v1")
         self.assertEqual(data["capabilities"]["networkConfig"], "aisc.network-config/v1")

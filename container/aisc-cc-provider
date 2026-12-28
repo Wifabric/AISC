@@ -3040,6 +3040,66 @@ def _pin_current_route(agent: str, secrets: list[str]) -> None:
              what=f"pin {agent} provider")
 
 
+def switch_check(agent, target=None):
+    """Read the active connection without repairing, switching or revealing credentials."""
+    unknown = AdapterError(ERR_SWITCH_FAILED, f"Cannot verify the active {agent} provider")
+    official = _is_official_codex_row if agent == "codex" else _is_claude_login_row
+    try:
+        rows = read_snapshot(agent)
+        current, = (row for row in rows if row["is_current"])
+        native = official(current)
+        if target is not None:
+            destination = next((row for row in rows if row["id"] == target), None)
+            if not destination or destination.get("invalid_settings"):
+                raise AdapterError(ERR_SWITCH_FAILED, "Provider changed. Refresh the list.")
+            if not official(destination):
+                view = provider_view(agent, destination)
+                if not view["base_url"] or not view["has_api_key"]:
+                    raise AdapterError(ERR_SWITCH_FAILED, "Verify the selected provider's API key.")
+        port, running, failover = native_proxy_state(agent)
+        if running == native or failover or (running and port != NATIVE_PORTS[agent]):
+            raise unknown
+        unified = False
+        if agent == "claude":
+            path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
+            live = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            if native:
+                if not _is_claude_login_row({"id": "claude-official", "settings": live}):
+                    raise unknown
+            else:
+                env = live["env"]
+                if (not claude_key(current["settings"]["env"])
+                        or env.get("ANTHROPIC_BASE_URL") != f"http://127.0.0.1:{port}"
+                        or env.get("ANTHROPIC_AUTH_TOKEN") != "PROXY_MANAGED"):
+                    raise unknown
+        else:
+            path = _codex_config_dir() / "config.toml"
+            cfg = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            provider = cfg.get("model_provider", "openai")
+            relay = cfg.get("model_providers", {}).get(provider, {})
+            if cfg.get("profile") or cfg.get("openai_base_url") or cfg.get("base_url"):
+                raise unknown
+            if native:
+                if not ((provider == "openai" and not relay) or (provider == "custom" and relay == {
+                        "name": "OpenAI", "requires_openai_auth": True,
+                        "supports_websockets": True, "wire_api": "responses"})):
+                    raise unknown
+            else:
+                settings = current["settings"]
+                key = _codex_provider_fields(settings, current["id"])["api_key"]
+                if (not key or settings.get("auth", {}).get("OPENAI_API_KEY") != key
+                        or relay.get("api_key", key) != key
+                        or relay.get("base_url") != f"http://127.0.0.1:{port}/v1"
+                        or relay.get("experimental_bearer_token") != "PROXY_MANAGED"):
+                    raise unknown
+            prefs = _db_path().parent / "settings.json"
+            if provider == "custom" and prefs.exists():
+                unified = json.loads(prefs.read_text(encoding="utf-8")).get("unifyCodexSessionHistory") is True
+        return {"provider_id": current["id"], "official": native, "unified": unified}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, sqlite3.Error) as exc:
+        raise unknown from exc
+
+
 def _restore_shared_codex_config(provider_id: str) -> None:
     """proxy disable can restore a snapshot from before unified history was enabled.
     Reapply the official row through cc-switch with the worker now stopped.
@@ -3896,7 +3956,10 @@ def main(argv: list[str] | None = None) -> int:
             sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
             import model_routes
             try:
-                result = model_routes.control(args.agent, request)
+                if request.get("action") == "switch-check":
+                    result = switch_check(args.agent, request.get("target"))
+                else:
+                    result = model_routes.control(args.agent, request)
             except model_routes.LastProviderError as exc:
                 raise AdapterError(exc.code, str(exc)) from exc
             except (ValueError, KeyError, OSError, sqlite3.Error, subprocess.TimeoutExpired,

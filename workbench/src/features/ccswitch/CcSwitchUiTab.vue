@@ -216,7 +216,7 @@ async function activate(p: CcSwitchProvider): Promise<void> {
     const mode = await resolveRoutingMode();
     if (view !== viewGeneration) return;
     if (mode === "direct") {
-      if (!blockSwitch(p.name || p.id)) await activateSelected(p);
+      await activateSelected(p);
       return;
     }
     const { ranks } = snapshotMeta.value;
@@ -227,6 +227,36 @@ async function activate(p: CcSwitchProvider): Promise<void> {
       return;
     }
     await routingRef.value?.toggleCandidate(p.id);
+  } finally {
+    activating.value = false;
+  }
+}
+
+const paused = computed(() => Boolean(store.pausedProviders[agent.value]));
+
+function markActive(id: string, official: boolean) {
+  const row = providers.value.find(x => x.id === id && official === isOfficialRow(x))
+    ?? (official ? providers.value.find(isOfficialRow) : undefined);
+  if (!row) throw new Error(t("ccswitch.unknownProvider"));
+  for (const item of providers.value) item.is_current = item === row;
+}
+
+async function recheck() {
+  const view = viewGeneration;
+  activating.value = true;
+  try {
+    const active = await ui.checkConnection(store.workspace, store.runtimeId, agent.value);
+    if (view !== viewGeneration) return;
+    if (store.pausedProviders[agent.value] === "unified" && active.unified !== true) {
+      await message(t("ccswitch.legacyCodex"), { kind: "warning" });
+      return;
+    }
+    markActive(active.provider_id, active.official);
+    store.releaseProvider(agent.value);
+    ui.error = ui.errorDetail = null;
+    void store.loadProviderStatus(agent.value);
+  } catch {
+    if (view === viewGeneration) await message(t("ccswitch.unknownProvider"), { kind: "warning" });
   } finally {
     activating.value = false;
   }
@@ -247,31 +277,56 @@ async function activateSelected(p: CcSwitchProvider): Promise<void> {
     // Only the special "official" target can reset a current login. Use
     // the ordinary row id for a switch, even if another client raced us.
     if (p.is_current) {
+      if (blockSwitch(p.name || p.id)) return;
       const agentName = t(`tabbar.menu.${selectedAgent}`);
       if (!await confirm(t("ccswitch.reloginConfirm", { agent: agentName }))) return;
       target = "official";
     } else {
-      const current = providers.value.find((x) => x.is_current);
-      if (current && !await confirm(
-        t("ccswitch.cancelProxyConfirm", { name: current.name || current.id }))) return;
       target = `${selectedAgent}-official`;
     }
   } else if (!p.has_api_key) {
     return;
   }
-  if (!sameView() || blockSwitch(p.name || p.id)) return;
-  // Confirmation and native session inspection can both yield to a newly opened tab.
-  const change = async () => {
-    if (!sameView() || blockSwitch(p.name || p.id)) return false;
-    return ui.activate(ws, rt, target, sameView);
-  };
+  if (!sameView()) return;
+  const previous = providers.value.find(x => x.is_current);
+  const change = () => ui.activate(ws, rt, target, sameView);
   let ok: boolean;
   try {
-    ok = direct || crossing
-      ? await store.switchAgentConnection(selectedAgent, change, false)
-      : await change();
+    if (crossing || !direct) {
+      ok = await store.switchAgentConnection(selectedAgent, change, true, undefined, {
+        current: sameView,
+        hot: !crossing,
+        confirm: async count => {
+          if (count) return confirm(t("ccswitch.reconnectConfirm", { count, name: p.name || p.id }));
+          if (direct && previous) return confirm(t("ccswitch.cancelProxyConfirm", { name: previous.name || previous.id }));
+          return true;
+        },
+        verify: async (before, resuming) => {
+          const active = await ui.checkConnection(ws, rt, selectedAgent, before ? target : undefined);
+          if (resuming && selectedAgent === "codex" && active?.unified !== true) throw new Error(t("ccswitch.legacyCodex"));
+          if (!before && sameView()) markActive(active.provider_id, active.official);
+          if (active && active.official === (crossing && !direct) && (active.official || active.provider_id === previous?.id) &&
+              (before || previous?.id !== target)) {
+            return "previous";
+          }
+          if (!before && active && active.official === direct && (active.official || active.provider_id === target)) {
+            return "target";
+          }
+          throw new Error(t(before ? "ccswitch.providerChanged" : "ccswitch.unknownProvider"));
+        },
+      });
+    } else {
+      if (blockSwitch(p.name || p.id)) return;
+      ok = await store.switchAgentConnection(selectedAgent, change, false);
+    }
   } catch (err) {
-    if (sameView()) await message((err as {message?: string})?.message ?? String(err), { kind: "warning" });
+    if (sameView()) {
+      void store.loadProviderStatus(selectedAgent);
+      const reason = (err as {message?: string})?.message ?? String(err);
+      const active = displayProviders.value.find(row => row.is_current);
+      const name = active?.name || active?.id;
+      await message(name ? t("ccswitch.activeReason", { name, reason }) : reason, { kind: "warning" });
+    }
     return;
   }
   if (ok && sameView()) {
@@ -359,6 +414,7 @@ const displayProviders = computed(() => {
   // R10-2: the routing snapshot is the single source of truth for order —
   // the backend returns its providers in the global fallback order. The
   // store's first-seen `orderSeq` no longer decides the fallback chain.
+  if (paused.value) return base.map(p => ({ ...p, is_current: false }));
   if (!snapshotMeta.value.index.size) return base;
   return [...base].sort((a, b) =>
     (snapshotMeta.value.index.get(a.id) ?? Number.MAX_SAFE_INTEGER)
@@ -459,12 +515,16 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <span class="spacer" />
-      <button class="primary" :disabled="!hasRuntime || mutating" @click="openAdd">
+      <button class="primary" :disabled="!hasRuntime || mutating || paused" @click="openAdd">
         {{ t("ccswitch.add") }}
       </button>
     </header>
 
-    <ModelRoutingSettings v-if="hasRuntime" ref="routingRef" :key="[store.workspace, store.runtimeId, agent].join('|')"
+    <div v-if="paused" class="banner err" role="alert">
+      {{ t("ccswitch.unknownProvider") }}
+      <button class="recheck" :disabled="mutating" @click="recheck">{{ t("ccswitch.recheck") }}</button>
+    </div>
+    <ModelRoutingSettings v-if="hasRuntime && !paused" ref="routingRef" :key="[store.workspace, store.runtimeId, agent].join('|')"
       :workspace="store.workspace!" :runtime-id="store.runtimeId!" :agent="agent" :providers="providers"
       :can-switch-mode="canSwitchMode"
       @settings="onRoutingSettings" />
@@ -494,7 +554,7 @@ onBeforeUnmount(() => {
           v-for="p in displayProviders"
           :key="p.id"
           :provider="p"
-          :busy="mutating"
+          :busy="mutating || paused"
           :can-edit="canEdit(p)"
           :can-remove="canRemove(p)"
           :mode="routingMode"
