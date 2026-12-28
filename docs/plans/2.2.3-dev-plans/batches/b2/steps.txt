@@ -38,3 +38,6 @@ to-spec|docs/plans/2.2.3-dev-plans/batches/b2/SPEC.md|b2 主开发显式调用�
 confirm-spec|docs/plans/2.2.3-dev-plans/DECISION.md|b2 D-196 已确认规格及测试入口，父规格 #176
 to-tickets|docs/plans/2.2.3-dev-plans/batches/b2/TICKETS.md|b2 主开发显式调用，16 张工单、15 条直接依赖待确认
 confirm-tickets|docs/plans/2.2.3-dev-plans/DECISION.md|b2 D-197 确认 T01 至 T16、15 条依赖及验收安排
+implement-spec|docs/plans/2.2.3-dev-plans/batches/b2/HANDOFF.md|b2 D-199 路径 B，T01 至 T16 代码及测试已集成，U-115 阻断交接
+source-test|docs/plans/2.2.3-dev-plans/batches/b2/source.md|FAIL 7c99d587 默认全量 771f1c8b52fe 通过，T16 实际联验失败
+code-review|docs/plans/2.2.3-dev-plans/batches/b2/review.md|FAIL 三轮修正复核，U-115 未裁
