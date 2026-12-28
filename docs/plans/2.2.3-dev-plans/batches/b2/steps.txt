@@ -35,3 +35,5 @@ approve|docs/plans/2.2.3-dev-plans/DECISION.md|06b D-191 沿用原方案纳入 b
 start-batch|docs/plans/2.2.3-dev-plans/DECISION.md|b2 plan 04a 04b 04c 05a 05b 05c 06a 06b
 decision|docs/plans/2.2.3-dev-plans/DECISION.md|matt
 to-spec|docs/plans/2.2.3-dev-plans/batches/b2/SPEC.md|b2 主开发显式调用，D-195 已确认入口，八项规格草案待确认
+confirm-spec|docs/plans/2.2.3-dev-plans/DECISION.md|b2 D-196 已确认规格及测试入口，父规格 #176
+to-tickets|docs/plans/2.2.3-dev-plans/batches/b2/TICKETS.md|b2 主开发显式调用，16 张工单、15 条直接依赖待确认

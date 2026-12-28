@@ -697,6 +697,12 @@ decision|D-193|batch|2.2.3|主开发|b2 plan 04a 04b 04c 05a 05b 05c 06a 06b|正
 
 04 复用真实引擎切换与路由回放，按 D-43 增加统一入口。05 从 CLI 到 Workbench 核对标题、预览、分页和 Markdown 往返。06 复用滚动、恢复探针及标签联验。保留开发期真实派发、双引擎会话及 Linux 对照。完整安装版与主开发手测集中到 Preview。仅确认入口和分层，规格正文及 GitHub 发布另行确认。
 
+### D-196 · Batch 2 确认规格及测试入口
+
+2026-12-28 · b2 plan · 主开发原话「确认 Batch 2 SPEC 及测试入口，同意发布至 GitHub，严格按照 version-cycle 继续使用 `/to-tickets` 拆分工单，完整安装版验收集中到 Preview 阶段。」
+
+[确认规格](batches/b2/SPEC.md)已发布至 [Wifabric/AISC #176](https://github.com/Wifabric/AISC/issues/176)，回读核实正文一致、标签 ready-for-agent。主开发显式调用 /to-tickets 拆分本地工单。保留 D-190、D-195 的开发侧实测和验收分层。工单及其发布另行确认。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
