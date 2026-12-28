@@ -434,6 +434,16 @@ D-166 时仅讨论[验收归属和判据](batches/b1/acceptance-scope.md#引擎�
 
 [U-106 的 P02 边界建议](batches/b1/acceptance-scope.md#p02-能力协商与版本配对)待逐项裁定。未转移 P02 验收条件，未解除 P03 前置。
 
+### D-168 · U-106 · P02 能力协商与版本配对
+
+2026-12-28 · 主开发原话「选 A，严格按照 version-cycle，采纳 P02 已有验证证据，保留本批四项实际连接验证，两组 0.4.0 配对转 Batch 5，主开发手测转 Preview。继续讨论 P03 的验收边界。」
+
+采纳 [P02 方案 A](batches/b1/acceptance-scope.md#p02-能力协商与版本配对)。[D-164](batches/b1/evidence/T02/README.md) 的 .542 安装版 CLI 0.3.2、旧版源码对照、合成对端与 OpenSSH 回环各按实际覆盖采纳。保留首测和复测，不重跑已覆盖项。
+
+- Batch 1 的 [T02](batches/b1/owners/wangyuncepu/tickets/T02.md) 仍须用安装版 Workbench 实际连接旧端、后续兼容测试端、协议不符端和独立外部 SSH 主机，四项分别留证，均 NOT RUN。P02 仍阻塞 P03 实测。
+- [第 5 批任务 12](README.md#实施安排)接收 2.2.3 配套 0.4.0 与 2.2.2 连接 0.4.0，均 NOT RUN。首个 Preview 前须完成两组实际配对，缺项阻塞预览。
+- 主开发手测转 [Preview V05](HANDTEST.md#p02-连接与提示)，不代填结果。当前仅讨论 [P03 边界](batches/b1/acceptance-scope.md#p03-cli-来源与资源校验)，未授权实机操作、故障注入或调用凭据。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。

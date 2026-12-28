@@ -1,9 +1,9 @@
 # b1 · blocked-at-gate · 等待来宾验收和人工签收
 
-- U-106 · [D-165、D-166](DECISION.md)已确认分工及 P01 正常路径。双引擎和 Linux 对照由第 2 批接收，主开发实操归 Preview。P02 至 P12 边界继续逐项核定。[P02](batches/b1/acceptance-scope.md#p02-能力协商与版本配对) 当前候选无法覆盖 0.4.0，仍阻塞 P03，P12 仍缺前置验收及人工报告。版本循环停在 acceptance，暂停逐项扩展工具。
+- U-106 · [D-165 至 D-168](DECISION.md) 已确认分工及 P01、P02 边界。第 2 批接收双引擎和 Linux 对照，第 5 批接收两组 0.4.0 配对，主开发实操归 Preview。[P03](batches/b1/acceptance-scope.md#p03-cli-来源与资源校验) 至 P12 边界继续逐项核定。P12 仍缺前置验收及人工报告。版本循环停在 acceptance，暂停逐项扩展工具。
 - U-107 · [D-167](DECISION.md) 保留在 Batch 1。[活动会话期间 Docker 引擎异常断开](batches/b1/acceptance-scope.md#引擎异常断开的归属)仅补一次隔离环境开发侧实测。NOT RUN，故障注入未授权。P01 整项仍阻塞。
 
-- U-105 · [T02 源码对照](batches/b1/evidence/T02/README.md)通过。[D-163、D-164](DECISION.md)已裁。P02 自动化实测通过，仅覆盖原 .542 安装版 CLI 0.3.2。单次授权已用完。仍缺目标 0.4.0、真实跨机和窗口对照。手测继续暂停，断开引擎另裁。
+- U-105 · [P02 已有证据](batches/b1/evidence/T02/README.md)按 D-168 分层采纳。D-164 原 .542 单次授权已结束。安装版 Workbench 对旧端、后续兼容测试端、协议不符端和独立外部 SSH 的实际连接均 NOT RUN，P02 仍阻塞 P03 实测。
 
 2026-12-25，U-90 至 U-93 分别由 D-109 至 D-112 完成。父规格与十二张子工单已发布，[步骤记录](batches/b1/steps.txt)通过开工前结构检查。先前待确认工单事项已解除。
 
