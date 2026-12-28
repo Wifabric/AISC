@@ -359,18 +359,24 @@ class SnapshotAndRedactionTests(AdapterTestCase):
         self.assertTrue(p["has_api_key"])
         self.assertEqual(p["api_key_mask"], "****1111")
 
-    def test_codex_fields_skip_proxy_managed_marker(self):
-        # A live-stub TOML carries api_key = "PROXY_MANAGED" (the worker's
-        # bearer marker) — never a credential; auth is the fallback there.
-        toml_config = (
-            'model_provider = "deepseek"\n[model_providers.deepseek]\n'
-            'base_url = "http://127.0.0.1:15702/v1"\n'
-            'api_key = "PROXY_MANAGED"\n'
-        )
-        fields = A._codex_provider_fields(
-            {"config": toml_config, "auth": {"OPENAI_API_KEY": "sk-auth-9911"}},
-            "deepseek")
-        self.assertEqual(fields["api_key"], "sk-auth-9911")
+    def test_codex_cannot_adopt_an_inactive_or_conflicting_provider_block(self):
+        seed_provider(self.dir, "mine", {}, agent="codex", settings={
+            "config": 'model_provider = "other"\n[model_providers.mine]\n'
+                      'base_url = "https://mine.invalid"\n[model_providers.other]\n'
+                      'base_url = "https://other.invalid"\napi_key = "fixture-other"\n',
+        })
+        self.assertFalse(A.op_list("codex", reveal_id="mine")[0]["has_api_key"])
+
+    def test_codex_legacy_mirrors_are_not_revealed_as_row_keys(self):
+        for pid, key in (("missing", ""), ("stub", "PROXY_MANAGED"), ("marker", "AISC_PROXY_PLACEHOLDER")):
+            seed_provider(self.dir, pid, {}, agent="codex", settings={
+                "config": f'[model_providers.{pid}]\nbase_url="https://{pid}.invalid"\napi_key="{key}"',
+                "auth": {"OPENAI_API_KEY": "fixture-copied"},
+            })
+            row = next(p for p in A.op_list("codex", reveal_id=pid) if p["id"] == pid)
+            self.assertFalse(row["has_api_key"])
+            self.assertEqual(row["api_key_mask"], "")
+            self.assertNotIn("api_key", row)
 
     def test_list_sweeps_imported_default_artifact(self):
         # 手测 r4#1 (2026-09-12, live-probed): the official CLI auto-imports
@@ -654,7 +660,8 @@ class EditDanceTests(AdapterTestCase):
                       settings={"auth": {"OPENAI_API_KEY": "sk-z-9"},
                                 "config": ('model_provider = "zhipu"\n'
                                            '[model_providers.zhipu]\n'
-                                           'base_url = "https://open.bigmodel.cn/api/anthropic"\n')})
+                                           'base_url = "https://open.bigmodel.cn/api/anthropic"\n'
+                                           'api_key = "sk-z-9"\n')})
         seed_provider(self.dir, "codex-official", {}, agent="codex",
                       settings={"auth": {}, "config": ""})
         # The dance-observing fake: provider-add REALLY writes the db row
@@ -715,6 +722,16 @@ class CodexEditShapeTests(AdapterTestCase):
                       sent["config"])
         self.assertEqual(sent["modelCatalog"],
                          {"models": [{"model": "deepseek-v4-pro"}]})
+
+    def test_edit_cannot_promote_or_discard_an_unverified_auth_copy(self):
+        self._seed_row({"auth": {"OPENAI_API_KEY": "fixture-copied"}, "config": self.PRESET_TOML})
+        with self.assertRaisesRegex(A.AdapterError, "deepseek.*API key"):
+            A.op_edit("codex", "deepseek", {"patch": {"name": "renamed"}})
+        self.assertFalse(self.cli.calls)
+        A.op_edit("codex", "deepseek", {"patch": {}, "api_key": "fixture-new"})
+        settings = self._sent_settings()
+        self.assertEqual(settings["auth"]["OPENAI_API_KEY"], "fixture-new")
+        self.assertNotIn("fixture-copied", str(settings))
 
     def test_edit_upgrades_legacy_toml_key_into_auth(self):
         self._seed_row({"auth": {},
@@ -787,7 +804,7 @@ class RouteGuardTests(AdapterTestCase):
         seed_provider(self.dir, "codex-official", {}, agent="codex",
                       is_current=True, settings={"auth": {}, "config": ""})
         seed_provider(self.dir, "deepseek", {}, agent="codex",
-                      settings={"auth": {}, "config": toml_cfg})
+                      settings={"auth": {}, "config": toml_cfg + 'api_key="fixture"\n'})
 
     @staticmethod
     def _closed_port() -> int:
@@ -852,7 +869,7 @@ class RouteGuardTests(AdapterTestCase):
         toml_cfg = ('model_provider = "deepseek"\n[model_providers.deepseek]\n'
                     'base_url = "https://api.deepseek.com"\n')
         seed_provider(self.dir, "deepseek", {}, agent="codex", is_current=True,
-                      settings={"auth": {}, "config": toml_cfg,
+                      settings={"auth": {}, "config": toml_cfg + 'api_key="fixture"\n',
                                 "modelCatalog": {"models": [
                                     {"model": "deepseek-v4-pro",
                                      "contextWindow": 1000000}]}})
@@ -971,7 +988,7 @@ class RouteGuardTests(AdapterTestCase):
 class SwitchTests(AdapterTestCase):
     def test_manual_switch_disables_an_existing_failover_queue(self):
         seed_provider(self.dir, "a", CLAUDE_ENV, is_current=True)
-        seed_provider(self.dir, "b", {"ANTHROPIC_BASE_URL": "https://b"})
+        seed_provider(self.dir, "b", {"ANTHROPIC_BASE_URL": "https://b", "ANTHROPIC_AUTH_TOKEN": "fixture-b"})
         with sqlite3.connect(self.dir / "cc-switch.db") as db:
             db.execute("INSERT INTO proxy_config VALUES ('claude', 1)")
         db.close()
@@ -982,7 +999,7 @@ class SwitchTests(AdapterTestCase):
 
     def test_switch_runs_cli_switch_and_returns_snapshot(self):
         seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)
-        seed_provider(self.dir, "zhipu", {"ANTHROPIC_BASE_URL": "https://z"})
+        seed_provider(self.dir, "zhipu", {"ANTHROPIC_BASE_URL": "https://z", "ANTHROPIC_AUTH_TOKEN": "fixture-z"})
         providers = A.op_switch("claude", "zhipu")
         # Retest round 2 (2026-08-21): the provider-page choice owns the
         # agent's proxy route — disable → switch → enable for BOTH agents.
@@ -1010,7 +1027,7 @@ class SwitchTests(AdapterTestCase):
         # current); disable-first lets the switch write the row's direct env,
         # enable re-arms the local-route stub (live-probed 2026-08-21).
         seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)
-        seed_provider(self.dir, "zhipu", {"ANTHROPIC_BASE_URL": "https://z"})
+        seed_provider(self.dir, "zhipu", {"ANTHROPIC_BASE_URL": "https://z", "ANTHROPIC_AUTH_TOKEN": "fixture-z"})
         A.op_switch("claude", "zhipu")
         argvs = [" ".join(c.args) for c in self.cli.calls]
         self.assertIn("proxy -a claude config", argvs[0])  # native proxy port
@@ -1044,7 +1061,7 @@ class SwitchTests(AdapterTestCase):
         seed_provider(self.dir, "codex-official", {}, agent="codex", is_current=True,
                       settings={"auth": {}, "config": ""})
         seed_provider(self.dir, "deepseek", {}, agent="codex",
-                      settings={"auth": {}, "config": toml_cfg})
+                      settings={"auth": {}, "config": toml_cfg + 'api_key="fixture"\n'})
         A.op_switch("codex", "deepseek")
         argvs = [" ".join(c.args) for c in self.cli.calls]
         # O4 r2: switch first, disable second (see the claude twin above).
@@ -1065,17 +1082,40 @@ class SwitchTests(AdapterTestCase):
         A.op_switch("codex", "relay")
         self.assertEqual((native.read_bytes(), native.stat().st_ino, native.stat().st_mtime_ns), before)
 
-    def test_codex_switch_manages_auth_placeholder(self):
-        import os as _os
-        # Enable path: absent auth.json gets the marker placeholder.
+    def test_claude_conflicting_credentials_require_reentry_for_only_that_row(self):
+        seed_provider(self.dir, "good", CLAUDE_ENV, is_current=True)
+        seed_provider(self.dir, "conflict", {**CLAUDE_ENV, "ANTHROPIC_API_KEY": "fixture-conflict"})
+        with self.assertRaisesRegex(A.AdapterError, "conflict.*API key"):
+            A.op_switch("claude", "conflict")
+        self.assertFalse(self.cli.calls)
+        rows = A.op_list("claude", reveal_id="conflict")
+        self.assertEqual([p["id"] for p in rows if p["has_api_key"]], ["good"])
+        self.assertNotIn("fixture-conflict", str(rows))
+        A.op_edit("claude", "conflict", {"api_key": "fixture-new"})
+        saved = next(json.loads(c.stdin_text) for c in self.cli.calls if "add" in c.args)
+        self.assertEqual(saved["env"]["ANTHROPIC_AUTH_TOKEN"], "fixture-new")
+        self.assertNotIn("ANTHROPIC_API_KEY", saved["env"])
+
+    def test_codex_switch_requires_an_owned_key_before_any_change(self):
+        seed_provider(self.dir, "codex-official", {}, agent="codex", is_current=True,
+                      settings={"auth": {}, "config": ""})
+        seed_provider(self.dir, "legacy", {}, agent="codex", settings={
+            "config": '[model_providers.legacy]\nbase_url="https://legacy.invalid"',
+            "auth": {"OPENAI_API_KEY": "fixture-unverified"},
+        })
+        with self.assertRaisesRegex(A.AdapterError, "legacy.*API key"):
+            A.op_switch("codex", "legacy")
+        self.assertEqual(self.cli.calls, [])
+
+    def test_codex_switch_clears_only_the_relay_key_on_return(self):
         toml_cfg = 'model_provider = "deepseek"\n[model_providers.deepseek]\nbase_url = "https://x"\n'
         seed_provider(self.dir, "codex-official", {}, agent="codex", is_current=True,
                       settings={"auth": {}, "config": ""})
         seed_provider(self.dir, "deepseek", {}, agent="codex",
-                      settings={"auth": {}, "config": toml_cfg})
+                      settings={"auth": {}, "config": toml_cfg + 'api_key="fixture"\n'})
         A.op_switch("codex", "deepseek")
         auth, = self.dir.glob("aisc-codex-*/auth.json")
-        self.assertEqual(auth.read_text(), A._AUTH_PLACEHOLDER)
+        self.assertEqual(json.loads(auth.read_text()), {"OPENAI_API_KEY": "fixture"})
         self._set_codex_current("deepseek")
         native = self.dir / "auth.json"
         original = b'{"OPENAI_API_KEY":"old","tokens":{"id_token":"native"}}'
@@ -1142,6 +1182,18 @@ class SwitchTests(AdapterTestCase):
         A.op_switch("codex", "kimi")
         self.assertEqual(json.loads(auth.read_text()), {"OPENAI_API_KEY": "sk-own-2b"})
         self.assertFalse((self.dir / "auth.json").exists())
+
+    def test_codex_failed_mirror_repair_stops_before_switch(self):
+        seed_provider(self.dir, "old", {}, agent="codex", settings={
+            "auth": {"OPENAI_API_KEY": "fixture-foreign"},
+            "config": '[model_providers.old]\nbase_url="https://old.invalid"\napi_key="fixture-own"',
+        })
+        with closing(sqlite3.connect(self.dir / "cc-switch.db")) as db, db:
+            db.execute("CREATE TRIGGER block BEFORE UPDATE OF settings_config ON providers "
+                       "BEGIN SELECT RAISE(ABORT,'locked'); END")
+        with self.assertRaisesRegex(A.AdapterError, "old"):
+            A.op_switch("codex", "old")
+        self.assertFalse(self.cli.calls)
 
     def test_codex_switch_normalizes_polluted_row_auth(self):
         # r6#1: non-current rows accumulate the CURRENT provider's live key in
@@ -1383,7 +1435,7 @@ class SwitchTests(AdapterTestCase):
 
     def test_main_switch_envelope(self):
         seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)
-        seed_provider(self.dir, "zhipu", {"ANTHROPIC_BASE_URL": "https://z"})
+        seed_provider(self.dir, "zhipu", {"ANTHROPIC_BASE_URL": "https://z", "ANTHROPIC_AUTH_TOKEN": "fixture-z"})
         buf = io.StringIO()
         with redirect_stdout(buf):
             rc = A.main(["switch", "--agent", "claude", "--id", "zhipu"])
@@ -1420,7 +1472,7 @@ class SwitchTests(AdapterTestCase):
         toml_cfg = ('model_provider = "deepseek"\n[model_providers.deepseek]\n'
                     'base_url = "https://api.deepseek.com"\n')
         seed_provider(self.dir, "deepseek", {}, agent="codex",
-                      settings={"auth": {}, "config": toml_cfg,
+                      settings={"auth": {}, "config": toml_cfg + 'api_key="fixture"\n',
                                 "modelCatalog": {"models": [
                                     {"model": "deepseek-v4-pro",
                                      "contextWindow": 1000000}]}})
@@ -1453,7 +1505,7 @@ class SwitchTests(AdapterTestCase):
         toml_cfg = ('model_provider = "deepseek"\n[model_providers.deepseek]\n'
                     'base_url = "https://api.deepseek.com"\n')
         seed_provider(self.dir, "deepseek", {}, agent="codex", is_current=True,
-                      settings={"auth": {}, "config": toml_cfg})
+                      settings={"auth": {}, "config": toml_cfg + 'api_key="fixture"\n'})
         A.op_switch("codex", "deepseek")
         self.assertEqual(attempts_seen, [1])
 
@@ -1746,15 +1798,28 @@ class RoleEnvAndFetchModelsTests(AdapterTestCase):
         # The key never leaks into the envelope.
         self.assertNotIn("sk-live-abcdef123456", json.dumps(result))
 
-    def test_fetch_models_codex_uses_toml_base_and_auth_key(self):
+    def test_fetch_models_does_not_delegate_an_unverified_mirror(self):
+        seed_provider(self.dir, "legacy", {}, agent="codex", settings={
+            "config": '[model_providers.legacy]\nbase_url="https://legacy.invalid"',
+            "auth": {"OPENAI_API_KEY": "fixture-copied"},
+        })
+        with mock.patch.object(A, "_http_get_json", return_value=(401, {})) as http:
+            result = A.op_fetch_models("codex", "legacy")
+        self.assertFalse(result["available"])
+        self.assertIn("legacy", result["message"])
+        self.assertNotIn("fixture-copied", str(result))
+        self.assertFalse(http.called or self.cli.calls)
+
+    def test_fetch_models_codex_uses_toml_base_and_own_key(self):
         # PP r7 (user report): codex rows are config-TOML + auth shaped — the
         # claude-style env probe always came up empty and the op fell into the
         # opaque upstream-CLI fallback. PRIMARY must extract the codex fields.
         seed_provider(self.dir, "zhipu", {}, agent="codex", settings={
             "config": 'model = "glm-5.3"\n\n[model_providers.zhipu]\n'
                       'name = "zhipu"\n'
-                      'base_url = "https://open.bigmodel.cn/api/anthropic"\n',
-            "auth": {"OPENAI_API_KEY": "sk-codex-row-777"},
+                      'base_url = "https://open.bigmodel.cn/api/anthropic"\n'
+                      'api_key = "sk-codex-row-777"\n',
+            "auth": {"OPENAI_API_KEY": "fixture-copied"},
         })
         self.cli.stub_stdout("Fetching…\nError: HTTP 401\n")  # fallback dead
 
@@ -2637,7 +2702,9 @@ class CodexModelCatalogHookTests(unittest.TestCase):
         row = {
             "id": "custom-live",  # not a template → no preset catalog fallback
             "settings_config": {},
-            "settings": {"auth": {"OPENAI_API_KEY": "sk-live-9"}},
+            "settings": {"auth": {"OPENAI_API_KEY": "fixture-copied"},
+                         "config": '[model_providers.custom-live]\nbase_url="https://custom.invalid"\n'
+                                   'api_key="fixture-current"'},
         }
         payload = {"data": [
             {"id": "deepseek-v4-next"},
@@ -2648,6 +2715,8 @@ class CodexModelCatalogHookTests(unittest.TestCase):
         ) as http:
             A._apply_codex_model_catalog(row)
         self.assertEqual(http.call_count, 1)
+        self.assertEqual(http.call_args.args[0], "https://custom.invalid/v1/models")
+        self.assertEqual(http.call_args.args[1]["Authorization"], "Bearer fixture-current")
         catalog = json.loads(
             (self.dir / ".codex" / A._CODEX_CATALOG_FILENAME).read_text(encoding="utf-8"))
         slugs = [m["slug"] for m in catalog["models"]]

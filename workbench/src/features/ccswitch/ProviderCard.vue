@@ -47,8 +47,9 @@ const emit = defineEmits<{
 const isDirect = computed(() => props.mode === "direct");
 const isActive = computed(() =>
   isDirect.value ? props.provider.is_current : props.enabled);
+const needsKey = computed(() => !props.official && !props.provider.has_api_key);
 const startDisabled = computed(() =>
-  props.busy || (!isDirect.value && props.official));
+  props.busy || needsKey.value || (!isDirect.value && props.official));
 const action = computed(() => {
   if (isDirect.value) {
     return isActive.value
@@ -138,7 +139,8 @@ function onDragStart(event: DragEvent): void {
                 class="badge enabled">{{ t("ccswitch.badge.enabled") }}</span>
         </span>
         <span class="url" :title="provider.base_url">{{ provider.base_url }}</span>
-        <span v-if="actualModel" class="actual">{{ t("ccswitch.actualModel") }}：{{ actualModel }}</span>
+        <span v-if="needsKey" class="actual">{{ t("ccswitch.noKey") }}</span>
+        <span v-else-if="actualModel" class="actual">{{ t("ccswitch.actualModel") }}：{{ actualModel }}</span>
       </span>
     </div>
     <!-- R10-2: left ⋮⋮ handle for HTML5 drag; ▲/▼ remain reachable by touch

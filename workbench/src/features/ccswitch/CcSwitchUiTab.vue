@@ -257,8 +257,7 @@ async function activateSelected(p: CcSwitchProvider): Promise<void> {
       target = `${selectedAgent}-official`;
     }
   } else if (!p.has_api_key) {
-    const go = await confirm(t("ccswitch.noKeyConfirm", { name: p.name || p.id }));
-    if (!go) return;
+    return;
   }
   if (!sameView() || blockSwitch(p.name || p.id)) return;
   // Confirmation and native session inspection can both yield to a newly opened tab.

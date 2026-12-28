@@ -116,6 +116,8 @@ def engine(native: Path) -> Path:
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--engine"]:
+        from provider_credentials import verify_launch
+        verify_launch("codex")
         print(engine(Path(os.environ["CODEX_CONFIG_DIR"])))
         sys.exit(0)
     with proxy_environment(dict(os.environ)) as environment:

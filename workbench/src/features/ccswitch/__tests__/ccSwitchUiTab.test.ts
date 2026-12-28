@@ -51,7 +51,7 @@ const RESULT = (ids: string[]): CcSwitchProvidersResult => ({
   providers: ids.map((id, i) => ({
     id, name: id, app_type: "claude",
     base_url: `https://${id}.example`, model: "m",
-    has_api_key: i === 0, api_key_mask: i === 0 ? "****abcd" : "",
+    has_api_key: true, api_key_mask: "****abcd",
     is_current: i === 0,
   })),
 });
@@ -498,6 +498,25 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
   // Exercise the same adapter command and status inspector as the desktop,
   // replacing Tauri transport and cc-switch itself with a temporary fixture.
   for (const agent of ["claude", "codex"] as const) {
+    it(agent + " marks only the ambiguous legacy card for key entry", async () => {
+      setup();
+      const script = resolve(process.cwd(), "../tests/provider_refresh_fixture.py");
+      const state = JSON.parse(execFileSync(process.platform === "win32" ? "python" : "python3",
+        ["-B", script, agent, "legacy"], { encoding: "utf-8", timeout: 10000 }));
+      vi.mocked(ipc.ccSwitchProviders).mockResolvedValue({ agent, providers: state.providers, operation_id: "op" });
+      const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
+      if (agent === "codex") await w.get('button[aria-label="Codex"]').trigger("click");
+      await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(3));
+      const marked = w.findAll(".card").filter(c => c.text().includes("补填 API 密钥"));
+      expect(marked.map(c => c.get(".name").text())).toEqual(["legacy"]);
+      expect(marked[0]!.get("button.start").attributes("disabled")).toBeDefined();
+      await marked[0]!.get("button.edit").trigger("click");
+      expect(w.find("input[type=password]").exists()).toBe(true);
+      expect(w.find(".key-reveal").exists()).toBe(false);
+      expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+      w.unmount();
+    });
+
     for (const current of ["default", agent + "-official"]) {
       it.each(["zh-CN", "en-US"] as const)(
         agent + " " + current + " reaches login guidance on first confirmation in %s",
