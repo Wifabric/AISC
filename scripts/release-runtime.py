@@ -21,6 +21,8 @@ def probe(args, expected, cwd=ROOT, **env):
 
 
 def main():
+    probe([sys.executable, "scripts/provider-regression.py", "--full"],
+          r"(?m)^provider regression full PASS\s*$")
     pins = dict(line.split("=", 1) for line in (ROOT / "config/versions.env").read_text(
         encoding="utf-8").splitlines() if line.startswith(("CLAUDE_CODE_VERSION=", "CODEX_VERSION=", "CC_SWITCH_VERSION=")))
     mounts = []

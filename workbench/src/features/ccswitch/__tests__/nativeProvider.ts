@@ -34,9 +34,14 @@ export async function withNativeProvider(agent: "claude" | "codex", rpc: Mock<(o
   try {
     let queue = Promise.resolve();
     rpc.mockImplementation((op, args) => {
-      queue = queue.then(() => {
+      queue = queue.then(async () => {
         child.stdin.write(JSON.stringify({ op, ...args }) + "\n");
-        return receive();
+        const reply = await receive();
+        if (op === "turn" && process.env.AISC_PROVIDER_REPORT === "1") {
+          const [node, number] = reply.attempts.at(-1);
+          process.stderr.write("PROVIDER " + agent + " " + number + " " + node + "\n");
+        }
+        return reply;
       });
       return queue;
     });

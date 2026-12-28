@@ -1329,16 +1329,16 @@ class SwitchTests(AdapterTestCase):
         _os.environ["CLAUDE_CONFIG_DIR"] = str(self.dir)
         cred = self.dir / ".credentials.json"
         cred.write_text('{"accessToken":"real"}', encoding="utf-8")
-        seed_provider(self.dir, "deepseek", CLAUDE_ENV, is_current=True)
-        seed_provider(self.dir, "claude-official", {})
+        seed_provider(self.dir, "deepseek", CLAUDE_ENV, name="Claude Official", is_current=True)
+        seed_provider(self.dir, "claude-official", {}, name="Claude Official")
         A.op_switch("claude", "official")
         self.assertTrue(cred.exists())
 
         auth = self.dir / "auth.json"
         auth.write_text('{"tokens":{"id_token":"real"}}', encoding="utf-8")
-        seed_provider(self.dir, "codex-official", {}, agent="codex",
+        seed_provider(self.dir, "codex-official", {}, agent="codex", name="OpenAI Official",
                       settings={"auth": {}, "config": ""})
-        seed_provider(self.dir, "deepseek", {}, agent="codex", is_current=True,
+        seed_provider(self.dir, "deepseek", {}, agent="codex", name="OpenAI Official", is_current=True,
                       settings={"auth": {}, "config": 'model_provider = "d"\n'})
         A.op_switch("codex", "official")
         self.assertTrue(auth.exists())

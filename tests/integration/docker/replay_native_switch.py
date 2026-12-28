@@ -32,6 +32,7 @@ cli = root / "bin"
 runtime = str(uuid.uuid4())
 helper = "/product/aisc-session-wrapper"
 hits = []
+primary = []
 codex_inputs = []
 auth_errors = []
 claude_token = "fixture-claude-account"
@@ -77,7 +78,11 @@ def install():
         dest.chmod(0o755)
         if name != "cc-switch":
             (cli / name).symlink_to(f"/product/{name}-wrapper")
-        print(run(dest, "--version"))
+        version = run(dest, "--version")
+        pin = {"cc-switch": "CC_SWITCH_VERSION", "claude": "CLAUDE_CODE_VERSION", "codex": "CODEX_VERSION"}[name]
+        if pins[pin].removeprefix("v") not in re.findall(r"\d+\.\d+\.\d+", version):
+            raise ValueError("unexpected bundle version")
+        print(version)
     os.chdir(workspace)
     run("python3", "/product/lib/model_routes.py")
     context = Path("/run/aisc/runtime-context.json")
@@ -128,6 +133,8 @@ def listen(node, port, models, tls=None, *, account_probe=None, check_auth=None,
             self.send_body(body)
 
         def do_POST(self):
+            if account_probe and "/messages" in self.path and not account_probe(self):
+                return
             if "/messages" in self.path:
                 agent = "claude"
             elif self.path.endswith(("/responses", "/chat/completions")):
@@ -154,6 +161,8 @@ def listen(node, port, models, tls=None, *, account_probe=None, check_auth=None,
                 auth_errors.append((agent, node))
             prior = [n for n in ("official", "B") if f"Answer {n}" in str(body)]
             hits.append((agent, node, prior))
+            if body.get("tools"):
+                primary.append((agent, node))
             if respond:
                 return respond(self, node, body)
             self.send_body(stream(agent, self.path, body["model"], f"Answer {node}"), "text/event-stream")
@@ -219,6 +228,7 @@ def turn(agent, node, conversation=None, previous=None, managed=True, prompt="He
     if launch:
         args = launch(sid, args)
     start = len(hits)
+    first_primary = len(primary)
     child, fd = pty.fork()
     if child == 0:
         fcntl.ioctl(1, termios.TIOCSWINSZ, struct.pack("HHHH", 42, 150, 0, 0))
@@ -257,7 +267,10 @@ def turn(agent, node, conversation=None, previous=None, managed=True, prompt="He
             assert not previous or any(previous in e[2] for e in events), events
             assert agent != "codex" or record.get("managed_codex") == managed, record
             actual = record["conversation_id"]
+            assert actual
             assert conversation is None or actual == conversation, (actual, conversation)
+            if not verify_process:
+                print("TURN", agent, node.lower(), len(primary) - first_primary)
             print(f"PASS {agent} {node} conversation={actual} requests={len(events)} prior={previous}")
             return actual
         raise AssertionError(("turn did not complete", agent, node, hits[start:],

@@ -14,6 +14,11 @@ from native_sse import stream
 
 def scenario(agent, mode):
     replay.home = Path("/tmp/aisc-home")
+    # Run the official positive control in a different Docker invocation.
+    # A delayed title request can then never enter the relay observations.
+    control_only = mode == "control"
+    if control_only:
+        mode = "direct"
     assert agent in ("codex", "claude") and mode in ("direct", "route")
     replay.install()
     # Exercise the product defaults, including native retries on official requests.
@@ -36,18 +41,21 @@ def scenario(agent, mode):
         return json.loads(result.stdout)
 
     attempts = []
+    requests = []
     down = set()
 
     def respond(handler, node, body):
         if node != "official":
             key = "fixture-" + node
             headers = handler.headers
-            credentials = [value for value in (headers.get("Authorization"), headers.get("X-Api-Key")) if value]
+            credentials = headers.get_all("Authorization", []) + headers.get_all("X-Api-Key", [])
             if not credentials or any(value not in {key, "Bearer " + key} for value in credentials):
                 replay.auth_errors.append((agent, node))
         # The automatic title also includes the prompt. Only the interactive
         # call carries tools in these pinned engines. Old prompts remain in history.
         markers = re.findall(r"tangerine(\d+)", json.dumps(body))
+        requests.append([int(markers[-1]) if markers else 0, "main" if body.get("tools") else "aux",
+                         node, 503 if body.get("tools") and node in down else 200])
         if body.get("tools") and not markers:
             attempts.append((None, node, body["model"], None))
         if markers and body.get("tools"):
@@ -132,7 +140,6 @@ def scenario(agent, mode):
         if expected == "official":
             assert not replay.auth_errors, replay.auth_errors
             assert [(node, status) for _, node, _, status in attempts] == [("official", 503), ("official", 200)]
-            print("PASS official retry", attempts)
             return
         identity = (record["pid"], record["conversation_id"])
         assert identity[1] and identities.setdefault(sid, identity) == identity
@@ -141,37 +148,47 @@ def scenario(agent, mode):
         if fail:
             time.sleep(1)
         assert not replay.auth_errors, replay.auth_errors
-        assert not any(node in ("official", "x") for _, node, _ in replay.hits)
+        assert not any(node in ("official", "x") for _, node, _ in replay.hits), requests
         assert login.read_bytes() == before
         assert attempts == expected_attempts, (attempts, expected_attempts)
         print("DISPATCH=" + json.dumps(dict(agent=agent, mode=mode, turn=number, terminal=terminal,
                                             attempts=attempts[-len(expected):])))
 
-    if mode == "direct":
+    def point(case, *turns):
+        start = time.monotonic()
+        completed = False
+        try:
+            for args in turns:
+                turn(*args)
+            if case == "cold":
+                assert identities[first][1] != identities[second][1]
+            completed = True
+        finally:
+            print("POINT " + json.dumps(dict(engine=agent, mode=mode, case=case, requests=requests,
+                  auth=not replay.auth_errors, session=completed, completed=completed,
+                  official="visited" if any(e[2] == "official" for e in requests) else "none",
+                  control="ok", ms=round(1000 * (time.monotonic() - start)))))
+            requests.clear()
+
+    if control_only:
         down.add("official")
-        control = launch()
-        turn(control, 9, "official")
-        tmux("kill-session", "-t", control)
-        attempts.clear()
-        replay.hits.clear()
+        point("official-retry", (launch(), 9, "official"))
+        return
 
     before = login.read_bytes()
     select("a", False)
     first, second = launch(), launch()
     try:
-        turn(first, 10, "a")
-        turn(second, 20, "a")
-        assert identities[first][1] != identities[second][1]
+        point("cold", (first, 10, "a"), (second, 20, "a"))
         select("b", True)
-        turn(first, 11, "b")
-        turn(second, 21, "b")
+        point("hot", (first, 11, "b"), (second, 21, "b"))
         down.add("b")
         if mode == "route":
-            turn(first, 12, "ba")
+            point("failure", (first, 12, "ba"))
             down.add("a")
-            turn(second, 22, "ba", fail=True)
+            point("exhaustion", (second, 22, "ba", True))
         else:
-            turn(first, 12, "b", fail=True)
+            point("failure", (first, 12, "b", True))
         print("PASS", agent, mode, "two live tabs, stable sessions, matching keys, official login preserved")
     finally:
         tmux("kill-server")

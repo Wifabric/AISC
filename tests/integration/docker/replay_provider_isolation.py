@@ -1,6 +1,7 @@
 """Offline cold starts. Use replay-native-switch.sh's isolated container, one case per run."""
 import ast
 import json
+import re
 import ssl
 import subprocess
 import sys
@@ -10,9 +11,10 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 import replay_native_switch as replay
+from native_sse import stream
 
 
-def scenario(agent, mode, workspace):
+def scenario(agent, mode, workspace, login_state=None):
     replay.home = Path("/tmp/aisc-home")
     replay.install()
     (replay.cli / "cc-switch").replace(replay.cli / "cc-switch-real")
@@ -20,10 +22,18 @@ def scenario(agent, mode, workspace):
     replay.run("cc-switch", "daemon", "start", "--detach")
     models = replay.run("codex-real", "debug", "models", "--bundled").encode()
     checks = []
+    requests = []
+    controls = []
     fault = False
 
     def probe(request):
-        checks.append(request.headers.get("X-Control") == "yes")
+        if request.headers.get("X-Control") == "yes":
+            controls.append(fault)
+            if not fault and request.command == "POST":
+                request.send_body(b"{}")
+                return False
+        else:
+            checks.append("timeout" if fault else "visited")
         if fault:
             time.sleep(1)
             return False
@@ -32,20 +42,40 @@ def scenario(agent, mode, workspace):
     key = "fixture-" + workspace
 
     def authenticated(headers):
-        return (headers.get("Authorization") == "Bearer " + key
-                or headers.get("X-Api-Key") == key)
+        values = headers.get_all("Authorization", []) + headers.get_all("X-Api-Key", [])
+        return values and all(v in (key, "Bearer " + key) for v in values)
+
+    def respond(handler, node, body):
+        markers = re.findall(r"tangerine(\d+)", json.dumps(body))
+        number = int(markers[-1]) if markers else 0
+        requests.append([number, "main" if body.get("tools") else "aux", node.lower(), 200])
+        handler.send_body(stream(agent, handler.path, body["model"], f"Answer {node}"), "text/event-stream")
 
     replay.listen("official", 443, models, replay.tls_context(), account_probe=probe)
-    replay.listen("B", 17702, models, check_auth=authenticated)
+    replay.listen("B", 17702, models, check_auth=authenticated, respond=respond)
     (replay.home / ".claude/.claude.json").write_text(json.dumps({
         "hasCompletedOnboarding": True, "bypassPermissionsModeAccepted": True, "theme": "dark",
         "projects": {str(replay.workspace): {"hasTrustDialogAccepted": True}}}))
     replay.providers(agent)
     replay.switch(agent, "official")
-    replay.fixture_login(agent)
     login = replay.home / (".codex/auth.json" if agent == "codex" else ".claude/.credentials.json")
+    if login_state == "logged-out":
+        login.unlink(missing_ok=True)
+    else:
+        replay.fixture_login(agent)
+        if login_state == "expired":
+            expired = json.loads(login.read_text())
+            if agent == "claude":
+                expired["claudeAiOauth"]["expiresAt"] = 1
+            else:
+                token = replay.encode({"alg": "none"}) + "." + replay.encode({"exp": 1}) + ".fixture"
+                expired["tokens"].update(access_token=token, id_token=token)
+                expired["last_refresh"] = "2000-01-01T00:00:00Z"
+            login.write_text(json.dumps(expired))
 
     def identity():
+        if not login.exists():
+            return None
         return login.read_bytes(), login.stat().st_ino, login.stat().st_mtime_ns
 
     before = identity()
@@ -112,26 +142,40 @@ def scenario(agent, mode, workspace):
     managed = False if mode == "route" else None
     def check_both_tabs(record):
         check_process(record)
-        second = replay.turn(agent, "B", managed=managed, verify_process=check_process, launch=launch)
+        second = replay.turn(agent, "B", prompt="tangerine4", managed=managed, verify_process=check_process, launch=launch)
         assert second != record["conversation_id"]
         sessions = json.loads(replay.run("python3", replay.helper, "list"))
         assert any(s["session_id"] == record["session_id"] and s["state"] == "running" for s in sessions)
 
-    for phase in ("healthy", "timeout", "recovered"):
+    phases = (login_state,) if login_state else ("healthy", "timeout", "recovered")
+    for number, phase in enumerate(phases, start=1):
+        start = time.monotonic()
         fault = phase == "timeout"
-        control = Request("https://chatgpt.com/wham/accounts/check", headers={"X-Control": "yes"})
+        control = Request("https://chatgpt.com/wham/accounts/check" if agent == "codex"
+                          else "https://api.anthropic.com/v1/messages",
+                          data=None if agent == "codex" else b"{}", headers={"X-Control": "yes"})
         try:
-            with urlopen(control, timeout=.3, context=ssl.create_default_context()) as response:
-                assert not fault and response.status == 200
+            with urlopen(control, timeout=.5, context=ssl.create_default_context()) as response:
+                state = "ok" if response.status == 200 else "invalid"
         except TimeoutError:
-            assert fault
-        assert checks.pop()
-        replay.hits.clear()
-        replay.turn(agent, "B", managed=managed, launch=launch,
-                    verify_process=check_both_tabs if phase == "recovered" else check_process)
-        assert not checks, "third-party turn queried official account"
-        assert before == identity(), "engine changed native login"
-        print("PASS", workspace, agent, mode, phase, "B", len(replay.hits), "official", len(checks))
+            state = "timeout"
+        if controls != [fault]:
+            state = "invalid"
+        controls.clear()
+        completed = session = False
+        try:
+            sid = replay.turn(agent, "B", managed=managed, launch=launch, prompt=f"tangerine{number}",
+                              verify_process=check_both_tabs if phase == "recovered" else check_process)
+            completed = True
+            session = bool(sid) and before == identity()
+        except (AssertionError, RuntimeError):
+            pass  # Preserve the observed requests without terminal output or user data.
+        print("POINT " + json.dumps(dict(engine=agent, mode=mode, case=phase, requests=requests,
+              auth=not replay.auth_errors, session=session, completed=completed,
+              official=checks[0] if checks else "none", control=state,
+              ms=round(1000 * (time.monotonic() - start)))))
+        assert state == ("timeout" if fault else "ok") and completed and session and not checks
+        requests.clear()
 
 
 if __name__ == "__main__":
