@@ -492,7 +492,8 @@ impl ServeSession {
         }
         {
             let mut stdin = self.stdin.lock().await;
-            if let Err(e) = write_frame(&mut *stdin, &ClientFrame::Request { id: &id, op, args }).await {
+            let wire = crate::conversation::conversation_request(&self.banner, op, args);
+            if let Err(e) = write_frame(&mut *stdin, &ClientFrame::Request { id: &id, op, args: &wire }).await {
                 if let Ok(mut m) = self.pending.lock() {
                     m.remove(&id);
                 }

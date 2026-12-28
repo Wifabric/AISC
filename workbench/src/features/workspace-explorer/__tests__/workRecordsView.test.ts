@@ -886,13 +886,16 @@ describe("WorkRecordsView", () => {
   });
 
   it("cascades delete to same-titled hidden conversations", async () => {
-    const twin = { ...provider, conversation_id: "hidden-twin-1" };
+    const full = { ...provider, title: "同".repeat(256), title_cursor: "first", title_key: "a" };
+    const twin = { ...full, conversation_id: "hidden-twin-1" };
+    const prefix = { ...full, title_key: "b", conversation_id: "prefix-only" };
+    const unknown = { ...full, title_key: undefined, conversation_id: "unknown" };
     const explorer = useWorkspaceExplorerStore();
     explorer.workspace = "/ws";
-    explorer.conversations = [provider, twin];
+    explorer.conversations = [full, twin, prefix, unknown];
     vi.mocked(conversationList).mockResolvedValue({
       schema_version: 1,
-      conversations: [provider, twin],
+      conversations: [full, twin, prefix, unknown],
     });
     vi.mocked(workRecordList).mockResolvedValue({
       ...listResult(),

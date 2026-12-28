@@ -236,12 +236,17 @@ export const workRecordReconcile = (workspace: string) =>
   invoke<import("../types").WorkRecordReconcileResult>("work_record_reconcile", { workspace });
 // --- 批 2 聊天式 UI: read-only conversation stream (tail paging) ---
 
+export const conversationCancel = (requestId: string) =>
+  invoke<void>("conversation_cancel", { requestId });
+
 export const conversationRead = (
   workspace: string,
   conversationId: string,
   agent: string,
   tail?: number,
   before?: number,
+  cursor?: string,
+  requestId?: string,
 ) =>
   invoke<import("../types").ConversationReadResult>("conversation_read", {
     workspace,
@@ -249,6 +254,8 @@ export const conversationRead = (
     agent,
     tail: tail ?? null,
     before: before ?? null,
+    cursor: cursor ?? null,
+    requestId: requestId ?? null,
   });
 
 export const conversationExportMarkdown = (workspace: string, conversationId: string, agent: string, title: string) =>

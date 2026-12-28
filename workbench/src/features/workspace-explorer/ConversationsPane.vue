@@ -236,6 +236,7 @@ onBeforeUnmount(() => { if (statusTimer !== null) window.clearTimeout(statusTime
       />
     </div>
 
+    <p v-if="explorer.conversationPagingDegraded" class="explorer-empty" role="status">{{ t("history.viewer.legacyPaging") }}</p>
     <p v-if="explorer.conversationInputDegraded" class="explorer-empty" role="status">{{ t("history.viewer.legacy") }}</p>
     <p v-if="explorer.conversationsLoading" class="explorer-empty">{{ t("explorer.loading") }}</p>
     <p v-else-if="explorer.conversationsError" class="explorer-empty">{{ t("explorer.conversations.loadFailed") }}</p>

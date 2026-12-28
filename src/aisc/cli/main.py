@@ -1289,6 +1289,7 @@ def _build_parser() -> _AiscArgumentParser:
                       help="Return only the LAST N messages (lazy paging)")
     cvrd.add_argument("--markdown", action="store_true", help="Export the complete readable transcript as Markdown")
     cvrd.add_argument("--markdown-cursor", help="Read one Markdown export page, starting with 'start'")
+    cvrd.add_argument("--cursor", help="Read a bounded history page, starting with 'latest'")
     cvrd.add_argument("--before", type=int, default=None,
                       help="Return messages with ordinal < N (with --tail "
                            "for backwards paging)")
@@ -3004,6 +3005,7 @@ def _cmd_conversation(
             agent=args.agent,
             tail=getattr(args, "tail", None),
             before=getattr(args, "before", None),
+            cursor=getattr(args, "cursor", None),
         )
         return data, 0, []
     elif sub == "delete":

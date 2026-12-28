@@ -6,9 +6,9 @@ Read-only JSONL scanning per docs/plans/2.1.8-dev-plans/01-design.md
 conversation id), Codex ``<ws>/codex/sessions/**/*.jsonl`` (rollout
 filename carries the id).
 
-Oversized files (>10MB) are never fully parsed: a streaming head scan of
-the first 200 parseable lines yields title/time, ``message_count`` stays
-``null`` and the entry is annotated ``file_too_large``. Malformed JSON
+Oversized files (>10MB) start with a bounded head scan. If the first input
+is missing, the UI can resume from the next record. Message count stays
+unknown until a full scan. Malformed JSON
 lines are skipped. R4: scan limits and a damaged tail do not disable native
 provider resume for a file with parseable user messages. The reader reports
 malformed/omitted entries; provider files stay untouched. Entries with zero
@@ -22,10 +22,12 @@ still rejected (the check's stated intent).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import uuid
 from contextlib import closing
+from functools import lru_cache
 from collections import OrderedDict, deque
 import os
 import re
@@ -146,6 +148,8 @@ class _FileScan:
     title: Optional[str] = None
     malformed_seen: bool = False
     _first_raw: Optional[str] = None
+    first_offset: Optional[int] = None
+    end: int = 0
     # b8 R3: codex subagent rollouts carry their parent thread id in the
     # first-line session_meta. b15: Claude resumed/forked files carry the
     # historical source id in `session_id` while the current id is the
@@ -192,11 +196,11 @@ def _claude_parent_thread_id(obj: Dict[str, Any], conversation_id: str) -> Optio
     return historical if historical.lower() != conversation_id.lower() else None
 
 
-def _scan_file(path: Path, agent: str, head_only: bool) -> _FileScan:
+def _scan_file(path: Path, agent: str, head_only: bool, start: int = 0) -> _FileScan:
     """Stream a JSONL session file. ``head_only`` (oversized files) stops
     after HEAD_SCAN_PARSEABLE_LINES parseable lines — the file is never
     fully parsed (design §1a max_file_size)."""
-    state = _FileScan()
+    state = _FileScan(end=start)
     history = _ClaudeHistory(summary=True) if agent == "claude" else _CodexHistory(summary=True)
     first_input = None
     has_claude_history = False
@@ -204,13 +208,19 @@ def _scan_file(path: Path, agent: str, head_only: bool) -> _FileScan:
     # owner mismatch on a data-root restored from elsewhere) must not kill
     # the whole conversation list — skip it like a malformed file.
     try:
-        fh = path.open("r", encoding="utf-8", errors="replace")
+        fh = path.open("rb")
     except OSError:
         state.malformed_seen = True
         return state
     with fh:
-        for line in fh:
-            line = line.strip()
+        fh.seek(start)
+        while not head_only or state.end - start < _WINDOW:
+            raw = fh.readline()
+            if not raw:
+                break
+            offset = state.end
+            state.end = fh.tell()
+            line = raw.decode("utf8", errors="replace").strip()
             if not line:
                 continue
             try:
@@ -242,7 +252,9 @@ def _scan_file(path: Path, agent: str, head_only: bool) -> _FileScan:
                         state._first_raw = item["name"]
                 elif first_input is None:
                     first_input = item
-            if head_only and state.parseable >= HEAD_SCAN_PARSEABLE_LINES:
+                    state.first_offset = offset
+            if head_only and state.parseable >= HEAD_SCAN_PARSEABLE_LINES and (
+                    not start or first_input is not None):
                 break
     if agent == "codex":
         state.user_messages += history.context_count
@@ -274,7 +286,7 @@ def _summarize(agent: str, conv_id: str, file_size: int,
                scan: _FileScan) -> Optional[Dict[str, Any]]:
     """Apply §1e filtering/annotation. Returns None when the entry is
     excluded from the list (zero parseable user messages)."""
-    if scan.user_messages == 0:
+    if scan.user_messages == 0 and not (file_size > MAX_JSONL_BYTES and 0 < scan.end < file_size):
         return None
     message_count: Optional[int] = scan.user_messages
     if file_size > MAX_JSONL_BYTES:
@@ -331,42 +343,93 @@ def _codex_native_rollouts(base: Path) -> Dict[str, str]:
         return {}
 
 
-def _session_files(base: Path, agent: str, wanted: str = "") -> Dict[str, List[Path]]:
+def _transcripts(base: Path) -> Iterator[os.DirEntry]:
+    # Windows returns the metadata with enumeration. Avoid three extra
+    # open/stat round trips per unchanged file in a large history.
+    try:
+        with os.scandir(base) as children:
+            for child in children:
+                try:
+                    if child.is_dir(follow_symlinks=False):
+                        if not hasattr(os.path, "isjunction") or not os.path.isjunction(child.path):
+                            yield from _transcripts(Path(child.path))
+                    elif child.name.endswith(".jsonl") and child.is_file(follow_symlinks=False):
+                        yield child
+                except OSError:
+                    continue
+    except OSError:
+        return
+
+
+def _session_files(base: Path, agent: str, wanted: str = "",
+                   stats: Optional[dict] = None) -> Dict[str, List[Path]]:
     """Group by ID; prefer native Codex resume's source, then latest mtime."""
     files = {}
-    for path in base.rglob("*.jsonl"):
-        cid = _conversation_id_for(agent, path.name)
+    for child in _transcripts(base):
+        cid = _conversation_id_for(agent, child.name)
         if not cid or (wanted and cid.lower() != wanted.lower()):
             continue
         try:
-            modified = path.stat().st_mtime_ns
+            stat = child.stat(follow_symlinks=False)
         except OSError:
             continue
-        if path.is_file():
-            files.setdefault(cid.lower(), []).append((modified, path))
+        path = Path(child.path)
+        if stats is not None:
+            stats[path] = stat
+        files.setdefault(cid.lower(), []).append((stat.st_mtime_ns, path))
     indexed = _codex_native_rollouts(base) if agent == "codex" else {}
     return {
         cid: [p for _, p in sorted(rows, key=lambda row: (
-            row[1].relative_to(base).as_posix() == indexed.get(cid), row[0], row[1]),
+            cid in indexed and row[1].relative_to(base).as_posix() == indexed[cid], row[0], row[1]),
             reverse=True)]
         for cid, rows in files.items()
     }
+
+
+_SEGMENT_CHARS = 65_536
+_SUMMARY_CHARS = 256
+
+
+def _revision(path: Path, stat: os.stat_result) -> str:
+    # Bind every locator to the chosen provider file. Never accept a path from a cursor.
+    # DirEntry.stat() on Windows does not provide dev/ino. NTFS exposes
+    # creation time in both enumeration and direct stat.
+    identity = getattr(stat, "st_birthtime_ns", stat.st_ctime_ns) if os.name == "nt" else (
+        stat.st_dev, stat.st_ino, stat.st_ctime_ns)
+    stamp = (str(path), identity, stat.st_size, stat.st_mtime_ns)
+    return hashlib.sha256(repr(stamp).encode()).hexdigest()[:32]
+
+
+@lru_cache(maxsize=4096)
+def _summary(path: Path, agent: str, conv_id: str, size: int, revision: str) -> Optional[dict]:
+    scan = _scan_file(path, agent, head_only=(size > MAX_JSONL_BYTES))
+    return _scan_summary(agent, conv_id, size, revision, scan)
+
+
+def _scan_summary(agent: str, conv_id: str, size: int, revision: str, scan: _FileScan) -> Optional[dict]:
+    entry = _summarize(agent, conv_id, size, scan)
+    if entry:
+        entry["revision"] = revision
+        if scan.first_offset is None and 0 < scan.end < size:
+            entry["scan_cursor"] = f"scan:{revision}:{scan.end}:0:0"
+        if len(entry["title"]) > _SUMMARY_CHARS:
+            entry["title_key"] = hashlib.sha256(entry["title"].strip().encode()).hexdigest()
+            entry["title"] = entry["title"][:_SUMMARY_CHARS]
+            entry["title_cursor"] = f"title:{revision}:{scan.first_offset}:0:0"
+    return entry
 
 
 def _scan_agent_dir(base: Path, agent: str) -> List[Dict[str, Any]]:
     if not base.is_dir():
         return []
     out: List[Dict[str, Any]] = []
-    for conv_id, paths in _session_files(base, agent).items():
+    stats = {}
+    for conv_id, paths in _session_files(base, agent, stats=stats).items():
         path = paths[0]
-        try:
-            size = path.stat().st_size
-        except OSError:
-            continue
-        scan = _scan_file(path, agent, head_only=(size > MAX_JSONL_BYTES))
-        entry = _summarize(agent, conv_id, size, scan)
+        stat = stats[path]
+        entry = _summary(path, agent, conv_id, stat.st_size, _revision(path, stat))
         if entry is not None:
-            out.append(entry)
+            out.append(entry.copy())
     return out
 
 
@@ -441,6 +504,9 @@ def list_conversations(workspace: str) -> Dict[str, Any]:
             key = f"{entry['agent']}:{entry['conversation_id'].lower()}"
             if key in overrides:
                 entry["title"] = overrides[key]
+                entry.pop("scan_cursor", None)
+                entry.pop("title_key", None)
+                entry.pop("title_cursor", None)
     return {"schema_version": 1, "conversations": entries}
 
 
@@ -1253,12 +1319,12 @@ def _conversation_path(workspace: str, conversation_id: str, agent: str) -> Path
     return path
 
 
-def _conversation_entries(path: Path, agent: str) -> Iterator[Optional[Dict[str, Any]]]:
+def _conversation_entries(path: Path, agent: str, start: int = 0, end: Optional[int] = None) -> Iterator[Optional[Dict[str, Any]]]:
     """Read the provider stream once. None marks a malformed JSON line."""
     extract = _READ_EXTRACTORS[agent]
     history = _ClaudeHistory() if agent == "claude" else _CodexHistory()
     try:
-        fh = path.open("r", encoding="utf-8", errors="replace")
+        fh = path.open("rb")
     except OSError as e:
         raise CliError(
             message=f"Conversation file unreadable: {e}",
@@ -1266,8 +1332,12 @@ def _conversation_entries(path: Path, agent: str) -> Iterator[Optional[Dict[str,
             error_code=ERROR_UNRESUMABLE,
         )
     with fh:
-        for line in fh:
-            line = line.strip()
+        fh.seek(start)
+        while end is None or fh.tell() < end:
+            raw = fh.readline()
+            if not raw:
+                break
+            line = raw.decode("utf8", errors="replace").strip()
             if not line:
                 continue
             try:
@@ -1627,21 +1697,7 @@ def import_conversation_markdown(workspace: str, markdown: str, *,
     return {"conversation_id": conversation_id, "agent": agent, "title": display_title}
 
 
-
-def read_conversation(workspace: str, conversation_id: str, agent: str,
-                      tail: Optional[int] = None,
-                      before: Optional[int] = None) -> Dict[str, Any]:
-    """Page backwards through the bounded preview, pairing tool calls and results."""
-    entries: deque[Dict[str, Any]] = deque(maxlen=_READ_MAX_MESSAGES)
-    omitted_entries = malformed_lines = 0
-    path = _conversation_path(workspace, conversation_id, agent)
-    for entry in _conversation_entries(path, agent):
-        if entry is None:
-            malformed_lines += 1
-        else:
-            if len(entries) == _READ_MAX_MESSAGES:
-                omitted_entries += 1
-            entries.append(entry)
+def _pair_entries(entries, base: int = 0) -> list[dict]:
     # Pair tool results into their calls (nearest preceding unmatched match);
     # unpaired results stay standalone so nothing is silently dropped.
     open_calls: Dict[str, Dict[str, Any]] = {}
@@ -1656,9 +1712,204 @@ def read_conversation(workspace: str, conversation_id: str, agent: str,
                     call["result_attachments"] = entry["attachments"]
                 entry["consumed"] = True
     rendered = [e for e in entries if not e.get("consumed")]
-    for i, entry in enumerate(rendered):
+    for i, entry in enumerate(rendered, base):
         entry["ordinal"] = i
         owner = entry.pop("_owner", None)
+        if owner and "ordinal" in owner:
+            owner["input"]["skills"].append({"name": entry["name"], "ordinal": i})
+    return rendered
+
+
+def _segment(entry: dict, base: str, offset: int) -> dict:
+    text = entry.get("text") or ""
+    end = offset + _SEGMENT_CHARS
+    entry["text"] = text[offset:end]
+    if end < len(text):
+        entry["next_segment"] = f"{base}:{end}"
+    if entry.get("name"):
+        entry["name"] = _read_cap(entry["name"], _SEGMENT_CHARS)
+    if info := entry.get("input"):
+        if info["originalText"] is not None:
+            info["originalText"] = entry["text"]
+        for key in ("command", "arguments"):
+            if info[key]:
+                info[key] = info[key][:_SEGMENT_CHARS]
+        if len(text) > _SEGMENT_CHARS and info.get("parts"):
+            # Preserve attachment order even when a text part spans pages.
+            parts, pos = [], 0
+            for part in info["parts"]:
+                if "attachment" in part:
+                    if offset <= pos < end or (pos == end == len(text)):
+                        parts.append(part)
+                    continue
+                value = part.get("text", "")
+                piece = value[max(0, offset - pos):max(0, end - pos)]
+                if piece:
+                    parts.append({"text": piece})
+                pos += len(value)
+            info["parts"] = parts
+    if offset:
+        entry.pop("attachments", None)
+    return entry
+
+
+_WINDOW = 512 * 1024
+
+
+def _linked_start(fh, start: int, stop: int) -> int:
+    """Keep related native records on the same side of the seek boundary.
+
+    Move the split only. Semantic pairing still goes through provider
+    history, including its checks for session, turn and message conflicts.
+    """
+    if not start:
+        return start
+    fh.seek(start)
+    links = set()
+    for _ in range(16):
+        if fh.tell() >= stop:
+            break
+        try:
+            row = json.loads(fh.readline())
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        payload = row.get("payload")
+        payload = payload if isinstance(payload, dict) else {}
+        item = payload.get("item")
+        meta = payload.get("internal_chat_message_metadata_passthrough")
+        for obj in (row, payload, item, meta):
+            if isinstance(obj, dict):
+                for key in ("turn_id", "promptId", "parentUuid", "parent_id",
+                            "message_id", "parent_message_id", "call_id"):
+                    if value := _identifier(obj.get(key)):
+                        links.add(value)
+    if not links:
+        return start
+    pos = max(0, start - 2 * _WINDOW)
+    fh.seek(pos)
+    overlap = fh.read(start - pos)
+    for link in links:
+        value = re.escape(json.dumps(link, ensure_ascii=False).encode())
+        match = re.search(rb'"(?:turn_id|promptId|uuid|id|message_id|call_id)"\s*:\s*' + value, overlap)
+        if match:
+            boundary = overlap.rfind(b"\n", 0, match.start())
+            if boundary >= 0 or not pos:
+                start = min(start, pos + boundary + 1)
+    return start
+
+
+def _window(path: Path, agent: str, stop: int) -> tuple[int, list[dict], int]:
+    """Replay one deterministic JSONL window. Whole provider records only.
+
+    A long row can extend beyond the window. Seek back one block at a time
+    until at least that last row is complete, without copying the prefix.
+    """
+    start = stop
+    with path.open("rb") as fh:
+        while start:
+            pos = max(0, start - _WINDOW)
+            if pos == 0:
+                start = 0
+                break
+            fh.seek(pos - 1)
+            data = fh.read(start - pos + 1)
+            boundary = data.find(b"\n", 0, min(len(data), stop - pos))
+            if boundary != -1:
+                start = pos + boundary
+                break
+            start = pos
+        start = _linked_start(fh, start, stop)
+    entries, malformed = [], 0
+    for item in _conversation_entries(path, agent, start, stop):
+        if item is None:
+            malformed += 1
+        else:
+            entries.append(item)
+    return start, _pair_entries(entries, start), malformed
+
+
+def _read_page(path: Path, agent: str, conversation_id: str, cursor: str, tail: int) -> dict:
+    stat = path.stat()
+    revision = _revision(path, stat)
+    if cursor == "latest":
+        cursor = f"page:{revision}:{stat.st_size}:0:0"
+    try:
+        kind, stamp, pos, index, offset = cursor.split(":")
+        pos, index, offset = int(pos), int(index), int(offset)
+        if (kind not in ("title", "page", "text", "scan") or min(pos, index, offset) < 0
+                or offset % _SEGMENT_CHARS or (kind in ("page", "scan") and offset)
+                or (kind in ("scan", "title") and index)):
+            raise ValueError
+    except ValueError:
+        raise CliError(message="Invalid conversation cursor", exit_code=2,
+                       error_code="AISC_ERR_USAGE") from None
+    result = dict(schema=CONVERSATION_READ_SCHEMA, conversation_id=conversation_id, agent=agent,
+                  revision=revision, file_size=stat.st_size, total=0, start=0, messages=[],
+                  malformed_lines=0, omitted_entries=0, degraded_reason=None)
+    if stamp != revision or pos > stat.st_size:
+        return {**result, "stale": True}
+    if 0 < pos < stat.st_size:
+        with path.open("rb") as fh:
+            fh.seek(pos - 1)
+            if fh.read(1) != b"\n":
+                return {**result, "stale": True}
+    if kind in ("scan", "title"):
+        scan = _scan_file(path, agent, head_only=True, start=pos)
+        if kind == "scan":
+            result["summary"] = _scan_summary(agent, conversation_id, stat.st_size, revision, scan)
+        elif scan.title:
+            entry = dict(ordinal=0, role="user", kind="message", text=scan.title)
+            result.update(total=1, messages=[_segment(entry, cursor.rsplit(":", 1)[0], offset)])
+    else:
+        start, entries, malformed = _window(path, agent, pos)
+        if kind == "text":
+            if index >= len(entries):
+                return {**result, "stale": True}
+            message = _segment(entries[index], cursor.rsplit(":", 1)[0], offset)
+            result.update(total=1, messages=[message])
+        else:
+            right = max(0, len(entries) - index)
+            left = max(0, right - min(100, max(1, tail)))
+            for i in range(left, right):
+                item = entries[i]
+                base = f"text:{revision}:{pos}:{i}"
+                if item["kind"] == "skill":
+                    item.update(text="", next_segment=f"{base}:0")
+                else:
+                    _segment(item, base, 0)
+                result["messages"].append(item)
+            result.update(start=left, total=len(entries), malformed_lines=malformed if not index else 0)
+            if left:
+                result["earlier"] = f"page:{revision}:{pos}:{len(entries) - left}:0"
+            elif start:
+                result["earlier"] = f"page:{revision}:{start}:0:0"
+    if _revision(path, path.stat()) != revision:
+        return {**result, "stale": True, "messages": [], "summary": None}
+    return result
+
+
+def read_conversation(workspace: str, conversation_id: str, agent: str,
+                      tail: Optional[int] = None,
+                      before: Optional[int] = None,
+                      cursor: Optional[str] = None) -> Dict[str, Any]:
+    """Keep the legacy ordinal reader for protocol-4 clients without paging."""
+    if cursor:
+        return _read_page(_conversation_path(workspace, conversation_id, agent), agent,
+                          conversation_id, cursor, tail or 100)
+    entries: deque[Dict[str, Any]] = deque(maxlen=_READ_MAX_MESSAGES)
+    omitted_entries = malformed_lines = 0
+    path = _conversation_path(workspace, conversation_id, agent)
+    for entry in _conversation_entries(path, agent):
+        if entry is None:
+            malformed_lines += 1
+        else:
+            if len(entries) == _READ_MAX_MESSAGES:
+                omitted_entries += 1
+            entries.append(entry)
+    rendered = _pair_entries(entries)
+    for entry in rendered:
         if info := entry.get("input"):
             for key in ("originalText", "command", "arguments"):
                 if info[key] is not None:
@@ -1667,8 +1918,6 @@ def read_conversation(workspace: str, conversation_id: str, agent: str,
                 info.pop("parts", None)
             if entry.get("name"):
                 entry["name"] = _read_cap(entry["name"], _READ_TEXT_CAP)
-        if owner and "ordinal" in owner:
-            owner["input"]["skills"].append({"name": entry["name"], "ordinal": i})
         cap = _READ_TEXT_CAP
         if entry["kind"] == "reasoning":
             cap = _READ_REASONING_CAP
