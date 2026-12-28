@@ -426,6 +426,19 @@ def _cmd_open(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTTIN, signal.SIG_IGN)
 
     if args.agent == "codex":
+        if env["CODEX_HOME"] and env["CC_SWITCH_CONFIG_DIR"]:
+            import runpy
+            # Adapter reads the runtime scope, even when docker exec has none.
+            for key in ("CODEX_HOME", "CODEX_CONFIG_DIR", "CC_SWITCH_CONFIG_DIR"):
+                os.environ[key] = env[key]
+            adapter = runpy.run_path(os.path.join(os.path.dirname(__file__), "aisc-cc-provider"))
+            if not args.resume_id:
+                adapter["remember_codex_launch"](args.runtime_id, args.session_id)
+            elif adapter["custom_resume_allowed"](args.runtime_id, args.resume_id):
+                argv += ["-c", "model_provider=custom", "-c",
+                         'model_providers.custom={name="custom",base_url="http://127.0.0.1:15702/v1",'
+                         'wire_api="responses",experimental_bearer_token="PROXY_MANAGED",'
+                         'request_max_retries=0,stream_max_retries=0}']
         # A user-installed older Codex can predate the background server.
         # Such versions already run in the foreground and reject --no-daemon.
         try:
@@ -549,6 +562,31 @@ def _observe_codex_session(record, live, settings_dir):
                         record["legacy_openai"] = True
     except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError):
         return
+
+
+def live_custom_rollouts(context):
+    """Do not claim a resumed or pre-existing conversation for a new provider."""
+    import uuid
+    if not os.path.isdir(SESSIONS_DIR):
+        return
+    for name in os.listdir(SESSIONS_DIR):
+        if not name.endswith(".json") or not _is_uuid_v4(name[:-5]):
+            continue
+        record = _read_record(name[:-5])
+        if (not record or record.get("runtime_id") != context["runtime_id"]
+                or record.get("agent") != "codex" or record.get("state") != "running"
+                or record.get("conversation_id")):
+            continue
+        live = _codex_rollout_in_group(record, os.path.join(context["codex_config_dir"], "sessions"))
+        if not live:
+            continue
+        _observe_codex_session(record, live, context["cc_switch_config_dir"])
+        # The bundled Codex mints UUIDv7 IDs with millisecond timestamps.
+        identifier = uuid.UUID(live[0])
+        started = datetime.datetime.fromisoformat(record["started_at"]).timestamp()
+        if (record.get("managed_codex") and record.get("native_idle") and identifier.version == 7
+                and (identifier.int >> 80) >= started * 1000):
+            yield name[:-5], *live
 
 
 def _cmd_list(args: argparse.Namespace) -> int:

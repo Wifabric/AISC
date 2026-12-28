@@ -3100,6 +3100,91 @@ def switch_check(agent, target=None):
         raise unknown from exc
 
 
+def _direct_codex_identity(row):
+    # Never retain credentials, credential hashes, URL parameters or userinfo.
+    # A missing or ambiguous identity cannot authorize compatibility overrides.
+    endpoint = _codex_provider_fields(row["settings"], row["id"])["base_url"]
+    if not re.fullmatch(r"https?://[a-zA-Z0-9._:-]+(?:/v1)?/?", endpoint):
+        raise ValueError("Cannot establish relay origin")
+    return [row["id"], endpoint]
+
+
+def remember_codex_launch(runtime_id, sid):
+    """Record the direct origin in this runtime only, before a new PTY starts."""
+    try:
+        home = _codex_config_dir()
+        cfg = tomllib.loads((home / "config.toml").read_text())
+        if cfg.get("model_provider") != "custom" or "base_url" not in cfg["model_providers"]["custom"]:
+            return
+        active = switch_check("codex")
+        row = _current_codex_row()
+        if not active["official"] and active["unified"] and row and row["id"] == active["provider_id"]:
+            with (codex_home.runtime(home) / ("launch-" + sid)).open("x") as file:
+                json.dump([runtime_id, _direct_codex_identity(row)], file)
+    except (AdapterError, KeyError, TypeError, ValueError, OSError, subprocess.TimeoutExpired):
+        return
+
+
+def _remember_custom_rollouts(previous):
+    """Bind only newly created live custom rollouts before cc-switch drops their alias."""
+    import runpy
+    try:
+        home = _codex_config_dir()
+        context = json.loads(Path("/run/aisc/runtime-context.json").read_text())
+        if (Path(context["codex_config_dir"]).resolve() != home.resolve()
+                or Path(context["cc_switch_config_dir"]).resolve() != _db_path().parent.resolve()):
+            return
+        active = switch_check("codex")
+        if active["official"] or not active["unified"] or active["provider_id"] != previous["id"]:
+            return
+        identity = _direct_codex_identity(previous)
+        sessions = runpy.run_path(str(Path(__file__).with_name("aisc-session-wrapper")))
+        directory = codex_home.runtime(home)
+        for sid, cid, path in sessions["live_custom_rollouts"](context):
+            origin = directory / ("launch-" + sid)
+            if (not origin.is_file() or origin.is_symlink()
+                    or json.loads(origin.read_text()) != [context["runtime_id"], identity]):
+                continue
+            proof = directory / ("custom-" + cid)
+            if not proof.exists():
+                with proof.open("x") as file:
+                    json.dump([context["runtime_id"], identity, path, os.stat(path).st_ino], file)
+    except (AdapterError, KeyError, TypeError, ValueError, OSError, subprocess.TimeoutExpired):
+        # No retained proof means Codex keeps its native provider guard.
+        return
+
+
+def custom_resume_allowed(runtime_id, cid):
+    """An explicit resume may restore the alias only back on its original direct relay."""
+    if not re.fullmatch(r"[a-f0-9-]{36}", cid):
+        return False
+    try:
+        home = _codex_config_dir()
+        cfg = tomllib.loads((home / "config.toml").read_text())
+        if cfg.get("model_provider", "openai") in ("custom", "openai") or "custom" in cfg["model_providers"]:
+            return False
+        proof = codex_home.runtime(home) / ("custom-" + cid)
+        if not proof.is_file() or proof.is_symlink():
+            return False
+        runtime, owner, path, inode = json.loads(proof.read_text())
+        if runtime != runtime_id or not Path(path).resolve().is_relative_to((home / "sessions").resolve()):
+            return False
+        if os.stat(path).st_ino != inode or not path.endswith("-" + cid + ".jsonl"):
+            return False
+        with open(path, "rb") as stream:
+            header = json.loads(stream.readline(256 * 1024))["payload"]
+        if header["id"] != cid or header["model_provider"] != "custom":
+            return False
+        if (cfg.get("model_provider") != owner[0]
+                or json.loads((_db_path().parent / "settings.json").read_text()).get("unifyCodexSessionHistory") is not True):
+            return False
+        active = switch_check("codex")
+        return (not active["official"] and active["provider_id"] == owner[0]
+                and _direct_codex_identity(_current_codex_row()) == owner)
+    except (AdapterError, KeyError, TypeError, IndexError, ValueError, OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def _restore_shared_codex_config(provider_id: str) -> None:
     """proxy disable can restore a snapshot from before unified history was enabled.
     Reapply the official row through cc-switch with the worker now stopped.
@@ -3160,6 +3245,9 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
     if agent == "claude" and _settings_are_real(agent, row) and not claude_key(row["settings"]["env"]):
         raise AdapterError(ERR_SWITCH_FAILED, f"{provider_id}: enter this provider's API key")
     secrets = snapshot_secrets(agent, snapshot)
+    if (agent == "codex" and previous and not row["is_current"]
+            and not _is_official_codex_row(previous) and not _is_official_codex_row(row)):
+        _remember_custom_rollouts(previous)
     _pin_current_route(agent, secrets)
     if row["is_current"] and not refresh_official:
         if (agent == "claude" and provider_id in ("claude-official", "default")

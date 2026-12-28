@@ -123,7 +123,6 @@ interface ConnectionCheck {
 interface LegacyCodexSwitch {
   provider: string;
   current: () => boolean;
-  confirmManaged: () => Promise<boolean>;
   choose: (sources: LegacyCodexSource[], managedCount: number) => Promise<LegacyCodexChoice | null>;
 }
 
@@ -2224,8 +2223,6 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
         if (!choice) return false;
         if (!current() || !sources.some(p => p.conversation === choice!.conversation)) throw unavailable();
       } else if (check && !check.hot && !await check.confirm(prepared.length)) {
-        return false;
-      } else if (!check && prepared.length && legacySwitch && !await legacySwitch.confirmManaged()) {
         return false;
       }
       if (panes.length) resumeInput = ipc.pauseSessionInputs(panes.flatMap(p => p.sid ? [p.sid] : []));

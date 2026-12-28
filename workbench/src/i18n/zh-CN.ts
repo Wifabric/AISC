@@ -597,7 +597,7 @@ export const zhCN = {
   "ccswitch.activeReason": "{reason} 当前供应商为 {name}。",
   "ccswitch.providerChanged": "当前连接与列表不一致。请刷新供应商列表后再试。",
   "ccswitch.sessionNotReady": "请等所有 {agent} 对话完成当前轮次，确认可以恢复后再切换。",
-  "ccswitch.newTitle": "从旧官方 Codex 对话另开",
+  "ccswitch.newTitle": "旧 Codex 对话绑定了官方账号，无法直接切换。是否另开对话？",
   "ccswitch.newDestination": "新对话使用「{destination}」。你在新对话中提问时，所选文字会随问题一起发给该供应商。",
   "ccswitch.newSource": "旧官方对话",
   "ccswitch.newSaved": "新对话已保存。原窗格已变化，可从工作记录打开新对话。",

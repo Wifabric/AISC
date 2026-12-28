@@ -1,27 +1,11 @@
-import { spawn } from "node:child_process";
-import { resolve } from "node:path";
-import { createInterface } from "node:readline";
-import { randomUUID } from "node:crypto";
-import { setActivePinia, createPinia } from "pinia";
 import { mount } from "@vue/test-utils";
 import { expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
-import { useRuntimeStore } from "../../../stores/runtime";
+import { bundle, withNativeProvider } from "./nativeProvider";
 import CcSwitchUiTab from "../CcSwitchUiTab.vue";
 
 const rpc = vi.hoisted(() => vi.fn());
-vi.mock("../../../lib/ipc", () => ({
-  logUiEvent: vi.fn(async () => undefined), getProviderStatus: vi.fn(), ackSessionExit: vi.fn(async () => ({})),
-  ccSwitchTemplates: vi.fn(), pauseSessionInputs: () => () => {},
-  ccSwitchProviders: () => rpc("list"),
-  ccSwitchSwitch: (_: string, _rt: string, _a: string, target: string) => rpc("switch", { target }),
-  ccSwitchRouting: (_: string, _rt: string, _a: string, request: object) => rpc("routing", { request }),
-  liveSessionConversations: () => rpc("sessions"),
-  conversationPreflight: (_: string, conversation: string) => rpc("preflight", { conversation }),
-  closeSession: (sid: string) => rpc("close", { sid }),
-  openSession: (_: string, sid: string, _a: string, _ws: string, _ch: unknown, conversation: string) =>
-    rpc("open", { sid, conversation }),
-}));
+vi.mock("../../../lib/ipc", async () => (await import("./providerIpc")).providerIpc(rpc));
 vi.mock("@tauri-apps/api/core", () => ({ Channel: class {} }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   confirm: vi.fn(async () => true),
@@ -30,49 +14,8 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 
 // Opt in with the Linux bundle. Only the IPC transport is substituted. The
 // selector, workspace and pane state, adapter, PTYs and upstream requests are real.
-const bundle = process.env.AISC_RESUME_BUNDLE;
 it.skipIf(!bundle).each(["claude", "codex"] as const)("resumes %s across both providers", async agent => {
-  const root = resolve("..");
-  const child = spawn("docker", ["run", "-i", "--rm", "--pull", "never", "--network", "none",
-    "--platform", "linux/amd64", "--add-host", "api.anthropic.com:127.0.0.1",
-    "--add-host", "chatgpt.com:127.0.0.1", "--add-host", "api.openai.com:127.0.0.1",
-    "-v", bundle + ":/bundle:ro", "-v", root + "/container:/product:ro",
-    "-v", root + "/container/aisc-cc-provider:/usr/local/bin/aisc-cc-provider:ro",
-    "-v", root + "/container/lib:/usr/local/bin/lib:ro",
-    "-v", root + "/tests/integration/docker:/tests:ro", "-v", root + "/config/versions.env:/versions.env:ro",
-    "--entrypoint", "python3", "super-claude:latest", "-u", "/tests/replay_provider_resume.py", agent]);
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  child.stderr.on("data", chunk => {
-    if (/Error|Traceback/.test(String(chunk))) console.error(String(chunk));
-  });
-  async function receive() {
-    for (;;) {
-      const line = await lines.next();
-      if (line.done) throw new Error("Replay terminated");
-      if (line.value.startsWith("RESULT ")) return JSON.parse(line.value.slice(7));
-    }
-  }
-  try {
-    let queue = Promise.resolve();
-    rpc.mockImplementation((op, args) => {
-      queue = queue.then(() => {
-        child.stdin.write(JSON.stringify({ op, ...args }) + "\n");
-        return receive();
-      });
-      return queue;
-    });
-    setActivePinia(createPinia());
-    const s = useRuntimeStore();
-    s.status = "ready";
-    s.workspace = "test";
-    s.runtimeId = await receive();
-    const sid = randomUUID();
-    await rpc("open", { sid });
-    s.tabs = [{
-      tabId: "tab", agent, title: agent, sessionId: sid, sessionState: "running", exit: null,
-      savedTabId: null, tree: { kind: "pane", paneId: "pane", sessionType: agent }, activePaneId: "pane",
-      panes: { pane: { sessionId: sid, sessionState: "running", exit: null } },
-    }];
+  await withNativeProvider(agent, rpc, async (s, sid) => {
     const tab = s.tabs[0]!;
     const first = await rpc("turn", { sid, number: 1 });
     expect(first.attempts).toEqual([["a", 1, false]]);
@@ -126,7 +69,5 @@ it.skipIf(!bundle).each(["claude", "codex"] as const)("resumes %s across both pr
       console.log(agent, "blocked unsafe resume", retained.attempts);
     }
     panel.unmount();
-  } finally {
-    child.stdin.end();
-  }
+  });
 }, 180000);

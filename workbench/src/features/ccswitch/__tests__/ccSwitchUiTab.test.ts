@@ -830,7 +830,7 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     expect(store.tabs[0]!.sessionState).toBe("running");
   });
 
-  it("keeps legacy Codex in place without opening a context picker or creating a thread", async () => {
+  async function legacyPanel() {
     const store = setup();
     setTabState(store, "running", "codex");
     const snapshot = resultWithOfficial();
@@ -841,18 +841,88 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
       agent: "codex", state: "running", session_id: "sess-1", conversation_id: "legacy",
       native_idle: true, managed_codex: false, legacy_openai: true,
     }]});
-    const { message } = await import("@tauri-apps/plugin-dialog");
+    vi.mocked(ipc.conversationPreflight).mockResolvedValue({ agent: "codex", conversation_id: "legacy" });
+    vi.mocked(ipc.ccSwitchRouting).mockImplementation(async (_ws, _rt, _a, req: any) => {
+      if (req.action !== "switch-check") return { mode: "direct", providers: [] };
+      return req.target ? { provider_id: "default", official: true, unified: true }
+        : { provider_id: "deepseek", official: false, unified: true };
+    });
     const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
     await w.get('button[aria-label="Codex"]').trigger("click");
     await vi.waitFor(() => expect(w.findAll(".card")).toHaveLength(3));
     await w.findAll(".card")[1]!.get("button.start").trigger("click");
-    await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1));
-    expect(w.find(".context-picker").exists()).toBe(false);
+    return { w, store };
+  }
+
+  it("explains why a legacy Codex thread cannot switch and cancels before reading or transferring history", async () => {
+    const { w, store } = await legacyPanel();
+    await vi.waitFor(() => expect(w.find(".context-picker").exists()).toBe(true));
+    expect(w.text()).toContain("绑定");
+    expect(w.text()).toContain("deepseek");
+    await w.get(".context-picker button:not(.primary)").trigger("click");
+    await vi.waitFor(() => expect(w.find(".context-picker").exists()).toBe(false));
     expect(ipc.conversationRead).not.toHaveBeenCalled();
     expect(ipc.closeSession).not.toHaveBeenCalled();
     expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
     expect(ipc.createCodexThread).not.toHaveBeenCalled();
     expect(store.tabs[0]!.sessionState).toBe("running");
+    w.unmount();
+  });
+
+  it("opens only the confirmed excerpt in the same pane for a legacy Codex conversation", async () => {
+    const { w, store } = await legacyPanel();
+    const tab = store.tabs[0]!;
+    const pane = tab.panes["pane-1"]!;
+    Object.assign(pane, { openingPrompt: "private", topicId: "old-topic", workingDirectory: "demo" });
+    vi.mocked(ipc.conversationRead).mockResolvedValue({
+      schema: "aisc.conversation-read/v1", agent: "codex", conversation_id: "legacy", file_size: 400,
+      total: 2, start: 0, malformed_lines: 0, degraded_reason: null,
+      messages: [
+        { ordinal: 5, role: "user", kind: "message", text: "retain replace" },
+        { ordinal: 6, role: "assistant", kind: "message", text: "other" },
+      ],
+    });
+    vi.mocked(ipc.closeSession).mockResolvedValue({ reason: "user_close", exit_code: null, finished_at_ms: 1 });
+    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(resultWithOfficial());
+    vi.mocked(ipc.createCodexThread).mockResolvedValue({ conversation_id: "fresh" });
+    await vi.waitFor(() => expect(w.find(".context-picker").exists()).toBe(true));
+    await w.get('input[value="messages"]').setValue();
+    await vi.waitFor(() => expect(w.findAll(".entry")).toHaveLength(2));
+    await w.get(".entry input").setValue(true);
+    await w.get(".entry + button").trigger("click");
+    expect(w.get<HTMLTextAreaElement>("textarea").element.value).toBe("retain replace");
+    await w.get("textarea").setValue("retain final");
+    expect(ipc.closeSession).not.toHaveBeenCalled();
+    expect(ipc.createCodexThread).not.toHaveBeenCalled();
+    await w.get(".context-picker .primary").trigger("click");
+    await vi.waitFor(() => expect(ipc.openSession).toHaveBeenCalledTimes(1));
+    expect(ipc.createCodexThread).toHaveBeenCalledExactlyOnceWith(
+      store.workspace, store.runtimeId, "deepseek", "retain final", "demo");
+    expect(ipc.openSession).toHaveBeenCalledWith(store.runtimeId, expect.any(String), "codex",
+      store.workspace, expect.anything(), "fresh", false, "demo");
+    expect(store.tabs[0]).toBe(tab);
+    expect(pane.openingPrompt).toBeUndefined();
+    expect(pane.topicId).toBeUndefined();
+    w.unmount();
+  });
+
+  it("does not transfer a legacy Codex excerpt to a replaced destination with the same ID", async () => {
+    const { w, store } = await legacyPanel();
+    await vi.waitFor(() => expect(w.find(".context-picker").exists()).toBe(true));
+    await w.get('input[value="excerpt"]').setValue();
+    await w.get("textarea").setValue("chosen only for the original destination");
+    const changed = resultWithOfficial();
+    changed.providers[0]!.is_current = true;
+    changed.providers[1]!.is_current = false;
+    changed.providers[1]!.base_url = "https://other.example";
+    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(changed);
+    await w.get(".context-picker .primary").trigger("click");
+    const { message } = await import("@tauri-apps/plugin-dialog");
+    await vi.waitFor(() => expect(message).toHaveBeenCalledWith(expect.stringContaining("连接与列表不一致"), expect.anything()));
+    expect(ipc.closeSession).not.toHaveBeenCalled();
+    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+    expect(ipc.createCodexThread).not.toHaveBeenCalled();
+    expect(store.tabs[0]!.sessionId).toBe("sess-1");
     w.unmount();
   });
 
