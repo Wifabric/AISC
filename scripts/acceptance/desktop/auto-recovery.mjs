@@ -23,29 +23,87 @@ export function safeDiagnostic(raw, version, renderer) {
 }
 
 // The marker comes from the isolated stream fixture, never from the system clipboard.
-export async function scrollEvidence(read, wheel, key, trace, wait=pause) {
-  async function seek(phase, delta, reached) {
-    const deadline = Date.now()+8000;
-    for (let n=0; n<60 && Date.now()<deadline; n++) {
-      await wheel(delta);
-      await wait(120);
+export async function scrollEvidence(read, wheel, key, trace, wait=pause,
+    {renderer, now=() => performance.now()}={}) {
+  const start = now();
+  let grid, next = start+120;
+  function phase(id) {
+    const deadline = now()+8000;
+    let rolls = 0;
+    return async (delta=0) => {
+      const timeout = () => { throw Error("scroll timeout: "+id); };
+      if (next > deadline || now() >= deadline || (delta && ++rolls > 60)) timeout();
+      if (delta) await wheel(delta);
+      // Include the previous CDP read and wheel latency in the sample interval.
+      await wait(Math.max(0, next-now()));
+      const sampled = now();
+      next = sampled+120;
       const view = await read();
-      trace.push({phase, top:view.top, bottom:view.bottom});
-      if (reached(view)) return view;
-    }
-    throw Error("scroll timeout: "+phase);
+      const {top,bottom,step,paused,rows,cols} = view;
+      const history = view.text.includes("QA-START") && view.text.includes("AB");
+      const point = {phase:id, ms:Math.floor(sampled-start), delta, top,bottom,step,
+        renderer:view.renderer, rows,cols,history,paused,
+        end:view.text.trimEnd().split("\n").at(-1) === "QA-PAUSED"};
+      trace.push(point);
+      if (now() > deadline) timeout();
+      grid ??= point;
+      if (rows !== grid.rows || cols !== grid.cols) throw Error(id+" grid changed");
+      if (!["DOM","WebGL"].includes(view.renderer) || view.renderer !== (renderer ?? grid.renderer))
+        throw Error(id+" renderer mismatch");
+      if (id !== "T01" && !Number.isSafeInteger(step)) throw Error(id+" stream counter unavailable");
+      return point;
+    };
   }
-  const up = await seek("start", -8000, v => v.top < v.bottom &&
-    v.text.includes("QA-START") && v.text.includes("AB"));
-  await seek("moving", 8000, v => v.top > up.top && v.bottom > up.bottom);
-  await key("p");
+  const follow = phase("T01");
+  let first;
+  while (true) {
+    const v = await follow();
+    if (v.top !== v.bottom) throw Error("T01 lost default follow");
+    if (!Number.isSafeInteger(v.step)) continue;
+    first ??= v;
+    if (v.bottom >= 10 && v.bottom > first.bottom && v.step > first.step) break;
+  }
+  const back = phase("T02");
+  let up;
+  do { up = await back(-8000); } while (up.top >= up.bottom || !up.history);
+  let held;
+  do {
+    held = await back();
+    if (held.top !== up.top || !held.history) throw Error("T02 reading position lost");
+  } while (held.bottom <= up.bottom || held.step <= up.step);
+  const moving = phase("T03");
+  let down;
+  do { down = await moving(8000); }
+  while (down.top <= held.top || down.bottom <= held.bottom || down.step <= held.step);
+  const fixed = phase("T04");
+  let anchor, resumed;
   try {
-    await seek("pause", 8000, v => v.text.includes("QA-PAUSED"));
-    const anchor = await seek("static-up", -8000, v => v.top < v.bottom);
-    await seek("static-down", 8000, v => v.top === anchor.bottom &&
-      v.bottom === anchor.bottom && v.text.includes("QA-PAUSED"));
+    await key("p");
+    do { anchor = await fixed(); } while (!anchor.paused);
+    const scroll = async delta => {
+      const v = await fixed(delta);
+      if (!v.paused || v.bottom !== anchor.bottom || v.step !== anchor.step)
+        throw Error("T04 output not stationary");
+      return v;
+    };
+    let v;
+    do { v = await scroll(-8000); } while (v.top >= anchor.top);
+    do { v = await scroll(8000); } while (v.top !== anchor.bottom || !v.end);
   } finally {
+    resumed = phase("T05");
     await key("r");
+  }
+  let previous = anchor, since;
+  while (true) {
+    const v = await resumed();
+    if (v.top !== v.bottom || v.step < previous.step) throw Error("T05 follow lost");
+    if (v.paused || v.step === previous.step || v.bottom === previous.bottom) {
+      since = undefined;
+    } else {
+      since ??= v.ms;
+      if (v.ms - since >= 3000) break;
+    }
+    previous = v;
   }
 }
 
@@ -85,10 +143,9 @@ export async function exercise(page, session, out, renderer, clipboard) {
     await key("k");
     await checkpoint("start", 1);
     const read = await observe(session);
-    for (let i=0; i<50 && (await read()).bottom < 10; i++) await pause(200);
     await page.locator(".xterm-screen:visible").last().hover();
     report.scrollTrace = [];
-    await scrollEvidence(read, delta => page.mouse.wheel(0, delta), key, report.scrollTrace);
+    await scrollEvidence(read, delta => page.mouse.wheel(0, delta), key, report.scrollTrace, pause, {renderer});
     report.scroll = report.bottom = true;
     await snap("scroll");
     report.scales = [];
