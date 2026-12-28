@@ -1,6 +1,7 @@
 # b1 · blocked-at-gate · 等待来宾验收和人工签收
 
-- U-106 · [D-165 至 D-172](DECISION.md) 已确认分工及 P01–P05 边界。第 2 批接收双引擎和 Linux 对照，第 5 批接收两组 0.4.0 配对，主开发实操归 Preview。[P06](batches/b1/acceptance-scope.md#p06-docker-资源清理与故障) 至 P12 边界继续逐项核定。P12 仍缺前置验收及人工报告。版本循环停在 acceptance，暂停逐项扩展工具。
+- U-106 · [D-165 至 D-173](DECISION.md) 已确认分工及 P01–P06 边界。第 2 批接收双引擎和 Linux 对照，第 5 批接收两组 0.4.0 配对，主开发实操归 Preview。[P07](batches/b1/acceptance-scope.md#p07-重装与数据恢复) 至 P12 边界继续逐项核定。P12 仍缺前置验收及人工报告。版本循环停在 acceptance，暂停逐项扩展工具。
+- D-173 · [P06](batches/b1/acceptance-scope.md#p06-docker-资源清理与故障) 待 P05 同条件四组证据，另补四组正常卸载和双语确认、取消。引擎不可用与部分清理失败两项均未授权、未执行。
 - D-172 · [P05](batches/b1/acceptance-scope.md#p05-卸载保留与四种组合) 四组安装版实测及双语确认、取消均待 P04 通过。P05 未签收，P06 前置未满足。
 - D-170 · [P04](batches/b1/acceptance-scope.md#p04-安装保护与双语矩阵) 六组双语版本核心验证、按语言分别覆盖的交互及英文首装仍待验。P04 未签收，故障注入未授权。
 - D-169 · [P03](batches/b1/acceptance-scope.md#p03-cli-来源与资源校验) 四组安装版验证待 P02 本批四项通过。按相同条件复用 P02、P05 的证据，缺项单补。故障注入未授权。

@@ -18,3 +18,7 @@ P06 真实安装包、独立 Windows 虚拟机、真实运行中工作区与 Des
 ## 范围门禁
 
 运行 pwsh -File scripts/agent-gates.ps1 -Scoped -Base 2.2.3-wangyuncepu-integration。首轮 0d6652c1bb16 运行中加入本机管道限定，旧替身未识别新参数，17 项失败，工作树变化使报告为 UNKNOWN。冻结改动后复测 23c4b6e9f898 PASS，369.5 秒。Python 2295 通过、76 跳过，Rust 432 通过、3 忽略，Vitest 1107 通过，vue-tsc 和计划一致性均通过。i18n 预存孤儿键提示非阻断。
+
+### D-173 · 验收范围
+
+2026-12-28 · [八种组合](../../acceptance-scope.md#p06-docker-资源清理与故障)按 P05 关闭清理四组和 P06 开启清理四组分别留证。中英文各验确认和取消。模拟结果仅覆盖对应分支。两项实机故障均待单独授权，不能以 Fresh 回收或活动会话断连结果代替。
