@@ -13,8 +13,9 @@ decisions = runpy.run_path(str(HERE / "decision.py"))
 require_decision = decisions["require_decision"]
 
 
+baselines = runpy.run_path(str(HERE / "release_baselines.py"))
 MIGRATION = ("build", "fresh", "reject_overwrite", "cancel_unchanged", "confirm_uninstall",
-             "separate_install", "data_restore", "file_conflict", "rollback")
+             "separate_install", "data_restore", "file_conflict", "rollback", "reject_downgrade", "alternate_directory")
 
 
 def uses_migration(version):
@@ -30,8 +31,15 @@ def migration_identity(record):
                                   ("cli_version", r"[0-9]+[.][0-9]+[.][0-9]+(?:[-.+a-zA-Z0-9]+)?")))
 
 
+def migration_cases(previous):
+    return MIGRATION + (("previous_preview",) if previous else ())
+
+
 def complete_evidence(record):
-    return (migration_identity(record) and record.get("migration") == dict.fromkeys(MIGRATION, "PASS")
+    if not migration_identity(record):
+        return False
+    previous, higher = baselines["select"](record["version"], record.get("releases"))
+    return (higher is not None and record.get("migration") == dict.fromkeys(migration_cases(previous), "PASS")
             and all(record.get(k) == "PASS" for k in ("fresh", "automation", "desktop", "manual", "recovery", "first_status"))
             and record.get("intervention") == "none" and record.get("intervened") is False)
 
@@ -116,6 +124,9 @@ def validate_manifest(record):
 
 
 def suite_results(reports, suite, expected, record):
+    if suite == "migration":
+        previous, higher = baselines["select"](record["version"], record.get("releases"))
+        expected = migration_cases(previous)
     matches = [r for r in reports if r.get("suite") == suite]
     if not matches:
         return dict.fromkeys(expected, "NOT RUN")
@@ -131,7 +142,7 @@ def suite_results(reports, suite, expected, record):
     if results.keys() != set(expected) or set(results.values()) - {"PASS", "FAIL", "NOT RUN"}:
         raise ValueError(f"incomplete or unknown {suite} check")
     overall = next(value for value in ("FAIL", "NOT RUN", "PASS") if value in results.values())
-    if report.get("status") != overall or (overall == "PASS" and (report.get("errors") or report.get("not_run"))):
+    if report.get("status") != overall or (overall == "PASS" and (report.get("error") or report.get("errors") or report.get("not_run"))):
         raise ValueError(f"contradictory {suite} evidence")
     if suite == "migration":
         if not migration_identity(record) or any(report.get(k) != record[k] for k in (
@@ -140,7 +151,20 @@ def suite_results(reports, suite, expected, record):
         if (report.get("first_status") != overall or report.get("intervened") is not False
                 or report.get("intervention") != "none" or "previous_sha256" in report):
             raise ValueError("expected original migration result")
-        if overall == "PASS" and report.get("completed_baselines") != [record["version"], "2.1.19", "2.2.2"]:
+        fixed = baselines["FIXED"]
+        targets = [record["version"], *fixed]
+        if previous:
+            targets.append(previous)
+        digests = {**fixed, **{v: record["releases"][v] for v in (higher, previous) if v}}
+        if (report.get("higher_version") != higher or report.get("baseline_sha256") != digests
+                or (not higher and results["reject_downgrade"] != "NOT RUN")
+                or record["sha256"] in digests.values()):
+            raise ValueError("migration baseline identity mismatch")
+        if report.get("previous_preview") != (previous or "NOT RUN") or report.get("previous_reason") != (
+                None if previous else "no applicable published preview"):
+            raise ValueError("previous preview identity mismatch")
+        if ((overall == "PASS" or results.get("previous_preview") == "PASS")
+                and report.get("completed_baselines") != targets):
             raise ValueError("incomplete migration baselines")
     return results
 
@@ -154,7 +178,7 @@ def from_reports(record, automated, *reports_in):
             if (report.get("first_status", report.get("status")) != report.get("status")
                     or report.get("intervened") or report.get("intervention", "none") != "none"):
                 raise ValueError("retain original supporting evidence, not an intervened retest")
-        migration = suite_results(reports_in, "migration", MIGRATION, record)
+        migration = suite_results(reports_in, "migration", None, record)
         manual = suite_results(reports_in, "manual", ("maintainer",), record)
         record = dict(record, migration=migration, fresh=migration["fresh"], manual=manual["maintainer"])
         reports_in = tuple(r for r in reports_in if r.get("suite") not in ("migration", "manual"))
@@ -292,7 +316,20 @@ def check_final(plan, version):
             raise ValueError("final reference mismatch")
 
 
-def check(plan, reports=None):
+def verify_release_inventory(record, manifest, expected_sha256):
+    if not manifest or not expected_sha256:
+        raise ValueError("need original candidate manifest and Actions digest")
+    raw = manifest.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("candidate manifest digest mismatch")
+    data = json.loads(raw, object_pairs_hook=unique_fields)
+    identity = {key: record[key] for key in ("commit", "run_id", "run_attempt", "cli_version", "releases")}
+    identity.update(workbench_version=record["version"], installer_sha256=record["sha256"])
+    if any(data.get(key) != value for key, value in identity.items()):
+        raise ValueError("candidate manifest identity or release inventory mismatch")
+
+
+def check(plan, reports=None, *, manifest=None, manifest_sha256=None):
     versions = [int(m[1]) for p in plan.glob("preview*.md")
                 if (m := re.fullmatch(r"preview([1-9]\d*)\.md", p.name))]
     index = (plan / "README.md").read_text(encoding="utf8")
@@ -335,6 +372,8 @@ def check(plan, reports=None):
             raise ValueError("invalid waiver report digests")
         print("Checking original reports" if reports else "Registry only: original reports not supplied")
     if reports:
+        if modern:
+            verify_release_inventory(record, manifest, manifest_sha256)
         if modern and not 1 <= len(reports) <= 7:
             raise ValueError("expected full and up to six supporting reports")
         if not modern and not 2 <= len(reports) <= 5:
@@ -367,5 +406,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("plan", type=Path)
     parser.add_argument("--reports", nargs="+", type=Path, metavar="REPORT")
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--manifest-sha256")
     args = parser.parse_args()
-    check(args.plan, args.reports)
+    check(args.plan, args.reports, manifest=args.manifest, manifest_sha256=args.manifest_sha256)

@@ -21,8 +21,9 @@ def check(directory, migration, reports):
                   manual="NOT RUN", desktop="NOT RUN", recovery="NOT RUN", automation="NOT RUN",
                   decision="PENDING")
     report = status.load_report(migration, record)
+    record["releases"] = manifest.get("releases")
     record.update({key: manifest[key] for key in ("run_id", "run_attempt", "cli_version")})
-    results = status.suite_results([report], "migration", status.MIGRATION, record)
+    results = status.suite_results([report], "migration", None, record)
     passed = set(results.values()) == {"PASS"}
     record.update(ci="PASS" if passed else "BLOCKED", migration=results)
     if reports:

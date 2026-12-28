@@ -116,17 +116,24 @@ pwsh -File scripts/acceptance/vm/readiness.ps1 -Version $version > "$out/readine
 以上覆盖安装示例仅适用于 2.2.2 及以前的目标。新目标在隔离环境分别保留 full、migration、manual、可见窗口 DOM 与 WebGL 各一份 desktop 和 recovery。首份必须是 full，其余顺序不限。发布前由 release-final.py 直接使用同一检查入口和原始报告。
 
 ~~~powershell
-python scripts/acceptance/status.py docs/plans/2.2.3-dev-plans --reports "$out/first.json" "$out/migration.json" "$out/manual.json" "$out/dom/desktop.json" "$out/gl/desktop.json" "$out/recovery-dom/desktop.json" "$out/recovery-gl/desktop.json"
+python scripts/acceptance/status.py docs/plans/2.2.3-dev-plans --manifest "$out/candidate.json" --manifest-sha256 $manifestDigest --reports "$out/first.json" "$out/migration.json" "$out/manual.json" "$out/dom/desktop.json" "$out/gl/desktop.json" "$out/recovery-dom/desktop.json" "$out/recovery-gl/desktop.json"
 ~~~
 
 migration 与 manual 各用一个 JSON 对象。suite 为对应名称，commit 为完整提交，install.version 与 install.sha256 对应同一目标和安装器。checks 是含 case、status 的数组。每个 case 恰好一次，结果取 PASS、FAIL 或 NOT RUN。顶层 status 有失败取 FAIL，否则有未测取 NOT RUN，否则取 PASS。
 
-- 从候选清单将 cli_version、run_id、run_attempt 三个字符串登记到 acceptance 块。migration 报告须与这三项一致，保留 first_status、intervened=false 和 intervention=none，不得以复测替换。通过时 completed_baselines 依次为目标 Workbench 版本、2.1.19、2.2.2。
-- migration 逐项填写 build、fresh、reject_overwrite、cancel_unchanged、confirm_uninstall、separate_install、data_restore、file_conflict、rollback。
+- 复算原件和调用 release-final.py 时另传 --manifest 及 --manifest-sha256，分别使用原预览作业的 candidate.json 和从 Actions 日志独立取得的清单 SHA256。该清单是身份依据，不计入七份报告。从已核验的 candidate.json 复制 cli_version、run_id、run_attempt 和 releases 到 acceptance 块。前三项与 migration 一致。保留 first_status、intervened=false 和 intervention=none。通过时 completed_baselines 依次为目标 Workbench 版本、2.1.19、2.2.2，存在适用前序 Preview 时再追加该版本。
+- migration 逐项填写 build、fresh、reject_overwrite、cancel_unchanged、confirm_uninstall、separate_install、data_restore、file_conflict、rollback、alternate_directory、reject_downgrade。存在适用前序时还须 previous_preview。
 - manual 单独填写 maintainer，记录主开发手测结果。另行签收仍需 decision_id。
 - 支持报告使用原始结果。保留干预复测作为附加记录，不能以其覆盖首测。full 复测沿用 -Previous 和 -Intervention。
 
-acceptance 块删除 upgrade 及其覆盖授权字段，改为 migration 对象，键为上述九项，值为各自结果。fresh 同步取 migration.fresh。automation 记录 full 当次结果，另抄 first_status、intervention、intervened，复测附 previous_sha256。缺项、失败、干预或首测未通过均阻止签收。缺整份支持报告时对应结果记 NOT RUN。旧版豁免不得沿用。记录一致不等于已获发布授权。
+acceptance 块删除 upgrade 及其覆盖授权字段，改为 migration 对象，键为上述适用项，值为各自结果。fresh 同步取 migration.fresh。automation 记录 full 当次结果，另抄 first_status、intervention、intervened，复测附 previous_sha256。缺项、失败、干预或首测未通过均阻止签收。缺整份支持报告时对应结果记 NOT RUN。旧版豁免不得沿用。记录一致不等于已获发布授权。
+
+### Windows 迁移基线
+
+- 工作流在构建前分页查询 Wifabric/AISC 的已发布版本，将版本到官方安装器 SHA256 的映射写入候选清单并随清单摘要核验。只读取非草稿正式版和 Preview。无唯一对应安装器或无可信摘要时记录空值。下载地址固定为该仓库 `v<版本>` 发布下的 `AISC-Workbench-<版本>-setup.exe`。查询失败阻断，不能用报告自行声明的基线替代。
+- 较高版本取可核验的最小较高版本，同一主次补丁版本按 internal、Preview、正式版递增，预览编号按数字比较。higher_version 缺失时保留 reject_downgrade 为 NOT RUN 并阻断，禁止临时构建、改注册版本或拿低版安装结果替代。异目录和降级分别检查静默拒绝、交互取消及前后快照。仅在一次性 Windows Actions 运行器执行。
+- 适用的前序 Preview 取同系列最近已发布的较低编号，正式版取同系列最新预览。previous_preview 字段写实际前序版本。无适用前序时写 NOT RUN，previous_reason 写 `no applicable published preview`。后续预览缺前序、前序摘要不可信、迁移未完成或转入手动卸载均阻断。baseline_sha256 记录两条固定基线及所选动态基线的摘要。
+- 原 internal.542 等历史记录用各自归档的提交和原始清单回放，保留原判。旧九项报告不能用于当前门禁。未完成的同包或桌面检查仍须独立补验。
 
 内部候选的 Recovery 必须传入 -FreshReport 指向同包 Fresh 输出的 guest.json。缺少身份字段的历史记录须重新首装验证。执行前重新比对安装器、提交、运行轮次、清单、自有资源和程序摘要，不能用同版本的另一轮构建代替。
 

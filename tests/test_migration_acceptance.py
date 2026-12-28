@@ -1,4 +1,5 @@
 """Replay anonymized reports at the same boundary used by release-final."""
+import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -7,7 +8,7 @@ import pytest
 
 status = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/acceptance/status.py"))
 STEPS = ("build", "fresh", "reject_overwrite", "cancel_unchanged", "confirm_uninstall",
-         "separate_install", "data_restore", "file_conflict", "rollback")
+         "separate_install", "data_restore", "file_conflict", "rollback", "reject_downgrade", "alternate_directory")
 
 
 def candidate(version):
@@ -28,13 +29,19 @@ def test_overwrite_only_counts_for_old_target(version, expected):
 def replay():
     record = candidate("2.2.3-preview.1")
     del record["upgrade"]
-    record.update(cli_version="0.4.0", run_id="123", run_attempt="1")
+    record.update(cli_version="0.4.0", run_id="123", run_attempt="1",
+                  releases={"2.2.4": "d"*64})
     identity = dict(commit=record["commit"], install=dict(version=record["version"], sha256=record["sha256"]))
     full = dict(identity, suite="full", status="PASS", intervention="none", first_status="PASS",
                 intervened=False, unmodified_pass=True, image={"id": record["image_id"]},
                 checks=[dict(case=c, status="PASS") for c in status["cases"](True)])
     migration = dict(identity, suite="migration", status="PASS",
                      first_status="PASS", intervention="none", intervened=False,
+                     previous_preview="NOT RUN", previous_reason="no applicable published preview",
+                     higher_version="2.2.4", baseline_sha256={
+                         "2.1.19": "c790ed32e2360964813500382f578952617cd76b7dd4a9344f39427fc82be60d",
+                         "2.2.2": "2bfaff5e5f06076a1f72bbb30294fd490d29d95ddde7f519e7d85fe068cf45ca",
+                         "2.2.4": "d"*64},
                      completed_baselines=[record["version"], "2.1.19", "2.2.2"],
                      cli_version="0.4.0", run_id="123", run_attempt="1",
                      checks=[dict(case=c, status="PASS") for c in STEPS])
@@ -138,22 +145,40 @@ def test_release_replays_all_seven_reports_and_requires_signoff(tmp_path, replay
             f"**状态：阶段 4**\n**最新验收** [preview.1 · {expected}](preview1.md)", encoding="utf8")
         (plan / "preview1.md").write_text(f"<!-- acceptance\n{json.dumps(record)}\n-->", encoding="utf8")
 
+    manifest = tmp_path / "candidate.json"
+    inventory = {k: record[k] for k in ("run_id", "run_attempt", "cli_version", "commit", "releases")}
+    inventory.update(workbench_version=version, installer_sha256=record["sha256"])
+    manifest.write_text(json.dumps(inventory))
+    digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+
+    def check(files):
+        return status["check"](plan, files, manifest=manifest, manifest_sha256=digest)
+
     register("PENDING")
-    assert status["check"](plan, paths) == "PENDING"
+    with pytest.raises(ValueError, match="manifest"):
+        status["check"](plan, paths)
+    assert check(paths) == "PENDING"
+    with pytest.raises(ValueError, match="manifest"):
+        status["check"](plan, paths, manifest=manifest, manifest_sha256="0"*64)
+    record["releases"]["2.2.5"] = "f"*64
+    register("PENDING")
+    with pytest.raises(ValueError, match="manifest"):
+        check(paths)
+    del record["releases"]["2.2.5"]
     record.update(decision="ACCEPTED", decision_id="D-2")
     register("ACCEPTED")
-    assert status["check"](plan, paths) == "ACCEPTED"
+    assert check(paths) == "ACCEPTED"
     for key, wrong in (("completed_baselines", [version]), ("run_id", "999"),
                        ("run_attempt", "2"), ("cli_version", "0.3.2"),
                        ("first_status", "FAIL"), ("intervention", "files"), ("intervened", True)):
         for bad in (dict(reports[1], **{key: wrong}), {k:v for k,v in reports[1].items() if k != key}):
             paths[1].write_text(json.dumps(bad))
             with pytest.raises(ValueError):
-                status["check"](plan, paths)
+                check(paths)
     paths[1].write_text(json.dumps(reports[1]))
     for i in range(len(paths)):
         with pytest.raises(ValueError):
-            status["check"](plan, paths[:i] + paths[i+1:])
+            check(paths[:i] + paths[i+1:])
     record.pop("version")
     record["decision"] = "PENDING"
     register("PENDING")
@@ -192,13 +217,12 @@ def test_first_failure_cannot_be_hidden_by_supporting_retest(replay):
 def test_internal_gate_without_preview_cannot_skip_or_promote_checks(tmp_path, replay):
     import subprocess
     import sys
-    import hashlib
     _, _, report, _ = replay
     exe = tmp_path / "sample-setup.exe"
     exe.write_bytes(b"sample")
     report["install"].update(version="2.2.3-internal.9", sha256=hashlib.sha256(exe.read_bytes()).hexdigest())
     manifest = dict(workbench_version=report["install"]["version"], installer=exe.name,
-                    installer_sha256=report["install"]["sha256"], commit=report["commit"],
+                    installer_sha256=report["install"]["sha256"], commit=report["commit"], releases={"2.2.4": "d"*64},
                     cli_version="0.3.2", run_id="123", run_attempt="1")
     (tmp_path / "candidate.json").write_text(json.dumps(manifest))
     path = tmp_path / "migration.json"
@@ -245,3 +269,65 @@ def test_internal_gate_without_preview_cannot_skip_or_promote_checks(tmp_path, r
     report["install"]["sha256"] = manifest["installer_sha256"]
     report["checks"].pop()
     check(False)
+
+def test_verified_higher_release_required_even_when_other_checks_pass(replay):
+    record, _, report, _ = replay
+    del report["baseline_sha256"]["2.2.4"]
+    record["releases"] = {"2.2.2": "c"*64}
+    report["higher_version"] = None
+    with pytest.raises(ValueError):
+        status["from_reports"](*replay)
+    report["first_status"] = report["status"] = "NOT RUN"
+    next(c for c in report["checks"] if c["case"] == "reject_downgrade")["status"] = "NOT RUN"
+    result = status["from_reports"](*replay)
+    assert result["migration"]["reject_downgrade"] == "NOT RUN"
+    assert status["summarize"](result) == "BLOCKED"
+
+
+@pytest.mark.parametrize("version", ["2.2.3-preview.3", "2.2.3"])
+def test_previous_must_be_latest_verified_and_exercised(replay, version):
+    record, full, report, manual = replay
+    record["version"] = version
+    if "-preview." in version:
+        record["preview"] = 3
+    for item in (full, report, manual):
+        item["install"]["version"] = version
+    previous = "2.2.3-preview.2"
+    record["releases"].update({"2.2.3-preview.1": "e"*64, previous: "f"*64})
+    report["completed_baselines"][0] = version
+    with pytest.raises(ValueError):
+        status["from_reports"](*replay)
+    report["checks"].append({"case": "previous_preview", "status": "PASS"})
+    report.update(previous_preview=previous, previous_reason=None)
+    report["baseline_sha256"][previous] = "f"*64
+    with pytest.raises(ValueError):
+        status["from_reports"](*replay)
+    report["completed_baselines"].append(previous)
+    assert status["from_reports"](*replay)["migration"]["previous_preview"] == "PASS"
+    for change in (dict(previous_preview="2.2.3-preview.1"), dict(higher_version="2.2.3"),
+                   dict(previous_preview="NOT RUN"), dict(baseline_sha256={}),
+                   dict(baseline_sha256={**report["baseline_sha256"], previous: "0"*64})):
+        with pytest.raises(ValueError):
+            status["from_reports"](record, full, dict(report, **change), manual)
+    report["checks"][-1]["status"] = report["first_status"] = report["status"] = "FAIL"
+    assert status["summarize"](status["from_reports"](*replay)) == "BLOCKED"
+
+def test_reported_errors_cannot_pass(replay):
+    replay[2]["error"] = "RuntimeError"
+    with pytest.raises(ValueError):
+        status["from_reports"](*replay)
+
+
+def test_missing_higher_cannot_mask_missing_previous(replay):
+    record, full, report, manual = replay
+    record.update(version="2.2.3", releases={"2.2.3-preview.1": "d"*64})
+    for item in (full, report, manual):
+        item["install"]["version"] = "2.2.3"
+    report.update(previous_preview="2.2.3-preview.1", previous_reason=None, higher_version=None,
+                  status="NOT RUN", first_status="NOT RUN")
+    report["completed_baselines"][0] = "2.2.3"
+    report["baseline_sha256"]["2.2.3-preview.1"] = report["baseline_sha256"].pop("2.2.4")
+    report["checks"].append(dict(case="previous_preview", status="PASS"))
+    next(c for c in report["checks"] if c["case"] == "reject_downgrade")["status"] = "NOT RUN"
+    with pytest.raises(ValueError):
+        status["from_reports"](*replay)

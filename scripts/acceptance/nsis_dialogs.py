@@ -49,9 +49,13 @@ def describe(window, pid, buttons):
     return f"pid={pid} title={title!r} controls={controls}"
 
 
-def remove(setup, version, *, cancel=False, legacy=False):
+def cancel_installed(command, version, directory):
+    remove(command, version, cancel=True, directory=directory)
+
+
+def remove(setup, version, *, cancel=False, legacy=False, directory=None):
     """Require the observed confirmation and verified removal pages, never blind keystrokes."""
-    process = subprocess.Popen([setup])
+    process = subprocess.Popen(setup if directory is not None else [setup])
     owner = psutil.Process(process.pid)
     deadline = time.monotonic() + 120
     state = "welcome"
@@ -120,6 +124,15 @@ def remove(setup, version, *, cancel=False, legacy=False):
                     button, state = 1, "installed"
                 elif state == "installed" and 1 in buttons and version in text and any(
                         label in labels for label in ("Uninstall AISC Workbench", "卸载 AISC Workbench")):
+                    if directory is not None:
+                        radios = [h for h in controls if gui.GetClassName(h) == "Button"
+                                  and gui.GetWindowLong(h, -16) & 15 in (4, 9)]
+                        lines = text.splitlines()
+                        if (str(directory) not in lines or not any(line.endswith(" " + version) for line in lines)
+                                or len(radios) != 1 or gui.GetWindowText(radios[0]) not in (
+                                    "Uninstall AISC Workbench", "卸载 AISC Workbench")
+                                or gui.SendMessage(radios[0], 0xF0, 0, 0) != 1):
+                            raise failure("missing installed baseline or uninstall-only choice")
                     button, state = 1, "confirm"
                 elif state == "confirm" and version in text and 6 in buttons and 7 in buttons:
                     button, state = (7, "cancelled") if cancel else (6, "worker")

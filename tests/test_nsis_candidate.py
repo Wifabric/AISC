@@ -152,7 +152,8 @@ def test_both_build_paths_validate_same_download_before_acceptance_or_release():
     download = next(i for i, s in enumerate(steps) if "download-artifact" in s.get("uses", ""))
     verify = index("nsis-candidate.py verify")
     assert prepare < build < seal < upload < download < verify
-    assert "GITHUB_EVENT_NAME -eq 'push'" in steps[prepare]["run"]
+    assert index("GITHUB_EVENT_NAME -eq 'push'") < prepare
+    assert '--version "$env:WORKBENCH_VERSION"' in steps[prepare]["run"]
     assert "GITHUB_REF_NAME -like" not in steps[build]["run"]
     assert "candidate.json" in steps[upload]["with"]["path"]
     assert steps[upload]["with"]["name"] == steps[download]["with"]["name"]
@@ -166,7 +167,7 @@ def test_both_build_paths_validate_same_download_before_acceptance_or_release():
 
 def test_candidate_checks_built_cli_and_blocks_new_versions_on_legacy_smoke():
     steps = WORKFLOW["jobs"]["nsis"]["steps"]
-    lock = next(s["run"] for s in steps if "nsis-candidate.py prepare" in s.get("run", ""))
+    lock = next(s["run"] for s in steps if "WORKBENCH_VERSION=$version" in s.get("run", ""))
     assert "version --format json" in lock and ".data.cli_version" in lock
     assert "-internal.$env:GITHUB_RUN_NUMBER" in lock
     assert "--config" in next(s["run"] for s in steps if "npm run tauri build" in s.get("run", ""))
@@ -193,3 +194,30 @@ def test_migration_refuses_developer_machine(tmp_path):
                          env={**os.environ, "GITHUB_ACTIONS": "false"}, capture_output=True, text=True)
     assert run.returncode and "disposable" in run.stderr
     assert not (tmp_path / "out").exists()
+
+def test_release_inventory_locked_before_build_and_retained_on_download(tmp_path, staged):
+    inventory = tmp_path / "releases.json"
+    inventory.write_text(json.dumps({"2.2.4": "c" * 64}))
+    args = ("--releases", str(inventory))
+    candidate(tmp_path, "prepare", staged, *args)
+    output = tmp_path / "output"
+    output.mkdir()
+    (output / "app-setup.exe").write_bytes(b"abc")
+    inventory.write_text(json.dumps({"2.2.5": "d" * 64}))
+    candidate(tmp_path, "seal", staged, *args, error="inputs changed")
+    inventory.write_text(json.dumps({"2.2.4": "c" * 64}))
+    digest = candidate(tmp_path, "seal", staged, *args)
+    candidate(tmp_path, "verify", staged, "--manifest-sha256", digest)
+    assert json.loads((output / "candidate.json").read_text())["releases"] == {"2.2.4": "c" * 64}
+
+
+def test_workflow_collects_independent_baselines_before_lock_and_preserves_blocked_result():
+    steps = WORKFLOW["jobs"]["nsis"]["steps"]
+    def step(name):
+        return next(s for s in steps if name in s.get("run", ""))
+    lookup = step("release_baselines.py")
+    lock = step("nsis-candidate.py prepare")
+    assert steps.index(lookup) < steps.index(lock)
+    assert "GH_TOKEN" in lookup["env"] and "GH_TOKEN" not in step("migration.py candidate").get("env", {})
+    assert all("--releases" in s["run"] for s in (lock, step("nsis-candidate.py seal")))
+    assert "always()" in step("candidate.py candidate")["if"]

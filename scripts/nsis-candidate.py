@@ -36,6 +36,7 @@ def snapshot(args, identity):
             resources[target] = sha256(path)
     return {
         **identity,
+        **({"releases": json.loads(args.releases.read_bytes())} if args.releases else {}),
         "workbench_version": args.version or config["version"],
         "cli_version": cli,
         "resources": resources,
@@ -63,6 +64,7 @@ def main():
     parser.add_argument("--run-attempt", required=True)
     parser.add_argument("--version", help="effective Workbench version for a pushed release tag")
     parser.add_argument("--manifest-sha256")
+    parser.add_argument("--releases", type=Path, help="independent published Windows installer digests")
     args = parser.parse_args()
     identity = dict(commit=args.commit, run_id=args.run_id, run_attempt=args.run_attempt)
     if args.action == "prepare":

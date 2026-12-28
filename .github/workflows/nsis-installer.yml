@@ -95,7 +95,7 @@ jobs:
         working-directory: workbench
         run: npm ci
 
-      - name: Lock candidate inputs from this checkout
+      - name: Resolve candidate version from this checkout
         env:
           AISC_DATA_ROOT: ${{ runner.temp }}/build-probes
         shell: pwsh
@@ -114,7 +114,23 @@ jobs:
           $modern = [version]($version -split '[-+]')[0] -ge [version]'2.2.3'
           "MIGRATION=$($modern.ToString().ToLowerInvariant())" >> $env:GITHUB_ENV
           "WORKBENCH_VERSION=$version" >> $env:GITHUB_ENV
-          python scripts/nsis-candidate.py prepare workbench/src-tauri/target/release/bundle/nsis --version "$version" --commit $env:GITHUB_SHA --run-id $env:GITHUB_RUN_ID --run-attempt $env:GITHUB_RUN_ATTEMPT
+
+      - name: Capture published installer digests before running any installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:MIGRATION -eq 'true') {
+            python scripts/acceptance/release_baselines.py "$env:RUNNER_TEMP/releases.json"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+
+      - name: Lock candidate inputs from this checkout
+        shell: pwsh
+        run: |
+          $refs = @()
+          if ($env:MIGRATION -eq 'true') { $refs = @('--releases', "$env:RUNNER_TEMP/releases.json") }
+          python scripts/nsis-candidate.py prepare workbench/src-tauri/target/release/bundle/nsis @refs --version "$env:WORKBENCH_VERSION" --commit $env:GITHUB_SHA --run-id $env:GITHUB_RUN_ID --run-attempt $env:GITHUB_RUN_ATTEMPT
 
       - name: Build NSIS installer (tauri downloads NSIS 3.11 automatically)
         working-directory: workbench
@@ -128,7 +144,9 @@ jobs:
         id: seal
         shell: pwsh
         run: |
-          $digest = python scripts/nsis-candidate.py seal workbench/src-tauri/target/release/bundle/nsis --version "$env:WORKBENCH_VERSION" --commit $env:GITHUB_SHA --run-id $env:GITHUB_RUN_ID --run-attempt $env:GITHUB_RUN_ATTEMPT
+          $refs = @()
+          if ($env:MIGRATION -eq 'true') { $refs = @('--releases', "$env:RUNNER_TEMP/releases.json") }
+          $digest = python scripts/nsis-candidate.py seal workbench/src-tauri/target/release/bundle/nsis @refs --version "$env:WORKBENCH_VERSION" --commit $env:GITHUB_SHA --run-id $env:GITHUB_RUN_ID --run-attempt $env:GITHUB_RUN_ATTEMPT
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "manifest_sha256=$digest" >> $env:GITHUB_OUTPUT
           Write-Host "candidate.json SHA256 $digest"
@@ -152,6 +170,7 @@ jobs:
           python scripts/nsis-candidate.py verify candidate --commit $env:GITHUB_SHA --run-id $env:GITHUB_RUN_ID --run-attempt $env:GITHUB_RUN_ATTEMPT --manifest-sha256 "${{ steps.seal.outputs.manifest_sha256 }}"
 
       - name: Exercise installed candidate and migration on disposable Windows
+        id: exercise
         if: env.MIGRATION == 'true'
         shell: pwsh
         timeout-minutes: 40
@@ -161,10 +180,11 @@ jobs:
           python scripts/acceptance/migration.py candidate evidence
 
       - name: Require complete migration evidence for the verified candidate
-        if: env.MIGRATION == 'true'
+        if: always() && env.MIGRATION == 'true' && (steps.exercise.outcome == 'success' || steps.exercise.outcome == 'failure')
         shell: pwsh
         run: |
           python scripts/acceptance/candidate.py candidate evidence/migration.json | Tee-Object evidence/ci.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v4
         if: always() && env.MIGRATION == 'true'

@@ -16,8 +16,10 @@ if (sys.platform != "win32" or os.getenv("GITHUB_ACTIONS") != "true"
 import winreg
 
 from collect_evidence import verify_install
-from nsis_dialogs import remove, startup
-from status import MIGRATION
+from installation_probes import check_refusal
+from nsis_dialogs import cancel_installed, remove, startup
+from release_baselines import FIXED, REPO, asset, select
+from status import migration_cases
 
 LOCAL = Path(os.environ["LOCALAPPDATA"])
 APP = LOCAL / "AISC Workbench"
@@ -27,10 +29,7 @@ PROJECT = TEMP / "migration-project"
 PRODUCT = r"Software\aisc\AISC Workbench"
 UNINSTALL = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AISC Workbench"
 SID = "11191119-1111-4111-8111-000000000001"
-BASELINES = {
-    "2.1.19": "c790ed32e2360964813500382f578952617cd76b7dd4a9344f39427fc82be60d",
-    "2.2.2": "2bfaff5e5f06076a1f72bbb30294fd490d29d95ddde7f519e7d85fe068cf45ca",
-}
+ALTERNATE = TEMP / "AISC alternate target"
 
 
 def require(ok, message):
@@ -53,12 +52,14 @@ def registry(name):
 
 
 def tree(root):
+    if not root.exists():
+        return None
     return {p.relative_to(root): digest(p) if p.is_file() else None for p in root.rglob("*")}
 
 
 def snapshot():
     return (registry(PRODUCT), registry(UNINSTALL), registry("Environment").get("Path"),
-            tree(APP), tree(DATA), tree(PROJECT))
+            tree(APP), tree(DATA), tree(PROJECT), tree(ALTERNATE))
 
 
 def silent(exe, expected=0, flag="/S"):
@@ -125,9 +126,31 @@ def removed(samples):
     retained(samples)
 
 
-def exercise(setup, manifest, report, step):
+def replace_with_baseline(setup, report, samples, baseline):
+    name = asset(baseline)
+    path = TEMP / name
+    urllib.request.urlretrieve(f"https://github.com/{REPO}/releases/download/v{baseline}/{name}", path)
+    expected = report["baseline_sha256"][baseline]
+    require(digest(path) == expected, "baseline SHA256 mismatch")
+    remove(setup, report["install"]["version"])
+    removed(samples)
+    silent(path)
+    require(registry(UNINSTALL)["DisplayVersion"][0] == baseline, "wrong registered version")
+    if baseline not in FIXED:
+        windows = json.loads(subprocess.check_output(
+            ["pwsh", "-NoProfile", "-File", Path(__file__).with_name("verify-install.ps1"), APP],
+            timeout=60))
+        require(windows == {"registry": baseline, "product": baseline}, "wrong installed product")
+    retained(samples)
+
+
+def run_probe(command):
+    return subprocess.run(command, timeout=300).returncode
+
+
+def exercise(setup, manifest, report, step, previous, higher):
     version = report["install"]["version"]
-    require(not APP.exists() and not DATA.exists() and registry(PRODUCT) is None
+    require(not ALTERNATE.exists() and not APP.exists() and not DATA.exists() and registry(PRODUCT) is None
             and registry(UNINSTALL) is None and not PROJECT.exists(), "runner already in use")
     step("fresh")
     install(setup, manifest, report["install"])
@@ -139,29 +162,31 @@ def exercise(setup, manifest, report, step):
     package = next((APP / "aisc-bundle/container/downloads").glob("codex-*.tgz"))
     saved = TEMP / package.name
     shutil.copyfile(package, saved)
-    for baseline in (version, *BASELINES):
+    for baseline in (version, *FIXED, *([previous] if previous else [])):
+        # Keep the whole predecessor transaction in its own check, including readback.
+        mark = step
+        if baseline == previous:
+            step("previous_preview")
+            mark = lambda _name: None
         if baseline != version:
-            step("confirm_uninstall")
-            remove(setup, version)
-            removed(samples)
-            asset = f"AISC-Workbench-{baseline}-setup.exe"
-            path = TEMP / asset
-            urllib.request.urlretrieve(f"https://github.com/Wifabric/AISC/releases/download/v{baseline}/{asset}", path)
-            require(digest(path) == BASELINES[baseline], "baseline SHA256 mismatch")
-            silent(path)
+            mark("confirm_uninstall")
+            replace_with_baseline(setup, report, samples, baseline)
+        else:
+            step("alternate_directory")
+            check_refusal(setup, version, APP, snapshot, run_probe, cancel_installed, alternate=ALTERNATE)
         require(registry(UNINSTALL)["DisplayVersion"][0] == baseline, "wrong baseline")
-        step("reject_overwrite")
+        mark("reject_overwrite")
         before = snapshot()
         for flag in ("/S", "/P", "/UPDATE"):
             silent(setup, 49, flag)
             if baseline == version:
                 silent(APP / "uninstall.exe", 50, flag)
             require(snapshot() == before, "refusal changed state")
-        step("cancel_unchanged")
+        mark("cancel_unchanged")
         remove(setup, baseline, cancel=True)
         require(snapshot() == before, "cancel changed state")
-        step("confirm_uninstall")
-        remove(setup, baseline, legacy=baseline != version)
+        mark("confirm_uninstall")
+        remove(setup, baseline, legacy=baseline in FIXED)
         removed(samples)
         if baseline == version:
             step("file_conflict")
@@ -186,26 +211,38 @@ def exercise(setup, manifest, report, step):
             with package.open("rb"):
                 silent(setup, 44)
             require(snapshot() == before, "rollback changed state")
-        step("separate_install")
+        mark("separate_install")
         install(setup, manifest, report["install"])
-        step("data_restore")
+        mark("data_restore")
         retained(samples)
         restored = subprocess.check_output([APP / "aisc.exe", "conversation", "read", "--workspace", PROJECT,
                                             "--agent", "codex", "--conversation-id", SID, "--format", "json"], timeout=90)
         require(b"migration retention probe" in restored, "cannot read restored conversation")
         report["completed_baselines"].append(baseline)
 
+    if higher:
+        step("reject_downgrade")
+        replace_with_baseline(setup, report, samples, higher)
+        check_refusal(setup, higher, APP, snapshot, run_probe, cancel_installed)
+    else:
+        report["not_run"] = {"reject_downgrade": "no verified higher release"}
+        print("reject_downgrade NOT RUN: no verified higher release", flush=True)
+
 
 def main(directory, evidence):
     evidence.mkdir()
     manifest = json.loads((directory / "candidate.json").read_bytes())
     setup, = directory.glob("*-setup.exe")
-    checks = dict.fromkeys(MIGRATION, "NOT RUN")
+    releases = manifest["releases"]
+    previous, higher = select(manifest["workbench_version"], releases)
+    checks = dict.fromkeys(migration_cases(previous), "NOT RUN")
     report = dict(suite="migration", commit=manifest["commit"], run_id=manifest["run_id"],
                   run_attempt=manifest["run_attempt"], cli_version=manifest["cli_version"],
                   install=dict(version=manifest["workbench_version"], sha256=digest(setup)),
-                  completed_baselines=[], baseline_sha256=BASELINES, intervention="none", intervened=False,
-                  previous_preview="NOT RUN")
+                  completed_baselines=[], intervention="none", intervened=False,
+                  baseline_sha256={**FIXED, **{v: releases[v] for v in (previous, higher) if v}},
+                  higher_version=higher, previous_preview=previous or "NOT RUN",
+                  previous_reason=None if previous else "no applicable published preview")
     current = "build"
 
     def step(name):
@@ -219,7 +256,7 @@ def main(directory, evidence):
                  manifest["installer_sha256"]) == (os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"],
                  os.environ["GITHUB_RUN_ATTEMPT"], os.environ["WORKBENCH_VERSION"], report["install"]["sha256"]),
                 "wrong candidate identity")
-        exercise(setup, manifest, report, step)
+        exercise(setup, manifest, report, step, previous, higher)
         checks[current] = "PASS"
     except Exception as error:
         checks[current] = "FAIL"
