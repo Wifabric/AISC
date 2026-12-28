@@ -740,6 +740,14 @@ decision|D-193|batch|2.2.3|主开发|b2 plan 04a 04b 04c 05a 05b 05c 06a 06b|正
 
 工作记录每条消息可带 input，按 D-81 至 D-89 保留 originalText、command、arguments、skills、source、reconstruction。parts 记录文字与附件顺序，skills 关联历史注入。保留 text、title 和协议 4。共享修改由集成者顺序复核。
 
+### D-201 · Batch 2 审查范围与工作树退役
+
+2026-12-28 · 主开发原话「A，按 d9baf1ce 审查 Batch 2」「A，允许归档并退役已合入的登记工作树」。
+
+以 `d9baf1ce` 到本批集成结果为审查范围，逐项对照 [#176](https://github.com/Wifabric/AISC/issues/176) 和 [16 张工单](batches/b2/TICKETS.md)，包含 D-200。Batch 1 独立保留原验收状态。
+
+仅处理已合入、Git 干净且有登记的实施工作树。先在主仓本地 `.tools/worktree-archive/` 留存非缓存忽略文件和门禁证据，再用仓库工具退役，保留分支。Batch 1 的 d184、u101、u102、u104、u105、u108、u97 七处已完成，按清单复算 760 份构建及运行记录和 59 份工具归档文件，摘要一致。u102 的旧不完整归档另存，u104 的测试联接核实后单独解除。未操作运行容器、虚拟机或未合入内容。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
