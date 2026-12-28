@@ -16,10 +16,10 @@ Detection (all paths in-container, resolved from /run/aisc/runtime-context.json)
   - Claude: route from the live settings.json env ANTHROPIC_BASE_URL (cc-switch
     rewrites it to its localhost proxy when the proxy is enabled); auth from a
     real API key in the DB provider's settings_config.env or settings.json env
-    (the "PROXY_MANAGED" placeholder is NOT a key) or a .credentials.json file.
+    (a relay requires a single unambiguous row key), or native credentials for official.
   - Codex: route from the DB provider's settings_config.config TOML
     [model_providers.*].base_url (absent => official-direct); auth from a TOML
-    api_key, an auth.json file (codex login), or OPENAI_API_KEY in the env.
+    api_key on that same provider. Only official uses auth.json or OPENAI_API_KEY.
 
 Never emits key/token/cookie values -- only booleans and metadata.
 """
@@ -32,9 +32,12 @@ import json
 import os
 import sqlite3
 import sys
-import tomllib
+from pathlib import Path
 from urllib.parse import urlparse
 from typing import Any, Dict, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from provider_credentials import claude_key, codex_fields
 
 CONTEXT_PATH = "/run/aisc/runtime-context.json"
 
@@ -113,16 +116,6 @@ def _parse_json_settings(sc_str: str) -> Dict[str, Any]:
         return {}
 
 
-def _parse_toml(text: str) -> Dict[str, Any]:
-    if not text:
-        return {}
-    try:
-        data = tomllib.loads(text)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
 def _real_token(value: Optional[str]) -> bool:
     return bool(value) and value not in PLACEHOLDER_TOKENS
 
@@ -147,7 +140,7 @@ def _inspect_claude(ctx: Dict[str, Any], cc_dir: str) -> Dict[str, Any]:
     sc = _parse_json_settings(row["settings_config"]) if row else {}
     db_env = sc.get("env")
     db_env = db_env if isinstance(db_env, dict) else {}
-    db_key = db_env.get("ANTHROPIC_API_KEY") or db_env.get("ANTHROPIC_AUTH_TOKEN")
+    db_key = claude_key(db_env)
 
     claude_dir = ctx.get("claude_config_dir", "")
     live_env = _read_json_file(os.path.join(claude_dir, "settings.json")).get("env")
@@ -161,7 +154,9 @@ def _inspect_claude(ctx: Dict[str, Any], cc_dir: str) -> Dict[str, Any]:
     route = _route_from_host(host)
 
     real_key = _real_token(db_key) or _real_token(live_key)
-    if real_key or oauth:
+    if route != "official-direct" and row and db_env.get("ANTHROPIC_BASE_URL"):
+        auth = "configured" if db_key else "not_configured"
+    elif real_key or oauth:
         auth = "configured"
     elif route == "official-direct":
         auth = "login_required"
@@ -183,28 +178,14 @@ def _inspect_claude(ctx: Dict[str, Any], cc_dir: str) -> Dict[str, Any]:
 def _inspect_codex(ctx: Dict[str, Any], cc_dir: str) -> Dict[str, Any]:
     row = _current_provider(os.path.join(cc_dir, "cc-switch.db"), AGENT_CODEX)
     sc = _parse_json_settings(row["settings_config"]) if row else {}
-    toml = _parse_toml(sc.get("config", ""))
-
-    db_base = ""
-    toml_api_key = ""
-    mps = toml.get("model_providers")
-    mps = mps if isinstance(mps, dict) else {}
-    active = toml.get("model_provider")  # the active provider id
-    active_mp = mps.get(active) if active else None
-    if isinstance(active_mp, dict):
-        db_base = active_mp.get("base_url", "")
-        if active_mp.get("api_key"):
-            toml_api_key = active_mp["api_key"]
-    else:
-        # No model_provider selector (or mismatched): fall back to scanning.
-        for _mp in mps.values():
-            if isinstance(_mp, dict):
-                db_base = db_base or _mp.get("base_url", "")
-                if _mp.get("api_key"):
-                    toml_api_key = _mp["api_key"]
+    fields = codex_fields(sc, row["id"] if row else "")
+    db_base = fields["base_url"]
+    toml_api_key = fields["api_key"]
 
     codex_dir = ctx.get("codex_config_dir", "")
     route = _route_from_host(_host(db_base))
+    if row and row["id"] not in ("default", "codex-official") and not db_base:
+        route = "cc-switch-proxy"  # unresolved relay, never infer the native account
     if route == "official-direct":
         # Only the official view consults the native login and inherited key.
         live_auth = _read_json_file(os.path.join(codex_dir, "auth.json"))

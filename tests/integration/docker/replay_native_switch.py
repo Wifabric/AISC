@@ -79,6 +79,7 @@ def install():
             (cli / name).symlink_to(f"/product/{name}-wrapper")
         print(run(dest, "--version"))
     os.chdir(workspace)
+    run("python3", "/product/lib/model_routes.py")
     context = Path("/run/aisc/runtime-context.json")
     context.parent.mkdir(exist_ok=True, parents=True)
     context.write_text(json.dumps(dict(runtime_id=runtime, claude_config_dir=str(home / ".claude"),
@@ -141,7 +142,7 @@ def listen(node, port, models, tls=None, *, account_probe=None, check_auth=None,
                 raw = buf.raw[:n]
             body = json.loads(raw)
             if agent == "codex":
-                codex_inputs.append(json.dumps(body.get("input", [])))
+                codex_inputs.append(json.dumps(body.get("input", body.get("messages", []))))
             bearer = self.headers.get("Authorization")
             if check_auth and not check_auth(self.headers):
                 auth_errors.append((agent, node))
@@ -176,8 +177,12 @@ def providers(agent):
     def cc(*args):
         run("cc-switch", "-a", agent, *args)
     url = "http://127.0.0.1:17702" + ("/v1" if agent == "codex" else "")
-    cc("provider", "add", "--id", "pB", "--name", "B", "--model", "demo-model",
-       "--base-url", url, "--api-key", "fixture-third-party")
+    def add(pid, name, base, key):
+        # cc-switch --api-key alone creates an ambiguous auth-only Codex row.
+        request = dict(id=pid, name=name, mode="custom", base_url=base, api_key=key, model="demo-model")
+        subprocess.run(["python3", "/product/aisc-cc-provider", "add", "--agent", agent],
+                       input=json.dumps(request), text=True, capture_output=True, check=True, timeout=30)
+    add("pb", "B", url, "fixture-third-party")
     with sqlite3.connect(home / ".cc-switch/cc-switch.db") as db:
         exists = db.execute("SELECT 1 FROM providers WHERE app_type=? AND id=?",
                             (agent, agent + "-official")).fetchone()
@@ -186,10 +191,9 @@ def providers(agent):
         template.write_text(json.dumps({"env": {}} if agent == "claude" else {"auth": {}, "config": 'model="gpt-5.2"\n'}))
         cc("provider", "add", "--id", agent + "-official", "--name", "Official", "--config-file", str(template))
     # Exercise an actual activation (the first added provider can already be current).
-    cc("provider", "add", "--id", "pA", "--name", "A", "--model", "demo-model",
-       "--base-url", url.replace("17702", "17701"), "--api-key", "fixture-other")
-    cc("provider", "switch", "pA")
-    switch(agent, "pB")
+    add("pa", "A", url.replace("17702", "17701"), "fixture-other")
+    cc("provider", "switch", "pa")
+    switch(agent, "pb")
 
 
 def fixture_login(agent):
@@ -299,7 +303,7 @@ if __name__ == "__main__":
     switch("claude", "claude-official")
     fixture_login("claude")
     turn("claude", "official", sid, "B")
-    switch("claude", "pB")
+    switch("claude", "pb")
     turn("claude", "B", sid, "official")
 
     providers("codex")
@@ -314,7 +318,7 @@ if __name__ == "__main__":
     turn("codex", "official", legacy, "official", managed=False)
     turn("codex", "official", previous_custom, "B")
     sid = turn("codex", "official")
-    switch("codex", "pB")
+    switch("codex", "pb")
     refuse_legacy(legacy)
     before = hashlib.sha256(legacy_path.read_bytes()).digest()
     fresh = []
@@ -322,7 +326,7 @@ if __name__ == "__main__":
         start = len(hits)
         first_input = len(codex_inputs)
         result = subprocess.run(["python3", "/product/aisc-cc-provider", "new-thread", "--agent", "codex"],
-                                input=json.dumps({"provider": "pB", "context": text}), text=True,
+                                input=json.dumps({"provider": "pb", "context": text}), text=True,
                                 capture_output=True, timeout=30)
         envelope = json.loads(result.stdout)
         assert envelope["ok"], envelope.get("error")

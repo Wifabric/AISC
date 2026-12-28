@@ -24,6 +24,18 @@ def replay(agent, current, target=None):
                 seed_provider(fixture.dir, row, {}, agent=engine, website_url="",
                               is_current=row == (current if engine == agent else "default"),
                               settings={"auth": {}, "config": ""} if engine == "codex" else None)
+        if current == "legacy":
+            for pid in ("healthy", "legacy"):
+                settings = {"env": {"ANTHROPIC_BASE_URL": f"https://{pid}.invalid",
+                                    "ANTHROPIC_AUTH_TOKEN": "fixture-" + pid}}
+                if agent == "codex":
+                    config = f'[model_providers.{pid}]\nbase_url = "https://{pid}.invalid"\n'
+                    if pid == "healthy":
+                        config += 'api_key = "fixture-healthy"\n'
+                    settings = {"auth": {"OPENAI_API_KEY": "fixture-copied"}, "config": config}
+                elif pid == "legacy":
+                    settings["env"]["ANTHROPIC_API_KEY"] = "fixture-copied"
+                seed_provider(fixture.dir, pid, {}, agent=agent, settings=settings, is_current=pid == current)
         args = ["switch", "--id", target] if target else ["list"]
         with redirect_stdout(io.StringIO()) as out:
             code = A.main([*args, "--agent", agent])

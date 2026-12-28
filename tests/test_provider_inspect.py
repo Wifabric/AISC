@@ -90,6 +90,15 @@ class TestClaude(unittest.TestCase):
         assert out["auth_status"] == "configured"
         assert "sk-real-secret" not in json.dumps(out)  # secret never emitted
 
+    def test_official_login_does_not_authorize_an_ambiguous_claude_relay(self):
+        _make_db(self.lay.cc, [("legacy", "claude", "Legacy", True, {"env": {
+            "ANTHROPIC_BASE_URL": "https://third.invalid",
+            "ANTHROPIC_AUTH_TOKEN": "fixture-first", "ANTHROPIC_API_KEY": "fixture-other",
+        }})])
+        _write_json(os.path.join(self.lay.claude, ".credentials.json"),
+                    {"claudeAiOauth": {"accessToken": "fixture-native"}})
+        assert inspector.inspect("claude", self.lay.ctx())["auth_status"] == "not_configured"
+
     def test_official_no_auth_is_login_required(self):
         _make_db(self.lay.cc, [("claude-official", "claude", "Claude Official", True, {"env": {}})])
         _write_json(os.path.join(self.lay.claude, "settings.json"),

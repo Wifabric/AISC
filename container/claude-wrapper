@@ -10,6 +10,9 @@ source /usr/local/bin/lib/env-inject.sh
 CFG_DIR="${CLAUDE_CONFIG_DIR:-/root/app/.claude}"
 SETTINGS_FILE="${CFG_DIR}/settings.json"
 
+if [[ -n ${CC_SWITCH_CONFIG_DIR:-} && -f $CC_SWITCH_CONFIG_DIR/cc-switch.db ]]; then
+    python3 /usr/local/bin/lib/provider_credentials.py claude
+fi
 env_inject "$SETTINGS_FILE"
 
 # The managed proxy already tries the enabled queue once. Replaying a
