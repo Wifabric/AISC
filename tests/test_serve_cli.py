@@ -290,6 +290,7 @@ class CliOpSubprocessTests(unittest.TestCase):
         self.assertEqual(data["capabilities"]["networkConfig"], "aisc.network-config/v1")
         self.assertEqual(data["capabilities"]["sessionResume"], "aisc.session-resume/v1")
         self.assertEqual(data["capabilities"]["workspaceMachine"], "aisc.workspace-machine/v1")
+        self.assertEqual(data["capabilities"]["conversationPaging"], "aisc.conversation-paging/v1")
         self.assertEqual(data["capabilities"]["conversationInput"], "aisc.conversation-input/v1")
         proc.stdin.close()
 

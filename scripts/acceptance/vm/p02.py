@@ -21,6 +21,7 @@ CAPABILITIES = {
     "sessionResume": "aisc.session-resume/v1",
     "workspaceMachine": "aisc.workspace-machine/v1",
     "conversationInput": "aisc.conversation-input/v1",
+    "conversationPaging": "aisc.conversation-paging/v1",
 }
 FIELDS = sorted(("cli_version", "bundle_version", "contract_version", "image_version",
                  "python_version", "claude_version", "capabilities"))

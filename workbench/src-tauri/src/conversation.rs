@@ -12,6 +12,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use tauri::AppHandle;
 use tokio_util::sync::CancellationToken;
@@ -177,6 +179,14 @@ fn conversation_read_argv(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConversationSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_cursor: Option<String>,
     pub conversation_id: String,
     pub agent: String,
     #[serde(default)]
@@ -201,6 +211,8 @@ pub struct ConversationSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConversationListResult {
+    #[serde(default)]
+    pub paging_degraded: bool,
     #[serde(default)]
     pub input_degraded: bool,
     #[serde(default)]
@@ -239,6 +251,8 @@ pub struct ConversationImportResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConversationReadMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_segment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
@@ -266,6 +280,16 @@ pub struct ConversationReadMessage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConversationReadResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub summary: Option<ConversationSummary>,
+    #[serde(default)]
+    pub paging_degraded: bool,
     #[serde(default)]
     pub input_degraded: bool,
     #[serde(default)]
@@ -290,6 +314,27 @@ pub struct ConversationReadResult {
     pub degraded_reason: Option<String>,
 }
 
+fn supports_paging(peer: &crate::serve::ReadyBanner) -> bool {
+    peer.capabilities["conversationPaging"] == "aisc.conversation-paging/v1"
+}
+
+/// Re-negotiate on the exact transport used, including a reconnect.
+pub(crate) fn conversation_request<'a>(
+    peer: &crate::serve::ReadyBanner, op: &str, args: &'a Value,
+) -> std::borrow::Cow<'a, Value> {
+    let mut wire = std::borrow::Cow::Borrowed(args);
+    if op == "cli" && args["argv"][0] == "conversation" && args["argv"][1] == "read"
+        && !supports_paging(peer)
+    {
+        if let Some(argv) = args["argv"].as_array() {
+            if argv.len() >= 2 && argv[argv.len() - 2] == "--cursor" {
+                wire.to_mut()["argv"] = Value::Array(argv[..argv.len() - 2].to_vec());
+            }
+        }
+    }
+    wire
+}
+
 /// Read-only protocol-4 fallback. Use the banner of the session that
 /// returned this response, including after a transport retry.
 pub(crate) fn adapt_conversation_result(
@@ -297,11 +342,28 @@ pub(crate) fn adapt_conversation_result(
 ) {
     if op != "cli" || args["argv"][0] != "conversation"
         || !matches!(args["argv"][1].as_str(), Some("list" | "read"))
-        || banner.capabilities["conversationInput"] == "aisc.conversation-input/v1"
     {
         return;
     }
     if let Some(map) = data.as_object_mut() {
+        if !supports_paging(banner) {
+            map.insert("paging_degraded".into(), Value::Bool(true));
+            for key in ["revision", "earlier", "summary", "stale"] {
+                map.remove(key);
+            }
+            for key in ["conversations", "messages"] {
+                if let Some(rows) = map.get_mut(key).and_then(Value::as_array_mut) {
+                    for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+                        for field in ["revision", "title_cursor", "title_key", "scan_cursor", "next_segment"] {
+                            row.remove(field);
+                        }
+                    }
+                }
+            }
+        }
+        if banner.capabilities["conversationInput"] == "aisc.conversation-input/v1" {
+            return;
+        }
         map.insert("input_degraded".into(), Value::Bool(true));
         if let Some(rows) = map.get_mut("messages").and_then(Value::as_array_mut) {
             for row in rows.iter_mut().filter_map(Value::as_object_mut) {
@@ -405,6 +467,28 @@ pub async fn conversation_rename(
         })
 }
 
+type ReadKey = (String, String);
+static READS: LazyLock<Mutex<HashMap<ReadKey, CancellationToken>>> =
+    LazyLock::new(Default::default);
+
+struct PendingRead(Option<ReadKey>);
+
+impl Drop for PendingRead {
+    fn drop(&mut self) {
+        if let Some(key) = &self.0 {
+            READS.lock().unwrap().remove(key);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn conversation_cancel(window: tauri::WebviewWindow, request_id: String) {
+    let key = (window.label().to_owned(), request_id);
+    if let Some(token) = READS.lock().unwrap().get(&key) {
+        token.cancel();
+    }
+}
+
 /// 批 2 聊天式 UI: read a conversation as a normalized read-only message
 /// stream (captured CLI pass-through, strictly read-only on the provider
 /// transcript). The file scan is bounded like the other discovery commands.
@@ -417,14 +501,27 @@ pub async fn conversation_read(
     agent: String,
     tail: Option<u64>,
     before: Option<u64>,
+    cursor: Option<String>,
+    request_id: Option<String>,
 ) -> Result<ConversationReadResult, WorkbenchError> {
     if !is_conversation_uuid(&conversation_id) {
         return Err(WorkbenchError::map_aisc("AISC_ERR_CONVERSATION_INVALID_ID"));
     }
-    let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
-    let argv = conversation_read_argv(&workspace, &conversation_id, &agent, tail, before);
-    let env: Envelope = run_control_target(&target, argv, CONVERSATION_TIMEOUT, CancellationToken::new())
-        .await?;
+    let cancel = CancellationToken::new();
+    let _pending = PendingRead(request_id.map(|id| {
+        let key = (window.label().to_owned(), id);
+        READS.lock().unwrap().insert(key.clone(), cancel.clone());
+        key
+    }));
+    let target = tokio::select! {
+        target = crate::target::resolve_target_for_workspace(&app, &window, &workspace) => target?,
+        _ = cancel.cancelled() => return Err(WorkbenchError::cli_cancelled()),
+    };
+    let mut argv = conversation_read_argv(&workspace, &conversation_id, &agent, tail, before);
+    if let Some(value) = cursor {
+        argv.extend(["--cursor".to_owned(), value]);
+    }
+    let env = run_control_target(&target, argv, CONVERSATION_TIMEOUT, cancel).await?;
     if let Some(e) = envelope_error(&env) {
         return Err(e);
     }
@@ -559,6 +656,26 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn paging_is_negotiated_on_each_peer_and_legacy_only_receives_verified_read_args() {
+        use serde_json::json;
+        let args = json!({"argv": ["conversation", "read", "--tail", "100", "--format", "json",
+                                    "--cursor", "latest"]});
+        for capability in [json!(null), json!("v2"), json!("aisc.conversation-paging/v1")] {
+            let peer = crate::serve::ReadyBanner {
+                capabilities: json!({"conversationPaging": capability}),
+                ..Default::default()
+            };
+            let mut data = json!({"messages": [{"text":"kept"}]});
+            super::adapt_conversation_result(&peer, "cli", &args, &mut data);
+            let legacy = capability != "aisc.conversation-paging/v1";
+            assert_eq!(data["paging_degraded"] == true, legacy);
+            let wire = super::conversation_request(&peer, "cli", &args);
+            assert_eq!(wire["argv"].as_array().unwrap().len(), if legacy { 6 } else { 8 });
+            assert_eq!(data["messages"][0]["text"], "kept");
+        }
+    }
 
     #[test]
     fn read_input_preserved_with_legacy_messages() {

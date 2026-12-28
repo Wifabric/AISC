@@ -102,7 +102,7 @@ def tls_context():
     return ctx
 
 
-def listen(node, port, models, tls=None, *, account_probe=None, check_auth=None):
+def listen(node, port, models, tls=None, *, account_probe=None, check_auth=None, respond=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
@@ -154,6 +154,8 @@ def listen(node, port, models, tls=None, *, account_probe=None, check_auth=None)
                 auth_errors.append((agent, node))
             prior = [n for n in ("official", "B") if f"Answer {n}" in str(body)]
             hits.append((agent, node, prior))
+            if respond:
+                return respond(self, node, body)
             self.send_body(stream(agent, self.path, body["model"], f"Answer {node}"), "text/event-stream")
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)

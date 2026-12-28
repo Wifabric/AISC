@@ -104,6 +104,7 @@ WORKBENCH_CAPABILITIES = {
     "sessionResume": "aisc.session-resume/v1",
     "workspaceMachine": "aisc.workspace-machine/v1",
     "conversationInput": "aisc.conversation-input/v1",
+    "conversationPaging": "aisc.conversation-paging/v1",
     "runtime": "aisc.runtime/v1",               # S0.2
     "session": "aisc.session/v1",               # S0.3
     "providerStatus": "aisc.provider-status/v1",  # S0.4

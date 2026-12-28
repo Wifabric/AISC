@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { createServer } from "vite";
 import { recoveryMatrix } from "./recoveryMatrix.mjs";
+import { recoveryTabs } from "./recoveryTabs.mjs";
 
 const server = await createServer({ server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false } });
 let browser;
@@ -14,6 +15,10 @@ try {
     target.setDefaultTimeout(5000);
     await recoveryMatrix(target, url, renderer, process.argv.includes("--pty"));
     await target.close();
+    const tabs = await browser.newPage();
+    tabs.setDefaultTimeout(5000);
+    await recoveryTabs(tabs, new URL("recoveryTabs.html", url).href, renderer, process.argv.includes("--pty"));
+    await tabs.close();
   }
   const page = await browser.newPage();
   const errors = [];

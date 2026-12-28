@@ -48,10 +48,10 @@ export async function recoveryMatrix(page, url, renderer, pty = false) {
   try {
     if (pty) await withPty(page, sessionId, run);
     else await run();
-    assert.deepEqual(await page.evaluate(() => window.actions), []);
+    assert.deepEqual(await page.evaluate(() => window.actions), ["copy"]);
     assert.deepEqual(await page.evaluate(() => window.losses),
       renderer === "WebGL" ? [["error", "webgl|fallback_to_dom"]] : []);
-    assert.deepEqual(await page.evaluate(() => window.replies), ["\x1b[8;0$y", "\x1b[?1007;0$y"]);
+    assert.deepEqual(await page.evaluate(() => window.replies), ["\x1b[8;0$y", "\x1b[?1007;0$y", "k"]);
     assert.deepEqual(errors, []);
   } finally {
     await fault(session, "clear");
@@ -92,12 +92,23 @@ async function exercise(page, session, renderer, marker) {
   assert.equal(await fault(session, "clear"), 1);
   const auto = await checkpoint(initial);
   console.log(renderer, "F01", initial.step, auto.step);
+  assert.equal(auto.keys, 0);
+  await page.keyboard.press("k");
+  const keyed = await checkpoint(auto);
+  assert.equal(keyed.keys, 1);
+  console.log(renderer, "F09", auto.step, keyed.step, "keys", keyed.keys);
   async function manual(previous, id, reason) {
     const start = performance.now();
     await alert.waitFor({timeout:reason === "write-timeout" ? 25000 : 5000});
     const elapsed = Math.round(performance.now() - start);
     assert.match(await alert.innerText(), /Terminal display recovery failed/);
     assert.equal(await page.locator("[data-display-failure]").getAttribute("data-display-failure"), reason);
+    if (reason === "write-error") {
+      await alert.getByRole("button", {name:"Copy diagnostics"}).click();
+      await page.waitForFunction(() => window.actions.includes("copy"));
+      assert.equal(await page.evaluate(() => window.diagnosticOK), true);
+      console.log(renderer, "F11", "clipboard boundary OK");
+    }
     const reload = alert.getByRole("button", {name:"Reload terminal"});
     await reload.click({trial:true});
     // The task continues while the error is visible. A new chunk must not
@@ -114,7 +125,7 @@ async function exercise(page, session, renderer, marker) {
     return next;
   }
   await fault(session, "repeat");
-  const recovered = await manual(auto, "F02", "write-error");
+  const recovered = await manual(keyed, "F02", "write-error");
   const beforeRefresh = await input.elementHandle();
   await fault(session, "refresh");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -126,6 +137,7 @@ async function exercise(page, session, renderer, marker) {
   const rebuilt = await manual(refreshed, "F05", "rebuild-error");
   await fault(session, "timeout");
   const timed = await manual(rebuilt, "F03", "write-timeout");
+  assert.equal(timed.keys, 1);
   if (renderer === "WebGL") {
     const lost = await page.locator(".xterm-screen").evaluate(screen => {
       for (const canvas of screen.querySelectorAll(":scope > canvas")) {

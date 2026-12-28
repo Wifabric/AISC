@@ -22,6 +22,7 @@ CAPS = {
     "sessionResume": "aisc.session-resume/v1",
     "workspaceMachine": "aisc.workspace-machine/v1",
     "conversationInput": "aisc.conversation-input/v1",
+    "conversationPaging": "aisc.conversation-paging/v1",
 }
 VERSION = "0.3.2"
 
