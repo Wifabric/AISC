@@ -2,26 +2,26 @@
 
 [父规格 #176](https://github.com/Wifabric/AISC/issues/176) · [本地确认版](SPEC.md) · [D-196](../../DECISION.md#L700) · [代码事实](INTAKE.md#spec-代码事实核对) · [Preview 手测草案](../../HANDTEST.md#batch-2-运行可靠性手测草案)
 
-2026-12-28 · Matt /to-tickets · 单一主开发切片，16 张工单和 15 条直接阻塞关系待确认。仅父规格已发布。以下 T 编号均属于 b2，06a 的 T01–T05 是滚动判据。
+2026-12-28 · Matt /to-tickets · 单一主开发切片，[D-197](../../DECISION.md#L706) 已确认工单及验收安排。已发布并回读核实 16 张子工单、标签、父子关系和 15 条直接阻塞关系。以下 T 编号均属于 b2，06a 的 T01–T05 是滚动判据。
 
 | 工单 | 范围 | 直接前置 | 用户故事 | 可独立核验的结果 |
 |---|---|---|---|---|
-| [T01 修复首次官方登录刷新](owners/wangyuncepu/tickets/T01.md) | 04a | 无 | 1–4 | 一次确认即进入目标引擎的重登引导。 |
-| [T02 隔离第三方认证与官方登录](owners/wangyuncepu/tickets/T02.md) | 04b | 无 | 5、9、10、12 | 官方账号不可用时，两个工作区仍能用自己的第三方身份完成真实回合。 |
-| [T03 旧配置按凭据归属迁移](owners/wangyuncepu/tickets/T03.md) | 04b | T02 | 11、12 | 首次使用旧配置只补填无法确认的密钥，其他供应商继续工作。 |
-| [T04 第三方热切换与按序回退](owners/wangyuncepu/tickets/T04.md) | 04b、04c | T02 | 6–8、10、15 | 第三方热切换后下一条请求去新目标，直连失败提示，路由耗尽即停。 |
-| [T05 官方互切时原位续接会话](owners/wangyuncepu/tickets/T05.md) | 04c | T03、T04 | 13、14、16、17 | 官方和第三方互切先核对所有相关标签，确认后原位恢复，失败只重试受影响标签。 |
-| [T06 保留无法跨供应商恢复的旧对话](owners/wangyuncepu/tickets/T06.md) | 04c | T05 | 18、19 | 旧 Codex 对话可留在原供应商，另开时只携带用户确认的摘录。 |
-| [T07 统一供应商快速回归和发布检查](owners/wangyuncepu/tickets/T07.md) | 04b、04c | T06 | 5–19 | 开发者可复现指定派发路径，发布检查能识别缺项和错误派发。 |
-| [T08 还原 Claude 原始输入](owners/wangyuncepu/tickets/T08.md) | 05a | 无 | 20、22–25 | Claude 列表标题和预览显示同一次真实输入，缺失处如实标明。 |
-| [T09 还原 Codex 原文和附件](owners/wangyuncepu/tickets/T09.md) | 05a | 无 | 21–25 | Codex 记录保留真实输入的 Markdown 引用、路径及附件，重复事件不重复显示。 |
-| [T10 展示完整标题并按次折叠技能](owners/wangyuncepu/tickets/T10.md) | 05b | T08、T09 | 26–29 | 自定义标题优先，原始输入始终可查看，每个技能可独立展开历史正文。 |
-| [T11 按需读取超长会话并取消过期请求](owners/wangyuncepu/tickets/T11.md) | 05b | T08、T09 | 26、30、31 | 读者可翻到会话开头并读完单条超长输入，快速切换时不会串页。 |
-| [T12 Markdown 往返保留输入和技能归属](owners/wangyuncepu/tickets/T12.md) | 05c | T11 | 32–35 | 两引擎可以导出可读记录并互相导入，多次往返仍能辨认原始输入。 |
-| [T13 分别验证 DOM 与 WebGL 滚动跟随](owners/wangyuncepu/tickets/T13.md) | 06a | 无 | 36–39 | 能区分持续输出中向下推进、暂停后回底和恢复输出后自动跟随。 |
-| [T14 核验显示异常后的原任务恢复](owners/wangyuncepu/tickets/T14.md) | 06b | T13 | 40–42 | 显示写入、刷新或重建失败时可识别故障、有限恢复并保留原任务。 |
-| [T15 核对标签隔离、退出与诊断脱敏](owners/wangyuncepu/tickets/T15.md) | 06b | T14 | 40、43、44、46 | 单个标签恢复或关闭不打断其他任务，已退出标签保留末屏，可安全复制诊断。 |
-| [T16 联验供应商重连和终端任务连续性](owners/wangyuncepu/tickets/T16.md) | 04c、06b | T05、T15 | 13–17、43–45 | 切换供应商只重连目标引擎的可恢复标签，另一引擎、Bash 和其他工作区持续运行。 |
+| [#177](https://github.com/Wifabric/AISC/issues/177) [T01 修复首次官方登录刷新](owners/wangyuncepu/tickets/T01.md) | 04a | 无 | 1–4 | 一次确认即进入目标引擎的重登引导。 |
+| [#178](https://github.com/Wifabric/AISC/issues/178) [T02 隔离第三方认证与官方登录](owners/wangyuncepu/tickets/T02.md) | 04b | 无 | 5、9、10、12 | 官方账号不可用时，两个工作区仍能用自己的第三方身份完成真实回合。 |
+| [#179](https://github.com/Wifabric/AISC/issues/179) [T03 旧配置按凭据归属迁移](owners/wangyuncepu/tickets/T03.md) | 04b | T02 | 11、12 | 首次使用旧配置只补填无法确认的密钥，其他供应商继续工作。 |
+| [#180](https://github.com/Wifabric/AISC/issues/180) [T04 第三方热切换与按序回退](owners/wangyuncepu/tickets/T04.md) | 04b、04c | T02 | 6–8、10、15 | 第三方热切换后下一条请求去新目标，直连失败提示，路由耗尽即停。 |
+| [#181](https://github.com/Wifabric/AISC/issues/181) [T05 官方互切时原位续接会话](owners/wangyuncepu/tickets/T05.md) | 04c | T03、T04 | 13、14、16、17 | 官方和第三方互切先核对所有相关标签，确认后原位恢复，失败只重试受影响标签。 |
+| [#182](https://github.com/Wifabric/AISC/issues/182) [T06 保留无法跨供应商恢复的旧对话](owners/wangyuncepu/tickets/T06.md) | 04c | T05 | 18、19 | 旧 Codex 对话可留在原供应商，另开时只携带用户确认的摘录。 |
+| [#183](https://github.com/Wifabric/AISC/issues/183) [T07 统一供应商快速回归和发布检查](owners/wangyuncepu/tickets/T07.md) | 04b、04c | T06 | 5–19 | 开发者可复现指定派发路径，发布检查能识别缺项和错误派发。 |
+| [#184](https://github.com/Wifabric/AISC/issues/184) [T08 还原 Claude 原始输入](owners/wangyuncepu/tickets/T08.md) | 05a | 无 | 20、22–25 | Claude 列表标题和预览显示同一次真实输入，缺失处如实标明。 |
+| [#185](https://github.com/Wifabric/AISC/issues/185) [T09 还原 Codex 原文和附件](owners/wangyuncepu/tickets/T09.md) | 05a | 无 | 21–25 | Codex 记录保留真实输入的 Markdown 引用、路径及附件，重复事件不重复显示。 |
+| [#186](https://github.com/Wifabric/AISC/issues/186) [T10 展示完整标题并按次折叠技能](owners/wangyuncepu/tickets/T10.md) | 05b | T08、T09 | 26–29 | 自定义标题优先，原始输入始终可查看，每个技能可独立展开历史正文。 |
+| [#187](https://github.com/Wifabric/AISC/issues/187) [T11 按需读取超长会话并取消过期请求](owners/wangyuncepu/tickets/T11.md) | 05b | T08、T09 | 26、30、31 | 读者可翻到会话开头并读完单条超长输入，快速切换时不会串页。 |
+| [#188](https://github.com/Wifabric/AISC/issues/188) [T12 Markdown 往返保留输入和技能归属](owners/wangyuncepu/tickets/T12.md) | 05c | T11 | 32–35 | 两引擎可以导出可读记录并互相导入，多次往返仍能辨认原始输入。 |
+| [#189](https://github.com/Wifabric/AISC/issues/189) [T13 分别验证 DOM 与 WebGL 滚动跟随](owners/wangyuncepu/tickets/T13.md) | 06a | 无 | 36–39 | 能区分持续输出中向下推进、暂停后回底和恢复输出后自动跟随。 |
+| [#190](https://github.com/Wifabric/AISC/issues/190) [T14 核验显示异常后的原任务恢复](owners/wangyuncepu/tickets/T14.md) | 06b | T13 | 40–42 | 显示写入、刷新或重建失败时可识别故障、有限恢复并保留原任务。 |
+| [#191](https://github.com/Wifabric/AISC/issues/191) [T15 核对标签隔离、退出与诊断脱敏](owners/wangyuncepu/tickets/T15.md) | 06b | T14 | 40、43、44、46 | 单个标签恢复或关闭不打断其他任务，已退出标签保留末屏，可安全复制诊断。 |
+| [#192](https://github.com/Wifabric/AISC/issues/192) [T16 联验供应商重连和终端任务连续性](owners/wangyuncepu/tickets/T16.md) | 04c、06b | T05、T15 | 13–17、43–45 | 切换供应商只重连目标引擎的可恢复标签，另一引擎、Bash 和其他工作区持续运行。 |
 
 ## 依赖与共享修改
 

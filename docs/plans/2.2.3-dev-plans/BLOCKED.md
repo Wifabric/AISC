@@ -1,6 +1,6 @@
-# b2 · blocked-at-gate · 等待主开发确认工单及依赖
+# b2 · 工单已确认，待实施前检查
 
-[D-191](DECISION.md#L637) 八项范围已确认。[D-192](DECISION.md#L658) 已逐项核对主开发原话，U-113 已解决。[D-193](DECISION.md#L680) 已按[开批清单](batches/b2/INTAKE.md#开批清单)正式开批。[D-194](DECISION.md#L688) 选择 Matt 标准流程，[D-195](DECISION.md#L694) 已确认三组测试入口和验收分层。[D-196](DECISION.md#L700) 已确认 [SPEC](batches/b2/SPEC.md)，发布至 [GitHub #176](https://github.com/Wifabric/AISC/issues/176)。[16 张工单与 15 条依赖](batches/b2/TICKETS.md)及验收安排待确认，尚未发布子工单或开始实施。
+[D-191](DECISION.md#L637) 八项范围已确认。[D-192](DECISION.md#L658) 已逐项核对主开发原话，U-113 已解决。[D-193](DECISION.md#L680) 已按[开批清单](batches/b2/INTAKE.md#开批清单)正式开批。[D-194](DECISION.md#L688) 选择 Matt 标准流程，[D-195](DECISION.md#L694) 已确认三组测试入口和验收分层。[D-196](DECISION.md#L700) 已确认 [SPEC](batches/b2/SPEC.md)，发布至 [GitHub #176](https://github.com/Wifabric/AISC/issues/176)。[16 张工单与 15 条依赖](batches/b2/TICKETS.md)及验收安排已按 [D-197](DECISION.md#L706) 确认，#177–#192 已发布并回读。未派工或开始实施。
 
 ## b1 · incomplete · 已跳过剩余验收
 

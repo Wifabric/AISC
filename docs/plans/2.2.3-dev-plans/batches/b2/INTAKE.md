@@ -37,7 +37,7 @@
 - 纳入 04a、04b、04c、05a、05b、05c、06a、06b。三个修复项和五个功能或验收项，八项均沿用原方案。本次无转期或拒绝项。
 - 排除宿主代理、面板、聚合和 Batch 1 延期整改。U-12 B、C 分别随 06、04 联验，不另设批次。完整安装版验收集中到 Preview。
 - 风险包括 01 的安装版与外部 SSH 证据不全、Claude 对 #62 仅有回归要求、旧数据可能缺少可靠关联、WebGL 可能回退。未知状态须留证，不得静默放宽能力限制或用 DOM 抵扣。
-- 八项均已正式纳入，采用 Matt 标准流程。[规格](SPEC.md)已确认并发布为 [#176](https://github.com/Wifabric/AISC/issues/176)，[工单草案](TICKETS.md)待确认。
+- 八项均已正式纳入，采用 Matt 标准流程。[规格](SPEC.md)已确认并发布为 [#176](https://github.com/Wifabric/AISC/issues/176)，[16 张工单](TICKETS.md)已确认并发布。
 
 ## 开批门核对
 
@@ -48,6 +48,8 @@
 [D-194](../../DECISION.md#L688) 选择 Matt 标准流程后，检查停在 `to-spec`。[D-195](../../DECISION.md#L694) 确认三组入口和分层。登记本地草案后，检查停在 `confirm-spec`。入口确认不包含正文定稿或 GitHub 发布。
 
 [D-196](../../DECISION.md#L700) 确认规格及入口，发布后回读正文与标签。确认规格后检查要求 `to-tickets`，登记工单草案后停在 `confirm-tickets`。
+
+[D-197](../../DECISION.md#L706) 已核对主开发原话、16 张工单、15 条直接依赖及 Preview 分工。`check-batch.sh --ready` 通过，GitHub 父子关系与阻塞边均已核对。此处仅确认开工前记录，未开始实施。
 
 ## SPEC 代码事实核对
 

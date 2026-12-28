@@ -152,7 +152,7 @@ powershell.exe -NoProfile -File F:\AISC-QA\Evidence\P11-542.ps1
 
 ## Batch 2 运行可靠性手测草案
 
-[确认规格](batches/b2/SPEC.md) · [D-190](DECISION.md#L631) · [D-195](DECISION.md#L694)。以下八项均为 Preview 主开发手测，状态 **NOT RUN**。上方 b1 可执行清单及历史结论独立保留。[工单及证据分工](batches/b2/TICKETS.md)待确认。Preview 按候选留独立手测结果，回链相关工单。具体执行入口随实现回填，经主开发确认补齐后转为可执行清单。
+[确认规格](batches/b2/SPEC.md) · [D-190](DECISION.md#L631) · [D-195](DECISION.md#L694)。以下八项均为 Preview 主开发手测，状态 **NOT RUN**。上方 b1 可执行清单及历史结论独立保留。[工单及证据分工](batches/b2/TICKETS.md)已按 [D-197](DECISION.md#L706) 确认。Preview 按候选留独立手测结果，回链相关工单。具体执行入口随实现回填，经主开发确认补齐后转为可执行清单。
 
 使用同一 Preview 候选，在独立数据根准备中英文安装版、两个工作区、测试账户和可核对请求的测试上游。记录版本、提交、安装包摘要、语言、环境、实际结果及脱敏证据。涉及故障的行另需隔离环境与专项授权。未触发或环境不足单列，保留首测。
 

@@ -1,6 +1,6 @@
 # 跨版本待办
 
-当前 [Workbench 2.2.3 开题输入](plans/2.2.3-dev-plans/INTAKE.md)和[裁定记录](plans/2.2.3-dev-plans/DECISION.md)沿用下表 U 编号。尚未开批。结项时凭交付证据核销或注明转期原因。[历史流水](archive/TODO/pre-2.2.2-close.md)保留当时状态。
+当前 [Workbench 2.2.3 开题输入](plans/2.2.3-dev-plans/INTAKE.md)和[裁定记录](plans/2.2.3-dev-plans/DECISION.md)沿用下表 U 编号。Batch 1 延期未签收，Batch 2 工单已确认。下表保留开题输入，进度以当期计划和核销记录为准。结项时凭交付证据核销或注明转期原因。[历史流水](archive/TODO/pre-2.2.2-close.md)保留当时状态。
 
 | 状态 | 来源 | 下一次处理 |
 |---|---|---|
@@ -100,9 +100,11 @@
 
 ## U-17 · 2.2.2 历史工单对账
 
-2026-12-18 逐条核对 35 条工单并在 GitHub 留下依据。复查确认 21 条已关闭，14 条保留开放（含 3 条父规格）。下列链接直达复核评论。后续按对应任务补证，子项核销后再复核父规格。
+2026-12-28 · [D-197](plans/2.2.3-dev-plans/DECISION.md#L706) · [逐单核销及双向链接](archive/2.2.2-dev-plans/WRITEBACK.md#2026-12-28-跨版本核销)。#150 补证完成。其余 10 张子工单和 3 张父规格已移交后按取代关闭。2.2.2 共 35 张，完成 14 张、取代 21 张，开放 0 张。未完成场景保留在 [Batch 1](plans/2.2.3-dev-plans/batches/b1/TICKETS.md) 和 [Batch 2](plans/2.2.3-dev-plans/batches/b2/TICKETS.md)，完整安装版和主开发手测集中在 Preview，未补测的事项不算通过。
 
-| 保留开放的工单 | 未完成项 | 对应任务 |
+2026-12-18 逐条核对 35 条工单并在 GitHub 留下依据。当时确认 21 条已关闭，14 条保留开放（含 3 条父规格）。下列链接直达复核评论。
+
+| 开题时保留开放的工单 | 未完成项 | 对应任务 |
 |---|---|---|
 | [#137](https://github.com/Wifabric/AISC/issues/137#issuecomment-7813942019)、[#159](https://github.com/Wifabric/AISC/issues/159#issuecomment-7813964757) | Claude 官方首次刷新未清除标记，双语双引擎验证 | U-10、U-12 C |
 | [#141](https://github.com/Wifabric/AISC/issues/141#issuecomment-7813946571) | 安装版挂载重建失败回滚、面板与跨工作区交互 | U-12 A/C |

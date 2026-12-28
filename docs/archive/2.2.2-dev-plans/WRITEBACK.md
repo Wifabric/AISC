@@ -82,3 +82,31 @@
 | R6 | [计划首页](README.md) 补齐 13–15 批与最终处置。preview.3 标为本地包。缺工单图链接的反例通过。 | 归档移动留在后续结项步骤。 |
 
 本地证据在集成树 `.tools/checks/retro222-*`。zh1 首轮错误假定 Codex 首次刷新后会切到显式官方行。已改为在一次性测试库设置第二个场景，正式对照看 zh2 和 en1。恢复看 dom1、gl1 的 exercise.json 和 desktop.json。首次失败保留。范围门禁 `0a799edc6c3f` 通过，Python 2171 通过、76 跳过，Vitest 1104 通过，类型与计划一致性通过。另跑桌面探针 5 项通过，发布及验收定向测试 60 项通过。
+
+## 2026-12-28 跨版本核销
+
+按 [D-197](../../plans/2.2.3-dev-plans/DECISION.md#L706) 补录本次对账。保留原始发布结论、失败和缺测。2.2.3 的[工单图](../../plans/2.2.3-dev-plans/batches/b2/TICKETS.md)已发布，父规格 [#176](https://github.com/Wifabric/AISC/issues/176) 下 16 张子工单和 15 条直接阻塞关系均已回读。
+
+- 通过 GitHub 仓库列表 `issues?state=all` 每页 100 条复核。创建新工单前 100 + 76 条，发布后及最终复查均为 100 + 92 条，第二页为终页，按 ID 去重无重复。分离 PR 后按标题含 2.2.2 及[上次清单](../../TODO.md#u-17--222-历史工单对账)双向比对。#123–#160 排除 #132、#142、#152 共 35 张，另核 #161，四份 PR 均已合并。
+- 先前 13 张已完成、8 张被取代，余下 11 张子工单先处理，再核销 3 张父规格。#133 原生子项为空，按[第 13 批工单图](batch-13-tickets.md)核 #134–#141。#143、#153 按原生关系分别核 #144–#151 和 #154–#160。
+- [v2.2.2](https://github.com/Wifabric/AISC/releases/tag/v2.2.2) 与 [internal.542](https://github.com/Wifabric/AISC/actions/runs/52095072310) 的终端组件 Git 对象均为 `9d022d8c794d7fb99f1a7c1ea2d7f21a59bad45b`。#150 仅以补测确认已交付的操作。DOM、WebGL 各 6/6，单份 PENDING、合并 Recovery PASS。新候选仍需独立验证。
+- 先在 10 张承接工单写入来源与遗留条件，再写旧单评论并核销。已核对 24 条评论、14 个关闭原因及旧单可领取标签移除结果。以下编号链接直达相应评论。移交按 `not_planned` 关闭旧范围，未把补验计作通过。[D-189](../../plans/2.2.3-dev-plans/DECISION.md#L619) 的延期仍有效。
+
+| 旧单 | 原因 | 承接或证据 | 本次核对 |
+|---|---|---|---|
+| [#137](https://github.com/Wifabric/AISC/issues/137#issuecomment-8146817989) | 取代 | [#177](https://github.com/Wifabric/AISC/issues/177#issuecomment-8146808624) | 卡片布局和编号已有证据。遗留的 Claude 默认官方项首次确认仍失败，按 U-10 在中英文分别对照两引擎、默认和显式官方项、确认与取消。 |
+| [#141](https://github.com/Wifabric/AISC/issues/141#issuecomment-8146821030) | 取代 | [#174](https://github.com/Wifabric/AISC/issues/174#issuecomment-8146807271)、[#192](https://github.com/Wifabric/AISC/issues/192#issuecomment-8146816117) | 按 U-12 A/C 补安装版冷启动、挂载变更后重建失败时原容器可恢复及持久数据保留，并联验双语面板、原工作区和第二工作区交互。挂载恢复与安装文件回滚分开取证。 |
+| [#144](https://github.com/Wifabric/AISC/issues/144#issuecomment-8146824400) | 取代 | [#166](https://github.com/Wifabric/AISC/issues/166#issuecomment-8146802872)、[#174](https://github.com/Wifabric/AISC/issues/174#issuecomment-8146807271) | U-09 改用先卸载再安装。U-12 A 仍需在适用入口核验同名改包、归属不明包、用户文件保护、冲突路径与处理提示，拒绝时比对文件和注册状态。静默码不能代替交互。 |
+| [#147](https://github.com/Wifabric/AISC/issues/147#issuecomment-8146827531) | 取代 | [#171](https://github.com/Wifabric/AISC/issues/171#issuecomment-8146805842)、[#169](https://github.com/Wifabric/AISC/issues/169#issuecomment-8146804466) | 按 U-12 A/C 在独立 Docker 验证重建失败保留程序和旧可用镜像、下次启动重试，以及恢复后原工作区可用。CLI 单跑和首次无缓存失败均不能代替该场景。 |
+| [#149](https://github.com/Wifabric/AISC/issues/149#issuecomment-8146830803) | 取代 | [#189](https://github.com/Wifabric/AISC/issues/189#issuecomment-8146811464)、[#190](https://github.com/Wifabric/AISC/issues/190#issuecomment-8146813117) | 保留两个渲染器单次滚动的失败记录。按 U-11 先验证移动视口、固定末行和恢复后连续跟随，再分别核验 DOM、真实 WebGL 和原任务连续性。 |
+| [#150](https://github.com/Wifabric/AISC/issues/150#issuecomment-8146834222) | 完成 | [D-157 回读](../../plans/2.2.3-dev-plans/batches/b1/evidence/T12/lab.md#L555) | 2.2.2 已交付，.542 补齐真实系统剪贴板、手动重载、主动关闭及任务连续性，未追认整批 |
+| [#151](https://github.com/Wifabric/AISC/issues/151#issuecomment-8146837617) | 取代 | [#174](https://github.com/Wifabric/AISC/issues/174#issuecomment-8146807271)、[#189](https://github.com/Wifabric/AISC/issues/189#issuecomment-8146811464)、[#191](https://github.com/Wifabric/AISC/issues/191#issuecomment-8146814553) | 保留十组启动与输入结果。覆盖升级按 U-09 新方案取代。U-12 A/B/C 仍需同一候选按适用场景核对干净首装、冲突、重建与原工作区恢复、双渲染滚动和诊断。旧版单项豁免不沿用。 |
+| [#155](https://github.com/Wifabric/AISC/issues/155#issuecomment-8146840889) | 取代 | [#174](https://github.com/Wifabric/AISC/issues/174#issuecomment-8146807271)、[#180](https://github.com/Wifabric/AISC/issues/180#issuecomment-8146810048)、[#192](https://github.com/Wifabric/AISC/issues/192#issuecomment-8146816117) | U-12 A/C 的遗留场景是旧端口迁移回滚后核验本身失败。安装版应显示未确认，不能误报生效，并以实际请求验证目标与第二工作区。安装器回滚、单独占用端口和隔离回放均不能抵扣。 |
+| [#156](https://github.com/Wifabric/AISC/issues/156#issuecomment-8146843937) | 取代 | [#192](https://github.com/Wifabric/AISC/issues/192#issuecomment-8146816117) | 按 U-12 B/C 补最后标签关闭前后的迁移保护，覆盖分屏、后台、Bash、退出未关闭页和第二工作区。区分停机迁移的标签保护与普通供应商互切的活跃会话判定，核对关最后一页后仅迁移一次。 |
+| [#159](https://github.com/Wifabric/AISC/issues/159#issuecomment-8146847034) | 取代 | [#177](https://github.com/Wifabric/AISC/issues/177#issuecomment-8146808624) | 列表刷新、第三方重应用和取消已有对照。U-10 仍需双语复验官方首次确认只清目标标记，保留旧版两次确认才生效的失败记录。 |
+| [#160](https://github.com/Wifabric/AISC/issues/160#issuecomment-8146850356) | 取代 | [#177](https://github.com/Wifabric/AISC/issues/177#issuecomment-8146808624)、[#180](https://github.com/Wifabric/AISC/issues/180#issuecomment-8146810048)、[#192](https://github.com/Wifabric/AISC/issues/192#issuecomment-8146816117) | 原清单虽已勾选，安装版联验仍有失败和缺测。按 U-10、U-12 补同一候选双语确认、两引擎直连与路由实际派发、第二工作区连续请求、标签组合及旧端口回滚核验失败交互。 |
+| [#133](https://github.com/Wifabric/AISC/issues/133#issuecomment-8146855226) | 取代 | [#174](https://github.com/Wifabric/AISC/issues/174#issuecomment-8146807271)、[#177](https://github.com/Wifabric/AISC/issues/177#issuecomment-8146808624)、[#192](https://github.com/Wifabric/AISC/issues/192#issuecomment-8146816117) | 第 13 批按原工单图核对 #134–#141。其余子项已完成，#137 和 #141 的首次刷新、挂载恢复与跨工作区验收由 2.2.3 接续。合入记录 #142。 |
+| [#143](https://github.com/Wifabric/AISC/issues/143#issuecomment-8146858137) | 取代 | [#174](https://github.com/Wifabric/AISC/issues/174#issuecomment-8146807271)、[#189](https://github.com/Wifabric/AISC/issues/189#issuecomment-8146811464)、[#191](https://github.com/Wifabric/AISC/issues/191#issuecomment-8146814553) | 第 14 批逐项核对 #144–#151。#150 的手动处置已补证。#144、#147、#149、#151 的安装保护、恢复与同包联验已移交。合入记录 #152。 |
+| [#153](https://github.com/Wifabric/AISC/issues/153#issuecomment-8146861061) | 取代 | [#177](https://github.com/Wifabric/AISC/issues/177#issuecomment-8146808624)、[#180](https://github.com/Wifabric/AISC/issues/180#issuecomment-8146810048)、[#192](https://github.com/Wifabric/AISC/issues/192#issuecomment-8146816117) | 第 15 批逐项核对 #154–#160。#155、#156、#159、#160 的旧端口恢复、标签保护、首次刷新与实际派发联验已移交。合入记录 #161。 |
+
+最终 35 张均已关闭，14 张按完成、21 张按取代。2.2.2 开放数为 0。2.2.3 尚有 30 张开放工单，含两个父规格。
