@@ -1,7 +1,7 @@
 # Workbench 2.2.3 · 宿主代理与运行可靠性
 
 <!-- version-cycle:phases=1-5 -->
-**状态：阶段 2（Batch 2 已按 D-193 正式开批，八项全部纳入，D-194 采用 Matt 标准流程，D-195 测试入口已确认，D-196 规格已确认并发布，D-197 已确认并发布 16 张工单，待实施前检查。Batch 1 incomplete，D-189、U-112 延期未签收）**
+**状态：阶段 2（Batch 2 已按 D-193 正式开批，八项全部纳入，D-194 采用 Matt 标准流程，D-195 测试入口已确认，D-196 规格已确认并发布，D-197 已确认并发布 16 张工单，D-199 实施前检查通过，路径 B 实施中。Batch 1 incomplete，D-189、U-112 延期未签收）**
 
 [Batch 2 范围与依赖](batches/b2/INTAKE.md) · [04a 诊断](batches/b2/04a.md) · [04b、05a 诊断](batches/b2/diagnosis.md) · [开批清单](batches/b2/INTAKE.md#开批清单) · [正式开批](DECISION.md#L680) · [确认规格](batches/b2/SPEC.md) · [GitHub #176](https://github.com/Wifabric/AISC/issues/176) · [工单与依赖](batches/b2/TICKETS.md) · [Preview 手测草案](HANDTEST.md#batch-2-运行可靠性手测草案) · [独立步骤](batches/b2/steps.txt)。按 [D-190](DECISION.md#L631) 将完整安装版矩阵与主开发手测集中到 Preview，保留必要的开发侧实测。
 

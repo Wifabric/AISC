@@ -717,6 +717,14 @@ decision|D-193|batch|2.2.3|主开发|b2 plan 04a 04b 04c 05a 05b 05c 06a 06b|正
 
 见[退役记录](batches/b1/evidence/T12/lab.md#当前环境与退役记录)和[克隆流程](../../../scripts/acceptance/README.md)。保留 Clean 母机、fresh-005、p04-001、检查点、宿主介质和证据。仅自动清理本次成功导入且完成独立性核验的中间副本，不自动退役来宾。不改变各批验收状态。
 
+### D-199 · Batch 2 路径 B 实施与同步
+
+2026-12-28 · 主开发原话「选 B，严格按照 version-cycle 继续 AISC 2.2.3 Batch 2，先执行实施前检查，通过后使用 `/implement-spec` 正式实施全部 16 张工单，完整安装版验收集中到 Preview 阶段。」
+
+远端授权「A，允许本批快进推送集成分支及更新草稿 PR 的 Batch 2 说明」。[PR #175](https://github.com/Wifabric/AISC/pull/175) 实际为开放评审、未启用自动合并。仅更新说明，保留状态。不合入 develop，不发布，不触发内部安装包构建。沿用 D-195 的测试入口、D-197 的依赖和分层。
+
+[工单](batches/b2/TICKETS.md)实施前复核通过。主工作树 2.2.3-wangyuncepu-integration@5ff60e89 干净，基线 develop@6dc9282f。已核原始答复、步骤、实际源码来源、Windows 依赖、Linux Docker 29.10.1、计划一致性和远端 16 张工单及 15 条依赖，覆盖全部 46 条故事。优先 T01、T08、T13，同文件串行。历史 Batch 1 工作树与本批分离。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
