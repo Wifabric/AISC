@@ -31,3 +31,7 @@
 - 独立 CARGO_TARGET_DIR 下运行 Tauri bundle --ci -b nsis --no-sign，模板渲染及 makensis 通过。SHA256 840C5DC02BBB75E8B074A3DBFBD0EA9B569D922E9DB3806022312142E33C21AB。复用现有 2.2.2 Workbench 和旧 sidecar，仅作模板检查，旧 sidecar 不支持 --fresh。未运行安装包，无 Actions 标识。P04、P05 真实 Windows 安装、卸载、注册与 Docker 快照 NOT RUN，待 T10 重建同提交候选。
 - 定向运行 python -m pytest tests/test_installer_static.py tests/packaging/test_artifact.py tests/test_upgrade_preflight.py -q -rs，166 passed、11 subtests passed、1 skipped（平台不支持符号链接）。
 - 范围门禁 pwsh -File scripts/agent-gates.ps1 -Scoped -Base 2.2.3-wangyuncepu-integration 首轮 1f3f3b5592b3 为 UNKNOWN（补并发回归时输入变更）。最终 fbaa35634628 为 PASS，Python 2308 passed / 76 skipped，Rust 437 passed / 3 ignored，Vitest 1107 passed，vue-tsc 和计划一致性通过。
+
+### D-170 · 证据复用与待验范围
+
+2026-12-28 · [中文首装与启动](../T12/lab.md#L482)和 [CI 迁移原报告核对](../../acceptance.md#L132)按各自范围采纳。只在候选、环境前提、操作和观察结果一致时复用，开发模板编译不能代替真实安装包。英文首装、[双语版本矩阵与其他交互](../../acceptance-scope.md#p04-安装保护与双语矩阵)仍待验。故障注入另行授权。低版及异目录的 Actions 缺口见 [U-108](../../acceptance-scope.md#u-108-整改归属)。

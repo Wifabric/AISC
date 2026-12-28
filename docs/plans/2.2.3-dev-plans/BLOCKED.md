@@ -1,8 +1,9 @@
 # b1 · blocked-at-gate · 等待来宾验收和人工签收
 
-- U-106 · [D-165 至 D-169](DECISION.md) 已确认分工及 P01–P03 边界。第 2 批接收双引擎和 Linux 对照，第 5 批接收两组 0.4.0 配对，主开发实操归 Preview。[P04](batches/b1/acceptance-scope.md#p04-安装保护与双语矩阵) 至 P12 边界继续逐项核定。P12 仍缺前置验收及人工报告。版本循环停在 acceptance，暂停逐项扩展工具。
+- U-106 · [D-165 至 D-170](DECISION.md) 已确认分工及 P01–P04 边界。第 2 批接收双引擎和 Linux 对照，第 5 批接收两组 0.4.0 配对，主开发实操归 Preview。P05 至 P12 边界继续逐项核定。P12 仍缺前置验收及人工报告。版本循环停在 acceptance，暂停逐项扩展工具。
+- D-170 · [P04](batches/b1/acceptance-scope.md#p04-安装保护与双语矩阵) 六组双语版本核心验证、按语言分别覆盖的交互及英文首装仍待验。P04 未签收，故障注入未授权。
 - D-169 · [P03](batches/b1/acceptance-scope.md#p03-cli-来源与资源校验) 四组安装版验证待 P02 本批四项通过。按相同条件复用 P02、P05 的证据，缺项单补。故障注入未授权。
-- U-108 · [P04](batches/b1/acceptance-scope.md#p04-安装保护与双语矩阵) 缺安装包相对已装版本更低、已有安装指定异目录两组 Actions 证据。D-52 自动化要求保留，整改方式待裁。
+- U-108 · [P04](batches/b1/acceptance-scope.md#p04-安装保护与双语矩阵) 缺安装包相对已装版本更低、已有安装指定异目录两组 Actions 证据。D-52 自动化要求保留，[整改归属](batches/b1/acceptance-scope.md#u-108-整改归属)待裁。
 - U-107 · [D-167](DECISION.md) 保留在 Batch 1。[活动会话期间 Docker 引擎异常断开](batches/b1/acceptance-scope.md#引擎异常断开的归属)仅补一次隔离环境开发侧实测。NOT RUN，故障注入未授权。P01 整项仍阻塞。
 
 - U-105 · [P02 已有证据](batches/b1/evidence/T02/README.md)按 D-168 分层采纳。D-164 原 .542 单次授权已结束。安装版 Workbench 对旧端、后续兼容测试端、协议不符端和独立外部 SSH 的实际连接均 NOT RUN，P02 仍阻塞 P03 实测。
