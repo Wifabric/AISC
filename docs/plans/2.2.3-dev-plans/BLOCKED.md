@@ -5,12 +5,13 @@
 - D-178 至 D-180 · [P10–P12](batches/b1/acceptance-scope.md#p10-至-p12-构建报告与同包验收) 复用 P10 构建证据，签收时主开发核对。P11 沿用 D-156。P12 仍缺前置、两项隔离场景和整包人工报告，七份原件尚未齐备，汇总 BLOCKED。
 - D-175 · [P08](batches/b1/acceptance-scope.md#p08-历史基线与旧卸载器) 待 P04。两条历史基线交叉语言覆盖，未知卸载器和三项故障未验，故障未授权。当前没有适用前序 Preview，记 NOT RUN，不单独阻塞本批。
 - D-174 · [P07](batches/b1/acceptance-scope.md#p07-重装与数据恢复) 待 P04 通过。两条完整重装、独立快照分支及一次迁移失败回滚均待验，故障注入未授权。
-- D-176 · [U-109](batches/b1/acceptance-scope.md#u-109-整改归属) 兼容性核验及自动化门禁均为本批必验，暂不实施。T08 尚未复现兼容风险，T11、T12 尚未补齐条件校验。与 U-108 分列。真实前序迁移按 D-175 执行。
+- D-176、D-181 · [U-109](batches/b1/acceptance-scope.md#u-109-整改归属) 已补前序选择、工作流与报告校验。现有样本只证明本地分支与拦截行为。真实前序迁移按 D-175 执行。
+- D-182 · [U-110](batches/b1/remediation.md#u-108-与-u-109-迁移验收整改) 两项隔离样本 FAIL。较早预览可能进入手动指引，保持未修复。实际应验的迁移不能因此跳过。
 - D-173 · [P06](batches/b1/acceptance-scope.md#p06-docker-资源清理与故障) 待 P05 同条件四组证据，另补四组正常卸载和双语确认、取消。引擎不可用与部分清理失败两项均未授权、未执行。
 - D-172 · [P05](batches/b1/acceptance-scope.md#p05-卸载保留与四种组合) 四组安装版实测及双语确认、取消均待 P04 通过。P05 未签收，P06 前置未满足。
 - D-170 · [P04](batches/b1/acceptance-scope.md#p04-安装保护与双语矩阵) 六组双语版本核心验证、按语言分别覆盖的交互及英文首装仍待验。P04 未签收，故障注入未授权。
 - D-169 · [P03](batches/b1/acceptance-scope.md#p03-cli-来源与资源校验) 四组安装版验证待 P02 本批四项通过。按相同条件复用 P02、P05 的证据，缺项单补。故障注入未授权。
-- U-108 · [D-171](batches/b1/acceptance-scope.md#u-108-整改归属) 已将低版禁止直接降级、已安装时异目录不得绕过检测两项 Actions 自动化纳入本批验收整改。暂不实施，两项均 NOT RUN，缺项阻塞结批。
+- U-108 · [D-171](batches/b1/acceptance-scope.md#u-108-整改归属) 已将低版禁止直接降级、已安装时异目录不得绕过检测两项 Actions 自动化纳入本批验收整改。D-181 已本地实施，真实 Actions 均 NOT RUN。仅使用已有、可核验的高版本，缺少时阻断结批。
 - U-107 · [D-167](DECISION.md) 保留在 Batch 1。[活动会话期间 Docker 引擎异常断开](batches/b1/acceptance-scope.md#引擎异常断开的归属)仅补一次隔离环境开发侧实测。NOT RUN，故障注入未授权。P01 整项仍阻塞。
 
 - U-105 · [P02 已有证据](batches/b1/evidence/T02/README.md)按 D-168 分层采纳。D-164 原 .542 单次授权已结束。安装版 Workbench 对旧端、后续兼容测试端、协议不符端和独立外部 SSH 的实际连接均 NOT RUN，P02 仍阻塞 P03 实测。

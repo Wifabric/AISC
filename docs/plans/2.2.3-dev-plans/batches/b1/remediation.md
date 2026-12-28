@@ -110,3 +110,29 @@ D-125 限定无标签内部候选。D-126 限定只准备关机的新克隆。�
 首次替身调用缺少 Scenario，协议探针还缺 capture。补齐入口后核对 P01 默认路径不变、授权互斥、单次目录、身份与受限网络、报告绑定、收尾失败阻断和脱敏。P02 不执行 Docker、SSH、图形操作或故障测试。复审确认旧字段与计划状态已修正。P01 旧报告离线复算与原件相符，5 类异常副本仍被拒绝。
 
 开发环境运行 `python -B -m pytest -p no:cacheprovider -q tests/test_p01_probe.py tests/test_p01_hyperv.py tests/test_p01_console.py tests/test_p02_probe.py`，114 项通过。范围门禁 `1a0d63dc8af1` PASS，2574 项通过，76 项跳过。集成全量门禁 `2e7f7a2e5d57` 对 `060c6710` 退出 0，Python 2574 通过、76 跳过，Rust 442 通过、5 忽略，Vitest 117 个文件 1120 项通过，vue-tsc、随包依赖及计划一致性通过。既有 i18n 孤儿键提示未阻断。随后执行 [D-164 单次实测](evidence/T02/README.md)。
+
+## U-108 与 U-109 迁移验收整改
+
+2026-12-28 · [D-181、D-182](../../DECISION.md#L557) · 关联 T04、T08、T10、T11、T12。验收整改在同一迁移和报告入口串行实施，沿用已确认的 Matt 批次及测试入口，独立工作树 a223-u108、分支 2.2.3-b1-u108-u109、基点 b2271d854ff24ce274abc8928e4af0ba12173bdd。主树与工作树分别核对分支、同基点、依赖和状态。Windows、Docker 29.10.1、Python 3.12.7，从该工作树 src/aisc 导入，`python -m aisc version --format json` 返回 CLI 0.3.2。未更改版本事实源或产品。
+
+### 行为与结果
+
+- U-108 · 仅用 [工作流](../../../../../.github/workflows/nsis-installer.yml)从官方发布列表独立核验的已有高版本。构建前冻结版本和安装器摘要，随候选封存，按数值顺序选最小可核验较高版本。验证下载摘要、已装注册版本与可执行文件版本。异目录与反向降级分别检验 /S、/P、/UPDATE 拒绝、卸载唯一选项、确认取消及前后快照。缺高版本时 reject_downgrade 保持 NOT RUN，汇总 BLOCKED。无自动生成基线、修改注册版本或绕过机制。
+- U-109 · [基线选择](../../../../../scripts/acceptance/release_baselines.py)与[迁移检查](../../../../../scripts/acceptance/migration.py)按 D-175。较早 Preview 适用时独立验拒绝、取消、交互卸载、另装和读回。缺应验前序、摘要不符、出现手动指引或错误均无法放行。真实安装、卸载、PE、恢复和远端均 NOT RUN。
+- U-110 · 原 NSIS 版本分支在 preview.1 到 preview.2、preview.1 到正式版两例都转入手动指引。首测 2 FAIL、5 PASS。D-182 仅记录。扩展[隔离诊断](../../../../../tests/test_nsis_preview.py)后两项仍失败，严格 XFAIL 只允许这两例的指定拒绝。不能将其计入已通过，不修改安装器或降级保护。
+
+### Standards
+
+初审指出版本分支单测不足，离线清单来源有风险，重复选择及渠道数字下标难读。复验使用真实注册逻辑、内存注册表、临时文件和原模板检测、确认、锁内复查与复制前路径判断。模拟确认应答和分派出口，不启动卸载器。T08 标明实际窗口、PE 与真实卸载须按 D-175 另验。采用具名渠道、统一选择逻辑及独立清单。复核未发现新增阻断项。
+
+### Spec
+
+三项发现均先复现后补回归。原件回放须核对原始候选清单与独立取得的 Actions 摘要，release-final 传递同样参数。即使降级项 NOT RUN，前序若声称 PASS 仍核对完成列表。错误字段 error 或 errors 与全 PASS 并存均拒绝。复核确认三项修正。
+
+### 开发侧证据
+
+- Windows 目标工作树执行 `python -B -m pytest -q --tb=short -rx tests/test_migration_acceptance.py tests/test_nsis_candidate.py tests/test_release_baselines.py tests/test_migration_probes.py tests/test_nsis_preview.py tests/test_preview_acceptance.py tests/test_workflow_contract.py tests/test_installer_static.py tests/test_agent_release.py tests/packaging/test_release_notes.py`，242 通过、9 子测试通过、2 项 U-110 预期失败，退出 0。保留首轮工作流断言未跟随版本步骤拆分和合成 preview.3 样本仍写轮次 1 的失败，均修正后重测。
+- 用原提交 66e02ff0 的 candidate.py 在临时目录只读复算原 .542，九项 PASS 与 ci.json 相符。当前入口拒绝缺少发布清单的旧报告。新入口完整合成样本 12 项通过，逐一缺三个新检查、错误前序摘要及缺少高版本的五组反例均退出 1。工作流先按原始文本解析时未替换 Actions 表达式，改为代入摘要占位值后 14 段 PowerShell 均通过语法解析，无真实网络查询和远端运行。
+- 范围门禁 `pwsh -NoProfile -File scripts/agent-gates.ps1 -Scoped -Base b2271d854ff24ce274abc8928e4af0ba12173bdd`，5aaae5e8ad50，退出 0。Python 2608 通过、76 跳过、2 项 U-110 预期失败、292 子测试通过。实施提交 5480cdee167403b14e239bf0da763c261f422240 快进合入本地集成分支。合入前主树计划检查因两条链接指向尚在工作树的新文件失败，合入后原链接均验证通过。
+- 集成树执行 `pwsh -NoProfile -File scripts/agent-gates.ps1`，93c008f0c684，510.16 秒，退出 0。Python 计数同上，Rust 442 通过、5 忽略，Vitest 117 个文件共 1120 项通过，vue-tsc、依赖完整性和计划检查通过。保留既有 i18n 孤儿键提示。门禁时主树仅有计划记录待提交。工作树归档预检提示 .containers.lock 未归类，按仓库规则保留现场与日志，未强制清理。
+- 未推送、未触发 Actions、未改动虚拟机、未安装或卸载。当前本地标签仅见 2.2.2 系列及更早版本，不能据此确认远端是否有高版本。按 D-181 缺少可验证的已发布高版将阻断包括内部候选在内的新迁移门禁。未通过 Windows 实跑前不签收。

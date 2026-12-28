@@ -454,9 +454,9 @@ D-166 时仅讨论[验收归属和判据](batches/b1/acceptance-scope.md#引擎�
 - 缺失、损坏等故障注入须另行授权，在隔离副本执行。第 5 批任务 12 复核最终配套资源，[Preview V05](HANDTEST.md#p03-来源与修复体验)集中主开发手测。P03 未签收。
 - 当前仅讨论 [P04 安装保护](batches/b1/acceptance-scope.md#p04-安装保护与双语矩阵)。未授权安装、卸载、修改来宾或触发 CI。
 
-### U-108 · P04 自动化覆盖缺口（D-171 已裁，暂不实施）
+### U-108 · P04 自动化覆盖缺口（D-171 已裁，D-181 启动本地整改）
 
-2026-12-28 · 开发侧按 [D-52 矩阵](#r2-验收矩阵)复核 [D-150 的 .542 结果](batches/b1/acceptance.md#L132)。[内部候选工作流](../../../.github/workflows/nsis-installer.yml#L161)调用的[迁移脚本](../../../scripts/acceptance/migration.py#L142)仅覆盖同版和两个已装旧版。尚无安装包低于已装版本，以及已有安装时指定异目录的 Actions 证据。来宾首装指定目录不能代替已有安装的绕过检查。
+2026-12-28 · 开发侧按 [D-52 矩阵](#r2-验收矩阵)复核 [D-150 的 .542 结果](batches/b1/acceptance.md#L132)。[内部候选工作流](https://github.com/Wifabric/AISC/blob/66e02ff0a243dd76bd2087adae189ffb73f33bac/.github/workflows/nsis-installer.yml#L161)调用的[迁移脚本](https://github.com/Wifabric/AISC/blob/66e02ff0a243dd76bd2087adae189ffb73f33bac/scripts/acceptance/migration.py#L142)仅覆盖同版和两个已装旧版。尚无安装包低于已装版本，以及已有安装时指定异目录的 Actions 证据。来宾首装指定目录不能代替已有安装的绕过检查。
 
 保留原报告 9/9 及其覆盖范围，缺项 NOT RUN。按 [P04 草案](batches/b1/acceptance-scope.md#p04-安装保护与双语矩阵)分列自动化和双语桌面证据。该缺口尚不能判定产品存在覆盖缺陷。未授权改动工作流、新增工具或触发构建。
 
@@ -508,9 +508,9 @@ D-166 时仅讨论[验收归属和判据](batches/b1/acceptance-scope.md#引擎�
 - 以上安装版结果仍待验。开发侧、CI 和 [Preview 手测](HANDTEST.md#p07-重装与恢复体验)分别留证。宿主代理实际行为沿用[后续批次](README.md#实施安排)联验安排。
 - 仅讨论 [P08 边界](batches/b1/acceptance-scope.md#p08-历史基线与旧卸载器)。未授权安装、卸载、操作来宾、改产品、触发 CI 或注入故障。U-108 暂不实施。
 
-### U-109 · 前序 Preview 迁移检查（D-176 已裁，暂不实施）
+### U-109 · 前序 Preview 迁移检查（D-176 已裁，D-181 启动本地整改）
 
-2026-12-28 · 按 [D-52](#r2-验收矩阵) 与 [Preview 安排](README.md#preview-验收)复核，现有 [2.2.3 工作流](../../../.github/workflows/nsis-installer.yml#L154)使用迁移入口，旧的[前序预览检查](../../../.github/workflows/nsis-installer.yml#L369)仅在旧流程运行。[迁移报告](../../../scripts/acceptance/migration.py#L208)将前序预览记为 NOT RUN，[结果校验](../../../scripts/acceptance/status.py#L143)仅要求同版、2.1.19、2.2.2 三条基线。若后续产生 preview.2，当前入口不能证明已检查 preview.1。
+2026-12-28 · 按 [D-52](#r2-验收矩阵) 与 [Preview 安排](README.md#preview-验收)复核，现有 [2.2.3 工作流](https://github.com/Wifabric/AISC/blob/66e02ff0a243dd76bd2087adae189ffb73f33bac/.github/workflows/nsis-installer.yml#L154)使用迁移入口，旧的[前序预览检查](https://github.com/Wifabric/AISC/blob/66e02ff0a243dd76bd2087adae189ffb73f33bac/.github/workflows/nsis-installer.yml#L369)仅在旧流程运行。[迁移报告](https://github.com/Wifabric/AISC/blob/66e02ff0a243dd76bd2087adae189ffb73f33bac/scripts/acceptance/migration.py#L208)将前序预览记为 NOT RUN，[结果校验](https://github.com/Wifabric/AISC/blob/66e02ff0a243dd76bd2087adae189ffb73f33bac/scripts/acceptance/status.py#L143)仅要求同版、2.1.19、2.2.2 三条基线。若后续产生 preview.2，当前入口不能证明已检查 preview.1。
 
 [安装器](../../../workbench/src-tauri/nsis/installer.nsi#L395)的双文件入口仅识别 2.2.3 或与自身相同的版本字符串。[注册逻辑](../../../src/aisc/application/upgrade_registration.py#L124)写入传入的版本。若两轮保留不同的预览后缀，按现有条件推断会进入手动卸载指引，尚无同版前序 Preview 实机结果。此为静态发现，未认定产品缺陷。与 U-108 的反向降级和异目录验证分开。归属见 D-176，未实施。
 
@@ -553,6 +553,20 @@ D-166 时仅讨论[验收归属和判据](batches/b1/acceptance-scope.md#引擎�
 ### D-180 · U-106 · P12 保留同包集成门禁
 
 2026-12-28 · 按 [D-177 同轮原话](#L537) 采纳 [P12](batches/b1/acceptance-scope.md#p10-至-p12-构建报告与同包验收) 建议。保留 .542 已有分项证据和历史首测。八项直接依赖及间接依赖须满足，补 ImageRetry、LowSpace，核对同一提交和安装包的七份原件。manual 仅记录主开发实际完成的本批人工核对结论。D-165 已转 Preview 的使用体验保持原状态。证据齐备后复算并单独签收。缺项、失败、混包均阻断，当前 BLOCKED。第 5 批任务 12、Preview 和正式发布按各自产物独立验证。
+
+### D-181 · U-108、U-109 启动本地验收整改
+
+2026-12-28 · 主开发原话「1，严格按照 version-cycle 继续 AISC 2.2.3 Batch 1 验收整改，先实施 U-108、U-109，统一处理安装器兼容性及 CI 自动化缺口。」测试入口裁定「B，仅用已有可核验高版本基线，缺少时阻断」。
+
+解除 D-171、D-176 的暂不实施状态。沿用 Windows Actions 安装迁移场景、候选及汇总报告回放入口，隔离核验注册版本与卸载分派。拒绝人工改注册版本或另构造高版基线。缺少真实基线保持 NOT RUN 并阻断。仅本地实施与核验，未授权远端构建、来宾操作或发布。
+
+### U-110 · 跨 Preview 卸载分派缺陷（D-182 仅记录）
+
+2026-12-28 · 按 D-176 先核验。Windows 临时目录用内存注册表调用实际 Registration，编译原 NSIS 的版本分支，交互、手动指引两出口分别用测试码 0、49 表示。已装 2.2.3-preview.1 遇 preview.2 和正式 2.2.3 均走手动指引，2 项失败、5 项对照通过。仅验证分支，无实际卸载。
+
+### D-182 · U-110 保留两项失败，先完成 CI 门禁
+
+2026-12-28 · 主开发原话「B，仅记录风险及失败，先完成 CI 门禁」。不改变 NSIS、版本事实源、未知卸载器保护或程序行为。保留 U-110 两项 FAIL，写入[复现与审查记录](batches/b1/remediation.md#u-108-与-u-109-迁移验收整改)。自动化回归仅对已知两项拒绝标严格预期失败，不能作为产品通过。按 D-175 发生真实迁移时仍须执行，转手动指引或未完成迁移均阻断。
 
 ## 开题记录
 
