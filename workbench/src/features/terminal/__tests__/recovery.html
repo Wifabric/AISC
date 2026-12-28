@@ -2,6 +2,7 @@
 <meta charset="UTF-8">
 <div id="app" style="width:160px;height:220px"></div>
 <script type="module">
+import { version } from "../../../../src-tauri/tauri.conf.json";
 import { createApp } from "vue";
 import { createPinia } from "pinia";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -32,8 +33,14 @@ mockIPC((cmd, args) => {
     window.replies.push(String.fromCharCode(...args.bytes));
     if (stream === "pty") return window.sendToPty(args.bytes);
   }
-  if (cmd === "plugin:app|version") return "2.2.2-preview.99";
-  if (cmd === "plugin:clipboard-manager|write_text") window.actions.push("copy");
+  if (cmd === "plugin:app|version") return version;
+  if (cmd === "plugin:clipboard-manager|write_text") {
+    window.actions.push("copy");
+    const d = JSON.parse(args.text);
+    window.diagnosticOK = Object.keys(d).sort().join() === "error,renderer,version" &&
+      d.version === version && d.renderer === params.get("renderer")?.toLowerCase() &&
+      d.error === "write-error" && !/synthetic-private-token|home\/test-only/.test(args.text);
+  }
   if (cmd === "close_session") {
     window.actions.push("close");
     return { reason: "user_close", exitCode: null };
@@ -80,10 +87,10 @@ window.output = data => {
 };
 const modes = "\x1b[8$p\x1b[?1007$p";
 if (stream === "counter") {
-  window.output("A" + modes + "B\r\n");
+  window.output("QA-START synthetic-private-token /home/test-only\r\nA" + modes + "B\r\n");
   let step = 0;
   const count = s => window.replies.filter(reply => reply === s).length;
-  setInterval(() => window.output("sid=1 pid=2 step=" + (++step) + " session=deadbeef k=0 ansi=" +
+  setInterval(() => window.output("sid=1 pid=2 step=" + (++step) + " session=deadbeef k=" + count("k") + " ansi=" +
     count("\x1b[8;0$y") + " private=" + count("\x1b[?1007;0$y") + "\r\n"), 100);
 } else if (!stream) {
   const prefix = window.fault === "partial" ? "\x1b[5n\x1b[>c" : "";

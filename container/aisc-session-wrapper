@@ -713,6 +713,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_open = sub.add_parser("open")
     p_open.add_argument("--session-id", required=True)
     p_open.add_argument("--runtime-id", required=True)
+    p_open.add_argument("--require-provider-isolation", action="store_true", help=argparse.SUPPRESS)
     p_open.add_argument("--agent", required=True)
     # v2.1.8 T4: optional provider conversation id → provider-native resume
     # argv (claude --resume <id> / codex resume <id>); see _agent_argv.

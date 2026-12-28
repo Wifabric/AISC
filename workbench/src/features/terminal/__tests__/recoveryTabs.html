@@ -1,0 +1,120 @@
+<!doctype html>
+<meta charset="UTF-8">
+<div id="app" style="width:1180px;height:460px"></div>
+<script type="module">
+import { createApp, h } from "vue";
+import { createPinia } from "pinia";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { i18n } from "../../../i18n";
+import { useSettingsStore } from "../../../stores/settings";
+import { useRuntimeStore } from "../../../stores/runtime";
+import { useWorkspacesStore } from "../../../stores/workspaces";
+import "../../../styles.css";
+import TabBar from "../../workspace/TabBar.vue";
+import { Terminal } from "../terminalProtocol";
+import PaneTree from "../PaneTree.vue";
+
+const names = new Map();
+const channels = new Map();
+const inputs = [];
+window.closedSessions = [];
+window.opened = 0;
+mockWindows("main");
+mockIPC((cmd, args) => {
+  if (cmd === "load_history") return { schema_version: 1, revision: 0, workspaces: [] };
+  if (cmd === "get_provider_status") return {auth_status:"configured"};
+  if (cmd === "live_session_conversations") return {sessions:[{
+    session_id:ids.source, agent:"claude", conversation_id:"test-resume", native_idle:true,
+  }]};
+  if (cmd === "open_session") {
+    window.opened++;
+    channels.set(args.sessionId, args.onEvent);
+  }
+  if (cmd === "write_session") {
+    inputs.push(args.sessionId);
+    if (args.sessionId === ids.retained && window.sendInterrupt) return window.sendInterrupt(args.bytes);
+  }
+  if (cmd === "close_session") {
+    window.closedSessions.push(Object.keys(ids).find(name => ids[name] === args.sessionId));
+    channels.delete(args.sessionId);
+    return {reason:"user_close", exit_code:null};
+  }
+});
+const app = createApp({
+  render: () => [
+    h(TabBar),
+    ...runtime.tabs.map(tb => h("div", {
+      key:tb.tabId, "data-name":names.get(tb.tabId),
+      style:{height:"400px", display:tb.tabId === runtime.activeTabId ? "block" : "none"},
+    }, [h(PaneTree, { tabId:tb.tabId, tree:tb.tree })])),
+  ],
+});
+app.use(createPinia()).use(i18n);
+i18n.global.locale.value = "en-US";
+const ws = useWorkspacesStore();
+const runtime = useRuntimeStore();
+useSettingsStore().doc = { ui:{default_tab_agent:"bash"}, terminal: {
+  renderer: new URLSearchParams(location.search).get("renderer") === "WebGL" ? "webgl" : "default",
+  scrollback:1000, font_size:14, font_family:"monospace",
+  line_height:1, letter_spacing:0, smooth_scroll_duration:0,
+} };
+async function launch(name) {
+  const instance = ws.launcher;
+  instance.workspace.value = "/fixture-" + name;
+  instance.runtimeId.value = "rid-" + name;
+  await instance.initTabs([]);
+  return instance;
+}
+const other = await launch("other");
+const peer = runtime.createTab("bash");
+names.set(peer, "other");
+const peerId = runtime.tabs[0].panes[peer].sessionId;
+const main = await launch("main");
+window.activate = name => ws.activate(name === "main" ? main.id : other.id);
+const target = runtime.createTab("bash");
+const split = runtime.createTab("bash");
+runtime.splitTabPane(split, "horizontal", "bash");
+names.set(target, "target");
+names.set(split, "split");
+runtime.activateTab(target);
+const [single, pair] = runtime.tabs;
+const ids = {
+  other:peerId, target:single.panes[target].sessionId, left:pair.panes[split].sessionId,
+  right:pair.panes[pair.activePaneId].sessionId,
+};
+let step = 0;
+window.tick = () => {
+  step++;
+  for (const [name, sid] of Object.entries(ids)) {
+    if (!channels.has(sid)) continue;
+    const keys = inputs.filter(id => id === sid).length;
+    const history = step === 1 ? Array.from({length:80}, (_, i) => name + "-history-" + i + "\r\n").join("") : "";
+    const bytes = btoa(history + name + "-" + step + " keys=" + keys + "\r\n");
+    channels.get(sid).onmessage({type:"output", bytes});
+  }
+};
+// A failed native resume leaves an exited tab for retry. Ordinary process
+// exits still close their tab. Drive the same public channel as other outputs.
+window.prepareExit = async () => {
+  main.runtimeState.value = "running";
+  const id = runtime.createTab("claude", "test-resume");
+  names.set(id, "retained");
+  await runtime.waitForTabSession(id);
+  const pane = runtime.tabs.find(tab => tab.tabId === id).panes[id];
+  ids.source = pane.sessionId;
+  await runtime.switchAgentConnection("claude", async () => true);
+  if (ids.source === pane.sessionId) throw Error("missing resume");
+  ids.retained = pane.sessionId;
+  const channel = channels.get(pane.sessionId);
+  window.exitOutput = bytes => channel.onmessage({type:"output", bytes});
+  window.finishExit = exitCode => channel.onmessage({type:"exit", reason:"process_exit", exitCode});
+};
+
+const {write, open, refresh} = Terminal.prototype;
+window.unmount = () => {
+  app.unmount();
+  const proto = Terminal.prototype;
+  return proto.write === write && proto.open === open && proto.refresh === refresh;
+};
+app.mount("#app");
+</script>
