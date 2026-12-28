@@ -18,6 +18,12 @@
 - 在 workbench 运行 `npx vitest run src/features/ccswitch/__tests__/ccSwitchUiTab.test.ts`。8 组单跑通过，整组初测 83/84，英文 Claude default 引导页出现 unknown。给两个挂载组件显式绑定同一测试实例的 Pinia 后复测 84/84。`npx vue-tsc --noEmit` 通过。
 - Windows 工作树首次只读检查缺少依赖连接，按开发验证说明初始化后复查通过。PowerShell 直接调用全局 npx.cmd 遇到 npm 模块缺失，定向复测使用工作树内的 Vitest 和 vue-tsc。
 
+## 补充对照与范围门禁
+
+- 在同一隔离夹具上交叉核对两引擎的默认和显式官方行，分别执行 list、显式行 ID、official，共 12 组。只有 official 后目标标记消失且检查器返回 login_required。其余均保留双标记并返回 configured。
+- 另用临时库让 Claude 第三方分别显示为 Claude Official 和 default，Codex 第三方显示为 OpenAI Official，另设 Codex 的 default 携带第三方选择器或密钥。5 组通过，向官方切换均保留原标记内容。
+- 实施提交 `d95a8907bbf2432a083660a0b5d49e48eb67a5c8`。提交前运行 `pwsh -File scripts/agent-gates.ps1 -Scoped -Base d9baf1ce0bda97077c44a52dca992301db2f7d29`，记录 `fbe48fc2f786`，PASS，566.83 秒。Python 2,632 通过、76 跳过、2 预期失败、298 子用例通过，排除 integration。Vitest 117 个文件共 1,127 项通过，vue-tsc、614 项校验和与计划一致性通过。既有 i18n 孤立键为非阻断提示，Rust 不在范围内。
+
 ## 未验
 
 没有运行安装版、真实凭据、Tauri 传输、真实容器内 cc-switch 切换或终端登录。双语安装版、同包主开发手测及实际引擎对照留给 Preview V06、V12。此处仅记录开发验证，不代签收。
