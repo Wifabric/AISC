@@ -3,6 +3,7 @@ import type { ConversationReadMessage } from "../../types";
 export interface ReadingTurn {
   id: number;
   questions: ConversationReadMessage[];
+  skills: ConversationReadMessage[];
   activity: ConversationReadMessage[];
   answers: ConversationReadMessage[];
 }
@@ -11,6 +12,12 @@ export interface ReadingTurn {
  * assistant text before the last tool is progress, text after it is answer. */
 export function readingTurns(messages: ConversationReadMessage[]): ReadingTurn[] {
   const turns: ReadingTurn[] = [];
+  const owners = new Map<number, ReadingTurn>();
+  function start(id: number): ReadingTurn {
+    const turn: ReadingTurn = { id, questions: [], skills: [], activity: [], answers: [] };
+    turns.push(turn);
+    return turn;
+  }
   let turn: ReadingTurn | undefined;
   let response: ConversationReadMessage[] = [];
   function finish() {
@@ -27,16 +34,27 @@ export function readingTurns(messages: ConversationReadMessage[]): ReadingTurn[]
     response = [];
   }
   for (const m of messages) {
-    // Slash commands carry the user's actual input; injected skill content is activity.
+    // Only a recorded ordinal establishes ownership. When an earlier page
+    // arrives an independent skill can move under its newly loaded question.
+    if (m.kind === "skill" && m.input) {
+      const owner = owners.get(m.ordinal);
+      if (owner) owner.skills.push(m);
+      else {
+        finish();
+        turn = start(m.ordinal);
+        turn.skills.push(m);
+      }
+      continue;
+    }
     if ((m.role === "user" && m.kind === "message") || m.kind === "command") {
       if (!turn || response.length || m.input) {
         finish();
-        turn = { id: m.ordinal, questions: [], activity: [], answers: [] };
-        turns.push(turn);
+        turn = start(m.ordinal);
       }
       turn.questions.push(m);
+      for (const skill of m.input?.skills ?? []) owners.set(skill.ordinal, turn);
     } else {
-      if (!turn) { turn = { id: m.ordinal, questions: [], activity: [], answers: [] }; turns.push(turn); }
+      if (!turn) turn = start(m.ordinal);
       response.push(m);
     }
   }

@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { useWorkspaceExplorerStore } from "../../stores/workspaceExplorer";
 import type { ConversationReadMessage } from "../../types";
 import { questionParts, readingTurns } from "./conversationReading";
+import ConversationTitle from "./ConversationTitle.vue";
 import RecordContent from "./RecordContent.vue";
 import RecordToolValue from "./RecordToolValue.vue";
 
@@ -11,6 +12,8 @@ const { t } = useI18n();
 const explorer = useWorkspaceExplorerStore();
 const PAGE = 100;
 const target = computed(() => explorer.conversationViewer);
+const summary = computed(() => explorer.conversations.find(item =>
+  item.agent === target.value?.agent && item.conversation_id === target.value?.conversationId));
 const messages = ref<ConversationReadMessage[]>([]);
 const turns = computed(() => readingTurns(messages.value));
 const total = ref(0);
@@ -26,6 +29,7 @@ const canLoadEarlier = computed(() => revision.value ? !!earlier.value : start.v
 const loadingSegments = ref(new Set<number>());
 let controller = new AbortController();
 const openActivities = ref(new Set<number>());
+const openSkills = ref(new Set<number>());
 const openSteps = ref(new Set<number>());
 const loading = ref(false);
 const loadingEarlier = ref(false);
@@ -65,12 +69,16 @@ async function loadInitial(retry = false) {
   loading.value = true; loadingEarlier.value = false; error.value = "";
   messages.value = []; total.value = 0; start.value = 0; omitted.value = 0; malformed.value = 0;
   legacyInput.value = false;
+  openSkills.value.clear();
   openActivities.value = new Set(); openSteps.value = new Set();
   try {
     const r = await readPage(cur, "latest");
     if (request !== generation) return;
     if (r.stale && !retry) { await reloadChanged(); return; }
     if (r.stale) throw new Error(t("history.viewer.loadFailed"));
+    if (summary.value?.revision && r.revision && summary.value.revision !== r.revision) {
+      void explorer.loadConversations(true, true);
+    }
     earlier.value = r.earlier;
     revision.value = r.revision;
     legacyPaging.value = !!r.paging_degraded;
@@ -136,6 +144,12 @@ async function loadSegment(message: ConversationReadMessage) {
   finally { if (request === generation) loadingSegments.value.delete(message.ordinal); }
 }
 
+function toggleSkill(skill: ConversationReadMessage) {
+  if (openSkills.value.delete(skill.ordinal)) return;
+  openSkills.value.add(skill.ordinal);
+  if (!skill.text && skill.next_segment) void loadSegment(skill);
+}
+
 function close() { explorer.closeConversationViewer(); }
 async function exportCurrent() {
   const item = target.value;
@@ -196,6 +210,7 @@ onBeforeUnmount(() => { controller.abort(); generation++; });
           <div class="cv-heading">
             <p class="cv-context">AISC · Work Record <span>{{ target.agent === 'claude' ? 'Claude Code' : 'Codex' }}</span></p>
             <h1 id="record-reader-title" :title="target.title">{{ target.title || t('history.viewer.title') }}</h1>
+            <ConversationTitle v-if="summary && !summary.scan_cursor && !loading && (!revision || revision === summary.revision)" :item="summary" @stale="reloadChanged" />
           </div>
           <button type="button" class="cv-close" :aria-label="t('common.close')" @click="close">{{ t('common.close') }} <span aria-hidden="true">×</span></button>
         </header>
@@ -210,8 +225,9 @@ onBeforeUnmount(() => { controller.abort(); generation++; });
             <p v-if="legacyInput" class="cv-limit" role="status">{{ t('history.viewer.legacy') }}</p>
             <p v-if="omitted || malformed" class="cv-limit" role="status">{{ t('history.viewer.partial', { omitted, malformed }) }}</p>
             <article v-for="turn in turns" :key="turn.id" class="cv-turn" :data-turn="turn.id">
-              <section v-if="turn.questions.length" class="cv-question" :aria-label="t('history.viewer.you')">
-                <div class="cv-message-meta"><strong>{{ t('history.viewer.you') }}</strong><time>{{ time(turn.questions[0]?.ts) }}</time></div>
+              <section v-if="turn.questions.length || turn.skills.length" :class="{ 'cv-question': turn.questions.length }"
+                :aria-label="t(turn.questions.length ? 'history.viewer.you' : 'history.viewer.skill')">
+                <div v-if="turn.questions.length" class="cv-message-meta"><strong>{{ t('history.viewer.you') }}</strong><time>{{ time(turn.questions[0]?.ts) }}</time></div>
                 <template v-for="m in turn.questions" :key="m.ordinal">
                   <template v-if="m.input">
                     <span class="cv-input-status">{{ t('history.viewer.' + m.input.reconstruction) }}</span>
@@ -223,6 +239,18 @@ onBeforeUnmount(() => { controller.abort(); generation++; });
                   <RecordContent v-else :text="m.text" :attachments="m.attachments" :workspace="explorer.workspace ?? ''" />
                   <button v-if="m.next_segment" type="button" class="cv-more" :disabled="loadingSegments.has(m.ordinal)" @click="loadSegment(m)">{{ t("history.viewer.more") }}</button>
                 </template>
+                <div v-for="skill in turn.skills" :key="skill.ordinal" class="cv-skill">
+                  <button type="button" class="cv-skill-toggle" :aria-expanded="openSkills.has(skill.ordinal)"
+                    @click="toggleSkill(skill)">
+                    <span class="cv-chevron" aria-hidden="true">›</span>
+                    {{ t("history.viewer.skill") }} · {{ skill.name }}
+                  </button>
+                  <template v-if="openSkills.has(skill.ordinal)">
+                    <div class="cv-input-text" tabindex="0">{{ skill.text }}</div>
+                    <button v-if="skill.next_segment" type="button" class="cv-more" :disabled="loadingSegments.has(skill.ordinal)"
+                      @click="loadSegment(skill)">{{ loadingSegments.has(skill.ordinal) ? t("history.viewer.loading") : t("history.viewer.more") }}</button>
+                  </template>
+                </div>
               </section>
               <details v-if="turn.activity.length" class="cv-activity" data-testid="turn-activity" :open="openActivities.has(turn.id)" @toggle="toggle(openActivities, turn.id, $event)">
                 <summary><span class="cv-chevron" aria-hidden="true">›</span><span>{{ t('history.viewer.activity') }}</span><span class="cv-activity-count">{{ t('history.viewer.steps', { count: turn.activity.length }) }}</span></summary>
@@ -230,7 +258,8 @@ onBeforeUnmount(() => { controller.abort(); generation++; });
                   <details v-for="m in turn.activity" :key="m.ordinal" class="cv-step" :open="openSteps.has(m.ordinal)" @toggle="toggle(openSteps, m.ordinal, $event)">
                     <summary><span class="cv-chevron" aria-hidden="true">›</span><strong>{{ m.kind === 'reasoning' ? t('history.viewer.reasoning') : (m.kind === 'message' || m.kind === 'prompt') ? t('history.viewer.progress') : m.name || t('history.viewer.toolResult') }}</strong><span v-if="m.kind === 'message' || m.kind === 'reasoning' || m.kind === 'prompt'" class="cv-step-preview">{{ preview(m.text) }}</span></summary>
                     <template v-if="openSteps.has(m.ordinal)">
-                      <RecordContent v-if="m.kind === 'reasoning' || m.kind === 'message' || m.kind === 'skill' || m.kind === 'prompt'" :text="m.text" :attachments="m.attachments" :workspace="explorer.workspace ?? ''" />
+                      <div v-if="m.kind === 'skill'" class="cv-input-text">{{ m.text }}</div>
+                      <RecordContent v-else-if="m.kind === 'reasoning' || m.kind === 'message' || m.kind === 'prompt'" :text="m.text" :attachments="m.attachments" :workspace="explorer.workspace ?? ''" />
                       <RecordToolValue v-else :value="m.text" :command-wrapper="m.name === 'exec'" :workspace="explorer.workspace ?? ''" />
                       <button v-if="m.next_segment" type="button" class="cv-more" :disabled="loadingSegments.has(m.ordinal)" @click="loadSegment(m)">{{ t("history.viewer.more") }}</button>
                       <template v-if="m.result != null"><h3>{{ t('history.viewer.toolResult') }}</h3><RecordToolValue :value="m.result" :workspace="explorer.workspace ?? ''" /></template>
@@ -278,6 +307,10 @@ onBeforeUnmount(() => { controller.abort(); generation++; });
 .cv-turn { display: grid; gap: 18px; margin-bottom: 36px; min-width: 0; font-size: 16px; }
 .cv-question { background: var(--surface-2); border-radius: 6px; padding: 18px 22px; min-width: 0; }
 .cv-input-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; }
+.cv-skill { min-width: 0; margin-top: 8px; }
+.cv-skill-toggle { display: flex; align-items: center; gap: 8px; border: 0; background: transparent; padding: 4px 0; text-align: left; font: inherit; font-size: 14px; color: var(--text-2); cursor: pointer; overflow-wrap: anywhere; }
+.cv-skill-toggle[aria-expanded="true"] .cv-chevron { transform: rotate(90deg); }
+.cv-skill .cv-input-text { font: 13px/1.65 var(--font-mono); max-height: 50dvh; overflow: auto; }
 .cv-input-status { color: var(--text-2); font-size: 12px; }
 .cv-answer { padding: 0 22px; min-width: 0; }
 .cv-message-meta { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; color: var(--text-2); margin-bottom: 12px; font-size: 12px; }
