@@ -1269,6 +1269,9 @@ export const zhCN = {
   // 批 2 聊天式 UI：只读对话查看器
   "history.viewMenu": "查看对话",
   "history.viewTooltip": "查看对话记录（只读）",
+  "history.viewer.original": "原文",
+  "history.viewer.reconstructed": "按字段还原",
+  "history.viewer.missing": "原文信息缺失",
   "history.viewer.title": "对话记录",
   "history.viewer.close": "关闭",
   "history.viewer.loadEarlier": "加载更早的消息",

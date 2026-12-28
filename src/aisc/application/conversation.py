@@ -26,7 +26,7 @@ import json
 import sqlite3
 import uuid
 from contextlib import closing
-from collections import deque
+from collections import OrderedDict, deque
 import os
 import re
 from dataclasses import dataclass
@@ -94,6 +94,14 @@ _CONTEXT_TITLE_RE = re.compile(
 )
 
 
+def _input_text(text: str) -> str:
+    """Apply title redaction without losing intentional whitespace."""
+    text = _ANSI_RE.sub("", text)
+    for pattern in _REDACT_PATTERNS:
+        text = pattern.sub("[REDACTED]", text)
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
+
+
 def sanitize_title(text: str) -> str:
     """Sanitize a raw user message into a display title.
 
@@ -118,19 +126,6 @@ def sanitize_title(text: str) -> str:
 # ---------------------------------------------------------------------------
 # Per-provider user-message extraction (design §1a)
 # ---------------------------------------------------------------------------
-
-def _extract_claude_user(obj: Dict[str, Any]) -> Tuple[bool, Optional[str], bool]:
-    """Return (is_user_line, extracted_text, title_eligible) for a Claude
-    line. ``title_eligible`` excludes SDK-internal prompts ("init" and
-    friends — 手测反馈 #1) from title selection."""
-    if obj.get("type") != "user":
-        return False, None, False
-    msg = obj.get("message")
-    if not isinstance(msg, dict) or msg.get("role") != "user":
-        return False, None, False
-    sdk = msg.get("promptSource") == "sdk"
-    return True, _text_from_content(msg.get("content"), "text"), not sdk
-
 
 def _extract_codex_user(obj: Dict[str, Any]) -> Tuple[bool, Optional[str], bool]:
     """Return (is_user_line, extracted_text, title_eligible) for a Codex
@@ -158,12 +153,6 @@ def _text_from_content(content: Any, block_type: str) -> Optional[str]:
                 if isinstance(text, str):
                     return text
     return None
-
-
-_EXTRACTORS = {
-    "claude": _extract_claude_user,
-    "codex": _extract_codex_user,
-}
 
 
 def is_conversation_uuid(value: str) -> bool:
@@ -237,7 +226,9 @@ def _scan_file(path: Path, agent: str, head_only: bool) -> _FileScan:
     after HEAD_SCAN_PARSEABLE_LINES parseable lines — the file is never
     fully parsed (design §1a max_file_size)."""
     state = _FileScan()
-    extract = _EXTRACTORS[agent]
+    claude = _ClaudeHistory(summary=True) if agent == "claude" else None
+    first_input = None
+    has_claude_history = False
     # 2.1.10 (field report #4): one unreadable session file (permissions,
     # owner mismatch on a data-root restored from elsewhere) must not kill
     # the whole conversation list — skip it like a malformed file.
@@ -262,7 +253,7 @@ def _scan_file(path: Path, agent: str, head_only: bool) -> _FileScan:
             if agent == "codex" and state.parent_thread_id is None \
                     and obj.get("type") == "session_meta":
                 state.parent_thread_id = _codex_parent_thread_id(obj)
-            if agent == "claude" and state.parent_thread_id is None:
+            if agent == "claude" and not obj.get("isSidechain") and state.parent_thread_id is None:
                 state.parent_thread_id = _claude_parent_thread_id(
                     obj, path.stem)
             ts = obj.get("timestamp")
@@ -270,7 +261,21 @@ def _scan_file(path: Path, agent: str, head_only: bool) -> _FileScan:
                 if state.first_ts is None:
                     state.first_ts = ts
                 state.last_ts = ts
-            is_user, text, title_eligible = extract(obj)
+            if claude is not None:
+                # Retain SDK-only histories for rename and native resume.
+                if obj.get("type") == "user" and not obj.get("isSidechain"):
+                    has_claude_history = True
+                for item in claude.read(obj):
+                    state.user_messages += 1
+                    if item["kind"] == "skill":
+                        if state._first_raw is None:
+                            state._first_raw = item["name"]
+                    elif first_input is None:
+                        first_input = item
+                if head_only and state.parseable >= HEAD_SCAN_PARSEABLE_LINES:
+                    break
+                continue
+            is_user, text, title_eligible = _extract_codex_user(obj)
             if is_user:
                 state.user_messages += 1
                 if text:
@@ -285,7 +290,12 @@ def _scan_file(path: Path, agent: str, head_only: bool) -> _FileScan:
             if head_only and state.parseable >= HEAD_SCAN_PARSEABLE_LINES:
                 break
     chosen = state._good_raw if state._good_raw else state._first_raw
-    state.title = sanitize_title(chosen) if chosen else None
+    if has_claude_history:
+        state.user_messages = max(1, state.user_messages)
+    if first_input:
+        state.title = first_input["text"]
+    elif chosen:
+        state.title = sanitize_title(chosen)
     return state
 
 
@@ -824,6 +834,153 @@ def _read_entries_codex(obj: Dict[str, Any]) -> List[Dict[str, Any]]:
     return []
 
 
+_CLAUDE_COMMAND = re.compile(
+    r"\s*(?:<command-message>[^<>]*</command-message>\s*)?"
+    r"<command-name>(/[^<>\s]+)</command-name>\s*"
+    r"(?:<command-message>[^<>]*</command-message>\s*)?"
+    r"(?:<command-args>(.*?)</command-args>\s*)?", re.DOTALL,
+)
+
+
+def _input_entry(source: str, ts: Any, *, original: Optional[str] = None,
+                 command: Optional[str] = None, arguments: Optional[str] = None,
+                 parts: Optional[list] = None, attachments: Optional[list] = None) -> dict:
+    """The shared, additive user input contract. Keep text readable for v1 peers."""
+    text = original or command or ""
+    if original is None and arguments:
+        text += (" " if command else "") + arguments
+    reconstruction = ("original" if original is not None else
+                      "reconstructed" if command and arguments is not None else "missing")
+    metadata = {"originalText": original, "command": command, "arguments": arguments,
+                "skills": [], "source": source, "reconstruction": reconstruction}
+    entry = {"role": "user", "kind": "command" if command else "message",
+             "text": text, "ts": ts, "input": metadata}
+    if command:
+        entry["name"] = command
+    if attachments:
+        entry["attachments"] = attachments
+    if parts and len(parts) > 1:
+        metadata["parts"] = parts
+    return entry
+
+
+def _claude_input(obj: dict, *, summary: bool) -> Optional[dict]:
+    msg = obj.get("message")
+    if (obj.get("type") != "user" or not isinstance(msg, dict) or msg.get("role", "user") != "user"
+            or obj.get("isSidechain") or obj.get("isCompactSummary")):
+        return None
+    content = msg.get("content")
+    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
+    parts, attachments = [], []
+    damaged = False
+    for block in blocks if isinstance(blocks, list) else []:
+        if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+            damaged = True
+            continue
+        kind = block["type"]
+        if kind == "text":
+            if isinstance(block.get("text"), str):
+                parts.append({"text": block["text"]})
+            else:
+                damaged = True
+        elif kind not in ("tool_result", "tool_use", "thinking", "redacted_thinking"):
+            parts.append({"attachment": len(attachments)})
+            attachments.append({} if summary else _read_attachment(block))
+    text = "".join(part.get("text", "") for part in parts)
+    original = _identifier(obj.get("originalText")) or _identifier(msg.get("originalText"))
+    ts = obj.get("timestamp") if isinstance(obj.get("timestamp"), str) else None
+    if (obj.get("promptSource") == "sdk" or msg.get("promptSource") == "sdk") and text.strip() == "init":
+        return None
+    # Older unmarked Claude injections have the provider directory preamble
+    # followed by a blank line and body. XML alone is never proof of a skill.
+    meta = obj.get("isMeta") is True
+    if not original and (meta or re.match(r"Base directory for this skill: [^\n]+[/\\]skills[/\\][^\n]+\n\n.", text)):
+        if skill := _skill_entry(_input_text(text), ts):
+            skill["input"] = _input_entry("claude.skill", ts)["input"]
+            return skill
+        if meta:
+            return None
+    command = obj.get("command", msg.get("command"))
+    arguments = obj.get("arguments", msg.get("arguments"))
+    if match := _CLAUDE_COMMAND.fullmatch(text):
+        command, arguments = match.groups()
+    elif match := _COMMAND_ARGS_ONLY_RE.fullmatch(text.strip()):
+        arguments = match[1]
+    command = _input_text(command) if isinstance(command, str) and command.strip() else None
+    arguments = _input_text(arguments) if isinstance(arguments, str) else None
+    if original.strip():
+        source, original = "claude.originalText", _input_text(original)
+    elif command and arguments is not None:
+        source, original = "claude.command", None
+    elif text.strip() and not match:
+        source, original = "claude.content", _input_text(text)
+    elif command or arguments is not None:
+        source, original = "claude.command", None
+    elif attachments:
+        source, original = "claude.content", ""
+    else:
+        return None
+    # If redaction crossed a block boundary, never expose the original parts.
+    if source != "claude.content" or original != text or summary:
+        parts = []
+    entry = _input_entry(source, ts, original=original, command=command,
+                         arguments=arguments, attachments=attachments, parts=parts)
+    if damaged and source == "claude.content":
+        entry["input"]["reconstruction"] = "missing"
+    return entry
+
+
+def _identifier(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+class _ClaudeHistory:
+    """File-local links. A missing parent never binds to the nearest question."""
+
+    def __init__(self, *, summary: bool = False):
+        self.summary = summary
+        self.seen: set = set()
+        self.pending: OrderedDict = OrderedDict()
+
+    def read(self, obj: dict) -> list:
+        entry = _claude_input(obj, summary=self.summary)
+        if not entry:
+            return []
+        info = entry["input"]
+        session = (_identifier(obj.get("sessionId")), _identifier(obj.get("session_id")))
+        uid = _identifier(obj.get("uuid"))
+        if uid:
+            key = (session, uid, entry["kind"])
+            if key in self.seen:
+                return []
+            self.seen.add(key)
+        prompt = _identifier(obj.get("promptId"))
+        parent = _identifier(obj.get("parentUuid"))
+        owner = self.pending.get((session, "uuid", parent or uid))
+        if not owner and not parent and prompt:
+            owner = self.pending.get((session, "prompt", prompt))
+        if entry["kind"] == "skill":
+            if owner:
+                entry["_owner"] = owner
+        elif info["command"] or info["originalText"] is not None:
+            for field, value in (("uuid", uid), ("prompt", prompt)):
+                if value:
+                    self.pending[session, field, value] = entry
+            while len(self.pending) > 2 * _READ_MAX_MESSAGES:
+                self.pending.popitem(last=False)
+        elif info["originalText"] is None and info["arguments"] is not None:
+            if owner and owner["input"]["command"] and owner["input"]["arguments"] is None:
+                owner["input"]["arguments"] = info["arguments"]
+                if owner["input"]["originalText"] is None:
+                    owner["input"]["reconstruction"] = "reconstructed"
+                    if info["arguments"]:
+                        owner["text"] += " " + info["arguments"]
+                if entry.get("attachments"):
+                    owner.setdefault("attachments", []).extend(entry["attachments"])
+                return []
+        return [entry]
+
+
 def _read_entries_claude(obj: Dict[str, Any]) -> List[Dict[str, Any]]:
     """One Claude session line → zero or more rendered entries. Rendered:
     user/assistant text, thinking, tool_use, tool_result. Dropped:
@@ -943,6 +1100,7 @@ def _conversation_path(workspace: str, conversation_id: str, agent: str) -> Path
 def _conversation_entries(path: Path, agent: str) -> Iterator[Optional[Dict[str, Any]]]:
     """Read the provider stream once. None marks a malformed JSON line."""
     extract = _READ_EXTRACTORS[agent]
+    claude = _ClaudeHistory() if agent == "claude" else None
     try:
         fh = path.open("r", encoding="utf-8", errors="replace")
     except OSError as e:
@@ -963,7 +1121,16 @@ def _conversation_entries(path: Path, agent: str) -> Iterator[Optional[Dict[str,
                 continue
             if not isinstance(obj, dict):
                 continue
-            yield from extract(obj)
+            if claude is not None and obj.get("type") == "user" and not obj.get("isCompactSummary"):
+                yield from claude.read(obj)
+                msg = obj.get("message")
+                content = msg.get("content") if isinstance(msg, dict) else None
+                if isinstance(content, list):
+                    tools = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"]
+                    if tools:
+                        yield from extract({**obj, "message": {"role": "user", "content": tools}})
+            else:
+                yield from extract(obj)
 
 
 # b29 (D-21 full fidelity): exported Markdown carries the turn boundaries the
@@ -1331,6 +1498,17 @@ def read_conversation(workspace: str, conversation_id: str, agent: str,
     rendered = [e for e in entries if not e.get("consumed")]
     for i, entry in enumerate(rendered):
         entry["ordinal"] = i
+        owner = entry.pop("_owner", None)
+        if info := entry.get("input"):
+            for key in ("originalText", "command", "arguments"):
+                if info[key] is not None:
+                    info[key] = _read_cap(info[key], _READ_TEXT_CAP)
+            if len(entry["text"]) > _READ_TEXT_CAP:
+                info.pop("parts", None)
+            if entry.get("name"):
+                entry["name"] = _read_cap(entry["name"], _READ_TEXT_CAP)
+        if owner and "ordinal" in owner:
+            owner["input"]["skills"].append({"name": entry["name"], "ordinal": i})
         cap = _READ_TEXT_CAP
         if entry["kind"] == "reasoning":
             cap = _READ_REASONING_CAP

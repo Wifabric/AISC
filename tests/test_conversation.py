@@ -81,7 +81,7 @@ class TestConversationList:
         data = list_conversations(str(ws))
         entry = _by_id(data, CLAUDE_ID)
         assert entry["agent"] == "claude"
-        assert entry["title"] == "init"
+        assert entry["title"] == UNREADABLE_TITLE  # SDK init is not the user’s first question
         assert entry["message_count"] == 1
         assert entry["resumable"] is True
         assert "unavailable_reason" not in entry
@@ -479,7 +479,7 @@ class TestConversationRead:
         _install_claude(ws_dir, "claude_normal.jsonl")
         data = self._read(ws, CLAUDE_ID, "claude")
         roles = [(m["role"], m["kind"]) for m in data["messages"]]
-        assert roles == [("user", "message"), ("assistant", "message")]
+        assert roles == [("assistant", "message")]  # SDK init omitted
 
     def test_claude_slash_command_and_compact_summary_are_split(self, ws_env):
         ws, ws_dir = ws_env
@@ -502,20 +502,17 @@ class TestConversationRead:
         ]
         path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
         data = self._read(ws, CLAUDE_ID, "claude")
-        # D-13: the question keeps the slash command exactly as typed; the
-        # argument / original prompt is a separate activity entry. The injected
-        # skill body stays separate; the compact summary is a reply, not input.
+        # D-81: the user question retains both the command and arguments.
         assert [(m["role"], m["kind"]) for m in data["messages"]] == [
             ("user", "command"),
-            ("user", "prompt"),
             ("user", "skill"),
             ("user", "command"),
             ("assistant", "compact"),
         ]
-        assert data["messages"][0]["text"] == "/office-hours"
-        assert data["messages"][1]["text"] == "核对数据"
-        assert data["messages"][3]["text"] == "/compact"
-        assert data["messages"][4]["text"].startswith("This session is being continued")
+        assert data["messages"][0]["text"] == "/office-hours 核对数据"
+        assert data["messages"][0]["input"]["arguments"] == "核对数据"
+        assert data["messages"][2]["text"] == "/compact"
+        assert data["messages"][3]["text"].startswith("This session is being continued")
 
     def test_codex_compacted_summary_is_not_a_user_message(self, ws_env):
         ws, ws_dir = ws_env

@@ -237,6 +237,8 @@ pub struct ConversationImportResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConversationReadMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Value>,
@@ -510,6 +512,22 @@ pub async fn conversation_export_markdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_input_preserved_with_legacy_messages() {
+        let input = serde_json::json!({
+            "originalText": null, "command": "/demo", "arguments": "one",
+            "skills": [], "source": "claude.command", "reconstruction": "reconstructed"
+        });
+        let data = serde_json::json!({"messages": [
+            {"role": "user", "kind": "command", "text": "/demo one", "input": input},
+            {"role": "user", "kind": "message", "text": "old"}
+        ]});
+        let page: ConversationReadResult = serde_json::from_value(data).unwrap();
+        let wire = serde_json::to_value(page).unwrap();
+        assert_eq!(wire["messages"][0]["input"], input);
+        assert!(wire["messages"][1].get("input").is_none());
+    }
 
     #[test]
     fn list_argv_shape() {

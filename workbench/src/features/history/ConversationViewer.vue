@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useWorkspaceExplorerStore } from "../../stores/workspaceExplorer";
 import type { ConversationReadMessage } from "../../types";
-import { readingTurns } from "./conversationReading";
+import { questionParts, readingTurns } from "./conversationReading";
 import RecordContent from "./RecordContent.vue";
 import RecordToolValue from "./RecordToolValue.vue";
 
@@ -131,7 +131,16 @@ onBeforeUnmount(() => { generation++; });
             <article v-for="turn in turns" :key="turn.id" class="cv-turn" :data-turn="turn.id">
               <section v-if="turn.questions.length" class="cv-question" :aria-label="t('history.viewer.you')">
                 <div class="cv-message-meta"><strong>{{ t('history.viewer.you') }}</strong><time>{{ time(turn.questions[0]?.ts) }}</time></div>
-                <RecordContent v-for="m in turn.questions" :key="m.ordinal" :text="m.text" :attachments="m.attachments" :workspace="explorer.workspace ?? ''" />
+                <template v-for="m in turn.questions" :key="m.ordinal">
+                  <template v-if="m.input">
+                    <span class="cv-input-status">{{ t('history.viewer.' + m.input.reconstruction) }}</span>
+                    <template v-for="(part, i) in questionParts(m)" :key="i">
+                      <div v-if="part.text" class="cv-input-text">{{ part.text }}</div>
+                      <RecordContent v-if="part.attachments?.length" text="" :attachments="part.attachments" :workspace="explorer.workspace ?? ''" />
+                    </template>
+                  </template>
+                  <RecordContent v-else :text="m.text" :attachments="m.attachments" :workspace="explorer.workspace ?? ''" />
+                </template>
               </section>
               <details v-if="turn.activity.length" class="cv-activity" data-testid="turn-activity" :open="openActivities.has(turn.id)" @toggle="toggle(openActivities, turn.id, $event)">
                 <summary><span class="cv-chevron" aria-hidden="true">›</span><span>{{ t('history.viewer.activity') }}</span><span class="cv-activity-count">{{ t('history.viewer.steps', { count: turn.activity.length }) }}</span></summary>
@@ -181,6 +190,8 @@ onBeforeUnmount(() => { generation++; });
 .cv-reading-column { width: 100%; max-width: 920px; margin: 0 auto; }
 .cv-turn { display: grid; gap: 18px; margin-bottom: 36px; min-width: 0; font-size: 16px; }
 .cv-question { background: var(--surface-2); border-radius: 6px; padding: 18px 22px; min-width: 0; }
+.cv-input-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; }
+.cv-input-status { color: var(--text-2); font-size: 12px; }
 .cv-answer { padding: 0 22px; min-width: 0; }
 .cv-message-meta { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; color: var(--text-2); margin-bottom: 12px; font-size: 12px; }
 .cv-message-meta strong { color: var(--text); font-size: 13px; font-weight: 600; }

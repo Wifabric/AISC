@@ -29,7 +29,7 @@ export function readingTurns(messages: ConversationReadMessage[]): ReadingTurn[]
   for (const m of messages) {
     // Slash commands carry the user's actual input; injected skill content is activity.
     if ((m.role === "user" && m.kind === "message") || m.kind === "command") {
-      if (!turn || response.length) {
+      if (!turn || response.length || m.input) {
         finish();
         turn = { id: m.ordinal, questions: [], activity: [], answers: [] };
         turns.push(turn);
@@ -42,6 +42,16 @@ export function readingTurns(messages: ConversationReadMessage[]): ReadingTurn[]
   }
   finish();
   return turns;
+}
+
+/** Keep pasted Markdown/XML literal and interleave the existing attachment viewer. */
+export function questionParts(m: ConversationReadMessage) {
+  if (!m.input?.parts?.length) return [{ text: m.text, attachments: m.attachments }];
+  return m.input.parts.map(part => {
+    if ("text" in part) return { text: part.text, attachments: undefined };
+    const attachment = m.attachments?.[part.attachment];
+    return { text: "", attachments: attachment ? [attachment] : undefined };
+  });
 }
 
 export type RecordLink = { kind: "web"; url: string } | { kind: "file"; path: string } | { kind: "anchor"; id: string };

@@ -176,11 +176,23 @@ export interface ConversationRenameResult {
 
 // --- 批 2 聊天式 UI: read-only conversation rendering (aisc.conversation-read/v1) ---
 
+/** Additional, read-only input metadata. Old CLIs only supply message.text. */
+export interface ConversationInput {
+  originalText: string | null;
+  command: string | null;
+  arguments: string | null;
+  skills: { name: string; ordinal: number }[];
+  source: string;
+  reconstruction: "original" | "reconstructed" | "missing";
+  parts?: ({ text: string } | { attachment: number })[];
+}
+
 /** One normalized chat entry. kind=message renders a bubble; kind=reasoning
  *  and kind=tool_use render collapsed single-line rows (expandable). Tool
  *  results arrive merged into their tool_use call as `result`; unpaired
  *  results render standalone (role=tool). */
 export interface ConversationReadMessage {
+  input?: ConversationInput;
   ordinal: number;
   role: "user" | "assistant" | "tool";
   kind: "message" | "reasoning" | "tool_use" | "tool_result" | "skill" | "command" | "compact" | "prompt";
