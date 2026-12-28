@@ -1,6 +1,8 @@
 # b1 · blocked-at-gate · 等待来宾验收和人工签收
 
-- U-106 · [D-165 至 D-176](DECISION.md) 已确认分工及 P01–P08 边界。第 2 批接收双引擎和 Linux 对照，第 5 批接收两组 0.4.0 配对，主开发实操归 Preview。[P09](batches/b1/acceptance-scope.md#p09-安装失败与回滚) 至 P12 边界继续逐项核定。P12 仍缺前置验收及人工报告。版本循环停在 acceptance，暂停逐项扩展工具。
+- U-106 · [D-165 至 D-180](DECISION.md) 已确认分工及 P01–P12 边界。第 2 批接收双引擎和 Linux 对照，第 5 批接收两组 0.4.0 配对，主开发实操归 Preview。边界复核结束，按[剩余清单](batches/b1/acceptance-scope.md#本批剩余清单)补验。版本循环停在 acceptance，暂停逐项扩展工具。
+- D-177 · [P09](batches/b1/acceptance-scope.md#p09-安装失败与回滚) 待 P04，四项安装事务故障、四组镜像失败和一次限额盘均未授权执行。与 P12 共用满足条件的 ImageRetry、LowSpace。
+- D-178 至 D-180 · [P10–P12](batches/b1/acceptance-scope.md#p10-至-p12-构建报告与同包验收) 复用 P10 构建证据，签收时主开发核对。P11 沿用 D-156。P12 仍缺前置、两项隔离场景和整包人工报告，七份原件尚未齐备，汇总 BLOCKED。
 - D-175 · [P08](batches/b1/acceptance-scope.md#p08-历史基线与旧卸载器) 待 P04。两条历史基线交叉语言覆盖，未知卸载器和三项故障未验，故障未授权。当前没有适用前序 Preview，记 NOT RUN，不单独阻塞本批。
 - D-174 · [P07](batches/b1/acceptance-scope.md#p07-重装与数据恢复) 待 P04 通过。两条完整重装、独立快照分支及一次迁移失败回滚均待验，故障注入未授权。
 - D-176 · [U-109](batches/b1/acceptance-scope.md#u-109-整改归属) 兼容性核验及自动化门禁均为本批必验，暂不实施。T08 尚未复现兼容风险，T11、T12 尚未补齐条件校验。与 U-108 分列。真实前序迁移按 D-175 执行。
