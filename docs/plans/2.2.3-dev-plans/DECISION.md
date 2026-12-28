@@ -725,6 +725,21 @@ decision|D-193|batch|2.2.3|主开发|b2 plan 04a 04b 04c 05a 05b 05c 06a 06b|正
 
 [工单](batches/b2/TICKETS.md)实施前复核通过。主工作树 2.2.3-wangyuncepu-integration@5ff60e89 干净，基线 develop@6dc9282f。已核原始答复、步骤、实际源码来源、Windows 依赖、Linux Docker 29.10.1、计划一致性和远端 16 张工单及 15 条依赖，覆盖全部 46 条故事。优先 T01、T08、T13，同文件串行。历史 Batch 1 工作树与本批分离。
 
+### D-200 · Batch 2 协议 4 增量扩展
+
+2026-12-28 · 主开发原话「A，采用可选 input 扩展，保留旧字段和协议」「A，授权按上述四类增加能力声明，具体命名沿用仓库惯例」。
+
+按 D-95 在实际对端逐操作核验，缺少安全能力时阻止对应写入或启动，已验证的只读路径保留并提示降级。各能力随实现声明。
+
+| 范围 | 能力键 | 约定值 |
+|---|---|---|
+| 第三方认证隔离 | providerIsolation | aisc.provider-isolation/v1 |
+| 安全切换与恢复 | providerSwitch | aisc.provider-switch/v1 |
+| 历史输入还原 | conversationInput | aisc.conversation-input/v1 |
+| 历史分页 | conversationPaging | aisc.conversation-paging/v1 |
+
+工作记录每条消息可带 input，按 D-81 至 D-89 保留 originalText、command、arguments、skills、source、reconstruction。parts 记录文字与附件顺序，skills 关联历史注入。保留 text、title 和协议 4。共享修改由集成者顺序复核。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
