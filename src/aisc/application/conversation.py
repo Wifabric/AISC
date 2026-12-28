@@ -1021,6 +1021,20 @@ def _codex_blocks(content: Any, kinds: Any) -> list:
     return blocks
 
 
+def _bind_skill(skill: dict, pending: OrderedDict, session, uid: str, parent: str, owner) -> None:
+    # Follow explicit skill-to-skill links to the original input. Keep these
+    # aliases out of ordinary message/argument matching and scoped to one session.
+    if owner is None and parent:
+        owner = pending.get((session, "skill", parent))
+    if owner is None:
+        return
+    skill["_owner"] = owner
+    if uid:
+        pending[session, "skill", uid] = owner
+        while len(pending) > 2 * _READ_MAX_MESSAGES:
+            pending.popitem(last=False)
+
+
 class _CodexHistory:
     """File-local user inputs shared by discovery and preview."""
 
@@ -1121,8 +1135,7 @@ class _CodexHistory:
                 skill["input"] = _input_entry("codex.skill", ts)["input"]
                 if not owner and turn and not parent:
                     owner = self.pending.get(turn_key)
-                if owner:
-                    skill["_owner"] = owner.entry
+                _bind_skill(skill, self.pending, session, uid, parent, owner.entry if owner else None)
                 return [skill]
         if owner and parent and source in owner.sources and source != "codex.command":
             # Parent links may also describe a follow-up, not a duplicate.
@@ -1182,8 +1195,7 @@ class _ClaudeHistory:
         if not owner and not parent and prompt:
             owner = self.pending.get((session, "prompt", prompt))
         if entry["kind"] == "skill":
-            if owner:
-                entry["_owner"] = owner
+            _bind_skill(entry, self.pending, session, uid, parent, owner)
         elif info["command"] or info["originalText"] is not None:
             for field, value in (("uuid", uid), ("prompt", prompt)):
                 if value:

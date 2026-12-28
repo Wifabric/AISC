@@ -102,6 +102,19 @@ def test_h10_h11_h15_only_reliable_links_pair_residual_fields(history):
         "reconstructed", "missing", "missing", "missing", "missing"]
 
 
+def test_h08_nested_skills_follow_the_parent_chain_only_within_the_session(history):
+    def skill(name, parent, session="a"):
+        return user(f"Base directory for this skill: /skills/{name}\n\n{name} history",
+                    isMeta=True, uuid=name, parentUuid=parent, sessionId=session)
+
+    _, page = history(user("/outer", uuid="question", sessionId="a"),
+                      skill("outer", "question"), user("next", uuid="next", sessionId="a"),
+                      skill("inner", "outer"), skill("foreign", "inner", "b"))
+    assert page["messages"][0]["input"]["skills"] == [
+        {"name": "outer", "ordinal": 1}, {"name": "inner", "ordinal": 3}]
+    assert page["messages"][2]["input"]["skills"] == []
+
+
 def test_h09_old_injection_is_fallback_only_and_unknown_owner_is_separate(history):
     skill = "Base directory for this skill: /root/.claude/skills/demo\n\nhistorical content"
     summary, page = history(user(skill, isMeta=True))

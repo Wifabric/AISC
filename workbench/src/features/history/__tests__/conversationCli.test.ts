@@ -9,11 +9,13 @@ import { expect, it } from "vitest";
 import { nextTick } from "vue";
 import { i18n } from "../../../i18n";
 import { useWorkspaceExplorerStore } from "../../../stores/workspaceExplorer";
+import WorkRecordsView from "../../workspace-explorer/WorkRecordsView.vue";
 import ConversationViewer from "../ConversationViewer.vue";
 
 it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list and the Workbench reader", async agent => {
   const temp = mkdtempSync(join(tmpdir(), "aisc-history-"));
   let viewer: VueWrapper | undefined;
+  let list: VueWrapper | undefined;
   try {
     const workspace = join(temp, "workspace");
     const data = join(temp, "data");
@@ -39,14 +41,44 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
         { type: "text", text: "after" }],
       "<command-args>remaining</command-args>",
     ].map(content => JSON.stringify({ type: "user", message: { role: "user", content } }));
-    const large = "😀中文\n".repeat(66000);
-    rows.unshift(JSON.stringify(agent === "claude" ? { type: "user", message: { content: large } }
-      : { type: "user", text: large }));
+    const large = "😀中文\n".repeat(66000) + "  <img src=x> & [REDACTED]";
+    const raw = large.replace("[REDACTED]", "Bearer synthetic-token");
+    rows.unshift(JSON.stringify(agent === "claude" ? { type: "user", message: { content: raw } }
+      : { type: "user", text: raw }));
+    const pasted = "<skill><name>手写</name></skill>\n  # AGENTS.md";
+    function skill(id: string, parent: string, name: string, body: string) {
+      const content = "<skill>\n<name>" + name + "</name>\n<body>" + body + "</body>\n</skill>";
+      return JSON.stringify(agent === "claude"
+        ? { type: "user", isMeta: true, uuid: id, parentUuid: parent, message: { content } }
+        : { type: "response_item", payload: { type: "message", role: "user", id, parent_id: parent, content,
+            internal_chat_message_metadata_passthrough: { content_item_kinds: ["skills.selected_skill_instructions"] } } });
+    }
+    rows.push(JSON.stringify(agent === "claude"
+      ? { type: "user", isMeta: true, message: { content: "internal context" } }
+      : { type: "response_item", payload: { type: "message", role: "user", content: "internal context",
+          internal_chat_message_metadata_passthrough: { content_item_kinds: ["agents_md.instructions"] } } }),
+      JSON.stringify(agent === "claude"
+        ? { type: "user", uuid: "q", message: { content: pasted } }
+        : { type: "event_msg", payload: { type: "user_message", message: pasted, message_id: "q" } }),
+      skill("s1", "q", "outer", "archived <img src=x> Bearer synthetic-token end"),
+      skill("s2", "s1", "nested", "n".repeat(70000) + "last segment"),
+      skill("s3", "q", "outer", "third call"));
     writeFileSync(path, rows.join("\n"));
+    const orphanPath = path.replace(agent === "claude" ? "2ee7.jsonl" : "8c65.jsonl", "abcd.jsonl");
+    writeFileSync(orphanPath, skill("orphan", "unknown", "archived-only", "standalone"));
     // Substitute only the native shell. The Pinia actions and IPC wrappers
     // invoke real source CLI commands against the same redirected data root.
+    const copied: string[] = [];
     mockIPC((cmd, payload) => {
       const args = payload as Record<string, string>;
+      if (cmd === "plugin:clipboard-manager|write_text") { copied.push(args.text); return; }
+      if (cmd === "work_record_list") {
+        return JSON.parse(python("-m", "aisc", "work-record", "list", "--workspace", args.workspace, "--format", "json")).data;
+      }
+      if (cmd === "conversation_rename") {
+        return JSON.parse(python("-m", "aisc", "conversation", "rename", "--agent", args.agent, "--workspace", args.workspace,
+          "--conversation-id", args.conversationId, "--title", args.title, "--format", "json")).data;
+      }
       const cli = ["-m", "aisc", "conversation", cmd === "conversation_list" ? "list" : "read",
         "--workspace", args.workspace, "--format", "json"];
       if (cmd === "conversation_read") {
@@ -61,16 +93,66 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
     explorer.workspace = workspace;
     await explorer.loadConversations();
     expect(explorer.conversationsError).toBeNull();
-    const [item] = explorer.conversations;
+    const item = explorer.conversations.find(c => c.title_cursor)!;
     const expected = "[$demo](/sample/SKILL.md)\n  test";
     expect(item.title_cursor).toBeTruthy();
     expect(item.title).toBe(large.slice(0, 320));
-    explorer.openConversationViewer(agent, item.conversation_id, item.title);
+    list = mount(WorkRecordsView, { props: { workspace }, global: { plugins: [pinia, i18n] } });
+    await flushPromises();
+    const row = () => list!.get('[data-record-key="' + agent + ':' + item.conversation_id + '"]');
+    await row().trigger("click");
     viewer = mount(ConversationViewer, { attachTo: document.body, global: { plugins: [pinia, i18n] } });
     await flushPromises();
-    document.querySelector<HTMLButtonElement>(".cv-earlier button")!.click();
+    const click = async (selector: string) => {
+      const button = document.querySelector<HTMLButtonElement>(selector);
+      expect(button, selector).toBeTruthy();
+      button!.click();
+      await flushPromises();
+    };
+    await click(".cv-title-toggle");
+    expect(document.querySelector(".cv-full-title")?.textContent).toBe(large);
+    expect(document.querySelector(".cv-head img")).toBeNull();
+    await click(".cv-title-copy");
+    expect(copied).toEqual([large]);
+    await click(".cv-title-toggle");
+    expect(document.body.textContent).not.toContain("internal context");
+    const buttons = document.querySelectorAll<HTMLButtonElement>(".cv-skill-toggle");
+    expect([...buttons].map(b => b.textContent?.trim().split(" · ").pop())).toEqual(["outer", "nested", "outer"]);
+    expect(document.body.textContent).toContain(pasted);
+    buttons[0].click(); await flushPromises();
+    expect(document.body.textContent).toContain("archived <img src=x> [REDACTED] end");
+    expect(document.querySelector(".cv-skill img")).toBeNull();
+    buttons[1].click(); await flushPromises();
+    expect(document.body.textContent).not.toContain("last segment");
+    await click(".cv-skill .cv-more");
+    expect(document.body.textContent).toContain("last segment");
+    expect(document.body.textContent).not.toContain("third call");
+    const times = [];
+    for (let i = 0; i < 20; i++) {
+      buttons[0].click(); await nextTick();
+      const start = performance.now();
+      buttons[0].click(); await nextTick();
+      expect(buttons[0].parentElement!.textContent).toContain("archived <img src=x>");
+      times.push(performance.now() - start);
+    }
+    const p95 = times.sort((a, b) => a - b)[18];
+    console.info(agent, "loaded skill p95 ms", p95);
+    expect(p95).toBeLessThanOrEqual(100);
+    await click(".cv-close");
+    await row().get('button[aria-label="' + i18n.global.t("workRecords.rename") + '"]').trigger("click");
+    const rename = row().get("input");
+    await rename.setValue("Custom & <new> Bearer fake-secret");
+    await rename.trigger("keydown.enter");
     await flushPromises();
+    const renamed = "Custom & <new> [REDACTED]";
+    expect(row().text()).toContain(renamed);
+    await row().trigger("click"); await flushPromises();
+    await click(".cv-title-toggle");
+    await click(".cv-title-copy");
+    expect(copied[1]).toBe(renamed);
+    await click(".cv-earlier button");
     const questions = [...document.querySelectorAll(".cv-question")];
+    expect(questions.pop()?.textContent).toContain(pasted);
     const first = questions.shift()!;
     expect(first.textContent?.length).toBeLessThan(100000);
     for (let part = 0; part < 4; part++) {
@@ -79,6 +161,13 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
     }
     expect(first.querySelector(".cv-input-text")?.textContent).toBe(large);
     expect(readFileSync(path, "utf8")).toBe(rows.join("\n"));
+    await click(".cv-close");
+    const standalone = list.findAll(".unfiled-row").find(el => el.text().includes("archived-only"))!;
+    await standalone.trigger("click"); await flushPromises();
+    expect(document.querySelector("h1")?.textContent).toBe("archived-only");
+    expect(document.querySelector(".cv-question")).toBeNull();
+    await click(".cv-skill-toggle");
+    expect(document.body.textContent).toContain("standalone");
     if (agent === "codex") {
       expect(questions).toHaveLength(1);
       expect(questions[0].textContent).toContain(i18n.global.t("history.viewer.original"));
@@ -94,6 +183,7 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
       expect(questions[i].textContent).toContain(i18n.global.t("history.viewer." + status));
     }
   } finally {
+    list?.unmount();
     viewer?.unmount();
     clearMocks();
     rmSync(temp, { recursive: true, force: true });

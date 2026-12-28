@@ -33,6 +33,69 @@ function show(pinia: ReturnType<typeof createPinia>) {
   wrapper = mount(ConversationViewer, { attachTo: document.body, global: { plugins: [pinia, i18n] } });
 }
 describe("Work Record reader", () => {
+  it("keeps each historical skill with its recorded owner even after another question", async () => {
+    const { pinia, read } = setup();
+    const data = page("final");
+    const input = { originalText: null, command: null, arguments: null, reconstruction: "missing" as const,
+      source: "codex.skill", skills: [] };
+    const pasted = "<skill><name>manual</name></skill>\n# AGENTS.md";
+    const body = "<img src=x> [sample](file:///ws/current/SKILL.md)";
+    data.messages = [
+      { ordinal: 0, role: "user", kind: "message", text: "first",
+        input: { ...input, source: "codex.user_message", originalText: "first", reconstruction: "original",
+          skills: [{ name: "demo", ordinal: 1 }, { name: "demo", ordinal: 3 }] } },
+      { ordinal: 1, role: "user", kind: "skill", input, name: "demo", text: body },
+      { ordinal: 2, role: "user", kind: "message", text: pasted,
+        input: { ...input, source: "codex.user_message", originalText: pasted, reconstruction: "original" } },
+      { ordinal: 3, role: "user", kind: "skill", input, name: "demo", text: "second call" },
+      { ordinal: 4, role: "user", kind: "skill", input, name: "unlinked", text: "old" },
+    ];
+    read.mockResolvedValue(data);
+    show(pinia); await flushPromises();
+    const questions = document.querySelectorAll(".cv-question");
+    expect(questions[1].textContent).toContain(pasted);
+    expect(questions[1].querySelector("button")).toBeNull();
+    const skills = questions[0].querySelectorAll<HTMLButtonElement>("button");
+    expect(skills).toHaveLength(2);
+    expect(document.querySelector('[data-turn="4"] button')?.textContent).toContain("unlinked");
+    expect(document.body.textContent).not.toContain(body);
+    expect(document.body.textContent).not.toContain("second call");
+    skills[1].click(); await flushPromises();
+    expect(questions[0].textContent).toContain("second call");
+    expect(questions[0].textContent).not.toContain(body);
+    skills[0].click(); await flushPromises();
+    expect(questions[0].textContent).toContain(body);
+    expect(questions[0].querySelector("a, img")).toBeNull();
+    skills[1].click(); await flushPromises();
+    expect(questions[0].textContent).not.toContain("second call");
+    expect(questions[0].textContent).toContain(body);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an unchanged full title open across refreshes and rejects a stale segment", async () => {
+    const { pinia, explorer, read } = setup();
+    const item = { agent: "codex" as const, title: "summary", conversation_id: "id", revision: "a",
+      file_size: 30, started_at: null, last_at: null, message_count: 1, resumable: true };
+    explorer.conversations = [item];
+    const refresh = vi.spyOn(explorer, "loadConversations").mockResolvedValue();
+    read.mockResolvedValueOnce({ ...page("answer"), revision: "a" })
+      .mockResolvedValueOnce({ ...page("ignored"), revision: "a",
+        messages: [{ ordinal: 0, kind: "message", role: "user", text: "partial", next_segment: "next" }] })
+      .mockResolvedValueOnce({ ...page("old"), revision: "b" })
+      .mockResolvedValueOnce({ ...page("replacement"), revision: "b" });
+    show(pinia); await flushPromises();
+    const toggle = () => document.querySelector<HTMLButtonElement>(".cv-title-toggle")!.click();
+    toggle(); await flushPromises();
+    explorer.conversations = [{ ...item }]; await flushPromises();
+    expect(document.querySelector(".cv-full-title")?.textContent).toBe("summary");
+    explorer.conversations = [{ ...item, title_cursor: "first" }]; await flushPromises();
+    toggle(); await flushPromises();
+    expect(document.querySelector(".cv-title-copy")).toBeNull();
+    expect(document.body.textContent).not.toContain("partial");
+    expect(document.body.textContent).toContain("replacement");
+    expect(refresh).toHaveBeenCalled();
+  });
+
   it("warns on a peer without input restoration and keeps its text readable", async () => {
     const { pinia, read } = setup();
     read.mockResolvedValue({ ...page("legacy answer"), input_degraded: true });
@@ -177,7 +240,7 @@ describe("Work Record reader", () => {
     data.messages = [
       { ordinal: 0, role: "user", kind: "command", name: "/office-hours", text: "/office-hours" },
       { ordinal: 1, role: "user", kind: "prompt", text: "核对数据" },
-      { ordinal: 2, role: "user", kind: "skill", name: "office-hours", text: "Base directory for this skill: /root/skills/office-hours" },
+      { ordinal: 2, role: "user", kind: "skill", name: "office-hours", text: "Base directory for this skill: /root/skills/office-hours\n\n[unsafe](https://example.com)" },
       { ordinal: 3, role: "assistant", kind: "message", text: "核对完成" },
       { ordinal: 4, role: "user", kind: "command", name: "/compact", text: "/compact" },
       { ordinal: 5, role: "assistant", kind: "compact", text: "This session is being continued from a previous conversation." },
@@ -200,6 +263,7 @@ describe("Work Record reader", () => {
     skillStep.dispatchEvent(new Event("toggle"));
     await flushPromises();
     expect(skillStep.textContent).toContain("Base directory");
+    expect(skillStep.querySelector("a")).toBeNull();
     const compactTurn = document.querySelector('[data-turn="4"]')!;
     expect(compactTurn.querySelector(".cv-question")?.textContent).toContain("/compact");
     expect(compactTurn.querySelector(".cv-question")?.textContent).not.toContain("This session is being continued");

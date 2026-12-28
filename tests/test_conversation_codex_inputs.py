@@ -118,6 +118,19 @@ def test_h02_h03_h10_h15_only_reconstruct_linked_commands_and_keep_legacy_text(h
     assert page["malformed_lines"] == 1
 
 
+def test_h08_nested_skills_follow_the_parent_chain_only_within_the_session(history):
+    def skill(name, parent, session="a"):
+        return response(f"<skill>\n<name>{name}</name>\n<body>history</body>\n</skill>",
+                        id=name, parent_id=parent, session_id=session)
+
+    _, page = history(event("[$outer]", message_id="question", session_id="a"),
+                      skill("outer", "question"), event("next", message_id="next", session_id="a"),
+                      skill("inner", "outer"), skill("foreign", "inner", "b"))
+    assert page["messages"][0]["input"]["skills"] == [
+        {"name": "outer", "ordinal": 1}, {"name": "inner", "ordinal": 3}]
+    assert page["messages"][2]["input"]["skills"] == []
+
+
 def test_h09_h12_provenance_separates_skill_injections_from_pasted_markup(history):
     body = "<skill>\n<name>demo</name>\n<path>/demo/SKILL.md</path>\nnotes\n</skill>"
     pasted = [body, "# AGENTS.md instructions\n\n<INSTRUCTIONS>test</INSTRUCTIONS>",
