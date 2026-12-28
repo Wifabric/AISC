@@ -535,7 +535,12 @@ impl ServeSession {
             }
         };
         match outcome {
-            ServeOutcome::Ok(env) => Ok(env),
+            ServeOutcome::Ok(mut env) => {
+                if let Some(data) = env.data.as_mut() {
+                    crate::conversation::adapt_conversation_result(&self.banner, op, args, data);
+                }
+                Ok(env)
+            }
             ServeOutcome::Failed(msg) => {
                 Err(WorkbenchError::cli_protocol().with_detail(msg))
             }

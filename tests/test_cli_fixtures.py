@@ -89,6 +89,7 @@ class CliEnvelopeFixturesTests(unittest.TestCase):
                 "networkConfig": "aisc.network-config/v1",
                 "sessionResume": "aisc.session-resume/v1",
                 "workspaceMachine": "aisc.workspace-machine/v1",
+                "conversationInput": "aisc.conversation-input/v1",
                 "runtime": "aisc.runtime/v1",
                 "session": "aisc.session/v1",
                 "providerStatus": "aisc.provider-status/v1",

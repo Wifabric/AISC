@@ -14,12 +14,24 @@ import TerminalView from "../Terminal.vue";
 import { Terminal } from "../terminalProtocol";
 
 const params = new URLSearchParams(location.search);
+const stream = params.get("stream");
+const sessionId = params.get("sessionId") ?? "sid-1";
+if (stream) document.querySelector("#app").style.cssText = "width:860px;height:400px";
 window.replies = [];
 window.actions = [];
+window.losses = [];
 mockWindows("main");
 mockIPC((cmd, args) => {
   if (cmd === "load_history") return { schema_version: 1, revision: 0, workspaces: [] };
-  if (cmd === "write_session") window.replies.push(String.fromCharCode(...args.bytes));
+  if (cmd === "open_session") window.actions.push("open");
+  if (cmd === "log_ui_event" && args.action === "renderer_context_loss")
+    window.losses.push([args.outcome, args.errorCode]);
+  if (["write_session", "resize_session"].includes(cmd) && args.sessionId !== sessionId)
+    window.actions.push("wrong session");
+  if (cmd === "write_session") {
+    window.replies.push(String.fromCharCode(...args.bytes));
+    if (stream === "pty") return window.sendToPty(args.bytes);
+  }
   if (cmd === "plugin:app|version") return "2.2.2-preview.99";
   if (cmd === "plugin:clipboard-manager|write_text") window.actions.push("copy");
   if (cmd === "close_session") {
@@ -37,12 +49,13 @@ await ws.launcher.initTabs([]);
 ws.runtimes[0].tabs.value = [{
   tabId: "t1", agent: "bash", title: "bash", sessionState: "running",
   tree: { kind: "pane", paneId: "t1", sessionType: "bash" }, activePaneId: "t1",
-  panes: { t1: { sessionId: "sid-1", sessionState: "running", exit: null } },
+  panes: { t1: { sessionId, sessionState: "running", exit: null } },
 }];
 const runtime = useRuntimeStore();
 runtime.activeTabId = "t1";
 useSettingsStore().doc = { terminal: {
-  renderer: "default", scrollback: 1000, font_size: 14, font_family: "monospace",
+  renderer: params.get("renderer") === "WebGL" ? "webgl" : "default",
+  scrollback: 1000, font_size: 14, font_family: "monospace",
   line_height: 1, letter_spacing: 0, smooth_scroll_duration: 0,
 } };
 app.mount("#app");
@@ -59,7 +72,21 @@ Terminal.prototype.write = function(data, done) {
   }
   return write.call(this, data, done);
 };
-const prefix = window.fault === "partial" ? "\x1b[5n\x1b[>c" : "";
-runtime.paneStreams.t1 = [btoa("A" + prefix + "\x1b[8$p\x1b[?1007$pB")];
-runtime.streamCursor.t1 = 1;
+window.chunks = 0;
+window.output = data => {
+  (runtime.paneStreams.t1 ??= []).push(btoa(data));
+  runtime.streamCursor.t1 = (runtime.streamCursor.t1 ?? 0) + 1;
+  window.chunks++;
+};
+const modes = "\x1b[8$p\x1b[?1007$p";
+if (stream === "counter") {
+  window.output("A" + modes + "B\r\n");
+  let step = 0;
+  const count = s => window.replies.filter(reply => reply === s).length;
+  setInterval(() => window.output("sid=1 pid=2 step=" + (++step) + " session=deadbeef k=0 ansi=" +
+    count("\x1b[8;0$y") + " private=" + count("\x1b[?1007;0$y") + "\r\n"), 100);
+} else if (!stream) {
+  const prefix = window.fault === "partial" ? "\x1b[5n\x1b[>c" : "";
+  window.output("A" + prefix + modes + "B");
+}
 </script>

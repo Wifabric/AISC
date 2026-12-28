@@ -92,7 +92,7 @@ export function autoSelection(selected, events) {
   return null;
 }
 
-// Opt-in manual exercise only. Limit the failure to the same parent across remounts.
+// Disposable targets only. Limit the failure to the same parent across remounts.
 export async function fault(session, mode) {
   if (mode === "clear") {
     const {result} = await session.send("Runtime.evaluate", {
@@ -100,6 +100,7 @@ export async function fault(session, mode) {
     });
     return result.value;
   }
+  if (!["once", "repeat", "timeout", "refresh", "rebuild"].includes(mode)) throw Error("unknown display fault");
   const {exceptionDetails} = await session.send("Runtime.callFunctionOn", {
     objectId:await focusedTerm(session), arguments:[{value:mode}],
     functionDeclaration:function(mode) {
@@ -107,13 +108,42 @@ export async function fault(session, mode) {
       const parent = this.element.parentElement;
       const proto = Object.getPrototypeOf(this);
       const original = proto.write;
+      const refresh = proto.refresh;
+      const open = proto.open;
       let hits = 0;
       window.__qaRestore = () => {
         proto.write = original;
+        proto.refresh = refresh;
+        proto.open = open;
         delete window.__qaRestore;
         return hits;
       };
+      if (mode === "refresh") {
+        proto.refresh = function(...args) {
+          if (this.element?.parentElement === parent && !hits) {
+            hits++;
+            throw Error("test refresh fault");
+          }
+          return refresh.apply(this, args);
+        };
+        return;
+      }
+      if (mode === "rebuild") {
+        // First fail the live write. Then block every new view for this host.
+        proto.open = function(host) {
+          if (host === parent) {
+            hits++;
+            throw Error("test open fault");
+          }
+          return open.call(this, host);
+        };
+      }
       proto.write = function(...args) {
+        if (this.element?.parentElement === parent && mode === "timeout") {
+          hits++;
+          // xterm consumes the data, but the completion callback never arrives.
+          return original.call(this, args[0]);
+        }
         if (this.element?.parentElement === parent && (mode === "repeat" || !hits)) {
           hits++;
           throw Error("test fault");

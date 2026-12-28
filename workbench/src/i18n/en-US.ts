@@ -1268,6 +1268,7 @@ export const enUS: Record<string, string> = {
   "explorer.conversations.group.codex": "Codex",
   "history.viewMenu": "View conversation",
   "history.viewTooltip": "View the transcript (read-only)",
+  "history.viewer.legacy": "The target CLI cannot restore original input. Titles, messages or attachments may be incomplete in this legacy view. Upgrade the target CLI.",
   "history.viewer.original": "Original input",
   "history.viewer.reconstructed": "Reconstructed from fields",
   "history.viewer.missing": "Original input incomplete",

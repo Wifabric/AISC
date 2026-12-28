@@ -97,11 +97,13 @@ class RuntimeExitCode:
 # string. Add a key here as each capability ships.
 WORKBENCH_CAPABILITIES = {
     # Protocol 4, additive descriptions of supported operations.
+    # Input reconstruction is independent of history pagination.
     "providerConfig": "aisc.provider-config/v1",
     "providerIsolation": "aisc.provider-isolation/v1",
     "networkConfig": "aisc.network-config/v1",
     "sessionResume": "aisc.session-resume/v1",
     "workspaceMachine": "aisc.workspace-machine/v1",
+    "conversationInput": "aisc.conversation-input/v1",
     "runtime": "aisc.runtime/v1",               # S0.2
     "session": "aisc.session/v1",               # S0.3
     "providerStatus": "aisc.provider-status/v1",  # S0.4

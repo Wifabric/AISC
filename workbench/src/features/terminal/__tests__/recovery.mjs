@@ -1,17 +1,24 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { createServer } from "vite";
+import { recoveryMatrix } from "./recoveryMatrix.mjs";
 
-const server = await createServer({ server: { host: "127.0.0.1", port: 0, hmr: false } });
+const server = await createServer({ server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false } });
 let browser;
 try {
   await server.listen();
-  browser = await chromium.launch();
+  browser = await chromium.launch({args:["--enable-unsafe-swiftshader"]});
+  const url = server.resolvedUrls.local[0] + "src/features/terminal/__tests__/recovery.html";
+  for (const renderer of ["DOM", "WebGL"]) {
+    const target = await browser.newPage();
+    target.setDefaultTimeout(5000);
+    await recoveryMatrix(target, url, renderer, process.argv.includes("--pty"));
+    await target.close();
+  }
   const page = await browser.newPage();
   const errors = [];
   page.on("pageerror", error => { errors.push(error.message); console.error(error); });
   page.setDefaultTimeout(5000);
-  const url = server.resolvedUrls.local[0] + "src/features/terminal/__tests__/recovery.html";
   const replies = ["\x1b[8;0$y", "\x1b[?1007;0$y"];
   for (const locale of ["en-US", "zh-CN"]) {
     await page.goto(url + "?fault=persistent&locale=" + locale);

@@ -127,34 +127,6 @@ def sanitize_title(text: str) -> str:
 # Per-provider user-message extraction (design §1a)
 # ---------------------------------------------------------------------------
 
-def _extract_codex_user(obj: Dict[str, Any]) -> Tuple[bool, Optional[str], bool]:
-    """Return (is_user_line, extracted_text, title_eligible) for a Codex
-    line. Title eligibility is decided later by the context-text heuristic."""
-    if obj.get("type") != "response_item":
-        return False, None, False
-    payload = obj.get("payload")
-    if not isinstance(payload, dict) or payload.get("type") != "message":
-        return False, None, False
-    if payload.get("role") != "user":
-        return False, None, False
-    return True, _text_from_content(payload.get("content"), "input_text"), True
-
-
-def _text_from_content(content: Any, block_type: str) -> Optional[str]:
-    """Content is a string or a list of typed blocks; extract the first
-    text block's text (design §1d extraction). Returns None when the line
-    is a user line without extractable text (e.g. tool results)."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == block_type:
-                text = block.get("text")
-                if isinstance(text, str):
-                    return text
-    return None
-
-
 def is_conversation_uuid(value: str) -> bool:
     """True for a well-formed conversation id — any RFC-4122 version (D-5:
     Codex ships UUIDv7). Non-UUID garbage is rejected."""
@@ -174,7 +146,6 @@ class _FileScan:
     title: Optional[str] = None
     malformed_seen: bool = False
     _first_raw: Optional[str] = None
-    _good_raw: Optional[str] = None
     # b8 R3: codex subagent rollouts carry their parent thread id in the
     # first-line session_meta. b15: Claude resumed/forked files carry the
     # historical source id in `session_id` while the current id is the
@@ -226,7 +197,7 @@ def _scan_file(path: Path, agent: str, head_only: bool) -> _FileScan:
     after HEAD_SCAN_PARSEABLE_LINES parseable lines — the file is never
     fully parsed (design §1a max_file_size)."""
     state = _FileScan()
-    claude = _ClaudeHistory(summary=True) if agent == "claude" else None
+    history = _ClaudeHistory(summary=True) if agent == "claude" else _CodexHistory(summary=True)
     first_input = None
     has_claude_history = False
     # 2.1.10 (field report #4): one unreadable session file (permissions,
@@ -261,35 +232,21 @@ def _scan_file(path: Path, agent: str, head_only: bool) -> _FileScan:
                 if state.first_ts is None:
                     state.first_ts = ts
                 state.last_ts = ts
-            if claude is not None:
-                # Retain SDK-only histories for rename and native resume.
-                if obj.get("type") == "user" and not obj.get("isSidechain"):
-                    has_claude_history = True
-                for item in claude.read(obj):
-                    state.user_messages += 1
-                    if item["kind"] == "skill":
-                        if state._first_raw is None:
-                            state._first_raw = item["name"]
-                    elif first_input is None:
-                        first_input = item
-                if head_only and state.parseable >= HEAD_SCAN_PARSEABLE_LINES:
-                    break
-                continue
-            is_user, text, title_eligible = _extract_codex_user(obj)
-            if is_user:
+            # Preserve the historic counts for SDK-only and injected user rows.
+            if agent == "claude" and obj.get("type") == "user" and not obj.get("isSidechain"):
+                has_claude_history = True
+            for item in history.read(obj):
                 state.user_messages += 1
-                if text:
-                    # 手测反馈 #1: prefer the first non-context user message
-                    # for the title; fall back to the first message when
-                    # every candidate is injected context.
+                if item["kind"] == "skill":
                     if state._first_raw is None:
-                        state._first_raw = text
-                    if state._good_raw is None and title_eligible \
-                            and not _CONTEXT_TITLE_RE.match(text.lstrip()):
-                        state._good_raw = text
+                        state._first_raw = item["name"]
+                elif first_input is None:
+                    first_input = item
             if head_only and state.parseable >= HEAD_SCAN_PARSEABLE_LINES:
                 break
-    chosen = state._good_raw if state._good_raw else state._first_raw
+    if agent == "codex":
+        state.user_messages += history.context_count
+    chosen = state._first_raw
     if has_claude_history:
         state.user_messages = max(1, state.user_messages)
     if first_input:
@@ -631,9 +588,7 @@ _READ_MAX_MESSAGES = 4000  # hard bound on the rendered stream
 
 
 def _read_join_text(content: Any, *block_types: str) -> Optional[str]:
-    """Join EVERY ``block_type`` text block (unlike _text_from_content, which
-    returns the first). A chat bubble must not silently drop the rest of a
-    multi-block message."""
+    """Keep every text block of a multi-block message."""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -934,6 +889,207 @@ def _identifier(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _codex_user_response(obj: dict) -> bool:
+    payload = obj.get("payload")
+    return (obj.get("type") == "response_item" and isinstance(payload, dict)
+            and payload.get("type") == "message" and payload.get("role") == "user")
+
+
+@dataclass
+class _CodexPending:
+    entry: dict
+    sources: set[str]
+    message_id: str
+
+
+def _merge_codex_input(owner: dict, entry: dict) -> None:
+    """Update the first occurrence in place, preserving its timeline position."""
+    priority = ("codex.text", "codex.command", "codex.response_item",
+                "codex.item_completed", "codex.user_message")
+
+    def rank(msg: dict) -> int:
+        return priority.index(msg["input"]["source"]) if msg["text"] else -1
+
+    primary, extra = (entry, owner) if rank(entry) > rank(owner) else (owner, entry)
+    info, more = primary["input"], extra["input"]
+    for key in ("command", "arguments"):
+        if info[key] is None:
+            info[key] = more[key]
+    if info["command"]:
+        primary.update(kind="command", name=info["command"])
+        if info["originalText"] is None and info["arguments"] is not None:
+            primary["text"] = info["command"] + (" " + info["arguments"] if info["arguments"] else "")
+            info["reconstruction"] = "reconstructed"
+    if extra.get("attachments"):
+        # The completion carries local_image positions. The response
+        # carries the embedded bytes, surrounded by synthetic XML.
+        if len(primary.get("attachments", [])) != len(extra["attachments"]):
+            info.pop("parts", None)
+        primary["attachments"] = extra["attachments"]
+        if primary["text"] == extra["text"] and "parts" in more:
+            info["parts"] = more["parts"]
+    owner.update(primary)
+
+
+def _codex_blocks(content: Any, kinds: Any) -> list:
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    if not isinstance(content, list):
+        return []
+    # The 0.177 native rollout wraps each embedded image in two text
+    # blocks. Require the exact typed triple before dropping either tag.
+    blocks = list(content)
+    if isinstance(kinds, list):
+        for index in range(1, len(blocks) - 1):
+            if kinds[index - 1:index + 2] != ["user.text", "user.image", "user.text"]:
+                continue
+            start, image, end = blocks[index - 1:index + 2]
+            if (all(isinstance(b, dict) for b in (start, image, end))
+                    and image.get("type") == "input_image"
+                    and start.get("type") == end.get("type") == "input_text"
+                    and re.fullmatch(r'<image name=\[Image #\d+\] path="[^"]+">',
+                                     _identifier(start.get("text")))
+                    and end.get("text") == "</image>"):
+                blocks[index - 1] = blocks[index + 1] = None
+        return [b for b in blocks if b is not None]
+    return blocks
+
+
+class _CodexHistory:
+    """File-local user inputs shared by discovery and preview."""
+
+    def __init__(self, *, summary: bool = False):
+        self.summary = summary
+        self.context_count = 0
+        self.session = ""
+        self.pending: OrderedDict = OrderedDict()
+
+    def read(self, obj: dict) -> list:
+        payload = obj.get("payload")
+        legacy = obj.get("type") in ("user", "user_message") or (
+            "type" not in obj and _identifier(obj.get("session_id")) and "text" in obj)
+        if legacy:
+            payload = obj
+        if not isinstance(payload, dict):
+            return []
+        if obj.get("type") == "session_meta":
+            self.session = _identifier(payload.get("id")) or _identifier(payload.get("session_id"))
+            return []
+        item = payload
+        meta = payload.get("internal_chat_message_metadata_passthrough")
+        meta = meta if isinstance(meta, dict) else {}
+        if legacy:
+            source, content = "codex.text", payload.get("text")
+        elif _codex_user_response(obj):
+            kinds = meta.get("content_item_kinds")
+            if isinstance(kinds, list) and kinds and all(
+                k in ("agents_md.instructions", "environments.environment_context") for k in kinds
+            ):
+                self.context_count += 1
+                return []
+            source, content = "codex.response_item", payload.get("content")
+        elif obj.get("type") == "event_msg" and payload.get("type") == "user_message":
+            source, content = "codex.user_message", payload.get("message")
+        elif obj.get("type") == "event_msg" and payload.get("type") == "item_completed":
+            item = payload.get("item")
+            if not isinstance(item, dict) or item.get("type") != "UserMessage":
+                return []
+            source, content = "codex.item_completed", item.get("content")
+        else:
+            return []
+        parts, attachments = [], []
+        blocks = _codex_blocks(content, meta.get("content_item_kinds"))
+        if source == "codex.user_message":
+            for key in ("images", "local_images"):
+                images = payload.get(key)
+                if isinstance(images, list):
+                    blocks.extend({"type": "image", "url": url} for url in images if isinstance(url, str))
+        damaged = False
+        for block in blocks:
+            if not isinstance(block, dict):
+                damaged = True
+                continue
+            if block.get("type") in ("input_text", "text"):
+                if not isinstance(block.get("text"), str):
+                    damaged = True
+                    continue
+                parts.append({"text": block["text"]})
+            elif block.get("type") in ("input_image", "local_image", "input_file", "image", "file", "input_audio"):
+                parts.append({"attachment": len(attachments)})
+                attachments.append({} if self.summary else _read_attachment(block))
+        text = "".join(part.get("text", "") for part in parts)
+        command = item.get("command", obj.get("command"))
+        arguments = item.get("arguments", obj.get("arguments"))
+        command = _input_text(command) if isinstance(command, str) and command.strip() else None
+        arguments = _input_text(arguments) if isinstance(arguments, str) else None
+        if not text.strip() and not attachments and not command and not arguments:
+            return []
+        ts = obj.get("timestamp") if isinstance(obj.get("timestamp"), str) else None
+        original = _input_text(text) if text.strip() or attachments else None
+        if original is None or (legacy and command):
+            source, original = "codex.command", None
+        entry = _input_entry(source, ts, original=original, attachments=attachments,
+                             command=command, arguments=arguments,
+                             parts=parts if not self.summary and text == original else None)
+        if damaged:
+            entry["input"]["reconstruction"] = "missing"
+        session = (_identifier(payload.get("session_id")) or _identifier(obj.get("session_id"))
+                   or _identifier(payload.get("thread_id")) or self.session)
+        turn = (_identifier(payload.get("turn_id")) or _identifier(meta.get("turn_id"))
+                or _identifier(obj.get("turn_id")))
+        message_id = _identifier(item.get("message_id")) or _identifier(obj.get("message_id"))
+        uid = message_id or _identifier(item.get("id"))
+        message_key = (session, "message", uid)
+        turn_key = (session, "turn", turn)
+        parent = _identifier(item.get("parent_id")) or _identifier(item.get("parent_message_id"))
+        owner = self.pending.get((session, "message", parent or uid)) if parent or uid else None
+        # Codex 0.177 records skill provenance separately from user.text.
+        # Retain the frozen legacy wrapper, never infer injection from XML alone.
+        if source == "codex.response_item" and (
+            meta.get("content_item_kinds") == ["skills.selected_skill_instructions"]
+            or (not meta and re.fullmatch(
+                r"<skill>\n<name>[^<>\n]+</name>\n<body>.*</body>\n</skill>", text, re.DOTALL))
+        ):
+            skill = _skill_entry(_input_text(text), ts)
+            if skill:
+                skill["input"] = _input_entry("codex.skill", ts)["input"]
+                if not owner and turn and not parent:
+                    owner = self.pending.get(turn_key)
+                if owner:
+                    skill["_owner"] = owner.entry
+                return [skill]
+        if owner and parent and source in owner.sources and source != "codex.command":
+            # Parent links may also describe a follow-up, not a duplicate.
+            owner = None
+        if not owner and turn and not parent:
+            owner = self.pending.get(turn_key)
+            if owner:
+                # A native completion uses a separate id namespace. Explicit
+                # message_id conflicts and repeated sends defeat a turn match.
+                conflict = message_id and owner.message_id and message_id != owner.message_id
+                complementary = source == "codex.command" and (
+                    (command and owner.entry["input"]["command"] is None)
+                    or (arguments is not None and owner.entry["input"]["arguments"] is None))
+                if conflict or (source in owner.sources and not complementary):
+                    self.pending[turn_key] = None
+                    owner = None
+
+        if owner:
+            _merge_codex_input(owner.entry, entry)
+            owner.sources.add(source)
+            owner.message_id = owner.message_id or message_id
+            pending = owner
+        else:
+            pending = _CodexPending(entry, {source}, message_id)
+        if uid:
+            self.pending[message_key] = pending
+        if turn:
+            self.pending.setdefault(turn_key, pending)
+        while len(self.pending) > 2 * _READ_MAX_MESSAGES:
+            self.pending.popitem(last=False)
+        return [] if owner else [entry]
+
+
 class _ClaudeHistory:
     """File-local links. A missing parent never binds to the nearest question."""
 
@@ -1100,7 +1256,7 @@ def _conversation_path(workspace: str, conversation_id: str, agent: str) -> Path
 def _conversation_entries(path: Path, agent: str) -> Iterator[Optional[Dict[str, Any]]]:
     """Read the provider stream once. None marks a malformed JSON line."""
     extract = _READ_EXTRACTORS[agent]
-    claude = _ClaudeHistory() if agent == "claude" else None
+    history = _ClaudeHistory() if agent == "claude" else _CodexHistory()
     try:
         fh = path.open("r", encoding="utf-8", errors="replace")
     except OSError as e:
@@ -1121,8 +1277,12 @@ def _conversation_entries(path: Path, agent: str) -> Iterator[Optional[Dict[str,
                 continue
             if not isinstance(obj, dict):
                 continue
-            if claude is not None and obj.get("type") == "user" and not obj.get("isCompactSummary"):
-                yield from claude.read(obj)
+            if agent == "codex":
+                yield from history.read(obj)
+                if not _codex_user_response(obj):
+                    yield from extract(obj)
+            elif obj.get("type") == "user" and not obj.get("isCompactSummary"):
+                yield from history.read(obj)
                 msg = obj.get("message")
                 content = msg.get("content") if isinstance(msg, dict) else None
                 if isinstance(content, list):
