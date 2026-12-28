@@ -131,9 +131,23 @@ acceptance 块删除 upgrade 及其覆盖授权字段，改为 migration 对象�
 ### Windows 迁移基线
 
 - 工作流在构建前分页查询 Wifabric/AISC 的已发布版本，将版本到官方安装器 SHA256 的映射写入候选清单并随清单摘要核验。只读取非草稿正式版和 Preview。无唯一对应安装器或无可信摘要时记录空值。下载地址固定为该仓库 `v<版本>` 发布下的 `AISC-Workbench-<版本>-setup.exe`。查询失败阻断，不能用报告自行声明的基线替代。
-- 较高版本取可核验的最小较高版本，同一主次补丁版本按 internal、Preview、正式版递增，预览编号按数字比较。higher_version 缺失时保留 reject_downgrade 为 NOT RUN 并阻断，禁止临时构建、改注册版本或拿低版安装结果替代。异目录和降级分别检查静默拒绝、交互取消及前后快照。仅在一次性 Windows Actions 运行器执行。
+- [D-184](../../docs/plans/2.2.3-dev-plans/DECISION.md#L579) 要求每包检查异目录。内部、Preview、正式版都将真实降级留给独立配对。保留可核验的最小较高版本为 higher_version，无可用高版时该字段为 null。延期项 reject_downgrade 和迁移报告 status、first_status 保留 NOT RUN，not_run.reject_downgrade 分别写 `deferred to Preview` 或 `deferred to Preview without a verified higher release`。汇总时原样保留 not_run 对象和迁移分项。其余必验项全部通过且仅此项按阶段延后，迁移命令和候选 CI 才可通过。原始高版实测结果继续按原判据复算，旧式缺项不能重新解释为延期。
 - 适用的前序 Preview 取同系列最近已发布的较低编号，正式版取同系列最新预览。previous_preview 字段写实际前序版本。无适用前序时写 NOT RUN，previous_reason 写 `no applicable published preview`。后续预览缺前序、前序摘要不可信、迁移未完成或转入手动卸载均阻断。baseline_sha256 记录两条固定基线及所选动态基线的摘要。
 - 原 internal.542 等历史记录用各自归档的提交和原始清单回放，保留原判。旧九项报告不能用于当前门禁。未完成的同包或桌面检查仍须独立补验。
+
+### Preview V04、V12 独立降级验证
+
+已有两份可核验的发布记录且主开发选定配对后，从 Wifabric/AISC 的 [NSIS installer build](../../.github/workflows/nsis-installer.yml) 指定 develop。仅获执行授权后分派。两个版本不带 v，均为空会运行常规构建，只填一项会阻断。非默认分支的工作流参数可用以下命令传给已登记的工作流。
+
+~~~powershell
+gh workflow run nsis-installer.yml --repo Wifabric/AISC --ref develop -f lower=2.2.3-preview.1 -f higher=2.2.3-preview.2
+~~~
+
+配对任务只读官方发布目录，在一次性 Windows 运行器安装 higher，使用 lower 检查 /S、/P、/UPDATE 拒绝码 49 与交互取消前后的文件、注册表、PATH、工作区数据和外部项目。它只证明 lower 安装器的行为。禁止临时构建或改注册版本替代。缺少已发布安装器或摘要时记录 NOT RUN 和原因，下载、校验、安装、准备、检查失败均保留 FAIL 及失败步骤。配对任务不构建、不发布。
+
+核对工作流提交、运行编号和轮次，下载 preview-pair-轮次 中的 preview-pair.json。分别对照官方发布页核对两包版本、来源及 SHA256，确认 reject_downgrade、first_status、status 均为 PASS，且工作流实际执行成功。保留每次运行结果和中英文桌面实测，另附到 V04、V12。最新 Preview 可作为 lower 或 higher，若作为 higher，lower 的摘要还须与构建时的发布清单一致。 若最新包用作 higher，仅验证它作为已安装基线的场景，不能把它的降级保护记为 PASS。工作流只认 run_attempt 为 1 的首测，重跑将另存实际 status，first_status 留空且不能通过。已知存在可核验的较高版本或适用前序时禁止 no-pair 裁定。
+
+Preview 延期后，candidate.py --reports 会保留 BLOCKED，收尾由 status.py 核对。保持原包清单、七份报告和 not_run 原样。在 acceptance 块写入 pair_sha256（独立配对报告的 SHA256）和 downgrade_decision（专项裁定编号），将配对原件追加到 status.py 和 release-final.py 的 --reports 末尾。专项记录格式为 `decision|D-N|downgrade|最新Preview版本|主开发|最新安装器摘要:配对报告摘要|原话`，同节另用「」保留原话。若确无可用配对，仅经主开发另裁方可改用 `最新安装器摘要:no-pair`，不填 pair_sha256，只传七份报告。实际失败不得改报无配对。普通 accept 仍须独立签收。
 
 内部候选的 Recovery 必须传入 -FreshReport 指向同包 Fresh 输出的 guest.json。缺少身份字段的历史记录须重新首装验证。执行前重新比对安装器、提交、运行轮次、清单、自有资源和程序摘要，不能用同版本的另一轮构建代替。
 

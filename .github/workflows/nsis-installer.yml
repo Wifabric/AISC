@@ -15,6 +15,15 @@ name: NSIS installer build
 
 on:
   workflow_dispatch:
+    inputs:
+      lower:
+        description: Optional pairing only. Published Preview installer to check (e.g. 2.2.3-preview.1)
+        required: false
+        type: string
+      higher:
+        description: Optional pairing only. Published higher baseline to install (e.g. 2.2.3-preview.2)
+        required: false
+        type: string
   push:
     tags:
       # D-8: a v* tag publishes a (pre)release carrying the Workbench NSIS.
@@ -24,9 +33,46 @@ permissions:
   contents: read
 
 jobs:
+  preview-pair:
+    if: github.event_name == 'workflow_dispatch' && (inputs.lower != '' || inputs.higher != '')
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Require both pairing inputs and trusted branch
+        if: github.repository != 'Wifabric/AISC' || github.ref != 'refs/heads/develop' || inputs.lower == '' || inputs.higher == ''
+        shell: pwsh
+        run: throw 'Preview pairing needs both versions on Wifabric/AISC develop.'
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Collect published digests before running installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/acceptance/release_baselines.py "$env:RUNNER_TEMP/releases.json"
+      - name: Install higher release and check lower Preview refusal
+        shell: pwsh
+        env:
+          LOWER: ${{ inputs.lower }}
+          HIGHER: ${{ inputs.higher }}
+        run: |
+          python -m pip install pywin32 psutil
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/acceptance/migration.py --preview-pair "$env:LOWER" "$env:HIGHER" "$env:RUNNER_TEMP/releases.json" evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: preview-pair-${{ github.run_attempt }}
+          path: evidence/preview-pair.json
+          if-no-files-found: error
+
   nsis:
     name: NSIS installer (windows x86_64)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch' && inputs.lower == '' && inputs.higher == '' || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-2022
     outputs:
       manifest_sha256: ${{ steps.seal.outputs.manifest_sha256 }}

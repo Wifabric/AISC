@@ -42,3 +42,22 @@ def test_never_substitute_drafts_internals_or_unrelated_previews(target, previou
 def test_missing_or_unverifiable_latest_predecessor_blocks(pages):
     with pytest.raises(ValueError):
         select("2.2.3-preview.3", pages)
+
+
+def test_preview_pair_binds_two_published_installers_and_rejects_fake_targets():
+    api = runpy.run_path(str(Path("scripts/acceptance/release_baselines.py")))
+    low, high = "2.2.3-preview.2", "2.2.3-preview.10"
+    catalog = api["catalog"]([[release(low), release(high, "b"), release("2.2.3", draft=True)]])
+    pair = api["preview_pair"]
+    assert pair(low, high, catalog) == {low: "a"*64, high: "b"*64}
+    with pytest.raises(api["PairUnavailable"]):
+        pair(low, "2.2.3", catalog)
+    for lower, higher, inventory in [
+        (high, low, catalog), (low, low, catalog), (low, "2.2.3", catalog),
+        (low, high, {low: None, high: "b"*64}), (low, high, {low: "a"*64, high: "a"*64}),
+        (low, high, {low: "a"*64, high: "invalid"}), ("2.2.3-internal.7", high, catalog),
+        ("https://example.invalid/setup.exe", high, catalog),
+        (low, "../bad", catalog), (low, high + "; echo 1", catalog),
+    ]:
+        with pytest.raises(ValueError):
+            pair(lower, higher, inventory)

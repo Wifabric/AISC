@@ -14,23 +14,28 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/nsis-installer.yml").read_text("utf8"))
 
 
-@pytest.mark.parametrize("event,ref,build,publish", [
-    ("workflow_dispatch", "refs/heads/version", True, False),
-    ("workflow_dispatch", "refs/tags/v2.2.3", True, False),
-    ("push", "refs/tags/v2.2.3", True, True),
-    ("push", "refs/heads/v2", False, False),
+@pytest.mark.parametrize("event,ref,lower,higher,build,publish", [
+    ("workflow_dispatch", "refs/heads/version", "", "", True, False),
+    ("workflow_dispatch", "refs/tags/v2.2.3", "", "", True, False),
+    ("workflow_dispatch", "refs/heads/develop", "preview.1", "preview.2", False, False),
+    ("workflow_dispatch", "refs/heads/version", "preview.1", "", False, False),
+    ("workflow_dispatch", "refs/heads/develop", "", "preview.2", False, False),
+    ("push", "refs/tags/v2.2.3", "", "", True, True),
+    ("push", "refs/heads/v2", "", "", False, False),
 ])
-def test_candidate_permissions_and_event_routing(event, ref, build, publish):
+def test_candidate_permissions_and_event_routing(event, ref, lower, higher, build, publish):
     jobs = WORKFLOW["jobs"]
     assert "workflow_dispatch" in WORKFLOW[True]
     assert jobs["release"]["needs"] == "nsis"
     assert WORKFLOW["permissions"] == {"contents": "read"}
     assert {name for name, job in jobs.items()
             if job.get("permissions", {}).get("contents") == "write"} == {"release"}
-    # Evaluate the two permitted predicates only. Never execute arbitrary YAML.
+    # Evaluate the permitted predicates only. Never execute arbitrary YAML.
     predicates = {
         "github.event_name == 'workflow_dispatch'": event == "workflow_dispatch",
         "github.event_name == 'push'": event == "push",
+        "inputs.lower == ''": not lower,
+        "inputs.higher == ''": not higher,
         "startsWith(github.ref, 'refs/tags/v')": ref.lower().startswith("refs/tags/v"),
     }
     for name, expected in (("nsis", build), ("release", publish)):
@@ -158,7 +163,7 @@ def test_both_build_paths_validate_same_download_before_acceptance_or_release():
     assert "candidate.json" in steps[upload]["with"]["path"]
     assert steps[upload]["with"]["name"] == steps[download]["with"]["name"]
     assert not any("continue-on-error" in s or "if" in s for s in steps[:verify + 1])
-    for job in jobs.values():
+    for job in (jobs["nsis"], jobs["release"]):
         script = next(s["run"] for s in job["steps"] if "nsis-candidate.py verify" in s.get("run", ""))
         assert "--manifest-sha256" in script and "--commit" in script
     release = str(jobs["release"]["steps"])
@@ -189,11 +194,31 @@ def test_empty_manifest_digest_cannot_disable_download_check(tmp_path, staged):
     candidate(tmp_path, "verify", staged, "--manifest-sha256", "", error="manifest digest")
 
 
-def test_migration_refuses_developer_machine(tmp_path):
-    run = subprocess.run([sys.executable, "scripts/acceptance/migration.py", tmp_path, tmp_path / "out"],
+@pytest.mark.parametrize("args", [[], ["--preview-pair", "2.2.3-preview.1", "2.2.3-preview.2"]])
+def test_migration_refuses_developer_machine(tmp_path, args):
+    run = subprocess.run([sys.executable, "scripts/acceptance/migration.py", *args, tmp_path, tmp_path / "out"],
                          env={**os.environ, "GITHUB_ACTIONS": "false"}, capture_output=True, text=True)
     assert run.returncode and "disposable" in run.stderr
     assert not (tmp_path / "out").exists()
+
+
+def test_preview_pair_is_a_separate_read_only_windows_check():
+    inputs = WORKFLOW[True]["workflow_dispatch"]["inputs"]
+    assert set(inputs) == {"lower", "higher"} and not any(v.get("required") for v in inputs.values())
+    job = WORKFLOW["jobs"]["preview-pair"]
+    assert job["if"] == "github.event_name == 'workflow_dispatch' && (inputs.lower != '' || inputs.higher != '')"
+    assert "permissions" not in job and job["runs-on"] == "windows-2022"
+    steps = job["steps"]
+    assert steps[0]["if"] == ("github.repository != 'Wifabric/AISC' || github.ref != 'refs/heads/develop'"
+                             " || inputs.lower == '' || inputs.higher == ''")
+    assert "throw" in steps[0]["run"] and not steps[0].get("continue-on-error")
+    assert steps[1]["with"] == {"ref": "${{ github.sha }}", "persist-credentials": False}
+    query, = [s for s in steps if "release_baselines.py" in s.get("run", "")]
+    probe, = [s for s in steps if "migration.py --preview-pair" in s.get("run", "")]
+    assert steps.index(query) < steps.index(probe)
+    assert "GH_TOKEN" in query["env"] and "GH_TOKEN" not in probe["env"]
+    assert "${{" not in probe["run"] and "$env:LOWER" in probe["run"] and "$env:HIGHER" in probe["run"]
+    assert steps[-1]["if"] == "always()" and steps[-1]["uses"].startswith("actions/upload-artifact@")
 
 def test_release_inventory_locked_before_build_and_retained_on_download(tmp_path, staged):
     inventory = tmp_path / "releases.json"

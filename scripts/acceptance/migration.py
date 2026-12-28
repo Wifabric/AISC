@@ -18,8 +18,8 @@ import winreg
 from collect_evidence import verify_install
 from installation_probes import check_refusal
 from nsis_dialogs import cancel_installed, remove, startup
-from release_baselines import FIXED, REPO, asset, select
-from status import migration_cases
+from release_baselines import FIXED, REPO, PairUnavailable, asset, preview_pair, select
+from status import downgrade_deferral, migration_cases, migration_passed, unique_fields
 
 LOCAL = Path(os.environ["LOCALAPPDATA"])
 APP = LOCAL / "AISC Workbench"
@@ -126,14 +126,15 @@ def removed(samples):
     retained(samples)
 
 
-def replace_with_baseline(setup, report, samples, baseline):
+def download(baseline, digests):
     name = asset(baseline)
     path = TEMP / name
     urllib.request.urlretrieve(f"https://github.com/{REPO}/releases/download/v{baseline}/{name}", path)
-    expected = report["baseline_sha256"][baseline]
-    require(digest(path) == expected, "baseline SHA256 mismatch")
-    remove(setup, report["install"]["version"])
-    removed(samples)
+    require(digest(path) == digests[baseline], "baseline SHA256 mismatch")
+    return path
+
+
+def install_baseline(path, baseline):
     silent(path)
     require(registry(UNINSTALL)["DisplayVersion"][0] == baseline, "wrong registered version")
     if baseline not in FIXED:
@@ -141,6 +142,13 @@ def replace_with_baseline(setup, report, samples, baseline):
             ["pwsh", "-NoProfile", "-File", Path(__file__).with_name("verify-install.ps1"), APP],
             timeout=60))
         require(windows == {"registry": baseline, "product": baseline}, "wrong installed product")
+
+
+def replace_with_baseline(setup, report, samples, baseline):
+    path = download(baseline, report["baseline_sha256"])
+    remove(setup, report["install"]["version"])
+    removed(samples)
+    install_baseline(path, baseline)
     retained(samples)
 
 
@@ -148,10 +156,14 @@ def run_probe(command):
     return subprocess.run(command, timeout=300).returncode
 
 
-def exercise(setup, manifest, report, step, previous, higher):
-    version = report["install"]["version"]
+def require_clean_runner():
     require(not ALTERNATE.exists() and not APP.exists() and not DATA.exists() and registry(PRODUCT) is None
             and registry(UNINSTALL) is None and not PROJECT.exists(), "runner already in use")
+
+
+def exercise(setup, manifest, report, step, previous, higher):
+    version = report["install"]["version"]
+    require_clean_runner()
     step("fresh")
     install(setup, manifest, report["install"])
     require(not DATA.exists(), "fresh install or probes changed user data")
@@ -220,13 +232,8 @@ def exercise(setup, manifest, report, step, previous, higher):
         require(b"migration retention probe" in restored, "cannot read restored conversation")
         report["completed_baselines"].append(baseline)
 
-    if higher:
-        step("reject_downgrade")
-        replace_with_baseline(setup, report, samples, higher)
-        check_refusal(setup, higher, APP, snapshot, run_probe, cancel_installed)
-    else:
-        report["not_run"] = {"reject_downgrade": "no verified higher release"}
-        print("reject_downgrade NOT RUN: no verified higher release", flush=True)
+    report["not_run"] = downgrade_deferral(higher)
+    print("reject_downgrade NOT RUN:", report["not_run"]["reject_downgrade"], flush=True)
 
 
 def main(directory, evidence):
@@ -265,8 +272,51 @@ def main(directory, evidence):
     report["checks"] = [dict(case=k, status=v) for k, v in checks.items()]
     report["first_status"] = report["status"] = next(s for s in ("FAIL", "NOT RUN", "PASS") if s in checks.values())
     (evidence / "migration.json").write_text(json.dumps(report, indent=2), encoding="utf8")
-    return int(report["status"] != "PASS")
+    return int(not migration_passed(checks, previous, higher, report.get("not_run")))
+
+
+def run_pair(lower, higher, inventory, evidence):
+    evidence.mkdir()
+    report = dict(suite="preview_pair", repository=REPO, commit=os.environ["GITHUB_SHA"],
+                  run_id=os.environ["GITHUB_RUN_ID"], run_attempt=os.environ["GITHUB_RUN_ATTEMPT"],
+                  lower_version=lower, higher_version=higher, reject_downgrade="NOT RUN")
+    stage = "runner"
+    outcome = "FAIL"
+    try:
+        require(os.environ["GITHUB_REPOSITORY"] == REPO and os.environ["GITHUB_REF"] == "refs/heads/develop"
+                and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch", "unexpected Preview pairing context")
+        require_clean_runner()
+        stage = "inventory"
+        releases = json.loads(inventory.read_bytes(), object_pairs_hook=unique_fields)
+        digests = preview_pair(lower, higher, releases)
+        report["baseline_sha256"] = digests
+        stage = "download_higher"
+        installed = download(higher, digests)
+        stage = "install_higher"
+        install_baseline(installed, higher)
+        stage = "seed"
+        samples = seed()
+        stage = "download_lower"
+        setup = download(lower, digests)
+        stage = "reject_downgrade"
+        report["reject_downgrade"] = "FAIL"
+        check_refusal(setup, higher, APP, snapshot, run_probe, cancel_installed)
+        retained(samples)
+        outcome = report["reject_downgrade"] = "PASS"
+    except PairUnavailable:
+        report["not_run"] = {"reject_downgrade": "missing published installer or SHA256"}
+        outcome = "NOT RUN"
+    except Exception as error:
+        report.update(error=type(error).__name__, failed_stage=stage)
+        print(stage, type(error).__name__, file=sys.stderr)
+    report["status"] = outcome
+    report["first_status"] = outcome if report["run_attempt"] == "1" else None
+    (evidence / "preview-pair.json").write_text(json.dumps(report, indent=2), encoding="utf8")
+    return int(report["first_status"] != "PASS")
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--preview-pair"]:
+        _, _, lower, higher, inventory, evidence = sys.argv
+        sys.exit(run_pair(lower, higher, Path(inventory), Path(evidence)))
     sys.exit(main(Path(sys.argv[1]).resolve(), Path(sys.argv[2])))

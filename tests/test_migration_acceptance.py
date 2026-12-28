@@ -3,6 +3,8 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import subprocess
+import sys
 
 import pytest
 
@@ -187,6 +189,98 @@ def test_release_replays_all_seven_reports_and_requires_signoff(tmp_path, replay
 
 
 
+def test_deferred_preview_needs_an_independent_pair_or_specific_no_pair_decision(tmp_path, replay):
+    record, full, report, manual = replay
+    version = record["version"]
+    report.update(status="NOT RUN", first_status="NOT RUN", not_run={"reject_downgrade": "deferred to Preview"})
+    next(c for c in report["checks"] if c["case"] == "reject_downgrade")["status"] = "NOT RUN"
+    record.update(release_decision="D-1", decision="ACCEPTED", decision_id="D-2",
+                  migration={**dict.fromkeys(STEPS, "PASS"), "reject_downgrade": "NOT RUN"},
+                  first_status="PASS", intervened=False, not_run=report["not_run"])
+    plan = tmp_path / "2.2.3-dev-plans"
+    plan.mkdir()
+    manifest = tmp_path / "candidate.json"
+    inventory = {k: record[k] for k in ("run_id", "run_attempt", "cli_version", "commit", "releases")}
+    inventory.update(workbench_version=version, installer_sha256=record["sha256"])
+    manifest.write_text(json.dumps(inventory))
+    (plan / "README.md").write_text("**状态：阶段 4**\n**最新验收** [preview.1 · ACCEPTED](preview1.md)", encoding="utf8")
+    paths = []
+    for i, item in enumerate([full, report, manual, *(desktop(record, r, recovery) for r in ("DOM", "WebGL")
+                                                     for recovery in (False, True))]):
+        paths.append(tmp_path / f"report{i}.json")
+        paths[-1].write_text(json.dumps(item))
+
+    def check(pair=None):
+        if pair:
+            record["pair_sha256"] = hashlib.sha256(pair.read_bytes()).hexdigest()
+        (plan / "DECISION.md").write_text(
+            f"### D-1\n「发布」\ndecision|D-1|publish|{version}|主开发|develop|发布\n"
+            f"### D-2\n「签收」\ndecision|D-2|accept|{version}|主开发|{record['sha256']}|签收\n"
+            f"### D-3\n「核对」\ndecision|D-3|downgrade|{version}|主开发|{record['sha256']}:"
+            f"{record.get('pair_sha256', 'no-pair')}|核对\n", encoding="utf8")
+        (plan / "preview1.md").write_text(f"<!-- acceptance\n{json.dumps(record)}\n-->", encoding="utf8")
+        return status["check"](plan, paths + ([pair] if pair else []), manifest=manifest,
+                               manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())
+
+    with pytest.raises(ValueError):
+        check()
+    record["downgrade_decision"] = "D-3"
+    with pytest.raises(ValueError, match="known"):
+        check()
+    pair = tmp_path / "preview-pair.json"
+    result = dict(suite="preview_pair", repository="Wifabric/AISC", run_id="456", run_attempt="1",
+                  commit="d"*40, lower_version=version, higher_version="2.2.4",
+                  baseline_sha256={version: record["sha256"], "2.2.4": "d"*64},
+                  reject_downgrade="PASS", first_status="PASS", status="PASS")
+    pair.write_text(json.dumps(result))
+    assert check(pair) == "ACCEPTED"
+    with pytest.raises(ValueError):
+        check()
+    for change in (dict(first_status="FAIL"), dict(status="NOT RUN"), dict(reject_downgrade="FAIL"),
+                   dict(run_id=""), dict(error="error"), dict(commit=""), dict(repository="unknown"),
+                   dict(intervened=True), dict(failed_stage="seed"), dict(run_attempt="2"),
+                   dict(baseline_sha256={version: "0"*64, "2.2.4": "d"*64})):
+        pair.write_text(json.dumps(dict(result, **change)))
+        with pytest.raises(ValueError):
+            check(pair)
+
+    del record["pair_sha256"]
+    record["releases"] = inventory["releases"] = {"2.2.2": report["baseline_sha256"]["2.2.2"]}
+    manifest.write_text(json.dumps(inventory))
+    del report["baseline_sha256"]["2.2.4"]
+    report["higher_version"] = None
+    report["not_run"]["reject_downgrade"] = "deferred to Preview without a verified higher release"
+    paths[1].write_text(json.dumps(report))
+    assert check() == "ACCEPTED"
+
+
+def test_latest_preview_as_installed_baseline_must_match_both_digests(tmp_path):
+    low, high = "2.2.3-preview.1", "2.2.3-preview.2"
+    report = dict(suite="preview_pair", repository="Wifabric/AISC", run_id="456", run_attempt="1",
+                  commit="d"*40, lower_version=low, higher_version=high,
+                  baseline_sha256={low: "c"*64, high: "d"*64},
+                  reject_downgrade="PASS", first_status="PASS", status="PASS")
+    path = tmp_path / "preview-pair.json"
+    path.write_text(json.dumps(report))
+    record = dict(version=high, sha256="d"*64, releases={low: "c"*64},
+                  pair_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    status["verify_pair"](record, path)
+    record.update(migration={**dict.fromkeys(STEPS, "PASS"), "reject_downgrade": "NOT RUN",
+                             "previous_preview": "PASS"}, run_id="123", run_attempt="1", cli_version="0.4.0",
+                  not_run={"reject_downgrade": "deferred to Preview without a verified higher release"},
+                  downgrade_decision="D-3")
+    del record["pair_sha256"]
+    with pytest.raises(ValueError, match="known"):
+        status["complete_evidence"](record, tmp_path)
+    with pytest.raises(ValueError, match="digest"):
+        status["complete_evidence"](dict(record, pair_sha256="no-pair"), tmp_path)
+    record["pair_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for change in (dict(releases={}), dict(releases={low: "a"*64}), dict(sha256="e"*64),
+                   dict(pair_sha256="f"*64), dict(version="2.2.3-preview.3")):
+        with pytest.raises(ValueError):
+            status["verify_pair"](dict(record, **change), path)
+
+
 @pytest.mark.parametrize("key", ["sha256", "commit"])
 def test_blank_identity_cannot_bind_reports(replay, key):
     record, *reports = replay
@@ -215,8 +309,6 @@ def test_first_failure_cannot_be_hidden_by_supporting_retest(replay):
 
 
 def test_internal_gate_without_preview_cannot_skip_or_promote_checks(tmp_path, replay):
-    import subprocess
-    import sys
     _, _, report, _ = replay
     exe = tmp_path / "sample-setup.exe"
     exe.write_bytes(b"sample")
@@ -252,6 +344,12 @@ def test_internal_gate_without_preview_cannot_skip_or_promote_checks(tmp_path, r
     result = json.loads(subprocess.check_output(command))
     assert result["evidence"] == "PASS" and result["decision"] == "PENDING"
     assert subprocess.run(command[:-1]).returncode != 0
+    report.update(first_status="NOT RUN", status="NOT RUN", not_run={"reject_downgrade": "deferred to Preview"})
+    next(c for c in report["checks"] if c["case"] == "reject_downgrade")["status"] = "NOT RUN"
+    summary = json.loads(check(True))
+    assert summary["migration"]["reject_downgrade"] == "NOT RUN"
+    assert summary["not_run"] == report["not_run"]
+    assert json.loads(subprocess.check_output(command))["evidence"] == "PASS"
     report["completed_baselines"].pop()
     check(False)
     report["completed_baselines"].append("2.2.2")
@@ -260,7 +358,7 @@ def test_internal_gate_without_preview_cannot_skip_or_promote_checks(tmp_path, r
     report["cli_version"] = "0.3.2"
     report["first_status"] = "FAIL"
     check(False)
-    report["first_status"] = "PASS"
+    report["first_status"] = "NOT RUN"
     report["run_attempt"] = "2"
     check(False)
     report["run_attempt"] = "1"
@@ -269,6 +367,44 @@ def test_internal_gate_without_preview_cannot_skip_or_promote_checks(tmp_path, r
     report["install"]["sha256"] = manifest["installer_sha256"]
     report["checks"].pop()
     check(False)
+
+def test_first_preview_ci_retains_unpaired_downgrade_without_claiming_full_acceptance(tmp_path, replay):
+    record, _, report, _ = replay
+    exe = tmp_path / "sample-setup.exe"
+    exe.write_bytes(b"sample")
+    record["sha256"] = report["install"]["sha256"] = hashlib.sha256(exe.read_bytes()).hexdigest()
+    record["releases"] = {"2.2.2": report["baseline_sha256"]["2.2.2"]}
+    manifest = {key: record[key] for key in ("commit", "cli_version", "run_id", "run_attempt", "releases")}
+    manifest.update(workbench_version=record["version"], installer=exe.name, installer_sha256=record["sha256"])
+    (tmp_path / "candidate.json").write_text(json.dumps(manifest))
+    del report["baseline_sha256"]["2.2.4"]
+    report.update(higher_version=None, first_status="NOT RUN", status="NOT RUN",
+                  not_run={"reject_downgrade": "deferred to Preview without a verified higher release"})
+    next(c for c in report["checks"] if c["case"] == "reject_downgrade")["status"] = "NOT RUN"
+    path = tmp_path / "migration.json"
+    path.write_text(json.dumps(report))
+    summary = json.loads(subprocess.check_output([sys.executable, "scripts/acceptance/candidate.py", tmp_path, path]))
+    assert summary["ci"] == "PASS"
+    assert summary["migration"]["reject_downgrade"] == "NOT RUN"
+    assert summary["not_run"] == report["not_run"]
+    evidence = dict(record, migration=summary["migration"], first_status="PASS", intervened=False)
+    assert status["summarize"](evidence) == "BLOCKED"
+    assert status["summarize"](dict(evidence, not_run=summary["not_run"])) == "BLOCKED"
+
+
+@pytest.mark.parametrize("version", ["2.2.3-preview.1", "2.2.3"])
+def test_defer_even_with_a_higher_release_without_faking_preview_signoff(replay, version):
+    record, full, report, manual = replay
+    record["version"] = version
+    for item in (full, report, manual):
+        item["install"]["version"] = version
+    report["completed_baselines"][0] = version
+    report.update(status="NOT RUN", first_status="NOT RUN", not_run={"reject_downgrade": "deferred to Preview"})
+    next(c for c in report["checks"] if c["case"] == "reject_downgrade")["status"] = "NOT RUN"
+    result = status["from_reports"](*replay)
+    assert result["migration"]["reject_downgrade"] == "NOT RUN"
+    assert status["summarize"](dict(result, desktop="PASS", recovery="PASS")) == "BLOCKED"
+
 
 def test_verified_higher_release_required_even_when_other_checks_pass(replay):
     record, _, report, _ = replay
@@ -279,9 +415,21 @@ def test_verified_higher_release_required_even_when_other_checks_pass(replay):
         status["from_reports"](*replay)
     report["first_status"] = report["status"] = "NOT RUN"
     next(c for c in report["checks"] if c["case"] == "reject_downgrade")["status"] = "NOT RUN"
+    with pytest.raises(ValueError, match="deferral"):
+        status["from_reports"](*replay)
+    report["not_run"] = {"reject_downgrade": "no verified higher release"}
+    with pytest.raises(ValueError, match="deferral"):  # Earlier D-181 CI failure stays blocked.
+        status["from_reports"](*replay)
+    report["not_run"] = {"reject_downgrade": "deferred to Preview without a verified higher release"}
     result = status["from_reports"](*replay)
     assert result["migration"]["reject_downgrade"] == "NOT RUN"
+    assert result["not_run"] == report["not_run"]
     assert status["summarize"](result) == "BLOCKED"
+    for change in (dict(completed_baselines=[]), dict(error="RuntimeError"), dict(errors=["error"]),
+                   dict(not_run={"reject_downgrade": "deferred to Preview"}), dict(not_run={}),
+                   dict(not_run={**report["not_run"], "alternate_directory": "unavailable"})):
+        with pytest.raises(ValueError):
+            status["from_reports"](record, replay[1], dict(report, **change), replay[3])
 
 
 @pytest.mark.parametrize("version", ["2.2.3-preview.3", "2.2.3"])
@@ -324,7 +472,8 @@ def test_missing_higher_cannot_mask_missing_previous(replay):
     for item in (full, report, manual):
         item["install"]["version"] = "2.2.3"
     report.update(previous_preview="2.2.3-preview.1", previous_reason=None, higher_version=None,
-                  status="NOT RUN", first_status="NOT RUN")
+                  status="NOT RUN", first_status="NOT RUN",
+                  not_run={"reject_downgrade": "deferred to Preview without a verified higher release"})
     report["completed_baselines"][0] = "2.2.3"
     report["baseline_sha256"]["2.2.3-preview.1"] = report["baseline_sha256"].pop("2.2.4")
     report["checks"].append(dict(case="previous_preview", status="PASS"))

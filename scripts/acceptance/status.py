@@ -35,12 +35,37 @@ def migration_cases(previous):
     return MIGRATION + (("previous_preview",) if previous else ())
 
 
-def complete_evidence(record):
+def downgrade_deferral(higher):
+    reason = "deferred to Preview" if higher else "deferred to Preview without a verified higher release"
+    return {"reject_downgrade": reason}
+
+
+def migration_passed(results, previous, higher, not_run):
+    expected = dict.fromkeys(migration_cases(previous), "PASS")
+    if higher and results == expected:
+        return not_run is None  # Retain an actual run against a verified baseline.
+    expected["reject_downgrade"] = "NOT RUN"
+    return results == expected and not_run == downgrade_deferral(higher)
+
+
+def complete_evidence(record, plan=None):
     if not migration_identity(record):
         return False
-    previous, higher = baselines["select"](record["version"], record.get("releases"))
-    return (higher is not None and record.get("migration") == dict.fromkeys(migration_cases(previous), "PASS")
-            and all(record.get(k) == "PASS" for k in ("fresh", "automation", "desktop", "manual", "recovery", "first_status"))
+    version = record["version"]
+    previous, higher = baselines["select"](version, record.get("releases"))
+    results = record.get("migration")
+    if not migration_passed(results, previous, higher, record.get("not_run")):
+        return False
+    if results["reject_downgrade"] == "NOT RUN" and baselines["order"](version).channel != baselines["Channel"].INTERNAL:
+        if not plan or not record.get("downgrade_decision"):
+            return False
+        if "pair_sha256" not in record and (higher or previous):
+            raise ValueError("cannot waive a known Preview pair as unavailable")
+        if "pair_sha256" in record and not re.fullmatch("[0-9a-f]{64}", record["pair_sha256"]):
+            raise ValueError("invalid pair digest")
+        scope = record["sha256"] + ":" + record.get("pair_sha256", "no-pair")
+        require_decision(plan, record["downgrade_decision"], "downgrade", version, scope)
+    return (all(record.get(k) == "PASS" for k in ("fresh", "automation", "desktop", "manual", "recovery", "first_status"))
             and record.get("intervention") == "none" and record.get("intervened") is False)
 
 
@@ -74,7 +99,7 @@ def summarize(record, plan=None):
         scope = f"{record['sha256']}:{item}:{record[item]}"
         require_decision(plan, ref, "waive", record["version"], scope)
     blocked = bool(blockers - waivers.keys()) or record["intervention"] != "none"
-    if modern and (not complete_evidence(record) or blockers):
+    if modern and (not complete_evidence(record, plan) or blockers):
         return "BLOCKED"
     if blocked or record["decision"] == "REJECTED":
         return "BLOCKED"
@@ -163,7 +188,13 @@ def suite_results(reports, suite, expected, record):
         if report.get("previous_preview") != (previous or "NOT RUN") or report.get("previous_reason") != (
                 None if previous else "no applicable published preview"):
             raise ValueError("previous preview identity mismatch")
-        if ((overall == "PASS" or results.get("previous_preview") == "PASS")
+        if (overall == "NOT RUN" and (not higher or "not_run" in report)
+                and report.get("not_run") != downgrade_deferral(higher)):
+            raise ValueError("invalid downgrade deferral")
+        passed = migration_passed(results, previous, higher, report.get("not_run"))
+        if passed and ("error" in report or "errors" in report):
+            raise ValueError("unexpected migration error")
+        if ((passed or results.get("previous_preview") == "PASS")
                 and report.get("completed_baselines") != targets):
             raise ValueError("incomplete migration baselines")
     return results
@@ -181,6 +212,10 @@ def from_reports(record, automated, *reports_in):
         migration = suite_results(reports_in, "migration", None, record)
         manual = suite_results(reports_in, "manual", ("maintainer",), record)
         record = dict(record, migration=migration, fresh=migration["fresh"], manual=manual["maintainer"])
+        record.pop("not_run", None)
+        for report in reports_in:
+            if report.get("suite") == "migration" and "not_run" in report:
+                record["not_run"] = report["not_run"]
         reports_in = tuple(r for r in reports_in if r.get("suite") not in ("migration", "manual"))
     recovery = [r for r in reports_in if r.get("suite") == "recovery"]
     runs = tuple(r for r in reports_in if r.get("suite") != "recovery")
@@ -329,6 +364,28 @@ def verify_release_inventory(record, manifest, expected_sha256):
         raise ValueError("candidate manifest identity or release inventory mismatch")
 
 
+def verify_pair(record, path):
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != record["pair_sha256"]:
+        raise ValueError("unbound Preview pair report")
+    report = json.loads(raw, object_pairs_hook=unique_fields)
+    fields = {"suite", "repository", "commit", "run_id", "run_attempt", "lower_version", "higher_version",
+              "baseline_sha256", "status", "first_status", "reject_downgrade"}
+    if (report.keys() != fields or report["suite"] != "preview_pair" or report["repository"] != baselines["REPO"]
+            or not re.fullmatch("[0-9a-f]{40}", report.get("commit", ""))
+            or not re.fullmatch("[1-9][0-9]*", report["run_id"]) or report["run_attempt"] != "1"
+            or any(report[k] != "PASS" for k in ("status", "first_status", "reject_downgrade"))):
+        raise ValueError("incomplete Preview pair verification")
+    low, high = report["lower_version"], report["higher_version"]
+    digests = baselines["preview_pair"](low, high, report["baseline_sha256"])
+    version = record["version"]
+    if (digests != report["baseline_sha256"] or digests.get(version) != record["sha256"]
+            or (low != version and record["releases"].get(low) != digests[low])
+            or (high in record["releases"] and record["releases"][high] != digests[high])):
+        raise ValueError("Preview pair does not match the verified candidate")
+    print(f"Preview pair: tested installer {low}, installed baseline {high}. Candidate migration unchanged.")
+
+
 def check(plan, reports=None, *, manifest=None, manifest_sha256=None):
     versions = [int(m[1]) for p in plan.glob("preview*.md")
                 if (m := re.fullmatch(r"preview([1-9]\d*)\.md", p.name))]
@@ -374,6 +431,11 @@ def check(plan, reports=None, *, manifest=None, manifest_sha256=None):
     if reports:
         if modern:
             verify_release_inventory(record, manifest, manifest_sha256)
+            if "pair_sha256" in record:
+                if len(reports) != 8 or record.get("migration", {}).get("reject_downgrade") != "NOT RUN":
+                    raise ValueError("expected seven original reports and independent downgrade evidence")
+                *reports, pair = reports
+                verify_pair(record, pair)
         if modern and not 1 <= len(reports) <= 7:
             raise ValueError("expected full and up to six supporting reports")
         if not modern and not 2 <= len(reports) <= 5:

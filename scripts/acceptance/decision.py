@@ -13,7 +13,7 @@ def decision_file(plan):
 
 
 def require_decision(plan, ref, kind, version, scope=None):
-    if kind not in ("batch", "publish", "upgrade", "accept", "close", "waive", "guest", "p01", "p02"):
+    if kind not in ("batch", "publish", "upgrade", "accept", "close", "waive", "guest", "p01", "p02", "downgrade"):
         raise ValueError("unknown decision type")
     if kind in ("p01", "p02"):
         guid = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
@@ -33,6 +33,9 @@ def require_decision(plan, ref, kind, version, scope=None):
         raise ValueError("invalid single-item preview waiver")
     if kind == "accept" and not re.fullmatch("[0-9a-f]{64}", scope):
         raise ValueError("invalid artifact digest")
+    if kind == "downgrade" and ("-preview." not in version or not re.fullmatch(
+            "[0-9a-f]{64}:(?:[0-9a-f]{64}|no-pair)", scope)):
+        raise ValueError("invalid Preview downgrade binding")
     if not re.fullmatch(r"D-[1-9]\d*", ref or ""):
         raise ValueError("invalid decision ID")
     text = decision_file(plan).read_text(encoding="utf8")

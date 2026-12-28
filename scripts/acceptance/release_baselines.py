@@ -85,6 +85,26 @@ def select(target, versions):
     return previous, higher
 
 
+class PairUnavailable(ValueError):
+    """At least one requested release has no published installer digest."""
+
+
+def preview_pair(lower, higher, versions):
+    """Bind a separate Preview run to two published artifacts, never to a rebuilt package."""
+    low, high = order(lower), order(higher)
+    if (low.base < (2, 2, 3) or low.channel != Channel.PREVIEW
+            or high.channel == Channel.INTERNAL or high <= low):
+        raise ValueError("expected a Preview installer and a higher published baseline")
+    selected = {v: versions.get(v) for v in (lower, higher)}
+    if None in selected.values():
+        raise PairUnavailable("missing published installer or SHA256")
+    if not all(isinstance(d, str) and SHA.fullmatch(d) for d in selected.values()):
+        raise ValueError("unverified Preview pair")
+    if selected[lower] == selected[higher]:
+        raise ValueError("identical installer digests")
+    return selected
+
+
 if __name__ == "__main__":
     data = subprocess.check_output(["gh", "api", "--paginate", "--slurp",
                                     f"repos/{REPO}/releases?per_page=100"], timeout=120)
