@@ -152,6 +152,7 @@ export interface ConversationSummary {
 }
 
 export interface ConversationListResult {
+  input_degraded?: boolean;
   schema_version: number;
   conversations: ConversationSummary[];
 }
@@ -214,6 +215,7 @@ export interface ConversationAttachment {
 }
 
 export interface ConversationReadResult {
+  input_degraded?: boolean;
   schema: string;
   conversation_id: string;
   agent: "claude" | "codex";

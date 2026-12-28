@@ -150,6 +150,19 @@ async function mountView() {
 }
 
 describe("WorkRecordsView", () => {
+  it("keeps old titles readable and clears the warning after a compatible list refresh", async () => {
+    const { wrapper, explorer } = await mountView();
+    vi.mocked(conversationList).mockResolvedValueOnce({
+      schema_version: 1, conversations: [provider], input_degraded: true,
+    });
+    await explorer.loadConversations(true);
+    expect(wrapper.text()).toContain("Provider");
+    expect(wrapper.text()).toContain(i18n.global.t("history.viewer.legacy"));
+    await explorer.loadConversations(true);
+    expect(wrapper.text()).not.toContain(i18n.global.t("history.viewer.legacy"));
+    wrapper.unmount();
+  });
+
   it("auto-refreshes on a real-time session push for its workspace (U-1)", async () => {
     const { wrapper } = await mountView();
     const records = useWorkRecordsStore();

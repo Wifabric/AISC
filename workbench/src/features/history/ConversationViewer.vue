@@ -17,6 +17,7 @@ const total = ref(0);
 const start = ref(0);
 const omitted = ref(0);
 const malformed = ref(0);
+const legacyInput = ref(false);
 const openActivities = ref(new Set<number>());
 const openSteps = ref(new Set<number>());
 const loading = ref(false);
@@ -35,10 +36,12 @@ async function loadInitial() {
   const request = ++generation;
   loading.value = true; loadingEarlier.value = false; error.value = "";
   messages.value = []; total.value = 0; start.value = 0; omitted.value = 0; malformed.value = 0;
+  legacyInput.value = false;
   openActivities.value = new Set(); openSteps.value = new Set();
   try {
     const r = await explorer.readConversationPage(cur.conversationId, cur.agent, PAGE);
     if (request !== generation) return;
+    legacyInput.value = !!r.input_degraded;
     messages.value = r.messages; total.value = r.total; start.value = r.start;
     omitted.value = r.omitted_entries ?? 0; malformed.value = r.malformed_lines;
     // A snapshot opens at the beginning of the loaded page; never follows output.
@@ -59,6 +62,7 @@ async function loadEarlier() {
   try {
     const r = await explorer.readConversationPage(cur.conversationId, cur.agent, PAGE, start.value);
     if (request !== generation) return;
+    legacyInput.value ||= !!r.input_degraded;
     messages.value = [...r.messages, ...messages.value]; start.value = r.start;
     await nextTick();
     if (request === generation && el) el.scrollTop = oldTop + el.scrollHeight - oldHeight;
@@ -127,6 +131,7 @@ onBeforeUnmount(() => { generation++; });
             <p v-if="loading" class="cv-note" role="status">{{ t('history.viewer.loading') }}</p>
             <div v-if="error" class="cv-note" role="alert"><p>{{ t('history.viewer.loadFailed') }}: {{ error }}</p><button type="button" @click="start > 0 && messages.length ? loadEarlier() : loadInitial()">{{ t('history.viewer.retry') }}</button></div>
             <p v-if="!loading && !error && !messages.length" class="cv-note">{{ t('history.viewer.empty') }}</p>
+            <p v-if="legacyInput" class="cv-limit" role="status">{{ t('history.viewer.legacy') }}</p>
             <p v-if="omitted || malformed" class="cv-limit" role="status">{{ t('history.viewer.partial', { omitted, malformed }) }}</p>
             <article v-for="turn in turns" :key="turn.id" class="cv-turn" :data-turn="turn.id">
               <section v-if="turn.questions.length" class="cv-question" :aria-label="t('history.viewer.you')">

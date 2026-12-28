@@ -202,6 +202,8 @@ pub struct ConversationSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConversationListResult {
     #[serde(default)]
+    pub input_degraded: bool,
+    #[serde(default)]
     pub conversations: Vec<ConversationSummary>,
 }
 
@@ -265,6 +267,8 @@ pub struct ConversationReadMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConversationReadResult {
     #[serde(default)]
+    pub input_degraded: bool,
+    #[serde(default)]
     pub omitted_entries: u64,
     #[serde(default)]
     pub schema: String,
@@ -284,6 +288,27 @@ pub struct ConversationReadResult {
     pub malformed_lines: u64,
     #[serde(default)]
     pub degraded_reason: Option<String>,
+}
+
+/// Read-only protocol-4 fallback. Use the banner of the session that
+/// returned this response, including after a transport retry.
+pub(crate) fn adapt_conversation_result(
+    banner: &crate::serve::ReadyBanner, op: &str, args: &Value, data: &mut Value,
+) {
+    if op != "cli" || args["argv"][0] != "conversation"
+        || !matches!(args["argv"][1].as_str(), Some("list" | "read"))
+        || banner.capabilities["conversationInput"] == "aisc.conversation-input/v1"
+    {
+        return;
+    }
+    if let Some(map) = data.as_object_mut() {
+        map.insert("input_degraded".into(), Value::Bool(true));
+        if let Some(rows) = map.get_mut("messages").and_then(Value::as_array_mut) {
+            for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+                row.remove("input");
+            }
+        }
+    }
 }
 
 // -- commands --
@@ -511,6 +536,28 @@ pub async fn conversation_export_markdown(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_history_retains_text_and_warns_only_for_the_actual_peer() {
+        use serde_json::json;
+        for cap in [json!(null), json!("aisc.conversation-input/v2"), json!("aisc.conversation-input/v1")] {
+            let banner = crate::serve::ReadyBanner {
+                capabilities: json!({"conversationInput": cap}),
+                ..Default::default()
+            };
+            for command in ["list", "read"] {
+                let args = json!({"argv": ["conversation", command, "--format", "json"]});
+                let mut data = json!({"messages": [{"text":"old", "input": {"future": 1}}],
+                                      "conversations":[{"title":"title"}]});
+                super::adapt_conversation_result(&banner, "cli", &args, &mut data);
+                assert_eq!(data["messages"][0]["text"], "old");
+                assert_eq!(data["conversations"][0]["title"], "title");
+                let legacy = cap != "aisc.conversation-input/v1";
+                assert_eq!(data["input_degraded"] == true, legacy);
+                assert_eq!(data["messages"][0]["input"].is_null(), legacy);
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

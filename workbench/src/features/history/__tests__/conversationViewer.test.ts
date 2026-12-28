@@ -33,6 +33,14 @@ function show(pinia: ReturnType<typeof createPinia>) {
   wrapper = mount(ConversationViewer, { attachTo: document.body, global: { plugins: [pinia, i18n] } });
 }
 describe("Work Record reader", () => {
+  it("warns on a peer without input restoration and keeps its text readable", async () => {
+    const { pinia, read } = setup();
+    read.mockResolvedValue({ ...page("legacy answer"), input_degraded: true });
+    show(pinia); await flushPromises();
+    expect(document.querySelector(".cv-question")?.textContent).toContain("请说明结果");
+    expect(document.querySelector(".cv-limit")?.textContent).toContain(i18n.global.t("history.viewer.legacy"));
+  });
+
   it("renders structured command arguments and output from the same Codex step", async () => {
     const { pinia, read } = setup();
     const data = page("final");
