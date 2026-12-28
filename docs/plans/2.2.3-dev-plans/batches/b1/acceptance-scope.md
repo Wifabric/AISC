@@ -317,6 +317,8 @@ P03 四组实测仍待 P02 通过。D-169 未授权故障注入、卸载或改�
 
 ## 本批剩余清单
 
+**已延期。** [D-189、U-112](../../DECISION.md#L619) 停止执行下列安排，保留各项原有证据和判据。
+
 按以下顺序复用项目既有入口。编号为工作顺序，不新增工单。每组只补缺少的观察结果，完成后在对应 T 号下记录证据、平台、候选、实际结果和主开发核对结论。手测、卸载、清理和故障执行均未在本轮启动。
 
 1. **先审证据。** P10 已复算本地原件，签收时主开发对照 [Actions 运行](https://github.com/Wifabric/AISC/actions/runs/52095072310)与本地摘要，P11 直接引用 D-156。已按候选提交的[迁移脚本](../../../../../scripts/acceptance/migration.py)逐条勾对实际 CI 结果。9/9 指 build、fresh、reject_overwrite、cancel_unchanged、confirm_uninstall、separate_install、data_restore、file_conflict、rollback 九个检查名，不能解读为九组完整环境。脚本与运行记录不符或缺原件时，仅把涉及断言列回待验。
