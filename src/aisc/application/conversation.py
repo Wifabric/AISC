@@ -36,6 +36,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
+from weakref import WeakValueDictionary
 
 from aisc.application.conversation_markdown import (
     _attachment_line, copy_entry, decode_entries, encode_entry,
@@ -1103,11 +1104,19 @@ def _codex_user_response(obj: dict) -> bool:
             and payload.get("type") == "message" and payload.get("role") == "user")
 
 
-@dataclass
-class _CodexPending:
-    entry: dict
-    sources: set[str]
-    message_id: str
+class _PendingInput(dict):
+    """Keep identity while a result or the first-input summary owns this row."""
+
+    __slots__ = ("__weakref__",)
+
+
+class _CodexPending(_PendingInput):
+    __slots__ = ("sources", "message_id")
+
+    def __init__(self, entry, source, message_id):
+        super().__init__(entry)
+        self.sources = {source}
+        self.message_id = message_id
 
 
 def _merge_codex_input(owner: dict, entry: dict) -> None:
@@ -1176,13 +1185,34 @@ def _codex_blocks(content: Any, kinds: Any) -> list:
     return blocks
 
 
-class _PendingInputs(OrderedDict):
-    """Bound retained user inputs and aliases in both provider readers."""
+class _PendingInputs:
+    """Bound strong retention without forgetting a still-visible input.
+
+    A single byte window can contain more than 8,000 aliases. Evicted keys
+    remain valid only while the reader still owns the corresponding row.
+    """
+
+    def __init__(self):
+        self.recent = OrderedDict()
+        self.live = WeakValueDictionary()
 
     def __setitem__(self, key, value):
-        super().__setitem__(key, value)
-        if len(self) > 2 * _READ_MAX_MESSAGES:
-            self.popitem(last=False)
+        self.live.pop(key, None)
+        self.recent[key] = value
+        if len(self.recent) > 2 * _READ_MAX_MESSAGES:
+            old, row = self.recent.popitem(last=False)
+            if row is not None:
+                self.live[old] = row
+
+    def get(self, key):
+        if key in self.recent:
+            return self.recent[key]
+        return self.live.get(key)
+
+    def remember_turn(self, key, value):
+        # A conflicting turn deliberately stores None rather than an owner.
+        if key not in self.recent and key not in self.live:
+            self[key] = value
 
 
 def _bind_skill(skill: dict, pending: _PendingInputs, session, uid: str, parent: str, owner) -> None:
@@ -1297,7 +1327,7 @@ class _CodexHistory:
                 skill["input"] = _input_entry("codex.skill", ts)["input"]
                 if not owner and turn and not parent:
                     owner = self.pending.get(turn_key)
-                _bind_skill(skill, self.pending, session, uid, parent, owner.entry if owner else None)
+                _bind_skill(skill, self.pending, session, uid, parent, owner)
                 return [skill]
         if owner and parent and source in owner.sources and source != "codex.command":
             # Parent links may also describe a follow-up, not a duplicate.
@@ -1309,24 +1339,24 @@ class _CodexHistory:
                 # message_id conflicts and repeated sends defeat a turn match.
                 conflict = message_id and owner.message_id and message_id != owner.message_id
                 complementary = source == "codex.command" and (
-                    (command and owner.entry["input"]["command"] is None)
-                    or (arguments is not None and owner.entry["input"]["arguments"] is None))
+                    (command and owner["input"]["command"] is None)
+                    or (arguments is not None and owner["input"]["arguments"] is None))
                 if conflict or (source in owner.sources and not complementary):
                     self.pending[turn_key] = None
                     owner = None
 
         if owner:
-            _merge_codex_input(owner.entry, entry)
+            _merge_codex_input(owner, entry)
             owner.sources.add(source)
             owner.message_id = owner.message_id or message_id
             pending = owner
         else:
-            pending = _CodexPending(entry, {source}, message_id)
+            pending = _CodexPending(entry, source, message_id)
         if uid:
             self.pending[message_key] = pending
         if turn:
-            self.pending.setdefault(turn_key, pending)
-        return [] if owner else [entry]
+            self.pending.remember_turn(turn_key, pending)
+        return [] if owner else [pending]
 
 
 class _ClaudeHistory:
@@ -1357,6 +1387,8 @@ class _ClaudeHistory:
         if entry["kind"] == "skill":
             _bind_skill(entry, self.pending, session, uid, parent, owner)
         elif info["command"] or info["originalText"] is not None:
+            if uid or prompt:
+                entry = _PendingInput(entry)
             for field, value in (("uuid", uid), ("prompt", prompt)):
                 if value:
                     self.pending[session, field, value] = entry

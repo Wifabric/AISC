@@ -340,3 +340,104 @@ def test_uuid_preview_only_decodes_one_window_and_sparse_links(history, linked, 
     assert len(page["messages"]) == 100
     assert count < 600
     assert page["total"] < 600
+
+
+@pytest.mark.parametrize("history", ["claude"], indirect=True)
+@pytest.mark.parametrize("gap", [3999, 4000])
+def test_compact_skill_owner_across_alias_limit(history, gap):
+    from aisc.application.conversation import (
+        _conversation_entries, _pair_entries, conversation_markdown, import_conversation_markdown,
+    )
+    ws, path, agent, read = history
+
+    def q(text, **fields):
+        return json.dumps(dict(type="user", message=dict(content=text), **fields))
+
+    texts = [f"new{i}" for i in range(gap)]
+    rows = [q("origin", uuid="x", promptId="y")]
+    rows.extend(q(text, uuid=str(i), promptId=f"p{i}") for i, text in enumerate(texts))
+    rows.append(q("Base directory for this skill: /p/skills/demo\n\nhistorical", parentUuid="x", isMeta=True))
+    path.write_bytes(("\n".join(rows) + "\n").encode())
+    assert path.stat().st_size < 512 * 1024
+    if gap == 4000:
+        assert path.stat().st_size == 352890
+
+    def check(items):
+        assert [m["text"] for m in items[:-1]] == ["origin", *texts]
+        assert items[-1]["kind"] == "skill"
+        assert items[0]["input"]["skills"] == [{"name": "demo", "ordinal": items[-1]["ordinal"]}]
+
+    direct = _pair_entries(list(_conversation_entries(path, agent)))
+    doc = conversation_markdown(str(ws), SESSION, agent)["markdown"]
+    check(direct)
+    assert doc.count('"_owner_id":0') == 1
+    chunks, cursor = [], "start"
+    while cursor:
+        chunk = conversation_markdown(str(ws), SESSION, agent, cursor)
+        chunks.append(chunk["markdown"])
+        cursor = chunk.get("next")
+    assert len(chunks) > 1 and "".join(chunks) == doc
+    legacy = read_conversation(str(ws), SESSION, agent)
+    assert len(legacy["messages"]) == 4000 and legacy["omitted_entries"] == gap + 2 - 4000
+    cid = SESSION
+    for target in ("codex", None):
+        items = []
+        cursor = "latest"
+        while cursor:
+            page = read_conversation(str(ws), cid, agent, cursor=cursor, tail=100)
+            items = page["messages"] + items
+            cursor = page.get("earlier")
+        check(items)
+        if target:
+            cid = import_conversation_markdown(str(ws), doc, agent=target)["conversation_id"]
+            agent = target
+
+
+def test_split_command_survives_alias_eviction(history):
+    from aisc.application.conversation import conversation_markdown, import_conversation_markdown
+    ws, path, agent, read = history
+    if agent == "claude":
+        rows = [dict(type="user", uuid="root", promptId="orig", message=dict(content="<command-name>/run</command-name>"))]
+        rows.extend(dict(type="user", uuid=str(i), promptId=f"p{i}", message=dict(content="new")) for i in range(4000))
+        rows.append(dict(type="user", promptId="orig", message=dict(content="<command-args>arg</command-args>")))
+    else:
+        rows = [dict(type="user", message_id="root", turn_id="orig", command="/run")]
+        rows.extend(dict(type="user", message_id=str(i), turn_id=f"t{i}", text="new") for i in range(4000))
+        rows.append(dict(type="user", parent_id="root", arguments="arg"))
+    path.write_bytes("\n".join(map(json.dumps, rows)).encode())
+    assert path.stat().st_size < 512 * 1024
+    summary, = list_conversations(str(ws))["conversations"]
+    assert summary["title"] == "/run arg"
+    assert read()["total"] == 4001
+    doc = conversation_markdown(str(ws), SESSION, agent)["markdown"]
+    assert doc.count("<!--aisc:entry") == 4001
+    cid = import_conversation_markdown(str(ws), doc, agent=agent)["conversation_id"]
+    summaries = list_conversations(str(ws))["conversations"]
+    assert next(row for row in summaries if row["conversation_id"] == cid)["title"] == "/run arg"
+
+
+def test_evicted_skill_alias_is_scoped_and_can_resolve_a_nested_skill(history):
+    from aisc.application.conversation import conversation_markdown
+    ws, path, agent, read = history
+    if agent == "claude":
+        def skill(name, parent, session="a"):
+            text = f"Base directory for this skill: /skills/{name}\n\nold"
+            return dict(type="user", uuid=name, parentUuid=parent, isMeta=True,
+                        sessionId=session, message=dict(content=text))
+
+        first = dict(type="user", uuid="root", sessionId="a", message=dict(content="question"))
+        gap = [dict(type="user", uuid=str(i), promptId=f"p{i}", message=dict(content="new")) for i in range(4000)]
+    else:
+        def skill(name, parent, session="a"):
+            text = f"<skill>\n<name>{name}</name>\n<body>old</body>\n</skill>"
+            return dict(type="response_item", payload=dict(type="message", role="user", id=name,
+                        parent_id=parent, session_id=session, content=text))
+
+        first = dict(type="user", message_id="root", session_id="a", text="question")
+        gap = [dict(type="user", message_id=str(i), turn_id=f"t{i}", text="new") for i in range(4000)]
+    rows = [first, skill("outer", "root"), *gap, skill("foreign", "outer", "b"), skill("inner", "outer")]
+    path.write_bytes("\n".join(map(json.dumps, rows)).encode())
+    assert path.stat().st_size < 512 * 1024
+    doc = conversation_markdown(str(ws), SESSION, agent)["markdown"]
+    assert doc.count('"_owner_id":0') == 2
+    assert read()["total"] == 4004
