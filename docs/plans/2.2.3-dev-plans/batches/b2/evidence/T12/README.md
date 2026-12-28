@@ -17,3 +17,16 @@
 ## 范围
 
 Workbench 测试替代原生对话框及 IPC 壳，CLI 读取和写入实际执行。安装版、中英文界面、个人历史及主开发手测留给 Preview V10、V12、V13。未运行日常容器、虚拟机或发布流程。旧格式缺少明确长度，文件首部和围栏外空行处的合法旧标记按原格式解释。新版导出每页最多 256000 字符，以完整 JSONL 行为读取单位，单行可超过窗口。导入沿用现有整文件 stdin。
+
+## 独立开发验证
+
+- 定向 Python 运行 test_conversation、test_conversation_inputs、test_conversation_codex_inputs、test_conversation_paging、test_session_commands、test_serve_cli 和 test_work_collection，共 202 项及 4 子项通过。该结果包含上述 80 项。
+- 在临时目录用 git archive 提取 v2.2.2（579f3c63）的 src/aisc。用旧版真实 CLI 分别导出 Claude 的 4 条和 Codex 的 2 条，在新 CLI 对应应用入口各导入 Claude 和 Codex，再以 v2 返回来源引擎。旧命令和独立参数、相对图片、中文、阶段和文本一致。
+- 使用实际 serve --stdio，协议 4，核对两项能力后以 cli 帧传递 argv 与 stdin。每端 4051 条输入，首条含表情、中文、换行和空格共 272000 字符。导出各 4 页，Claude 共 983862 字符，Codex 共 1000066 字符。逐条验证顺序，两端各导入两种目标，latest 页可读，preflight 拒绝，再次导出逐字相等，原文件未改写。截断末尾 4 字符后两端均返回 AISC_ERR_USAGE。
+- 逐页压力对照使用 Python conversation_markdown，临时 JSONL 各 5000 行，每条含独立序号和 20800 个英文字母。Claude 原文件 104275000 字节，Codex 104420000 字节。各 410 页，按空行还原每条正文并与构造样本逐条核对，均无丢字重排。每 40 页采一次进程工作集，Claude 24.67–24.91 MiB，Codex 24.89–25.24 MiB。仅代表多行合成导出。
+
+## 门禁与集成
+
+- 代码提交 c6620eb5。Windows 范围门禁 d2cb3c8f2c65，使用初始完整 SHA 为 Base，VITEST_MAX_WORKERS 为 3，483.17 秒 PASS。Python 2682 项和 298 子项通过，76 跳过、2 预期失败。Rust 447 通过、5 忽略。Vitest 118 文件 1137 项通过。vue-tsc、计划一致性通过。安装手测前需重建 sidecar。
+- 5e7bdd53 合入集成分支 10cbae04，交集为中英文语言文件，自动合并。对照集成分支，两份文件仅新增导入目标与错误提示。复测 ccSwitchUiTab、workRecordsView、runtimeTabs、tokens、layerContract，5 文件 166 项通过。独立 i18n 检查因既有孤儿键退出 1，与仓库门禁非阻断警告一致，未列出新增键。
+- 门禁后的本工单增量仅为本页补充实测结果。再次执行计划一致性与 git diff --check。
