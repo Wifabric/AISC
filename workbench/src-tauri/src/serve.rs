@@ -124,6 +124,11 @@ impl ReadyBanner {
                         require(RESUME);
                     }
                 }
+                ("conversation", operation, _) if operation == "import"
+                    || (operation == "read" && (flag("--markdown-cursor") || flag("--markdown"))) => {
+                    require(("conversationInput", "aisc.conversation-input/v1"));
+                    require(("conversationPaging", "aisc.conversation-paging/v1"));
+                }
                 ("provider", "current", _) => {}
                 ("provider" | "cc-switch", _, _) => {
                     require(PROVIDER);

@@ -1219,6 +1219,8 @@ export const enUS: Record<string, string> = {
   "workRecords.showArchived": "Show archived",
   "workRecords.newTitle": "Work record name",
   "workRecords.create": "Create",
+  "workRecords.importEngine": "Engine for the imported copy",
+  "workRecords.invalidMarkdown": "The Markdown file is empty or contains damaged record markers. Check the file and try again.",
   "workRecords.importMarkdown": "Import Markdown",
   "workRecords.empty": "No work records.",
   "workRecords.archived": "Archived",

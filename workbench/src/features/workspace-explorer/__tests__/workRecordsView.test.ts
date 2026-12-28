@@ -10,6 +10,7 @@ import { confirm } from "@tauri-apps/plugin-dialog";
 import {
   conversationDelete,
   conversationList,
+  conversationImport,
   conversationPreflight,
   workRecordAddMember,
   workRecordCreate,
@@ -29,6 +30,7 @@ import type { WorkRecordListResult } from "../../../types";
 vi.mock("../../../lib/ipc", () => ({
   conversationList: vi.fn(async () => ({ schema_version: 1, conversations: [] })),
   conversationPreflight: vi.fn(),
+  conversationImport: vi.fn(),
   conversationDelete: vi.fn(),
   conversationRename: vi.fn(),
   workspaceList: vi.fn(),
@@ -150,6 +152,21 @@ async function mountView() {
 }
 
 describe("WorkRecordsView", () => {
+  it("lets the user choose an import engine and reports damaged markers", async () => {
+    const { wrapper } = await mountView();
+    vi.mocked(conversationImport).mockResolvedValueOnce(null).mockRejectedValueOnce({ code: "AISC_ERR_USAGE" });
+    const button = wrapper.get('[data-testid="import-markdown"]');
+    await button.trigger("click");
+    await flushPromises();
+    expect(conversationImport).toHaveBeenCalledWith("/ws", "claude", "");
+    await wrapper.get('[data-testid="import-engine"]').setValue("codex");
+    await button.trigger("click");
+    await flushPromises();
+    expect(conversationImport).toHaveBeenCalledWith("/ws", "codex", "");
+    expect(wrapper.get('[role="alert"]').text()).toContain("Markdown");
+    wrapper.unmount();
+  });
+
   it("keeps old titles readable and clears the warning after a compatible list refresh", async () => {
     const { wrapper, explorer } = await mountView();
     vi.mocked(conversationList).mockResolvedValueOnce({

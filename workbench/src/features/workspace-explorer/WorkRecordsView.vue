@@ -188,9 +188,21 @@ async function refreshWorkRecords() {
 /** b17 (T5): import a local Markdown work record as a new unfiled
  *  conversation. The file dialog lives in the Rust command; a cancel is a
  *  no-op. */
+const importAgent = ref<"claude" | "codex">("claude");
 async function importMarkdown() {
   if (!props.workspace) return;
-  await records.importMarkdown(props.workspace);
+  sessionLaunchError.value = null;
+  const workspace = props.workspace;
+  try {
+    if (await records.importMarkdown(workspace, importAgent.value) && workspace === props.workspace) {
+      await explorer.loadConversations(true);
+    }
+  } catch (cause) {
+    if (workspace !== props.workspace) return;
+    const error = cause as { code?: string; message?: string };
+    sessionLaunchError.value = error?.code === "AISC_ERR_USAGE"
+      ? t("workRecords.invalidMarkdown") : error?.message || String(cause);
+  }
 }
 
 async function removeMember(id: string, agent: "claude" | "codex", conversationId: string) {
@@ -847,6 +859,12 @@ watch(() => props.workspace, async (workspace) => {
           :aria-label="t('workRecords.create')"
           @click="createCollection"
         >＋</button>
+      </div>
+      <div class="work-record-create">
+        <select v-model="importAgent" data-testid="import-engine" :aria-label="t('workRecords.importEngine')">
+          <option value="claude">Claude</option>
+          <option value="codex">Codex</option>
+        </select>
         <button
           class="ui-button sm"
           type="button"
@@ -1004,7 +1022,7 @@ watch(() => props.workspace, async (workspace) => {
         <button role="menuitem" type="button" @click="resumeMember(contextMenu.memberKey); closeMenu()">{{ t("workRecords.resume") }}</button>
         <button role="menuitem" v-if="menuConversation()" type="button" @click="previewConversation(menuConversation()); closeMenu()">{{ t("workRecords.preview") }}</button>
         <button role="menuitem" v-if="menuConversation()" type="button" @click="exportFromMenu">{{ t("workRecords.exportMarkdown") }}</button>
-        <button role="menuitem" v-if="menuConversation()" type="button" @click="forkSessionFromMenu()">{{ t("workRecords.forkSession") }}</button>
+        <button role="menuitem" v-if="menuConversation()?.resumable" type="button" @click="forkSessionFromMenu()">{{ t("workRecords.forkSession") }}</button>
         <button role="menuitem" type="button" @click="beginConversationRename(contextMenu.memberKey); closeMenu()">{{ t("workRecords.rename") }}</button>
         <button role="menuitem" type="button" @click="requestConversationDelete(memberConversation(contextMenu.memberKey)!, contextMenu.collectionId); closeMenu()">{{ t("workRecords.delete") }}</button>
         <button role="menuitem" v-if="contextMenu.collectionId" type="button" @click="moveFromMenu(null)">{{ t("workRecords.moveOut") }}</button>
@@ -1031,6 +1049,7 @@ watch(() => props.workspace, async (workspace) => {
 .work-record-switches { display:flex; align-items:center; gap:var(--space-1); flex-wrap:wrap; }
 .work-record-checkbox { display:inline-flex; gap:4px; align-items:center; font-size:var(--font-sm); }
 .work-record-create { display:flex; gap:var(--space-1); }
+.work-record-create select { min-width:0; flex:1; color:var(--text); background:var(--surface); border:1px solid var(--border); }
 .work-record-create input { min-width:0; flex:1; }
 .work-record { border:var(--border-w) solid var(--border); border-radius:var(--radius-sm); padding:var(--space-2); background:var(--surface); box-sizing:border-box; width:100%; max-width:100%; min-width:0; overflow:hidden; }
 .work-record-head { display:flex; align-items:center; gap:var(--space-1); min-height:28px; }

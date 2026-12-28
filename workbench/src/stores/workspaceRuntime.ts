@@ -1950,7 +1950,7 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
       let native = pane.resumeConversationId || sessionIds.get(agent + ":" + pane.sessionId);
       const baseline = ownsPending && pending.knownConversationIds;
       if (!native && baseline && live.filter(l => l.agent === agent && !l.pane.resumeConversationId).length === 1) {
-        const candidates = conversations.filter(c => c.agent === agent && !c.parent_thread_id &&
+        const candidates = conversations.filter(c => c.agent === agent && c.resumable !== false && !c.parent_thread_id &&
           !baseline.has(c.conversation_id.toLowerCase()) &&
           !live.some(l => l.pane.resumeConversationId === c.conversation_id));
         if (candidates.length === 1) native = candidates[0].conversation_id;

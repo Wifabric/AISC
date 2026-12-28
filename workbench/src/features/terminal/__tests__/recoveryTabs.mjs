@@ -78,7 +78,13 @@ export async function recoveryTabs(page, url, renderer, pty = false) {
   const session = await page.context().newCDPSession(page);
   const side = await page.context().newCDPSession(page);
   const tab = name => page.locator('[data-name="' + name + '"]');
-  const select = name => page.locator(".tab-main").nth(name).click();
+  // A leaving workspace can still have buttons in the tab bar during its transition.
+  const select = async name => {
+    const panel = tab(name);
+    const id = await panel.getAttribute("data-tab");
+    await page.locator(`.tab[data-tab-id="${id}"] .tab-main`).click();
+    await panel.waitFor({state:"visible"});
+  };
   const target = tab("target").locator(".xterm-helper-textarea");
   const left = tab("split").locator(".pane").first();
   const right = tab("split").locator(".pane").last();
@@ -87,7 +93,7 @@ export async function recoveryTabs(page, url, renderer, pty = false) {
     await target.focus();
     const original = await target.elementHandle();
     await fault(session, "once");
-    await select(1);
+    await select("split");
     await right.click();
     await right.locator("textarea").focus();
     const readRight = await observe(side);
@@ -100,11 +106,11 @@ export async function recoveryTabs(page, url, renderer, pty = false) {
     await page.keyboard.press("s");
     await tick();
     await until(page, readRight, v => v.text.includes("right-2 keys=1"));
-    await select(0);
+    await select("target");
     await target.focus();
     await until(page, await observe(session), v => v.renderer === renderer && v.text.includes("target-2"));
     console.log(renderer, "F10 background recovery", "split input OK");
-    await select(1);
+    await select("split");
     await right.click();
     await until(page, readRight, v => v.bottom > 30);
     await page.mouse.wheel(0, -450);
@@ -124,7 +130,7 @@ export async function recoveryTabs(page, url, renderer, pty = false) {
     assert.ok(after.text === history.text);
     console.log(renderer, "F10 split", history.top, after.top, "bottom", history.bottom, after.bottom);
 
-    await select(0);
+    await select("target");
     await target.focus();
     await fault(session, "repeat");
     await tick();
@@ -170,8 +176,8 @@ export async function recoveryTabs(page, url, renderer, pty = false) {
     }
     const ended = v => v.text.includes("END=42") && v.text.includes("[Session exited: process_exit, code 130]");
     await until(page, read, ended);
-    await select(0);
-    await select(1);
+    await select("split");
+    await select("retained");
     await retained.focus();
     await until(page, await observe(session), ended);
     assert.equal(await page.evaluate(() => window.opened), 6);

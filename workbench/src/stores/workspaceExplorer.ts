@@ -913,7 +913,7 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
      *  the id through openPane → open_session → wrapper `--resume-id`.
      *  Returns true when the resume tab was created. */
     async resumeConversation(c: ConversationSummary, forkSession = false): Promise<boolean> {
-      if (!this.workspace) return false;
+      if (!this.workspace || c.resumable === false) return false;
       const requestWorkspace = this.workspace;
       const pendingKey = `${requestWorkspace}:${c.agent}:${c.conversation_id}`;
       if (this.resumePending[pendingKey]) return false;
