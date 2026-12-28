@@ -110,6 +110,10 @@ def build_session_exec(
             error_code=RuntimeErrorCode.INVALID_AGENT,
         )
 
+    if workspace and resume_conversation_id and agent in ("claude", "codex"):
+        from aisc.application.conversation import is_conversation_uuid, reject_import_resume
+        if is_conversation_uuid(resume_conversation_id):
+            reject_import_resume(workspace, agent, resume_conversation_id)
     container_name = _resolve_running_container(runtime_id, executor, registry_root)
 
     # v2.1.13 history-worklog 批 1: record the session open (fail-open —

@@ -22,8 +22,9 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
     mkdirSync(workspace);
     mkdirSync(data);
     const root = resolve(process.cwd(), "..");
+    let input = "";
     const python = (...args: string[]) => execFileSync(process.platform === "win32" ? "python" : "python3", args, {
-      cwd: root, encoding: "utf8", timeout: 15000,
+      cwd: root, encoding: "utf8", timeout: 15000, input, maxBuffer: 5000000,
       env: { ...process.env, AISC_DATA_ROOT: data, PYTHONPATH: join(root, "src"), PYTHONUTF8: "1" },
     });
     const folder = join(python("-c", [
@@ -69,11 +70,37 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
     // Substitute only the native shell. The Pinia actions and IPC wrappers
     // invoke real source CLI commands against the same redirected data root.
     const copied: string[] = [];
+    let markdown = "";
+    let imported = "";
+    let pages = 0;
     mockIPC((cmd, payload) => {
       const args = payload as Record<string, string>;
       if (cmd === "plugin:clipboard-manager|write_text") { copied.push(args.text); return; }
-      if (cmd === "work_record_list") {
-        return JSON.parse(python("-m", "aisc", "work-record", "list", "--workspace", args.workspace, "--format", "json")).data;
+      if (cmd === "work_record_list" || cmd === "work_record_reconcile") {
+        return JSON.parse(python("-m", "aisc", "work-record", cmd === "work_record_list" ? "list" : "reconcile", "--workspace", args.workspace, "--format", "json")).data;
+      }
+      if (cmd === "conversation_export_markdown") {
+        markdown = "";
+        pages = 0;
+        let cursor = "start";
+        while (cursor) {
+          const page = JSON.parse(python("-m", "aisc", "conversation", "read", "--agent", args.agent,
+            "--workspace", args.workspace, "--conversation-id", args.conversationId,
+            "--markdown-cursor", cursor, "--format", "json")).data;
+          markdown += page.markdown;
+          pages++;
+          cursor = page.next;
+        }
+        return "sample.md";
+      }
+      if (cmd === "conversation_import") {
+        input = markdown;
+        try {
+          const data = JSON.parse(python("-m", "aisc", "conversation", "import", "--agent", args.agent,
+            "--workspace", args.workspace, "--format", "json")).data;
+          imported = data.conversation_id;
+          return data;
+        } finally { input = ""; }
       }
       if (cmd === "conversation_rename") {
         return JSON.parse(python("-m", "aisc", "conversation", "rename", "--agent", args.agent, "--workspace", args.workspace,
@@ -162,6 +189,25 @@ it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list a
     expect(first.querySelector(".cv-input-text")?.textContent).toBe(large);
     expect(readFileSync(path, "utf8")).toBe(rows.join("\n"));
     await click(".cv-close");
+    for (const target of [agent, agent === "claude" ? "codex" : "claude"]) {
+      await row().trigger("click"); await flushPromises();
+      await click(".cv-foot .ui-button");
+      expect(pages).toBeGreaterThan(1);
+      expect(markdown).not.toContain("synthetic-token");
+      expect(markdown.match(/<details>/g)).toHaveLength(3);
+      await click(".cv-close");
+      await list.get('[data-testid="import-engine"]').setValue(target);
+      await list.get('[data-testid="import-markdown"]').trigger("click");
+      await flushPromises();
+      const copy = list.get('[data-record-key="' + target + ':' + imported + '"]');
+      expect(copy.get('[data-testid^="resume-"]').attributes("disabled")).toBeDefined();
+      await copy.trigger("click"); await flushPromises();
+      expect(document.body.textContent).toContain(pasted);
+      expect(document.querySelectorAll(".cv-skill-toggle")).toHaveLength(3);
+      await click(".cv-skill-toggle");
+      expect(document.body.textContent).toContain("archived <img src=x> [REDACTED] end");
+      await click(".cv-close");
+    }
     const standalone = list.findAll(".unfiled-row").find(el => el.text().includes("archived-only"))!;
     await standalone.trigger("click"); await flushPromises();
     expect(document.querySelector("h1")?.textContent).toBe("archived-only");

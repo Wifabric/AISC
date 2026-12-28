@@ -535,8 +535,7 @@ pub async fn conversation_read(
 
 /// b17 (T5): import a local Markdown work record as a new unfiled
 /// conversation. The file is chosen in the native dialog; its content rides
-/// the CLI's stdin (never argv/disk), and the CLI writes a minimal
-/// provider-native user turn for the existing conversation reader.
+/// the CLI's stdin. The CLI stores a read-only copy outside native history.
 #[tauri::command]
 pub async fn conversation_import(
     app: AppHandle,
@@ -633,6 +632,26 @@ pub async fn conversation_export_markdown(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn markdown_writes_require_the_actual_peers_input_and_paging_contracts() {
+        use serde_json::json;
+        let mut read = conversation_read_argv("/ws", "id", "codex", None, None);
+        read.extend(["--markdown-cursor".into(), "start".into()]);
+        for argv in [conversation_import_argv("/ws", "claude", ""), read] {
+            for capabilities in [
+                json!(null),
+                json!({"conversationInput":"aisc.conversation-input/v1"}),
+                json!({"conversationPaging":"aisc.conversation-paging/v1"}),
+                json!({"conversationInput":"aisc.conversation-input/v1", "conversationPaging":"aisc.conversation-paging/v1"}),
+            ] {
+                let supported = capabilities.as_object().is_some_and(|caps| caps.len() == 2);
+                let peer = crate::serve::ReadyBanner { capabilities, ..Default::default() };
+                assert_eq!(peer.check_operation("cli", &json!({"argv":argv})).is_ok(), supported);
+                peer.check_operation("cli", &json!({"argv":["conversation", "read"]})).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn legacy_history_retains_text_and_warns_only_for_the_actual_peer() {
         use serde_json::json;

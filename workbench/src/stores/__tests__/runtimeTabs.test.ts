@@ -360,6 +360,9 @@ describe("pending new provider conversation association (b6)", () => {
     await tick();
     await tick();
 
+    expect(await s.resolvePendingConversationAssociations([
+      { agent: "codex", conversation_id: "import", resumable: false } as any,
+    ])).toBe(0);
     const resolved = await s.resolvePendingConversationAssociations([
       { agent: "codex", conversation_id: "old" } as any,
       { agent: "codex", conversation_id: "new" } as any,

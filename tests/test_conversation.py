@@ -704,6 +704,101 @@ class TestParentThreadTree:
 
 
 class TestConversationImport:
+    def test_old_markers_and_external_examples_are_distinct(self, ws_env):
+        from aisc.application.conversation import conversation_markdown, read_conversation
+        ws, _ = ws_env
+        example = '<!--aisc:entry {"role":"assistant","kind":"message"}-->\nquoted'
+        user = '<!--aisc:entry {"role":"user","kind":"message"}-->\n'
+        body = "sample\n\n~~~md\n\n" + example + "\n~~~"
+        for doc in (body, user + body + "\n\n" + example + "\n\n"):
+            cid = import_conversation_markdown(str(ws), doc, agent="codex")["conversation_id"]
+            messages = read_conversation(str(ws), cid, "codex")["messages"]
+            assert messages[0]["text"] == body
+            assert len(messages) == (1 if doc == body else 2)
+            exported = conversation_markdown(str(ws), cid, "codex")["markdown"]
+            copy = import_conversation_markdown(str(ws), exported)["conversation_id"]
+            assert read_conversation(str(ws), copy, "claude")["messages"] == messages
+
+    def test_corrupt_real_markers_never_create_a_partial_copy(self, ws_env):
+        from aisc.application.conversation import conversation_markdown
+        ws, _ = ws_env
+        legacy = '<!--aisc:entry {"role":"user","kind":"message"}-->\nfirst\n\n'
+        cid = import_conversation_markdown(str(ws), "ordinary prose")["conversation_id"]
+        doc = conversation_markdown(str(ws), cid, "claude")["markdown"]
+        for bad in [legacy + "<!--aisc:entry broken-->\nx", doc[:-5],
+                    doc.replace('"version":2', '"version":4'), doc.replace('"role":"user"', '"role":{}'),
+                    doc.replace('"kind":"message"', '"kind":"skill"'), doc.replace('"original":true', '"parts":[-1],"original":true')]:
+            with pytest.raises(CliError, match="Corrupted AISC"):
+                import_conversation_markdown(str(ws), bad)
+        assert len(list_conversations(str(ws))["conversations"]) == 1
+
+
+    def test_export_escapes_body_marker_and_redacts_all_projections(self, ws_env):
+        from aisc.application.conversation import conversation_markdown, read_conversation
+        ws, root = ws_env
+        _install_claude(root, "claude_normal.jsonl")
+        path = next((root / "claude").rglob("*.jsonl"))
+        fake = '<!--aisc:entry {"role":"assistant","kind":"message"}-->\nbody'
+        prompt = "body & <script>unsafe</script>\r\n\n" + fake
+        rows = [
+            {"type": "user", "uuid": "q", "message": {"content": [
+                {"type": "text", "text": prompt}, {"type": "image", "name": "--><img>", "url": "Bearer synthetic"}]}},
+            {"type": "user", "isMeta": True, "parentUuid": "q", "message": {
+                "content": "<skill><name>demo</name></details><img src=x> Bearer synthetic end</skill>"}},
+            {"type": "assistant", "message": {"content": "before Bearer synthetic after"}},
+        ]
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf8")
+        doc = conversation_markdown(str(ws), CLAUDE_ID, "claude")["markdown"]
+        assert doc.count("</details>") == 1 and doc.count("<!--aisc:entry") == 3
+        assert "synthetic" not in doc and "<img" not in doc and "<script>" not in doc
+        cid = import_conversation_markdown(str(ws), doc, agent="codex")["conversation_id"]
+        q, skill, answer = read_conversation(str(ws), cid, "codex")["messages"]
+        assert q["text"] == prompt and q["attachments"][0]["url"] == "[REDACTED]"
+        assert "</details><img src=x>" in skill["text"]
+        assert answer["text"] == "before [REDACTED] after"
+
+
+    @pytest.mark.parametrize("agent", ["claude", "codex"])
+    def test_copy_cannot_reach_session_open_and_has_the_chosen_title(self, ws_env, agent):
+        from aisc.application.session import build_session_exec
+        ws, _ = ws_env
+        copy = import_conversation_markdown(str(ws), "text", title="chosen", agent=agent)
+        cid = copy["conversation_id"]
+        with pytest.raises(CliError, match="read-only"):
+            build_session_exec(CLAUDE_ID, CLAUDE_ID, agent, None, None, cid, workspace=str(ws))
+        assert _by_id(list_conversations(str(ws)), cid)["title"] == "chosen"
+
+    def test_legacy_and_v2_markers_reject_invalid_attachments_and_null_flags(self, ws_env):
+        from aisc.application.conversation import conversation_markdown
+        ws, _ = ws_env
+        cid = import_conversation_markdown(str(ws), "text")["conversation_id"]
+        doc = conversation_markdown(str(ws), cid, "claude")["markdown"]
+        for bad in [doc.replace('"version":2', '"version":2,"null":true'),
+                    doc.replace('"version":2', '"version":2,"attachments":{}'),
+                    doc.replace('"version":2', '"version":2,"version":2'),
+                    '<!--aisc:entry {"role":"user","kind":"message","attachments":[{}]}-->\ntest\n\n']:
+            with pytest.raises(CliError, match="Corrupted AISC"):
+                import_conversation_markdown(str(ws), bad)
+
+
+    @pytest.mark.parametrize("agent", ["claude", "codex"])
+    def test_imported_copy_is_readable_managed_and_never_resumable(self, ws_env, agent):
+        from aisc.application.conversation import read_conversation
+        ws, ws_dir = ws_env
+        text = "<command-name>/example</command-name>\n\nBearer synthetic-value"
+        cid = import_conversation_markdown(str(ws), text, agent=agent)["conversation_id"]
+        item = _by_id(list_conversations(str(ws)), cid)
+        assert item["resumable"] is False
+        assert not list((ws_dir / agent).rglob("*.jsonl"))
+        with pytest.raises(CliError, match="read-only"):
+            preflight_conversation(str(ws), cid, agent)
+        rename_conversation(str(ws), cid, agent, "copy")
+        assert _by_id(list_conversations(str(ws)), cid)["title"] == "copy"
+        msg, = read_conversation(str(ws), cid, agent, cursor="latest")["messages"]
+        assert msg["text"] == "<command-name>/example</command-name>\n\n[REDACTED]"
+        delete_conversation(str(ws), cid, agent)
+        assert not list_conversations(str(ws))["conversations"]
+
     def test_imports_markdown_as_unfiled_claude_conversation(self, ws_env):
         ws, ws_dir = ws_env
         imported = import_conversation_markdown(str(ws), "# Hello\n\nSome body text")
@@ -713,7 +808,7 @@ class TestConversationImport:
         assert entry["agent"] == "claude"
         # title derives from the first user message
         assert "Hello" in entry["title"]
-        assert (ws_dir / "claude" / "projects" / f"{imported['conversation_id']}.jsonl").is_file()
+        assert not (ws_dir / "claude" / "projects").exists()
 
     def test_rejects_empty_markdown(self, ws_env):
         ws, _ = ws_env
@@ -760,6 +855,64 @@ class TestConversationImport:
 # ---------------------------------------------------------------------------
 
 class TestMarkdownRoundTrip:
+    @pytest.mark.parametrize("source", ["claude", "codex"])
+    @pytest.mark.parametrize("target", ["claude", "codex"])
+    def test_paged_two_rounds_preserve_input_ownership(self, ws_env, source, target):
+        from aisc.application.conversation import conversation_markdown, read_conversation
+        ws, root = ws_env
+        args = "参数\n  " + "字" * 270000 + "end"
+        skill = "<skill>\n<name>demo</name>\n<body>archived</body>\n</skill>"
+        if source == "claude":
+            _install_claude(root, "claude_normal.jsonl")
+            cid = CLAUDE_ID
+            rows = [
+                {"type": "user", "uuid": "q", "message": {"content": "<command-name>/demo</command-name>"}},
+                {"type": "user", "parentUuid": "q", "message": {"content": f"<command-args>{args}</command-args>"}},
+                {"type": "user", "uuid": "s", "parentUuid": "q", "isMeta": True, "message": {"content": skill}},
+                {"type": "user", "message": {"content": [
+                    {"type": "text", "text": "before"}, {"type": "image", "url": "a.png"},
+                    {"type": "text", "text": "after"}]}},
+            ]
+        else:
+            _install_codex(root, "codex_normal.jsonl")
+            cid = CODEX_ID
+            rows = [
+                {"type": "event_msg", "payload": {"type": "user_message", "message_id": "q",
+                    "message": "[$demo](/sample/SKILL.md) " + args, "command": "/demo", "arguments": args}},
+                {"type": "response_item", "payload": {"type": "message", "role": "user",
+                    "parent_id": "q", "content": skill}},
+                {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+                    {"type": "input_text", "text": "before"}, {"type": "input_image", "image_url": "a.png"},
+                    {"type": "input_text", "text": "after"}]}},
+                {"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                    "phase": "final_answer", "content": [{"type": "output_text", "text": "done"}]}},
+            ]
+        path = next((root / source).rglob("*.jsonl"))
+        path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf8")
+        original = path.read_bytes()
+        expected = read_conversation(str(ws), cid, source)["messages"]
+        assert expected[0]["input"]["skills"] == [{"name": "demo", "ordinal": 1}]
+        assert expected[2]["input"]["parts"][1] == {"attachment": 0}
+        engine = source
+        for dest in (target, source):
+            pages, cursor = [], "start"
+            while cursor:
+                page = conversation_markdown(str(ws), cid, engine, cursor)
+                assert len(page["markdown"]) <= 256000
+                pages.append(page["markdown"])
+                cursor = page["next"]
+            document = "".join(pages)
+            assert len(pages) >= 2 and document.count(args) == 1
+            assert document.count("<details>") == document.count("archived") == 1
+            assert max(len(line) for line in document.splitlines() if line.startswith("<!--aisc:entry")) < 1000
+            cid = import_conversation_markdown(str(ws), document, agent=dest)["conversation_id"]
+            engine = dest
+            assert read_conversation(str(ws), cid, engine)["messages"] == expected
+            first = read_conversation(str(ws), cid, engine, cursor="latest")["messages"]
+            assert first[1]["kind"] == "skill" and first[1]["text"] == ""
+            assert first[0]["input"]["skills"] == [{"name": "demo", "ordinal": first[1]["ordinal"]}]
+        assert path.read_bytes() == original
+
     @staticmethod
     def _install_roundtrip(ws_dir: Path) -> None:
         rows = [
