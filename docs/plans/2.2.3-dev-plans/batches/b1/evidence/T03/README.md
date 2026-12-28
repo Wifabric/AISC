@@ -37,3 +37,7 @@ WSL Ubuntu 两次用 Python 在临时目录核对 Unix 权限条件，绝对路�
 Windows 在 `workbench/src-tauri` 运行 `cargo test --lib cli::tests::`，33 passed，1 ignored。WSL 缺少 Rust 与 WebKit 开发工具，Linux Rust 整例待 CI 复验。
 
 范围门禁 a7fddee48339 在 df764f79 上 PASS，103.91 秒。Rust 437 passed、3 ignored，Vitest 1107 passed，vue-tsc 与计划一致性通过。
+
+### D-169 · 证据采纳范围
+
+2026-12-28 · [已裁范围](../../acceptance-scope.md#p03-cli-来源与资源校验)含上述源码检查、[Rust 联合复测](../../acceptance.md#L127)、[.542 首装](../T12/lab.md#L482)、[再次启动](../T12/lab.md#L574)和 [D-164 资源核验](../T02/README.md)。保留原始结果。四组安装版实测仍待 P02 通过，故障注入另行授权。
