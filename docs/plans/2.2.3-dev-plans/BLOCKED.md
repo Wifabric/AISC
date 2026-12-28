@@ -2,6 +2,10 @@
 
 [D-191](DECISION.md#L637) 八项范围已确认。[D-192](DECISION.md#L658) 已逐项核对主开发原话，U-113 已解决。[D-193](DECISION.md#L680) 已按[开批清单](batches/b2/INTAKE.md#开批清单)正式开批。[D-194](DECISION.md#L688) 选择 Matt 标准流程，[D-195](DECISION.md#L694) 已确认三组测试入口和验收分层。[D-196](DECISION.md#L700) 已确认 [SPEC](batches/b2/SPEC.md)，发布至 [GitHub #176](https://github.com/Wifabric/AISC/issues/176)。[16 张工单与 15 条依赖](batches/b2/TICKETS.md)及验收安排已按 [D-197](DECISION.md#L706) 确认，#177–#192 已发布并回读。D-199 实施前检查通过，按依赖顺序实施。
 
+## b2 · U-115 待裁与双线审查退回
+
+[首次集成 336f9f96](batches/b2/source.md) 的默认全量门禁通过。[U-115](DECISION.md#u-115--供应商重连后原标签仍显示旧进程末屏待裁) 导致 [T16 原标签联验失败](batches/b2/evidence/T16/README.md)，[T07 专项](batches/b2/evidence/T07/README.md) 正确阻断。保留原判和诊断对照，禁止以临时变换或单项门禁替代。另按[规范与规格审查](batches/b2/review.md)逐项修正本批范围内的缺陷。
+
 ## b1 · incomplete · 已跳过剩余验收
 
 [D-189、U-112](DECISION.md#L619) · 以下为跳过时的未决项，保留原判和依赖，不再按旧顺序自动补验。
