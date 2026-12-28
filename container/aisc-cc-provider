@@ -184,7 +184,7 @@ def read_snapshot(agent: str) -> list[dict[str, Any]]:
         try:
             settings = json.loads(raw) if raw else {}
         except json.JSONDecodeError:
-            settings = {}
+            settings = None
         try:
             meta = json.loads(raw_meta) if raw_meta else {}
         except json.JSONDecodeError:
@@ -196,6 +196,7 @@ def read_snapshot(agent: str) -> list[dict[str, Any]]:
                 "queued": bool(queued),
                 "name": str(name or pid),
                 "settings": settings if isinstance(settings, dict) else {},
+                **({"invalid_settings": True} if not isinstance(settings, dict) else {}),
                 "is_current": bool(is_current),
                 "sort_index": int(sort_index or 0),
                 "meta": meta if isinstance(meta, dict) else {},
@@ -1730,6 +1731,23 @@ def op_templates() -> list[dict[str, Any]]:
     return _preset_module().provider_templates_manifest()
 
 
+def _is_claude_login_row(row):
+    # Imported settings can include unrelated preferences. Never treat an
+    # endpoint, credential or unreadable import as a bare native login.
+    if not row or row["id"] not in ("default", _OFFICIAL_ROW_ID["claude"]) or row.get("invalid_settings"):
+        return False
+    settings = row["settings"]
+    env = settings.get("env", {})
+    if (not isinstance(env, dict)
+            or any(env.get(k) for k in ("ANTHROPIC_BASE_URL", *_CLAUDE_SECRET_KEYS))
+            or any(k.startswith("CLAUDE_CODE_USE_") and v for k, v in env.items())
+            or any(settings.get(k) for k in ("apiKeyHelper", "base_url", "model_provider", "auth", "config"))):
+        return False
+    # Explicit rows support model mapping. A customized default stays separate.
+    return row["id"] != "default" or not (
+        settings.get("model") or any(k.startswith("ANTHROPIC_") and v for k, v in env.items()))
+
+
 def _is_official_codex_row(row):
     if not row:
         return False
@@ -3220,13 +3238,19 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
     if refresh_official:
         provider_id = _OFFICIAL_ROW_ID[agent]
     snapshot = read_snapshot(agent)
-    if agent == "codex" and provider_id == _OFFICIAL_ROW_ID["codex"]:
-        active = next((r for r in snapshot if r["is_current"]), None)
-        if _is_official_codex_row(active):
-            provider_id = active["id"]
+    current = [r for r in snapshot if r["is_current"]]
+    if refresh_official and len(current) > 1:
+        raise AdapterError(ERR_SWITCH_FAILED, "Cannot verify the current official account.")
+    previous = current[0] if current else None
+    if agent == "codex" and provider_id == _OFFICIAL_ROW_ID["codex"] and _is_official_codex_row(previous):
+        provider_id = previous["id"]
+    elif agent == "claude" and refresh_official and _is_claude_login_row(previous):
+        provider_id = previous["id"]
     row = next((r for r in snapshot if r["id"] == provider_id), None)
     if row is None:
         raise AdapterError(ERR_NOT_FOUND, f"provider not found: {provider_id}")
+    if refresh_official and agent == "claude" and not _is_claude_login_row(row):
+        raise AdapterError(ERR_SWITCH_FAILED, "Cannot verify the Claude official account.")
     secrets = snapshot_secrets(agent, snapshot)
     _pin_current_route(agent, secrets)
     if row["is_current"] and not refresh_official:
@@ -3264,8 +3288,7 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
                 _spawn_catalog_refresh(agent)
         return op_list(agent)
     to_official = (_is_official_codex_row(row) if agent == "codex"
-                   else provider_id.endswith("-official"))
-    previous = next((r for r in snapshot if r["is_current"]), None)
+                   else refresh_official or provider_id.endswith("-official"))
     if agent == "codex" and _is_official_codex_row(previous) and not to_official:
         _save_native_official_options(previous)
     # D-29 (b38): the official-direct codex row must carry a non-empty

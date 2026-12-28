@@ -3,6 +3,9 @@
  * Secret lifecycle is the point: the key lives in transient form state only,
  * is sent exactly once through the ipc channel, and is cleared immediately.
  */
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
+import GuidePane from "../../terminal/GuidePane.vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { mount } from "@vue/test-utils";
@@ -14,7 +17,7 @@ import { useRuntimeStore } from "../../../stores/runtime";
 import { useWorkspacesStore } from "../../../stores/workspaces";
 import * as ipc from "../../../lib/ipc";
 import CcSwitchUiTab from "../CcSwitchUiTab.vue";
-import type { CcSwitchProvidersResult } from "../../../types";
+import type { CcSwitchProvidersResult, ProviderStatus } from "../../../types";
 
 vi.mock("../../../lib/ipc", () => ({
   logUiEvent: vi.fn().mockResolvedValue(undefined),
@@ -492,44 +495,72 @@ describe("CcSwitchUiTab (Stage 8e)", () => {
     w.unmount();
   });
 
-  it("only confirmed official re-login triggers login guidance (D-26)", async () => {
-    const s = setup();
-    s.runtimeState = "running";
-    const snap = RESULT(["deepseek", "zhipu"]);
-    for (const p of snap.providers) p.is_current = false;
-    snap.providers.push({
-      id: "claude-official", name: "Claude Official", app_type: "claude",
-      base_url: "", model: "", has_api_key: false, api_key_mask: "",
-      is_current: true,
-    });
-    vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snap);
-    vi.mocked(ipc.ccSwitchSwitch).mockResolvedValue(snap);
-    vi.mocked(ipc.getProviderStatus).mockResolvedValue({
-      runtime_id: s.runtimeId!, agent: "claude",
-      provider_id: "claude-official", provider_name: "Claude Official",
-      route_mode: "official-direct", auth_status: "login_required",
-      observed_at: "x",
-    });
-    const w = mount(CcSwitchUiTab, { global: { plugins: [i18n] } });
-    await vi.waitFor(() => expect(w.findAll(".card").length).toBe(3));
-    const { confirm } = await import("@tauri-apps/plugin-dialog");
-    vi.mocked(ipc.ccSwitchProviders).mockClear();
-    await (w.vm as any).refresh();
-    expect(ipc.ccSwitchProviders).toHaveBeenCalledTimes(1);
-    expect(confirm).not.toHaveBeenCalled();
-    expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
-    const current = w.get(".card.current button.start");
-    expect(current.attributes("title")).toBe("点击刷新官方登录信息，可重新登录");
-    await current.trigger("click");
-    await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Claude")));
-    await vi.waitFor(() => expect(ipc.ccSwitchSwitch).toHaveBeenCalledWith(
-      s.workspace, s.runtimeId, "claude", "official"));
-    // ... and the reloaded status flips the EXISTING re-login guide input
-    // (GuidePane reads providerStatuses[agent].auth_status) to login_required.
-    await vi.waitFor(() =>
-      expect(s.providerStatuses.claude?.auth_status).toBe("login_required"));
-    w.unmount();
-  });
+  // Exercise the same adapter command and status inspector as the desktop,
+  // replacing Tauri transport and cc-switch itself with a temporary fixture.
+  for (const agent of ["claude", "codex"] as const) {
+    for (const current of ["default", agent + "-official"]) {
+      it.each(["zh-CN", "en-US"] as const)(
+        agent + " " + current + " reaches login guidance on first confirmation in %s",
+        async (locale) => {
+          const pinia = createPinia();
+          setActivePinia(pinia);
+          const s = setup();
+          s.runtimeState = "running";
+          i18n.global.locale.value = locale;
+          function replay(target?: string): {
+            status: Pick<ProviderStatus, "provider_id" | "provider_name" | "auth_status" | "route_mode">;
+            providers: CcSwitchProvidersResult["providers"];
+            markers: Record<"claude" | "codex", boolean>;
+          } {
+            const script = resolve(process.cwd(), "../tests/provider_refresh_fixture.py");
+            return JSON.parse(execFileSync(process.platform === "win32" ? "python" : "python3",
+              ["-B", script, agent, current, ...(target ? [target] : [])],
+              { encoding: "utf-8", timeout: 10000 }));
+          }
+          let state = replay();
+          expect(state.status.auth_status).toBe("configured");
+          expect(state.markers).toEqual({ claude: true, codex: true });
+          const snapshot = () => ({ agent, providers: state.providers, operation_id: "op" });
+          vi.mocked(ipc.ccSwitchProviders).mockResolvedValue(snapshot());
+          vi.mocked(ipc.ccSwitchSwitch).mockImplementationOnce(async (_, __, ___, target) => {
+            state = replay(target);
+            return snapshot();
+          });
+          vi.mocked(ipc.getProviderStatus).mockImplementationOnce(async (_, runtime_id) =>
+            ({ ...state.status, agent, runtime_id, observed_at: "x" }));
+          const w = mount(CcSwitchUiTab, { global: { plugins: [pinia, i18n] } });
+          if (agent === "codex") await w.get('button[aria-label="Codex"]').trigger("click");
+          await vi.waitFor(() => expect(w.findAll(".card.current button.start")).toHaveLength(1));
+          const { confirm } = await import("@tauri-apps/plugin-dialog");
+          vi.mocked(ipc.ccSwitchProviders).mockClear();
+          await (w.vm as any).refresh();
+          expect(ipc.ccSwitchProviders).toHaveBeenCalledTimes(1);
+          expect(confirm).not.toHaveBeenCalled();
+          expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+          const button = w.get(".card.current button.start");
+          expect(button.text()).toBe(locale === "zh-CN" ? "刷新" : "Refresh");
+          vi.mocked(confirm).mockResolvedValueOnce(false);
+          await button.trigger("click");
+          await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+          expect(ipc.ccSwitchSwitch).not.toHaveBeenCalled();
+          expect(ipc.getProviderStatus).not.toHaveBeenCalled();
+          await button.trigger("click");
+          await vi.waitFor(() => expect(s.providerStatuses[agent]?.auth_status).toBe("login_required"));
+          expect(confirm).toHaveBeenCalledTimes(2);
+          expect(confirm).toHaveBeenCalledWith(expect.stringContaining(agent === "claude" ? "Claude" : "Codex"));
+          expect(ipc.ccSwitchSwitch).toHaveBeenCalledExactlyOnceWith(s.workspace, s.runtimeId, agent, "official");
+          expect(state.markers).toEqual({ claude: agent !== "claude", codex: agent !== "codex" });
+          setTabState(s, "idle", agent);
+          const guide = mount(GuidePane, {
+            props: { tabId: "tab-1", paneId: "pane-1" }, global: { plugins: [pinia, i18n] },
+          });
+          expect(guide.get(".banner").text()).toContain(locale === "zh-CN" ? "官方账号登录" : "Official login");
+          guide.unmount();
+          w.unmount();
+        },
+      );
+    }
+  }
 
   it("refresh on a third-party provider only reloads the list", async () => {
     setup();

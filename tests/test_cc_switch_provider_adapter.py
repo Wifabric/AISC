@@ -56,7 +56,7 @@ def create_db(dir_path: Path):
 
 def seed_provider(dir_path: Path, pid: str, env: dict, *, is_current=False,
                   name=None, agent="claude", settings=None, meta=None,
-                  notes="", website_url="", icon="", icon_color=""):
+                  notes="", website_url="https://x", icon="", icon_color=""):
     if settings is None:
         raw = json.dumps({"env": env})
     elif isinstance(settings, str):
@@ -68,7 +68,7 @@ def seed_provider(dir_path: Path, pid: str, env: dict, *, is_current=False,
         conn.execute(
             "INSERT INTO providers VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (pid, agent, name or pid, raw,
-             website_url or "https://x", "custom", 1, 0, notes or "",
+             website_url, "custom", 1, 0, notes or "",
              icon or None, icon_color or None,
              json.dumps(meta or {}),
              1 if is_current else 0, 0),
@@ -1316,6 +1316,59 @@ class SwitchTests(AdapterTestCase):
                       settings={"auth": {}, "config": 'model_provider = "d"\n'})
         A.op_switch("codex", "official")
         self.assertTrue(auth.exists())
+
+    def test_first_claude_refresh_on_current_default_keeps_codex_and_direct_mode(self):
+        self.enterContext(mock.patch.dict("os.environ", {"CLAUDE_CONFIG_DIR": str(self.dir)}))
+        seed_provider(self.dir, "default", {}, is_current=True)
+        seed_provider(self.dir, "claude-official", {})
+        marker = self.dir / ".credentials.json"
+        marker.write_text("{}")
+        other = self.dir / "auth.json"
+        other.write_text('{"tokens":{"id_token":"sample"}}')
+
+        A.op_switch("claude", "official")
+
+        self.assertFalse(marker.exists())
+        self.assertEqual(other.read_text(), '{"tokens":{"id_token":"sample"}}')
+        self.assertFalse(any("proxy -a claude enable" in " ".join(a) for a in self.cli.argv()))
+
+    def test_official_target_preserves_login_for_conflicting_defaults(self):
+        self.enterContext(mock.patch.dict("os.environ", {"CLAUDE_CONFIG_DIR": str(self.dir)}))
+        marker = self.dir / ".credentials.json"
+        seed_provider(self.dir, "claude-official", {})
+        seed_provider(self.dir, "default", {}, is_current=True)
+        for settings in ({"env": CLAUDE_ENV}, {"env": {"ANTHROPIC_API_KEY": "sample"}},
+                         {"env": {"ANTHROPIC_MODEL": "relay"}}, {"env": "invalid"},
+                         {"model_provider": "relay"}, "{broken"):
+            with self.subTest(settings=settings):
+                marker.write_text("{}")
+                with closing(sqlite3.connect(self.dir / "cc-switch.db")) as db:
+                    db.execute("UPDATE providers SET settings_config=? WHERE id='default'",
+                               (settings if isinstance(settings, str) else json.dumps(settings),))
+                    db.commit()
+                A.op_switch("claude", "official")
+                self.assertTrue(marker.exists())
+
+    def test_refresh_refuses_ambiguous_current_login(self):
+        self.enterContext(mock.patch.dict("os.environ", {"CLAUDE_CONFIG_DIR": str(self.dir)}))
+        marker = self.dir / ".credentials.json"
+        marker.write_text("{}")
+        seed_provider(self.dir, "claude-official", {}, is_current=True)
+        seed_provider(self.dir, "default", CLAUDE_ENV, is_current=True)
+        with self.assertRaises(A.AdapterError):
+            A.op_switch("claude", "official")
+        self.assertTrue(marker.exists())
+        self.assertFalse(self.cli.calls)
+
+    def test_refresh_refuses_relay_endpoint_in_explicit_official_row(self):
+        self.enterContext(mock.patch.dict("os.environ", {"CLAUDE_CONFIG_DIR": str(self.dir)}))
+        marker = self.dir / ".credentials.json"
+        marker.write_text("{}")
+        seed_provider(self.dir, "claude-official", CLAUDE_ENV, is_current=True)
+        with self.assertRaises(A.AdapterError):
+            A.op_switch("claude", "official")
+        self.assertTrue(marker.exists())
+        self.assertFalse(self.cli.calls)
 
     def test_refresh_current_official_clears_local_login(self):
         # D-20 (2.2.0 #45 refresh): once the official-direct row IS current,
