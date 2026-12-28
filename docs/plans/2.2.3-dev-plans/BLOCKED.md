@@ -1,6 +1,6 @@
-# b2 · blocked-at-gate · 开批前逐项澄清
+# b2 · blocked-at-gate · 等待主开发正式宣布开批
 
-[D-190](DECISION.md#L631) 已完成[依赖初判](batches/b2/INTAKE.md)。[04a](batches/b2/04a.md) 已复现定位，等待主开发调用本项 /grill-with-docs 或明确仅跳过本次调用并裁定范围。其余项依次办理。未宣布开批、未选流程，不执行 batch-start。
+[D-191](DECISION.md#L637) 八项范围已确认。[D-192](DECISION.md#L658) 已逐项核对主开发原话，U-113 已解决。核对[开批清单](batches/b2/INTAKE.md#开批清单)及步骤，下一步为 start-batch。尚未宣布开批或选择流程，不执行仓库 batch-start。
 
 ## b1 · incomplete · 已跳过剩余验收
 

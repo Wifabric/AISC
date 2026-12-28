@@ -3,3 +3,32 @@ fix|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|04a U-10 Claude 首次刷新
 diagnosing-bugs|docs/plans/2.2.3-dev-plans/batches/b2/04a.md|04a 临时数据库、空标记、适配器单次刷新
 reproduced|docs/plans/2.2.3-dev-plans/batches/b2/04a.md|04a Claude default 两轮未调用清理且标记仍在
 cause|docs/plans/2.2.3-dev-plans/batches/b2/04a.md|04a 固定行与当前官方行不符，单改映射后清理一次
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|04a 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|04a D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+fix|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|04b 第三方认证受官方登录影响
+diagnosing-bugs|docs/plans/2.2.3-dev-plans/batches/b2/diagnosis.md|04b 断网容器内两种模式仅改变合成认证可见内容
+reproduced|docs/plans/2.2.3-dev-plans/batches/b2/diagnosis.md|04b 两种模式均触发官方账号查询，超时另见开题实测
+cause|docs/plans/2.2.3-dev-plans/batches/b2/diagnosis.md|04b 会话共享官方目录，仅第三方凭据时查询从一次降为零，恢复后再次出现
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|04b 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|04b D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+feature|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|04c 供应商切换与会话续接
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|04c 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|04c D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+fix|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|05a 原始输入丢失及类型降级
+diagnosing-bugs|docs/plans/2.2.3-dev-plans/batches/b2/diagnosis.md|05a 临时 JSONL 同文异构与命令条目重建对照
+reproduced|docs/plans/2.2.3-dev-plans/batches/b2/diagnosis.md|05a 用户事件为空、命令标签进入标题、重建类型降级
+cause|docs/plans/2.2.3-dev-plans/batches/b2/diagnosis.md|05a 标题与预览提取分离、事件类型过滤及重建丢失命令语义
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|05a 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|05a D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+feature|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|05b 工作记录全文和技能折叠
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|05b 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|05b D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+feature|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|05c Markdown 往返兼容
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|05c 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|05c D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+feature|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|06a 滚动复验与方法核验
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|06a 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|06a D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+feature|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|06b 终端故障恢复与标签联验
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|06b 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|06b D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用

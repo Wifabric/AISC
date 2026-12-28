@@ -634,6 +634,49 @@ decision|D-188|guest|2.2.3-internal.542|主开发|Fresh:C:/AISC Workbench|A，�
 
 按[开批准备](batches/b2/INTAKE.md)核对 04、05、06。开发期采用自动化验证和必要的开发侧实测，完整安装版矩阵与主开发手测集中到 Preview。D-166 约定的双引擎会话及 Linux 对照、供应商真实派发和发布前完整自动矩阵仍保留。D-189 和 U-112 继续有效，不以此裁定追认 Batch 1，也不提前宣布 Batch 2 开批。
 
+### D-191 · Batch 2 八项范围决定
+
+2026-12-28 · 主开发原话「跳过第2批次所有的/grill-with-docs, 之前都讨论过，沿用原方案纳入Batch」。
+
+按本轮对话紧邻的[八项清单](batches/b2/INTAKE.md#逐项讨论顺序)落实。04a、04b、04c、05a、05b、05c、06a、06b 全部纳入 Batch 2 范围，各项沿用已讨论方案，不重复调用 /grill-with-docs。仅适用 b2 plan 本轮原范围。诊断、正式开批、实施流程、规格与工单确认、签收和发布没有随之批准。完整安装版验收仍按 D-190 集中在 Preview。
+
+| 项 | 沿用依据 | 纳入决定与约束 |
+|---|---|---|
+| 04a | D-11、D-148 | 纳入。Claude 默认官方项首次确认修复，普通切回保留登录，Codex 回归 |
+| 04b | D-23、28、35–37、40 | 纳入。第三方直连与路由认证隔离、旧配置归属及清理，Claude 未复现处保留对照 |
+| 04c | D-38、39、41–43、93、166 | 纳入。确认后续接、部分失败与未知状态保护，双引擎联验 |
+| 05a | D-81–86 | 纳入。两端原始输入识别、历史兼容及可靠关联 |
+| 05b | D-81–88 | 纳入。标题预览、折叠与全文分页，脱敏、性能及取消 |
+| 05c | D-88、89 | 纳入。新旧 Markdown 读写与跨引擎往返，副本只读 |
+| 06a | D-34、90、91 | 纳入。双渲染器滚动复验，确认缺陷后才改产品 |
+| 06b | D-92、93、166 | 纳入。恢复、分屏、后台及跨引擎联验，隔离故障另行授权 |
+
+### U-113 · 批次准备记录与单项豁免要求（已解决）
+
+version-cycle 0.18.0 的 references/seams.md「批次前单项豁免」明确排除整批授权。仅有 D-191 时校验停在 04a。主开发随后独立列明八项，见 D-192。未更改共享技能或校验器。
+
+### D-192 · Batch 2 本轮单项澄清豁免
+
+2026-12-28 · b2 plan · 主开发原话「04a：跳过本次 /grill-with-docs。04b：跳过本次 /grill-with-docs。04c：跳过本次 /grill-with-docs。05a：跳过本次 /grill-with-docs。05b：跳过本次 /grill-with-docs。05c：跳过本次 /grill-with-docs。06a：跳过本次 /grill-with-docs。06b：跳过本次 /grill-with-docs。」
+
+逐项对照 [D-191](#L637) 的纳入范围、[开批清单](batches/b2/INTAKE.md#开批清单)及诊断，以下各条只覆盖本轮对应项目的调用。未宣布开批、未选择实施流程。
+
+waiver|b2|plan|04a|grill-with-docs|主开发|2026-12-28|沿用 D-11、D-148，已复现 Claude 默认官方项残留并完成映射对照|04a：跳过本次 /grill-with-docs。
+
+waiver|b2|plan|04b|grill-with-docs|主开发|2026-12-28|沿用 D-23、D-28、D-35 至 37、D-40，已复核认证可见性、直连与路由对照|04b：跳过本次 /grill-with-docs。
+
+waiver|b2|plan|04c|grill-with-docs|主开发|2026-12-28|沿用 D-38、D-39、D-41 至 43、D-93，已核对恢复条件、旧会话保护与派发判据|04c：跳过本次 /grill-with-docs。
+
+waiver|b2|plan|05a|grill-with-docs|主开发|2026-12-28|沿用 D-81 至 86，已复现标题、事件漏读和命令类型降级|05a：跳过本次 /grill-with-docs。
+
+waiver|b2|plan|05b|grill-with-docs|主开发|2026-12-28|沿用 D-81 至 88，已核对技能归属、全文分页与大文件预算|05b：跳过本次 /grill-with-docs。
+
+waiver|b2|plan|05c|grill-with-docs|主开发|2026-12-28|沿用 D-88、D-89，已核对跨引擎往返与旧标记兼容边界|05c：跳过本次 /grill-with-docs。
+
+waiver|b2|plan|06a|grill-with-docs|主开发|2026-12-28|沿用 D-34、D-90、D-91，已核对双渲染器滚动轨迹与负对照|06a：跳过本次 /grill-with-docs。
+
+waiver|b2|plan|06b|grill-with-docs|主开发|2026-12-28|沿用 D-92、D-93、D-166，已核对恢复连续性、分屏联验和隔离边界|06b：跳过本次 /grill-with-docs。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。
