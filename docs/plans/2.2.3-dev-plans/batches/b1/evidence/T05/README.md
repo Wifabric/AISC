@@ -34,3 +34,7 @@ Windows x64，分支 2.2.3-b1-t05fix 开工基点 0928cc03，Git for Windows Bas
 python -m pytest tests/test_root_recovery.py tests/test_uninstall_data.py tests/test_installer_static.py -q 共 84 例通过。CLI 普通显式覆盖和默认路径仍可用于独立初始化，已保存的恢复指针须通过归属检查。仅使用临时目录和 Docker 替身。未运行真实卸载、安装包及 P05 / P07 人工验收。
 
 pwsh -File scripts/agent-gates.ps1 -Scoped -Base 2.2.3-wangyuncepu-integration 运行 ce3a3f74241b PASS，417.81 秒。Python 2320 通过、76 跳过，Rust 438 通过、3 忽略，Vitest 1107 通过，vue-tsc 和计划一致性通过。
+
+### D-172 · 已有证据的使用范围
+
+2026-12-28 · [P05 四组](../../acceptance-scope.md#p05-卸载保留与四种组合)按候选、环境前提、操作、样本与实测结果核对复用条件。临时目录、替身和 [.542 CI](../../acceptance.md#L132)各保留原范围。独立工具链及完整保护对象的安装版前后快照待验，四组均 NOT RUN。
