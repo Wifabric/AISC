@@ -44,7 +44,7 @@ const app = createApp({
   render: () => [
     h(TabBar),
     ...runtime.tabs.map(tb => h("div", {
-      key:tb.tabId, "data-name":names.get(tb.tabId),
+      key:tb.tabId, "data-tab":tb.tabId, "data-name":names.get(tb.tabId),
       style:{height:"400px", display:tb.tabId === runtime.activeTabId ? "block" : "none"},
     }, [h(PaneTree, { tabId:tb.tabId, tree:tb.tree })])),
   ],
