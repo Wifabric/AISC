@@ -66,3 +66,31 @@ P02 主开发使用同一候选安装包核对真实 SSH、配套端、后续兼
 ### D-168 · 证据采纳范围
 
 2026-12-28 · [主开发裁定](../../acceptance-scope.md#p02-能力协商与版本配对)采纳上述已验证结果及 [OpenSSH 回环](../../acceptance.md) 对应的断言。四项安装版实际连接待验。两组 0.4.0 交第 5 批，主开发操作交 Preview。原始失败、复测及未测状态保留。
+
+## D-186 · 原 .542 的本地实连准备
+
+[本次范围](../../../../DECISION.md#L593)。复核原 .542 的提交、运行、轮次、清单和安装包。宿主机在 `F:\AISC-QA\Setup\b1-d185` 解出指定提交的 src/aisc 与 packaging/aisc.spec，核对模块来自独立目录，用 PyInstaller 构建三个临时 CLI，未改工作树或版本文件。隔离临时目录仅检查各自真实进程的 ready 握手和 EOF 退出，均为 CLI 0.3.2，退出码 0。此表只证明输入材料。
+
+| 对端 | 来源及差异 | 协议与能力数 | 临时 CLI SHA256 |
+|---|---|---|---|
+| 旧端 | v2.2.2，579f3c63 原样 | 4，未提供能力表 | `a1ad0052a439fda1584c7e6b8b4c2ce285abad08dfe9284c28fd631eb2311f13` |
+| 兼容测试端 | 66e02ff0，仅在能力表增加 qaAdditional | 4，10 | `434a13ee0aa6ad128179fcea06a8462bceeea464e69bf444893c4b0dfabadc70` |
+| 不符端 | 66e02ff0，仅将握手协议改为 5 | 5，9 | `f736e5744a29b626edd7e1f111c3d68500b3f1d094d9e1f75d8a13d66cf06f2c` |
+
+外部 SSH 未提供独立测试机，保留 NOT RUN。未使用回环替代。上述兼容端为源码构建的协议测试端，第 5 批真实 0.4.0 配对另验。
+
+### 三组安装版连接结果
+
+2026-12-28 · [D-186](../../../../DECISION.md#L593)。沿用 [D-164](../../../../DECISION.md#L394) 绑定的 fresh-005、BIOS、原 .542、CLI 摘要及 Fresh 首测。基本会话、55 条受限联网规则。PowerShell Direct 仅派发 AiscQA 限权交互任务。启动真实已安装的 Workbench，以 --aisc-cli 指向各自 CLI。各自复制原随包资源，隔离临时数据、WebView 与配置，通过来宾本地 WebView 读取实际 IPC 和页面结果。未改用户现有选择。
+
+- 首轮 `F:\AISC-QA\Evidence\peers-d934a0547519.txt`，SHA256 `c406557da53539644f3ef4a9012c856726b4bd00ec01516072044c7acc6b6a72`。三组均 FAIL，任务退出 3。临时脚本把规范路径与普通路径直接比较，提前停在身份校验。宿主正反对照确认规范路径与 Windows 扩展路径指向同一文件，其他文件仍被拒绝。修正临时脚本后另存复验，不覆盖失败。
+- 复验 `F:\AISC-QA\Evidence\peers-39c69e64a692.txt`，SHA256 `53598113986da076b12cb3796bbbf46d157a7bb3b68961c1928e072e47a9256e`。三组均明确指向所选 CLI。任务退出 0，原有 1 个 Workbench 进程、容器集合和原 Fresh 报告摘要前后未变。两轮仅清理对应临时目录和任务。
+
+| 对端 | 实际请求及响应 | 复验 |
+|---|---|---|
+| v2.2.2 旧端 | 协议 4，资源匹配，订阅状态只读查询成功。页面显示受限、缺项及升级提示。cc_switch_routing 的状态请求返回 WB_ERR_CAPABILITY_UNSUPPORTED，指明缺 providerConfig 及升级或切换办法。与[派发前能力检查](../../../../../../../workbench/src-tauri/src/serve.rs#L72)一致 | PASS |
+| 兼容测试端 | 协议 4，资源匹配，额外 qaAdditional 可见，限制列表为空，订阅状态查询成功 | PASS |
+| 协议 5 测试端 | 仍选中显式目标，握手返回 WB_ERR_CLI_PROTOCOL，提示修正启动参数，未切换到随包 CLI | PASS |
+| 外部 SSH | 暂无独立测试机，不启服务，不计回环 | NOT RUN |
+
+P02 仍阻塞 P03，不代填主开发手测。

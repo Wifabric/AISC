@@ -10,8 +10,9 @@
 - D-173 · [P06](batches/b1/acceptance-scope.md#p06-docker-资源清理与故障) 待 P05 同条件四组证据，另补四组正常卸载和双语确认、取消。引擎不可用与部分清理失败两项均未授权、未执行。
 - D-172 · [P05](batches/b1/acceptance-scope.md#p05-卸载保留与四种组合) 四组安装版实测及双语确认、取消均待 P04 通过。P05 未签收，P06 前置未满足。
 - D-170、D-184 · [P04](batches/b1/acceptance-scope.md#p04-安装保护与双语矩阵) 同版与新版共四组双语验证、按语言分别覆盖的交互及英文首装仍待验。P04 未签收，故障注入未授权。
+- D-186 · [P02 实连](batches/b1/evidence/T02/README.md#三组安装版连接结果) 三组本地复验通过，保留首轮脚本失败。独立 SSH 测试机未提供，仍为 NOT RUN，不启动服务或用回环抵扣。
 - D-169 · [P03](batches/b1/acceptance-scope.md#p03-cli-来源与资源校验) 四组安装版验证待 P02 本批四项通过。按相同条件复用 P02、P05 的证据，缺项单补。故障注入未授权。
-- U-108 · [D-184](DECISION.md#L579) 将真实降级检查和 P04 降级两格转 Preview V04、V12，NOT RUN。[缺高版本](batches/b1/acceptance.md#L255)不再是 Batch 1 的验收前置。异目录自动化留本批。现有 CI 仍无条件要求更高版本，[门禁差异](batches/b1/acceptance-scope.md#u-108-整改归属)待下次构建前解决。D-183 暂缓构建不变。
+- U-108 · [D-184](DECISION.md#L579) 将真实降级检查和 P04 降级两格转 Preview V04、V12，NOT RUN。[缺高版本](batches/b1/acceptance.md#L255)不再是 Batch 1 的验收前置。异目录自动化留本批。D-185 已本地修正[阶段判定](batches/b1/acceptance-scope.md#u-108-整改归属)，尚未执行真实 Actions。D-183 暂缓构建不变。
 - U-107 · [D-167](DECISION.md) 保留在 Batch 1。[活动会话期间 Docker 引擎异常断开](batches/b1/acceptance-scope.md#引擎异常断开的归属)仅补一次隔离环境开发侧实测。NOT RUN，故障注入未授权。P01 整项仍阻塞。
 
 - U-105 · [P02 已有证据](batches/b1/evidence/T02/README.md)按 D-168 分层采纳。D-164 原 .542 单次授权已结束。安装版 Workbench 对旧端、后续兼容测试端、协议不符端和独立外部 SSH 的实际连接均 NOT RUN，P02 仍阻塞 P03 实测。
