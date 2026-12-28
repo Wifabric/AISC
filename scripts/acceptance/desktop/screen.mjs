@@ -30,11 +30,17 @@ export async function observe(session) {
       functionDeclaration:function() {
         const screen = this.element.querySelector(".xterm-screen");
         if (!screen?.getClientRects().length) throw Error("inactive view");
-        const gl = [...screen.querySelectorAll(":scope > canvas")]
-          .filter(c => c.getClientRects().length && c.width && c.height)
-          .map(c => c.getContext("webgl2")).find(Boolean);
-        const renderer = gl && !gl.isContextLost() ? "WebGL" :
-          screen.querySelector(".xterm-rows") ? "DOM" : "unknown";
+        const visible = el => el.clientWidth && el.clientHeight &&
+          el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true});
+        const dom = [...screen.querySelectorAll(".xterm-rows > div")].some(visible);
+        // getContext alone can create a context on an unrelated bare canvas.
+        const webgl = !dom && [...screen.querySelectorAll(":scope > canvas")].some(canvas => {
+          if (!visible(canvas)) return false;
+          const gl = canvas.getContext("webgl2");
+          return gl && !gl.isContextLost() && gl.drawingBufferWidth && gl.drawingBufferHeight &&
+            gl.getParameter(gl.CURRENT_PROGRAM);
+        });
+        const renderer = webgl ? "WebGL" : dom ? "DOM" : "unknown";
         const buffer = this.buffer.active;
         const lines = [], styles = [];
         for (let y = 0; y < this.rows; y++) {
@@ -45,12 +51,45 @@ export async function observe(session) {
             if (c.getChars()) styles.push(c.getFgColor(), c.getBgColor(), c.isInverse(), c.isBold());
           }
         }
-        return {renderer, top:buffer.viewportY, bottom:buffer.baseY, text:lines.join("\n"), styles:styles.join(",")};
+        // stream.py writes a complete line and CRLF. Read the live tail even while
+        // the viewport is in scrollback. Never return the off-screen text.
+        const last = buffer.baseY + buffer.cursorY;
+        const tail = [last-2, last-1, last].filter(y => y >= 0)
+          .map(y => buffer.getLine(y).translateToString(true)).filter(Boolean);
+        const paused = tail.at(-1) === "QA-PAUSED";
+        const counter = tail.at(paused ? -2 : -1)?.match(/^sid=\d+ pid=\d+ step=(\d+) session=[a-f0-9]{8} k=\d+ ansi=\d+ private=\d+$/);
+        return {renderer, top:buffer.viewportY, bottom:buffer.baseY, text:lines.join("\n"),
+          styles:styles.join(","), step:counter ? Number(counter[1]) : null, paused,
+          rows:this.rows, cols:this.cols};
       }.toString()
     });
     if (exceptionDetails) throw Error("cannot read active screen");
     return result.value;
   };
+}
+
+// The fresh profile defaults to Auto. Correlate a single new Bash mount
+// with its observed screen. Never copy log text (including the GPU name).
+export function autoSelection(selected, events) {
+  const signals = [];
+  for (const line of events.split("\n")) {
+    if (!line.trim()) continue;
+    let e;
+    try { e = JSON.parse(line); } catch { return null; }
+    if (e?.source !== "ui" || e.event !== "ui_action") continue;
+    const {action,outcome,error_code} = e;
+    if (action === "renderer_mount") {
+      if (outcome === "ok" && typeof error_code === "string" && error_code.startsWith("webgl|gpu=")) signals.push("webgl");
+      else if (outcome === "error" && error_code === "webgl|construction_failed") signals.push("failed");
+      else return null;
+    } else if (action === "renderer_context_loss" && outcome === "error" &&
+               error_code === "webgl|fallback_to_dom") signals.push("lost");
+  }
+  const sequence = signals.join();
+  if (selected === "WebGL" && sequence === "webgl") return {selected,fallback:null};
+  if (selected === "DOM" && sequence === "failed") return {selected,fallback:"construction_failed"};
+  if (selected === "DOM" && sequence === "webgl,lost") return {selected,fallback:"context_loss"};
+  return null;
 }
 
 // Opt-in manual exercise only. Limit the failure to the same parent across remounts.
