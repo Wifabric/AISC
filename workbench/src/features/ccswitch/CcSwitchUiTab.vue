@@ -27,6 +27,8 @@ const toast = useToastStore();
 // Layer contract (F-A01): all ipc fact commands live in the store.
 const ui = useCcSwitchUiStore();
 // storeToRefs keeps the reactive link (plain destructuring would break it).
+import type { LegacyCodexChoice, LegacyCodexSource } from "../../stores/workspaceRuntime";
+import LegacyCodexContext from "./LegacyCodexContext.vue";
 import ProviderEditPage from "./ProviderEditPage.vue";
 import ProviderCard from "./ProviderCard.vue";
 import ModelRoutingSettings from "./ModelRoutingSettings.vue";
@@ -112,9 +114,20 @@ async function saveFromEditPage(
 // O4 (D-11): scoping — mutating ops (add/edit/switch/delete) stay mutually
 // exclusive; `fetch` is a read-only query and no longer freezes the panel.
 const activating = ref(false);
+const picker = ref<{
+  sources: LegacyCodexSource[];
+  managedCount: number;
+  destination: string;
+  resolve: (choice: LegacyCodexChoice | null) => void;
+}>();
+function finishChoice(choice: LegacyCodexChoice | null) {
+  picker.value?.resolve(choice);
+  picker.value = undefined;
+}
 let viewGeneration = 0;
 function invalidateView() {
   viewGeneration++;
+  finishChoice(null);
 }
 watch(() => [store.workspace, store.runtimeId, agent.value, props.visible], invalidateView, { flush: "sync" });
 onBeforeUnmount(invalidateView);
@@ -293,7 +306,20 @@ async function activateSelected(p: CcSwitchProvider): Promise<void> {
   let ok: boolean;
   try {
     if (crossing || !direct) {
-      ok = await store.switchAgentConnection(selectedAgent, change, true, undefined, {
+      const legacySwitch = selectedAgent === "codex" && crossing && !direct ? {
+        provider: target,
+        current: sameView,
+        choose: async (sources: LegacyCodexSource[], managedCount: number) => {
+          const choice = await new Promise<LegacyCodexChoice | null>(resolve => {
+            picker.value = { sources, managedCount, destination: p.name || p.id, resolve };
+          });
+          if (choice && !await ui.verifyLegacyDestination(ws, rt, previous?.id, p)) {
+            throw new Error(t("ccswitch.providerChanged"));
+          }
+          return choice;
+        },
+      } : undefined;
+      ok = await store.switchAgentConnection(selectedAgent, change, true, legacySwitch, {
         current: sameView,
         hot: !crossing,
         confirm: async count => {
@@ -470,9 +496,11 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="ccswitch-tab">
+    <LegacyCodexContext v-if="picker" :sources="picker.sources" :managed-count="picker.managedCount"
+      :destination="picker.destination" @done="finishChoice" />
     <!-- PP (D-12): the dedicated editor replaces the whole pane while open. -->
     <ProviderEditPage
-      v-if="editTarget !== undefined"
+      v-else-if="editTarget !== undefined"
       :agent="agent"
       :provider="editTarget"
       :templates="ui.templates"

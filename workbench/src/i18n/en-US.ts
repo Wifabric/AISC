@@ -597,7 +597,7 @@ export const enUS: Record<string, string> = {
   "ccswitch.activeReason": "{reason} Current provider is {name}.",
   "ccswitch.providerChanged": "The active connection differs from the list. Refresh the provider list and try again.",
   "ccswitch.sessionNotReady": "Wait for every {agent} conversation to finish its turn and become ready to resume.",
-  "ccswitch.newTitle": "Start a new conversation from a legacy official Codex thread",
+  "ccswitch.newTitle": "This Codex thread is tied to the official provider and cannot switch directly. Start a new conversation?",
   "ccswitch.newDestination": "The new conversation will use {destination}. Your next question will send the selected text to this provider.",
   "ccswitch.newSource": "Original official conversation",
   "ccswitch.newSaved": "The new conversation was saved. The pane changed. Open the conversation from Work Records.",

@@ -98,7 +98,7 @@ function editSelected() {
     <h3>{{ t("ccswitch.newPreview") }}</h3>
     <pre>{{ text || t("ccswitch.context.empty") }}</pre>
     <p v-if="tooLarge" role="alert">{{ t("ccswitch.newLimit") }}</p>
-    <div>
+    <div class="actions">
       <button @click="emit('done', null)">{{ t("common.cancel") }}</button>
       <button class="primary" :disabled="tooLarge || (mode !== 'empty' && !text.trim())"
         @click="emit('done', { conversation: source, text })">{{ t("ccswitch.newConfirm") }}</button>
@@ -108,7 +108,12 @@ function editSelected() {
 
 <style scoped>
 /* b11 (D-5): legacy-codex context picker under the shared shadcn form look. */
-.context-picker { display: grid; align-content: start; gap: var(--space-3); color: var(--text-2); }
+.context-picker {
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start;
+  gap: var(--space-3); color: var(--text-2); overflow-wrap: anywhere;
+}
+fieldset, select, textarea, button { min-width: 0; max-width: 100%; }
+.actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 h2 { margin: 0; font-size: var(--font-lg); color: var(--text); }
 h3 { margin: 0; font-size: var(--font-sm); color: var(--text-2); text-transform: uppercase; letter-spacing: 0.4px; }
 p { margin: 0; font-size: var(--font-sm); }
@@ -143,7 +148,7 @@ textarea {
 button { cursor: pointer; }
 button:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); border-color: var(--accent); }
 button.primary {
-  margin-inline-start: var(--space-2); color: var(--accent-fg);
+  color: var(--accent-fg);
   background: var(--accent); border-color: var(--accent); box-shadow: var(--shadow-soft);
 }
 button.primary:hover:not(:disabled) { background: var(--accent-hover); color: var(--accent-fg); }
