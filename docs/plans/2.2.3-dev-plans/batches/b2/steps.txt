@@ -33,3 +33,5 @@ feature|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|06b 终端故障恢复�
 waiver|docs/plans/2.2.3-dev-plans/DECISION.md|06b 主开发明确跳过本次 grill-with-docs
 approve|docs/plans/2.2.3-dev-plans/DECISION.md|06b D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
 start-batch|docs/plans/2.2.3-dev-plans/DECISION.md|b2 plan 04a 04b 04c 05a 05b 05c 06a 06b
+decision|docs/plans/2.2.3-dev-plans/DECISION.md|matt
+to-spec|docs/plans/2.2.3-dev-plans/batches/b2/SPEC.md|b2 主开发显式调用，D-195 已确认入口，八项规格草案待确认

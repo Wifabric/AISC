@@ -1,6 +1,6 @@
-# b2 · blocked-at-gate · 等待主开发选择实施流程
+# b2 · blocked-at-gate · 等待主开发确认 SPEC
 
-[D-191](DECISION.md#L637) 八项范围已确认。[D-192](DECISION.md#L658) 已逐项核对主开发原话，U-113 已解决。[D-193](DECISION.md#L680) 已按[开批清单](batches/b2/INTAKE.md#开批清单)正式开批。待主开发明确选择 Matt、自定义或其他成熟流程。流程及后续规格和工单确认完成前不执行仓库 batch-start。
+[D-191](DECISION.md#L637) 八项范围已确认。[D-192](DECISION.md#L658) 已逐项核对主开发原话，U-113 已解决。[D-193](DECISION.md#L680) 已按[开批清单](batches/b2/INTAKE.md#开批清单)正式开批。[D-194](DECISION.md#L688) 选择 Matt 标准流程，[D-195](DECISION.md#L694) 已确认三组测试入口和验收分层。[SPEC 草案](batches/b2/SPEC.md)待确认，GitHub 发布需明确授权。确认规格后再拆工单，工单单独确认后才进入实施前检查。
 
 ## b1 · incomplete · 已跳过剩余验收
 

@@ -37,10 +37,27 @@
 - 纳入 04a、04b、04c、05a、05b、05c、06a、06b。三个修复项和五个功能或验收项，八项均沿用原方案。本次无转期或拒绝项。
 - 排除宿主代理、面板、聚合和 Batch 1 延期整改。U-12 B、C 分别随 06、04 联验，不另设批次。完整安装版验收集中到 Preview。
 - 风险包括 01 的安装版与外部 SSH 证据不全、Claude 对 #62 仅有回归要求、旧数据可能缺少可靠关联、WebGL 可能回退。未知状态须留证，不得静默放宽能力限制或用 DOM 抵扣。
-- 八项均已正式纳入，待选本批实施流程。未生成 SPEC、拆票或进入实施。
+- 八项均已正式纳入，采用 Matt 标准流程。[SPEC 草案](SPEC.md)待主开发确认，尚未发布、拆票或进入实施。
 
 ## 开批门核对
 
 [D-191](../../DECISION.md#L637) 明确本批原方案八项均纳入，未重复调用技能。04a 复现官方标记残留，04b 复现第三方回合仍查官方账号，05a 复现原文和类型丢失。完整安装版矩阵继续集中在 Preview。
 
-仅有 D-191 时 `check-batch.sh --ready docs/plans/2.2.3-dev-plans/batches/b2/steps.txt b2 plan` 停在 04a。D-192 补齐主开发逐项原话后，复核八项及三项修复诊断，脚本返回 `STOP 需要 start-batch，当前为 END`。D-193 记录与主开发原话及八项顺序一致，check-decision.py 校验通过。登记 start-batch 后检查停在 `STOP 需要 decision，当前为 END`，等待主开发选择实施流程。
+仅有 D-191 时 `check-batch.sh --ready docs/plans/2.2.3-dev-plans/batches/b2/steps.txt b2 plan` 停在 04a。D-192 补齐主开发逐项原话后，复核八项及三项修复诊断，脚本返回 `STOP 需要 start-batch，当前为 END`。D-193 记录与主开发原话及八项顺序一致，check-decision.py 校验通过。登记 start-batch 后检查停在 `STOP 需要 decision，当前为 END`。
+
+[D-194](../../DECISION.md#L688) 选择 Matt 标准流程后，检查停在 `to-spec`。[D-195](../../DECISION.md#L694) 确认三组入口和分层。登记本地草案后，检查停在 `confirm-spec`。入口确认不包含正文定稿或 GitHub 发布。
+
+## SPEC 代码事实核对
+
+基于集成提交 `42daedb5`。下表说明[规格草案](SPEC.md)可复用的入口及其证据边界。三项缺陷的首测与负对照见 [04a](04a.md)、[04b 和 05a](diagnosis.md)。
+
+| 范围 | 核对位置与当前行为 | 还需证明 |
+|---|---|---|
+| 01 → 04、05 | [CLI 能力表](../../../../../src/aisc/domain/models.py#L101)与 [Workbench 对端检查](../../../../../workbench/src-tauri/src/serve.rs#L55)按操作核对既有能力 | 旧端能打开会话，也可能缺少安全续接、隔离或分页能力，须逐项验证 |
+| 04a | [官方目标解析](../../../../../container/aisc-cc-provider#L3219)及[当前行判断](../../../../../container/aisc-cc-provider#L3348)影响标记清理。[刷新探针](../../../../../scripts/acceptance/desktop/official-refresh.mjs#L11)的[双语补验](../b1/acceptance.md#L107)均在 Claude 默认项失败 | 默认和显式官方项、确认和取消、同名第三方分别取证 |
+| 04b、04c | [启动目录](../../../../../container/aisc-session-wrapper#L155)与[认证同步](../../../../../container/aisc-cc-provider#L2299)共同决定 Codex 读取的身份。[原生回合](../../../../../tests/integration/docker/replay_native_switch.py#L203)和[路由请求](../../../../../tests/integration/docker/replay_native_route.py#L94)已有分立入口 | D-43 统一入口待建。原标签下一条请求须核对真实接收方、次数、认证归属和回退，单独的路由请求无法证明已热切换 |
+| 05a | [标题提取](../../../../../src/aisc/application/conversation.py#L273)和[预览解析](../../../../../src/aisc/application/conversation.py#L758)分开处理，另有[命令识别](../../../../../src/aisc/application/conversation.py#L855) | 同一输入在两个视图中的还原程度一致，旧记录缺失字段时不补造 |
+| 05b | [CLI 列表](../../../../../src/aisc/cli/commands/conversation.py#L24)、[读取上限](../../../../../src/aisc/application/conversation.py#L617)、[尾页与前页](../../../../../workbench/src/stores/workspaceExplorer.ts#L845)及[变更监听](../../../../../workbench/src-tauri/src/watcher.rs#L392)可联合验证 | 既有条目分页不能证明单条超长正文可读完，还要验证缓存失效与切换隔离 |
+| 05c | [导出](../../../../../src/aisc/application/conversation.py#L1039)、[写入 Codex 时的类型降级](../../../../../src/aisc/application/conversation.py#L1174)、[导入](../../../../../src/aisc/application/conversation.py#L1248)及[界面入口](../../../../../workbench/src/stores/workRecords.ts#L118) | 往返后重读并比较类型、正文、关联和附件，不能只看导入成功 |
+| 06a | [实际渲染器与视口](../../../../../scripts/acceptance/desktop/screen.mjs#L25)、[分段滚动](../../../../../scripts/acceptance/desktop/auto-recovery.mjs#L26)已有观测 | 补齐 T05 恢复后连续跟随与六组负对照，分开判定 DOM 和 WebGL |
+| 06b | [故障入口](../../../../../scripts/acceptance/desktop/screen.mjs#L57)、[恢复探针](../../../../../scripts/acceptance/desktop/auto-recovery.mjs#L52)及[一次性来宾限制](../../../../../scripts/acceptance/desktop/run.py#L109)已有基础 | [.542 恢复记录](../b1/acceptance.md#L179)只作基线。本批须验证原进程收到一次输入、非目标标签不变及故障清理 |
