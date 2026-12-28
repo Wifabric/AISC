@@ -13,6 +13,7 @@ import {
   artifactRefresh,
   conversationDelete,
   conversationList,
+  conversationCancel,
   conversationPreflight,
   conversationRead,
   conversationExportMarkdown,
@@ -254,6 +255,8 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
     conversations: [] as ConversationSummary[],
     conversationsLoading: false,
     conversationInputDegraded: false,
+    conversationPagingDegraded: false,
+    listGeneration: 0,
     conversationsError: null as string | null,
     /** Per-conversation inline resume error (preflight failure keeps the
      *  layout — no tab is created; design §1c). */
@@ -403,6 +406,9 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
         // resume errors equally so.
         this.conversations = [];
         this.conversationInputDegraded = false;
+        this.conversationPagingDegraded = false;
+        this.conversationsLoading = false;
+        this.listGeneration++;
         this.resumeErrors = {};
         // 批 2: the read-only viewer reads THIS workspace's transcript.
         this.conversationViewer = null;
@@ -808,21 +814,64 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
 
     async loadConversations(force = false, silent = false) {
       if (!this.workspace) return;
-      if (this.conversationsLoading) return;
+      if (this.conversationsLoading && !force) return;
       if (!force && this.conversations.length > 0) return;
       // D-14: background refreshes (the real-time session push) pass silent so
       // the sidebar never flashes "loading" every few seconds; the old list
       // stays visible until the fresh one arrives.
       if (!silent) this.conversationsLoading = true;
       this.conversationsError = null;
+      const workspace = this.workspace;
+      const request = ++this.listGeneration;
+      const current = () => request === this.listGeneration && workspace === this.workspace;
       try {
-        const result = await conversationList(this.workspace);
+        const result = await conversationList(workspace);
+        if (!current()) return;
         this.conversations = result.conversations;
         this.conversationInputDegraded = !!result.input_degraded;
+        this.conversationPagingDegraded = !!result.paging_degraded;
+        if (!result.paging_degraded && result.conversations.some(c => c.scan_cursor)) {
+          void this.resolveTitles(current);
+        }
       } catch (e) {
-        this.conversationsError = String(e);
+        if (current()) this.conversationsError = String(e);
       } finally {
-        if (!silent) this.conversationsLoading = false;
+        if (current()) this.conversationsLoading = false;
+      }
+    },
+
+    async resolveTitles(current: () => boolean): Promise<void> {
+      for (const item of this.conversations) {
+        let cursor = item.scan_cursor;
+        while (cursor && current()) {
+          try {
+            const page = await this.readConversationPage(item.conversation_id, item.agent, 1, undefined, { cursor });
+            if (!current()) return;
+            if (page.stale) return this.loadConversations(true, true);
+            if (page.paging_degraded) {
+              this.conversationPagingDegraded = true;
+              break;
+            }
+            if (!page.summary) {
+              item.scan_cursor = undefined;
+              break;
+            }
+            const summary = page.summary;
+            if (summary.revision !== item.revision || summary.scan_cursor === cursor) break;
+            cursor = summary.scan_cursor;
+            item.scan_cursor = cursor;
+            if (summary.title && summary.title !== "(无法读取)") {
+              item.title = summary.title;
+              item.title_cursor = summary.title_cursor;
+              item.title_key = summary.title_key;
+              if (this.conversationViewer?.conversationId === item.conversation_id
+                  && this.conversationViewer.agent === item.agent) this.conversationViewer.title = item.title;
+            }
+          } catch (e) {
+            if (current()) this.conversationsError = String(e);
+            break;
+          }
+        }
       }
     },
 
@@ -843,9 +892,19 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
     /** 批 2 聊天式 UI: captured read through the viewer (the component must
      *  not import lib/ipc directly — front-end layer contract F-A01). */
     async readConversationPage(conversationId: string, agent: "claude" | "codex",
-                               tail?: number, before?: number) {
+                               tail?: number, before?: number,
+                               options: { cursor?: string; signal?: AbortSignal } = {}) {
       if (!this.workspace) throw new Error("no workspace");
-      return conversationRead(this.workspace, conversationId, agent, tail, before);
+      const { signal, cursor } = options;
+      signal?.throwIfAborted();
+      const id = crypto.randomUUID();
+      const cancel = () => { void conversationCancel(id).catch(() => {}); };
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        return await conversationRead(this.workspace, conversationId, agent, tail, before, cursor, id);
+      } finally {
+        signal?.removeEventListener("abort", cancel);
+      }
     },
 
     /** Two-call resume orchestration (design §1c): preflight FIRST — its

@@ -261,7 +261,14 @@ async function requestConversationDelete(item: ConversationSummary, collectionId
   // cross-agent title collision must NOT be cascaded.
   const title = (item.title || "").trim();
   const matches = explorer.conversations.filter(
-    (candidate) => candidate.agent === item.agent && (candidate.title || "").trim() === title,
+    (candidate) => {
+      if (candidate.agent !== item.agent || candidate.scan_cursor || item.scan_cursor
+          || explorer.conversationPagingDegraded || !title || title === "(无法读取)") return false;
+      if (item.title_cursor || candidate.title_cursor || item.title_key || candidate.title_key) {
+        return !!item.title_key && candidate.title_key === item.title_key;
+      }
+      return (candidate.title || "").trim() === title;
+    },
   );
   const conversations = matches.some((candidate) => candidate.conversation_id === item.conversation_id)
     ? matches
@@ -354,7 +361,9 @@ function toggleMember(member: WorkRecordMember): void {
   expandedMembers.value = next;
 }
 
-const unfiledTreeRows = computed(() => buildConversationTreeRows(records.unfiled));
+const unfiledTreeRows = computed(() => buildConversationTreeRows(records.unfiled.map(
+  item => conversationBy.value.get(unfiledKey(item)) ?? item,
+)));
 function unfiledKey(item: ConversationSummary): string {
   return item.agent + ":" + item.conversation_id.toLowerCase();
 }
@@ -816,6 +825,7 @@ watch(() => props.workspace, async (workspace) => {
       </label>
     </div>
 
+    <p v-if="explorer.conversationPagingDegraded" class="explorer-empty" role="status">{{ t("history.viewer.legacyPaging") }}</p>
     <p v-if="explorer.conversationInputDegraded" class="explorer-empty" role="status">{{ t("history.viewer.legacy") }}</p>
       <p v-if="records.error" class="explorer-error" role="alert">{{ records.error }}</p>
     <p v-if="sessionLaunchError" class="explorer-error" role="alert" data-testid="work-record-session-error">{{ sessionLaunchError }}</p>

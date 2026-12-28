@@ -137,6 +137,10 @@ export type AckResult = "acknowledged" | "already_acknowledged";
 /** One agent history conversation (thin read over provider JSONL; the CLI
  *  owns the schema — workspaces/<hash>/{claude,codex}). */
 export interface ConversationSummary {
+  revision?: string;
+  scan_cursor?: string;
+  title_cursor?: string;
+  title_key?: string;
   conversation_id: string;
   agent: "claude" | "codex";
   title: string;
@@ -152,6 +156,7 @@ export interface ConversationSummary {
 }
 
 export interface ConversationListResult {
+  paging_degraded?: boolean;
   input_degraded?: boolean;
   schema_version: number;
   conversations: ConversationSummary[];
@@ -193,6 +198,7 @@ export interface ConversationInput {
  *  results arrive merged into their tool_use call as `result`; unpaired
  *  results render standalone (role=tool). */
 export interface ConversationReadMessage {
+  next_segment?: string;
   input?: ConversationInput;
   ordinal: number;
   role: "user" | "assistant" | "tool";
@@ -215,6 +221,11 @@ export interface ConversationAttachment {
 }
 
 export interface ConversationReadResult {
+  revision?: string;
+  earlier?: string;
+  stale?: boolean;
+  summary?: ConversationSummary | null;
+  paging_degraded?: boolean;
   input_degraded?: boolean;
   schema: string;
   conversation_id: string;

@@ -18,6 +18,13 @@ const start = ref(0);
 const omitted = ref(0);
 const malformed = ref(0);
 const legacyInput = ref(false);
+const legacyPaging = ref(false);
+const earlier = ref<string>();
+const revision = ref<string>();
+const changed = ref(false);
+const canLoadEarlier = computed(() => revision.value ? !!earlier.value : start.value > 0);
+const loadingSegments = ref(new Set<number>());
+let controller = new AbortController();
 const openActivities = ref(new Set<number>());
 const openSteps = ref(new Set<number>());
 const loading = ref(false);
@@ -30,17 +37,43 @@ const panel = ref<HTMLElement | null>(null);
 let generation = 0;
 let opener: HTMLElement | null = null;
 
-async function loadInitial() {
+async function readPage(cur: NonNullable<typeof target.value>, cursor?: string, before?: number) {
+  const signal = controller.signal;
+  let malformed = 0;
+  // Metadata-only windows must not leave the reader on a blank page.
+  while (true) {
+    const page = await explorer.readConversationPage(cur.conversationId, cur.agent, PAGE, before, { cursor, signal });
+    signal.throwIfAborted();
+    malformed += page.malformed_lines;
+    if (page.stale || page.messages.length || !page.earlier || page.earlier === cursor) {
+      return { ...page, malformed_lines: malformed };
+    }
+    cursor = page.earlier;
+  }
+}
+
+async function loadInitial(retry = false) {
   const cur = target.value;
   if (!cur || !explorer.workspace) return;
+  controller.abort();
+  controller = new AbortController();
   const request = ++generation;
+  changed.value = retry;
+  earlier.value = revision.value = undefined;
+  legacyPaging.value = false;
+  loadingSegments.value = new Set();
   loading.value = true; loadingEarlier.value = false; error.value = "";
   messages.value = []; total.value = 0; start.value = 0; omitted.value = 0; malformed.value = 0;
   legacyInput.value = false;
   openActivities.value = new Set(); openSteps.value = new Set();
   try {
-    const r = await explorer.readConversationPage(cur.conversationId, cur.agent, PAGE);
+    const r = await readPage(cur, "latest");
     if (request !== generation) return;
+    if (r.stale && !retry) { await reloadChanged(); return; }
+    if (r.stale) throw new Error(t("history.viewer.loadFailed"));
+    earlier.value = r.earlier;
+    revision.value = r.revision;
+    legacyPaging.value = !!r.paging_degraded;
     legacyInput.value = !!r.input_degraded;
     messages.value = r.messages; total.value = r.total; start.value = r.start;
     omitted.value = r.omitted_entries ?? 0; malformed.value = r.malformed_lines;
@@ -53,21 +86,54 @@ async function loadInitial() {
 
 async function loadEarlier() {
   const cur = target.value;
-  if (!cur || loadingEarlier.value || loading.value || start.value <= 0) return;
+  if (!cur || loadingEarlier.value || loading.value || !canLoadEarlier.value) return;
   const request = generation;
   loadingEarlier.value = true; error.value = "";
   const el = bodyEl.value;
   const oldHeight = el?.scrollHeight ?? 0;
   const oldTop = el?.scrollTop ?? 0;
   try {
-    const r = await explorer.readConversationPage(cur.conversationId, cur.agent, PAGE, start.value);
+    const r = await readPage(cur, earlier.value, earlier.value ? undefined : start.value);
     if (request !== generation) return;
+    if (r.stale || r.revision !== revision.value) { await reloadChanged(); return; }
+    earlier.value = r.earlier;
+    malformed.value += r.revision ? r.malformed_lines : 0;
+    legacyPaging.value ||= !!r.paging_degraded;
     legacyInput.value ||= !!r.input_degraded;
     messages.value = [...r.messages, ...messages.value]; start.value = r.start;
     await nextTick();
     if (request === generation && el) el.scrollTop = oldTop + el.scrollHeight - oldHeight;
   } catch (e) { if (request === generation) error.value = String(e); }
   finally { if (request === generation) loadingEarlier.value = false; }
+}
+
+async function reloadChanged() {
+  void explorer.loadConversations(true, true);
+  await loadInitial(true);
+}
+
+async function loadSegment(message: ConversationReadMessage) {
+  const cur = target.value;
+  const cursor = message.next_segment;
+  if (!cur || !cursor || loadingSegments.value.has(message.ordinal)) return;
+  const request = generation;
+  loadingSegments.value.add(message.ordinal);
+  error.value = "";
+  try {
+    const r = await explorer.readConversationPage(cur.conversationId, cur.agent, 1, undefined,
+      { cursor, signal: controller.signal });
+    if (request !== generation) return;
+    if (r.stale || r.revision !== revision.value) { await reloadChanged(); return; }
+    const part = r.messages[0];
+    if (!part || part.ordinal !== message.ordinal || part.next_segment === cursor) {
+      throw new Error(t("history.viewer.loadFailed"));
+    }
+    message.text += part.text;
+    if (message.input?.originalText != null) message.input.originalText = message.text;
+    if (message.input?.parts && part.input?.parts) message.input.parts.push(...part.input.parts);
+    message.next_segment = part.next_segment;
+  } catch (e) { if (request === generation) error.value = String(e); }
+  finally { if (request === generation) loadingSegments.value.delete(message.ordinal); }
 }
 
 function close() { explorer.closeConversationViewer(); }
@@ -102,7 +168,7 @@ function keydown(event: KeyboardEvent) {
 watch(target, async (value, old) => {
   exportError.value = "";
   if (!value) {
-    generation++; messages.value = []; error.value = "";
+    controller.abort(); generation++; messages.value = []; error.value = "";
     await nextTick(); if (opener?.isConnected) opener.focus(); opener = null;
   } else {
     if (!old) opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -111,7 +177,15 @@ watch(target, async (value, old) => {
   }
 }, { immediate: true });
 watch(() => explorer.workspace, () => { if (target.value) close(); });
-onBeforeUnmount(() => { generation++; });
+watch(() => explorer.conversations, items => {
+  const cur = target.value;
+  if (!cur || !revision.value) return;
+  const item = items.find(i => i.agent === cur.agent && i.conversation_id === cur.conversationId);
+  if (!item) { void loadInitial(true); return; }
+  cur.title = item.title;
+  if (item.revision && revision.value !== item.revision) void loadInitial(true);
+});
+onBeforeUnmount(() => { controller.abort(); generation++; });
 </script>
 
 <template>
@@ -127,10 +201,12 @@ onBeforeUnmount(() => { generation++; });
         </header>
         <div ref="bodyEl" class="cv-body" tabindex="0" :aria-label="t('history.viewer.title')" :aria-busy="loading">
           <div class="cv-reading-column">
-            <div v-if="start > 0" class="cv-earlier"><button type="button" :disabled="loadingEarlier || loading" @click="loadEarlier">{{ loadingEarlier ? t('history.viewer.loading') : t('history.viewer.loadEarlier') }}</button></div>
+            <div v-if="canLoadEarlier" class="cv-earlier"><button type="button" :disabled="loadingEarlier || loading" @click="loadEarlier">{{ loadingEarlier ? t('history.viewer.loading') : t('history.viewer.loadEarlier') }}</button></div>
             <p v-if="loading" class="cv-note" role="status">{{ t('history.viewer.loading') }}</p>
             <div v-if="error" class="cv-note" role="alert"><p>{{ t('history.viewer.loadFailed') }}: {{ error }}</p><button type="button" @click="start > 0 && messages.length ? loadEarlier() : loadInitial()">{{ t('history.viewer.retry') }}</button></div>
             <p v-if="!loading && !error && !messages.length" class="cv-note">{{ t('history.viewer.empty') }}</p>
+            <p v-if="changed" class="cv-note" role="status">{{ t('history.viewer.changed') }}</p>
+            <p v-if="legacyPaging" class="cv-limit" role="status">{{ t('history.viewer.legacyPaging') }}</p>
             <p v-if="legacyInput" class="cv-limit" role="status">{{ t('history.viewer.legacy') }}</p>
             <p v-if="omitted || malformed" class="cv-limit" role="status">{{ t('history.viewer.partial', { omitted, malformed }) }}</p>
             <article v-for="turn in turns" :key="turn.id" class="cv-turn" :data-turn="turn.id">
@@ -145,6 +221,7 @@ onBeforeUnmount(() => { generation++; });
                     </template>
                   </template>
                   <RecordContent v-else :text="m.text" :attachments="m.attachments" :workspace="explorer.workspace ?? ''" />
+                  <button v-if="m.next_segment" type="button" class="cv-more" :disabled="loadingSegments.has(m.ordinal)" @click="loadSegment(m)">{{ t("history.viewer.more") }}</button>
                 </template>
               </section>
               <details v-if="turn.activity.length" class="cv-activity" data-testid="turn-activity" :open="openActivities.has(turn.id)" @toggle="toggle(openActivities, turn.id, $event)">
@@ -155,6 +232,7 @@ onBeforeUnmount(() => { generation++; });
                     <template v-if="openSteps.has(m.ordinal)">
                       <RecordContent v-if="m.kind === 'reasoning' || m.kind === 'message' || m.kind === 'skill' || m.kind === 'prompt'" :text="m.text" :attachments="m.attachments" :workspace="explorer.workspace ?? ''" />
                       <RecordToolValue v-else :value="m.text" :command-wrapper="m.name === 'exec'" :workspace="explorer.workspace ?? ''" />
+                      <button v-if="m.next_segment" type="button" class="cv-more" :disabled="loadingSegments.has(m.ordinal)" @click="loadSegment(m)">{{ t("history.viewer.more") }}</button>
                       <template v-if="m.result != null"><h3>{{ t('history.viewer.toolResult') }}</h3><RecordToolValue :value="m.result" :workspace="explorer.workspace ?? ''" /></template>
                       <RecordContent v-if="m.result_attachments?.length" text="" :attachments="m.result_attachments" :workspace="explorer.workspace ?? ''" />
                     </template>
@@ -163,13 +241,17 @@ onBeforeUnmount(() => { generation++; });
               </details>
               <section v-if="turn.answers.length" class="cv-answer" :aria-label="target.agent">
                 <div class="cv-message-meta"><strong>{{ target.agent === 'claude' ? 'Claude Code' : 'Codex' }}</strong><time>{{ time(turn.answers[0]?.ts) }}</time></div>
-                <RecordContent v-for="m in turn.answers" :key="m.ordinal" :text="m.text" :attachments="m.attachments" :workspace="explorer.workspace ?? ''" />
+                <template v-for="m in turn.answers" :key="m.ordinal">
+                  <RecordContent :text="m.text" :attachments="m.attachments" :workspace="explorer.workspace ?? ''" />
+                  <button v-if="m.next_segment" type="button" class="cv-more" :disabled="loadingSegments.has(m.ordinal)" @click="loadSegment(m)">{{ t("history.viewer.more") }}</button>
+                </template>
               </section>
             </article>
           </div>
         </div>
         <footer class="cv-foot">
-          <span>{{ t('history.viewer.count', { start: total ? start + 1 : 0, end: start + messages.length, total }) }}</span>
+          <span v-if="revision">{{ t("history.viewer.loaded", { count: messages.length }) }}</span>
+          <span v-else>{{ t('history.viewer.count', { start: total ? start + 1 : 0, end: start + messages.length, total }) }}</span>
           <span v-if="exportError" role="alert">{{ exportError }}</span>
           <button type="button" class="ui-button" :disabled="exporting" @click="exportCurrent">{{ t("workRecords.exportMarkdown") }}</button>
         </footer>
@@ -188,7 +270,7 @@ onBeforeUnmount(() => { generation++; });
 .cv-context { margin: 0 0 6px; color: var(--text-2); font-size: 12px; display: flex; gap: 16px; flex-wrap: wrap; }
 .cv-context span { font-weight: 600; }
 .cv-head h1 { font-size: 20px; font-weight: 600; line-height: 1.4; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cv-close, .cv-earlier button, .cv-note button { border: 1px solid var(--border-2); background: var(--surface); border-radius: 6px; color: var(--text); padding: 7px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+.cv-more, .cv-close, .cv-earlier button, .cv-note button { border: 1px solid var(--border-2); background: var(--surface); border-radius: 6px; color: var(--text); padding: 7px 12px; font: inherit; font-size: 13px; cursor: pointer; }
 .cv-close { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
 .cv-close span { font-size: 20px; line-height: 1; }
 .cv-body { flex: 1; min-height: 0; overflow: auto; padding: 28px 32px 48px; scrollbar-gutter: stable; }

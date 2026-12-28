@@ -6,7 +6,7 @@ import { useWorkspaceExplorerStore } from "../../../stores/workspaceExplorer";
 import ConversationViewer from "../ConversationViewer.vue";
 import type { ConversationReadResult } from "../../../types";
 
-vi.mock("../../../lib/ipc", () => ({}));
+vi.mock("../../../lib/ipc", () => ({ conversationCancel: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
 let wrapper: VueWrapper | undefined;
@@ -39,6 +39,28 @@ describe("Work Record reader", () => {
     show(pinia); await flushPromises();
     expect(document.querySelector(".cv-question")?.textContent).toContain("请说明结果");
     expect(document.querySelector(".cv-limit")?.textContent).toContain(i18n.global.t("history.viewer.legacy"));
+  });
+
+  it("marks a peer with input support but no paging and keeps its old text", async () => {
+    const { pinia, read } = setup();
+    read.mockResolvedValue({ ...page("legacy answer"), paging_degraded: true });
+    show(pinia); await flushPromises();
+    expect(document.querySelector(".cv-answer")?.textContent).toContain("legacy answer");
+    expect(document.querySelector(".cv-limit")?.textContent).toContain(i18n.global.t("history.viewer.legacyPaging"));
+  });
+
+  it("replaces the entire view after the file changes during a page request", async () => {
+    const { pinia, explorer, read } = setup();
+    vi.spyOn(explorer, "loadConversations").mockResolvedValue();
+    read.mockResolvedValueOnce({ ...page("old answer"), revision: "a", earlier: "previous" })
+      .mockResolvedValueOnce({ ...page("stale"), revision: "b", stale: true })
+      .mockResolvedValueOnce({ ...page("replacement"), revision: "b" });
+    show(pinia); await flushPromises();
+    document.querySelector<HTMLButtonElement>(".cv-earlier button")!.click();
+    await flushPromises();
+    expect(document.querySelector(".cv-answer")?.textContent).toContain("replacement");
+    expect(document.querySelector(".cv-body")?.textContent).not.toMatch(/stale|old answer/);
+    expect(explorer.loadConversations).toHaveBeenCalled();
   });
 
   it("renders structured command arguments and output from the same Codex step", async () => {
@@ -105,6 +127,7 @@ describe("Work Record reader", () => {
     read.mockReturnValueOnce(new Promise(r => { resolve = r; })).mockResolvedValueOnce(page("新会话答案"));
     show(pinia); await flushPromises();
     explorer.openConversationViewer("claude", "other", "新记录"); await flushPromises();
+    expect(read.mock.calls[0][4]?.signal?.aborted).toBe(true);
     resolve(page("陈旧答案")); await flushPromises();
     expect(document.querySelector(".cv-answer")?.textContent).toContain("新会话答案");
     expect(document.querySelector(".cv-answer")?.textContent).not.toContain("陈旧答案");
@@ -120,7 +143,7 @@ describe("Work Record reader", () => {
     const { pinia, read } = setup(); read.mockResolvedValueOnce(page("较新答案", 100)).mockResolvedValueOnce(page("较早答案"));
     show(pinia); await flushPromises();
     (document.querySelector(".cv-earlier button") as HTMLButtonElement).click(); await flushPromises();
-    expect(read).toHaveBeenLastCalledWith("id", "codex", 100, 100);
+    expect(read).toHaveBeenLastCalledWith("id", "codex", 100, 100, expect.any(Object));
     expect(document.querySelectorAll(".cv-turn")).toHaveLength(2);
     expect(document.querySelector(".cv-body")?.textContent).toContain("较早答案");
   });

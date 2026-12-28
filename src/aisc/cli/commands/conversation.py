@@ -28,11 +28,11 @@ def cmd_conversation_list(workspace: str) -> Dict[str, Any]:
 
 def cmd_conversation_read(workspace: str, conversation_id: str, agent: str,
                           tail: int = None,
-                          before: int = None) -> Dict[str, Any]:
+                          before: int = None, cursor: str = None) -> Dict[str, Any]:
     """Execute ``aisc conversation read`` (批 2 聊天式 UI): normalized
     read-only message stream with tail pagination."""
     return read_conversation(
-        workspace, conversation_id, agent, tail=tail, before=before,
+        workspace, conversation_id, agent, tail=tail, before=before, cursor=cursor,
     )
 
 
