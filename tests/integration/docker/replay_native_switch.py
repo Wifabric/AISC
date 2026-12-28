@@ -101,7 +101,7 @@ def tls_context():
     return ctx
 
 
-def listen(node, port, models, tls=None):
+def listen(node, port, models, tls=None, *, account_probe=None, check_auth=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
@@ -115,6 +115,8 @@ def listen(node, port, models, tls=None):
 
         def do_GET(self):
             if "/wham/accounts/check" in self.path:
+                if account_probe and not account_probe(self):
+                    return
                 account = dict(id="fixture", plan_type="plus", workspace_backend_origin="https://chatgpt.com",
                                account_routing_override="NO_CONSTRAINT")
                 body = json.dumps(dict(accounts=[account], default_account_id="fixture")).encode()
@@ -141,6 +143,8 @@ def listen(node, port, models, tls=None):
             if agent == "codex":
                 codex_inputs.append(json.dumps(body.get("input", [])))
             bearer = self.headers.get("Authorization")
+            if check_auth and not check_auth(self.headers):
+                auth_errors.append((agent, node))
             expected = claude_token if agent == "claude" else codex_token
             is_account = bearer == "Bearer " + expected
             if (node == "official") != is_account or (
@@ -200,11 +204,14 @@ def fixture_login(agent):
             last_refresh=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))))
 
 
-def turn(agent, node, conversation=None, previous=None, managed=True, prompt="Hello from the original tab"):
+def turn(agent, node, conversation=None, previous=None, managed=True, prompt="Hello from the original tab",
+         verify_process=None, launch=None):
     sid = str(uuid.uuid4())
     args = ["python3", helper, "open", "--runtime-id", runtime, "--session-id", sid, "--agent", agent]
     if conversation:
         args += ["--resume-id", conversation]
+    if launch:
+        args = launch(sid, args)
     start = len(hits)
     child, fd = pty.fork()
     if child == 0:
@@ -237,6 +244,8 @@ def turn(agent, node, conversation=None, previous=None, managed=True, prompt="He
             events = hits[start:]
             if not (sent and events and record.get("native_idle")):
                 continue
+            if verify_process:
+                verify_process(record)
             assert not auth_errors, auth_errors
             assert all(e[:2] == (agent, node) for e in events), events
             assert not previous or any(previous in e[2] for e in events), events

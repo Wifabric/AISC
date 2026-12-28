@@ -54,6 +54,7 @@ impl Default for ReadyBanner {
 
 // Existing protocol-4 operations only. Unknown keys are additive. An absent
 // or unrecognised value never authorises a protected operation.
+const ISOLATION: (&str, &str) = ("providerIsolation", "aisc.provider-isolation/v1");
 const PROVIDER: (&str, &str) = ("providerConfig", "aisc.provider-config/v1");
 const NETWORK: (&str, &str) = ("networkConfig", "aisc.network-config/v1");
 const SESSION: (&str, &str) = ("session", crate::cli::EXPECTED_SESSION);
@@ -62,7 +63,7 @@ const MACHINE: (&str, &str) = ("workspaceMachine", "aisc.workspace-machine/v1");
 
 impl ReadyBanner {
     pub fn restricted(&self) -> Vec<&'static str> {
-        [PROVIDER, NETWORK, RESUME, MACHINE, SESSION].into_iter()
+        [PROVIDER, ISOLATION, NETWORK, RESUME, MACHINE, SESSION].into_iter()
             .filter_map(|(key, value)| (self.capabilities[key] != value).then_some(key))
             .collect()
     }
@@ -80,6 +81,7 @@ impl ReadyBanner {
             require(SESSION);
             if args["agent"] != "bash" {
                 require(PROVIDER);
+                require(ISOLATION);
             }
             if !args["resume_conversation_id"].is_null() || args["fork_session"] == true {
                 require(RESUME);
@@ -94,11 +96,27 @@ impl ReadyBanner {
             }
             match (word(0), word(1), word(2)) {
                 ("cc-switch", "list" | "templates", _) if !flag("--reveal-id") => {}
+                ("session", "open", _) => {
+                    require(SESSION);
+                    if !argv.iter().enumerate().any(|(i, _)| word(i) == "--agent=bash"
+                        || (word(i) == "--agent" && word(i + 1) == "bash")) {
+                        require(PROVIDER);
+                        require(ISOLATION);
+                    }
+                }
                 ("session", _, _) => require(SESSION),
                 ("provider", "current", _) => {}
-                ("provider" | "cc-switch", _, _) => require(PROVIDER),
+                ("provider" | "cc-switch", _, _) => {
+                    require(PROVIDER);
+                    require(ISOLATION);
+                }
                 ("network", "nodes", "list") | ("network", "subscription", "show") => {}
-                ("network", _, _) | ("runtime", "start" | "restart", _) => require(NETWORK),
+                ("network", _, _) => require(NETWORK),
+                // Startup restores selected routes before the first tab opens.
+                ("runtime", "start" | "restart", _) => {
+                    require(NETWORK);
+                    require(ISOLATION);
+                }
                 _ => {}
             }
         }
@@ -965,6 +983,33 @@ mod tests {
         assert!(e.message.contains("sessionResume") && e.message.contains("providerConfig"));
     }
 
+    #[test]
+    fn protocol_four_checks_provider_isolation_on_launch_and_mutation() {
+        let mut peer: ReadyBanner = serde_json::from_value(json!({
+            "serve_protocol":4, "cli_version":"99",
+            "capabilities":{"providerConfig": PROVIDER.1, "session": SESSION.1,
+                            "networkConfig": NETWORK.1}
+        })).unwrap();
+        peer.check_operation("cli", &json!({"argv":["cc-switch","list"]})).unwrap();
+        peer.check_operation("session.open", &json!({"agent":"bash"})).unwrap();
+        for (op, args) in [
+            ("cli", json!({"argv":["cc-switch","switch"]})),
+            ("cli", json!({"argv":["cc-switch","routing"]})),
+            ("cli", json!({"argv":["runtime","start"]})),
+            ("cli", json!({"argv":["session","open","--agent=codex"]})),
+            ("session.open", json!({"agent":"codex"})),
+            ("session.open", json!({"agent":"claude"})),
+        ] {
+            for missing in [json!(null), json!("aisc.provider-isolation/v2")] {
+                peer.capabilities["providerIsolation"] = missing;
+                let err = peer.check_operation(op, &args).unwrap_err();
+                assert!(err.message.contains("providerIsolation"));
+            }
+            peer.capabilities["providerIsolation"] = json!("aisc.provider-isolation/v1");
+            peer.check_operation(op, &args).unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn protocol_four_rejects_wrong_protocol_and_unknown_capability_revisions() {
         let mut old = BufReader::new(&br#"{"type":"ready","serve_protocol":3,"cli_version":"99"}
@@ -973,7 +1018,7 @@ mod tests {
         let mut next = BufReader::new(&br#"{"type":"ready","serve_protocol":4,"cli_version":"99","capabilities":{"providerConfig":"aisc.provider-config/v2","sessionResume":"aisc.session-resume/v1","new":true}}
 "#[..]);
         let peer = ServeSession::handshake(&mut next).await.unwrap();
-        assert_eq!(peer.restricted(), ["providerConfig", "networkConfig", "workspaceMachine", "session"]);
+        assert_eq!(peer.restricted(), ["providerConfig", "providerIsolation", "networkConfig", "workspaceMachine", "session"]);
         peer.check_operation("cli", &json!({"argv":["cc-switch","list"]})).unwrap();
         assert!(peer.check_operation("cli", &json!({"argv":["cc-switch","list","--reveal-id=x"]})).is_err());
         let e = peer.check_operation("session.open", &json!({"agent":"codex","resume_conversation_id":"id"})).unwrap_err();

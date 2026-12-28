@@ -22,6 +22,7 @@ import io
 def live_route(request, tmp_path, monkeypatch):
     """A real temporary workspace with a synthetic cc-switch daemon boundary."""
     agent = request.param
+    monkeypatch.setattr(routes.adapter()['codex_home'], 'RUNTIME_ROOT', tmp_path)
     for key in ("CC_SWITCH_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "CODEX_CONFIG_DIR", "CODEX_HOME"):
         monkeypatch.setenv(key, str(tmp_path))
     routes.prepare_upgrade(agent)
@@ -256,7 +257,8 @@ def test_identical_order_reconciles_drift_and_resumes_pending_changes(live_route
     elif drift == "menu":
         Path(tomllib.loads(config)["model_catalog_json"]).unlink()
     elif drift == "login":
-        live.login.unlink()
+        relay_login, = live.path.parent.glob("aisc-codex-*/auth.json")
+        relay_login.unlink()
     else:
         live.path.write_text('profile="other"\n' + config + '[profiles.other]\nmodel="wrong"\n')
     result = routes.control(live.agent, live.reorder)
@@ -267,9 +269,8 @@ def test_identical_order_reconciles_drift_and_resumes_pending_changes(live_route
         catalog = Path(tomllib.loads(config)["model_catalog_json"])
         assert [item["slug"] for item in json.loads(catalog.read_text())["models"]] == ["model-A", "model-X"]
     if drift == "login" and live.agent == "codex":
-        assert json.loads(live.login.read_text()) == {"OPENAI_API_KEY": "AISC_PROXY_PLACEHOLDER"}
-    else:
-        assert live.login.read_bytes() == login
+        assert json.loads(relay_login.read_text()) == {"OPENAI_API_KEY": "AISC_PROXY_PLACEHOLDER"}
+    assert live.login.read_bytes() == login
 
 
 def test_new_workspace_starts_direct_for_both_engines(tmp_path, monkeypatch):

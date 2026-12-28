@@ -9,10 +9,24 @@ source /usr/local/bin/lib/env-inject.sh
 CODEX_CONFIG_DIR="${CODEX_CONFIG_DIR:-/root/app/.codex}"
 CODEX_SETTINGS="${CODEX_CONFIG_DIR}/settings.json"
 
+# The Workbench PTY, Bash and native app-server all pass through this
+# wrapper. Choose the view before settings injection, then remove inherited
+# login overrides before the update/factory paths diverge.
+native_dir="$CODEX_CONFIG_DIR"
+engine_dir="${CODEX_HOME:-$native_dir}"
+if [[ -n ${CC_SWITCH_CONFIG_DIR:-} && -f $native_dir/config.toml ]]; then
+    engine_dir="$(CODEX_CONFIG_DIR="$native_dir" python3 /usr/local/bin/lib/codex_home.py --engine)"
+fi
+
 # 如果存在 Codex 专用配置，从中注入环境变量
 # Codex 使用 OPENAI_API_KEY 等环境变量
 if [ -f "$CODEX_SETTINGS" ]; then
     env_inject "$CODEX_SETTINGS"
+fi
+
+if [[ "$engine_dir" != "$native_dir" && "$engine_dir" == /dev/shm/aisc-codex-*/engine ]]; then
+    unset OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL CODEX_ACCESS_TOKEN
+    export CODEX_HOME="$engine_dir" CODEX_SQLITE_HOME="$native_dir"
 fi
 
 # Both the Workbench tab and Bash pass here before update/factory selection.

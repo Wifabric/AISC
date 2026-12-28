@@ -96,8 +96,10 @@ class RuntimeExitCode:
 # what this CLI actually implements -- it must not guess from the version
 # string. Add a key here as each capability ships.
 WORKBENCH_CAPABILITIES = {
-    # Protocol 4. Input reconstruction is independent of history pagination.
+    # Protocol 4, additive descriptions of supported operations.
+    # Input reconstruction is independent of history pagination.
     "providerConfig": "aisc.provider-config/v1",
+    "providerIsolation": "aisc.provider-isolation/v1",
     "networkConfig": "aisc.network-config/v1",
     "sessionResume": "aisc.session-resume/v1",
     "workspaceMachine": "aisc.workspace-machine/v1",

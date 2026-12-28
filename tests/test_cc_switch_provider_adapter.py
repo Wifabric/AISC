@@ -133,6 +133,7 @@ class AdapterTestCase(unittest.TestCase):
         self._patcher = mock.patch.dict("os.environ", self._env, clear=False)
         self._patcher.start()
         self.addCleanup(self._patcher.stop)
+        self.enterContext(mock.patch.object(A.codex_home, "RUNTIME_ROOT", self.dir))
         self.cli = RecordingCli()
         self._orig_cli = A.run_cli
         A.run_cli = self.cli
@@ -1052,6 +1053,18 @@ class SwitchTests(AdapterTestCase):
         self.assertIn("proxy -a codex disable", argvs[2])
         self.assertIn("proxy -a codex enable", argvs[3])
 
+    def test_codex_switch_never_writes_an_official_login(self):
+        seed_provider(self.dir, "codex-official", {}, agent="codex", is_current=True,
+                      settings={"auth": {}, "config": ""})
+        seed_provider(self.dir, "relay", {}, agent="codex", settings={
+            "config": 'model_provider = "relay"\n[model_providers.relay]\n'
+                      'base_url = "https://relay.invalid"\napi_key = "fixture-key"\n'})
+        native = self.dir / "auth.json"
+        native.write_bytes(b'{"tokens":{"access_token":"fixture-official"}}')
+        before = native.read_bytes(), native.stat().st_ino, native.stat().st_mtime_ns
+        A.op_switch("codex", "relay")
+        self.assertEqual((native.read_bytes(), native.stat().st_ino, native.stat().st_mtime_ns), before)
+
     def test_codex_switch_manages_auth_placeholder(self):
         import os as _os
         # Enable path: absent auth.json gets the marker placeholder.
@@ -1061,54 +1074,15 @@ class SwitchTests(AdapterTestCase):
         seed_provider(self.dir, "deepseek", {}, agent="codex",
                       settings={"auth": {}, "config": toml_cfg})
         A.op_switch("codex", "deepseek")
-        auth = self.dir / "auth.json"
-        self.assertEqual(auth.read_text(encoding="utf-8").strip(),
-                         A._AUTH_PLACEHOLDER)
-
-        # The fake CLI never flips is_current — drive it with direct DB
-        # updates between switches, as the real CLI would.
-        def set_current(pid: str) -> None:
-            db = sqlite3.connect(self.dir / "cc-switch.db")
-            db.execute("UPDATE providers SET is_current=0 WHERE app_type='codex'")
-            db.execute("UPDATE providers SET is_current=1 WHERE id=? AND app_type='codex'", (pid,))
-            db.commit()
-            db.close()
-
-        seed_provider(self.dir, "kimi", {}, agent="codex",
-                      settings={"auth": {}, "config": toml_cfg.replace("deepseek", "kimi")})
-        set_current("deepseek")
-        # A REAL login is never overwritten.
-        auth.write_text('{"tokens":{"id_token":"real"}}', encoding="utf-8")
-        A.op_switch("codex", "kimi")
-        self.assertIn("real", auth.read_text(encoding="utf-8"))
-
-        # Back to official: our marker is removed, a real login stays.
-        set_current("kimi")
-        auth.write_text(A._AUTH_PLACEHOLDER, encoding="utf-8")
+        auth, = self.dir.glob("aisc-codex-*/auth.json")
+        self.assertEqual(auth.read_text(), A._AUTH_PLACEHOLDER)
+        self._set_codex_current("deepseek")
+        native = self.dir / "auth.json"
+        original = b'{"OPENAI_API_KEY":"old","tokens":{"id_token":"native"}}'
+        native.write_bytes(original)
         A.op_switch("codex", "official")
         self.assertFalse(auth.exists())
-        auth.write_text('{"tokens":{"id_token":"real"}}', encoding="utf-8")
-        set_current("kimi")
-        A.op_switch("codex", "deepseek")
-        set_current("deepseek")
-        A.op_switch("codex", "official")
-        self.assertTrue(auth.exists())
-
-        # User report 2026-08-21: a BARE third-party key left in auth.json
-        # silences the not-configured guide under official-direct — removed
-        # on cancel (the provider row keeps its copy for switch-back); a
-        # tokens login (with or without a key) is never touched.
-        set_current("deepseek")
-        auth.write_text('{"OPENAI_API_KEY":"sk-third-party-42"}',
-                        encoding="utf-8")
-        A.op_switch("codex", "official")
-        self.assertFalse(auth.exists())
-        set_current("deepseek")
-        auth.write_text(
-            '{"OPENAI_API_KEY":"sk-third-party-42","tokens":{"id_token":"t"}}',
-            encoding="utf-8")
-        A.op_switch("codex", "official")
-        self.assertTrue(auth.exists())
+        self.assertEqual(native.read_bytes(), original)
 
     def test_codex_switch_to_official_disables_route(self):
         seed_provider(self.dir, "deepseek", {}, agent="codex", is_current=True,
@@ -1158,17 +1132,16 @@ class SwitchTests(AdapterTestCase):
                       settings={"auth": {}, "config": deep})
         seed_provider(self.dir, "kimi", {}, agent="codex",
                       settings={"auth": {}, "config": kimi})
-        auth = self.dir / "auth.json"
-        auth.write_text(json.dumps({"OPENAI_API_KEY": "sk-old-live"}), encoding="utf-8")
         A.op_switch("codex", "deepseek")
-        self.assertEqual(json.loads(auth.read_text())["OPENAI_API_KEY"], "sk-own-1a")
-        # A ChatGPT tokens login keeps its tokens alongside the staged key.
+        auth, = self.dir.glob("aisc-codex-*/auth.json")
+        self.assertEqual(json.loads(auth.read_text()), {"OPENAI_API_KEY": "sk-own-1a"})
+        # Even if a legacy switch copied tokens into this temporary view,
+        # only the active relay's own key can remain in it.
         auth.write_text('{"tokens": {"id_token": "t1"}}', encoding="utf-8")
         self._set_codex_current("deepseek")
         A.op_switch("codex", "kimi")
-        staged = json.loads(auth.read_text())
-        self.assertEqual(staged["OPENAI_API_KEY"], "sk-own-2b")
-        self.assertEqual(staged["tokens"]["id_token"], "t1")
+        self.assertEqual(json.loads(auth.read_text()), {"OPENAI_API_KEY": "sk-own-2b"})
+        self.assertFalse((self.dir / "auth.json").exists())
 
     def test_codex_switch_normalizes_polluted_row_auth(self):
         # r6#1: non-current rows accumulate the CURRENT provider's live key in
@@ -1196,7 +1169,8 @@ class SwitchTests(AdapterTestCase):
                 'base_url = "https://api.deepseek.com"\napi_key = "sk-own-1a"\n')
         seed_provider(self.dir, "deepseek", {}, agent="codex", is_current=True,
                       settings={"auth": {}, "config": deep})
-        auth = self.dir / "auth.json"
+        A.op_switch("codex", "deepseek")
+        auth, = self.dir.glob("aisc-codex-*/auth.json")
         auth.write_text(json.dumps({"OPENAI_API_KEY": "sk-old-live"}), encoding="utf-8")
         self.cli.calls.clear()
         A.op_switch("codex", "deepseek")  # fast path (already current)
@@ -2164,13 +2138,15 @@ class OfficialCatalogTests(AdapterTestCase):
             self.assertNotEqual(tomllib.loads(self.config.read_text())["model_catalog_json"], str(catalog))
             self.assertEqual(catalog.read_bytes(), before)
 
-    def test_preservation_failure_prevents_the_destructive_cli_switch(self):
-        (self.dir / "auth.json").write_text('{"tokens":{"access_token":"fixture"}}')
-        with mock.patch.object(A, "_cli", side_effect=A.AdapterError(A.ERR_CLI, "preservation failed")) as cli:
-            with self.assertRaisesRegex(A.AdapterError, "preservation failed"):
-                A._cli_switch("codex", "relay", [])
-        self.assertEqual([call.args[0] for call in cli.call_args_list],
-                         [["settings", "codex-auth-preservation", "enable"]])
+    def test_unavailable_isolation_never_falls_back_to_native_login(self):
+        seed_provider(self.dir, "relay", {}, agent="codex", settings={
+            "config": 'model_provider="relay"\n[model_providers.relay]\nbase_url="https://relay.invalid"\n'})
+        login = self.dir / "auth.json"
+        login.write_bytes(b'{"tokens":{"access_token":"fixture"}}')
+        with mock.patch.object(A.codex_home, "RUNTIME_ROOT", login):
+            with self.assertRaises((OSError, A.AdapterError)):
+                A.op_switch("codex", "relay")
+        self.assertEqual(login.read_bytes(), b'{"tokens":{"access_token":"fixture"}}')
 
     def test_official_sync_retains_window_explicitly_saved_in_official_row(self):
         saved = 'model = "gpt-5.2"\nmodel_context_window = 128000\n'

@@ -131,6 +131,8 @@ def build_session_exec(
         "open",
         "--session-id", session_id,
         "--runtime-id", runtime_id,
+        # Old image parsers reject this before resolving or spawning the engine.
+        *(["--require-provider-isolation"] if agent != "bash" else []),
         "--agent", agent,
     ]
 

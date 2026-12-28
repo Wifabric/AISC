@@ -198,9 +198,15 @@ class TestCodex(unittest.TestCase):
         out = inspector.inspect("codex", self.lay.ctx())
         assert out["auth_status"] == "login_required"
 
-    def test_proxy_route_with_live_auth_key_is_configured(self):
-        # Under a third-party route the bare key IS the provider's key —
-        # configured stays true (regression guard for the report fix).
+    def test_official_login_does_not_authorize_a_keyless_proxy(self):
+        _make_db(self.lay.cc, [
+            ("relay", "codex", "Relay", True, {"config": self._DEEPSEEK_TOML}),
+        ])
+        _write_json(os.path.join(self.lay.codex, "auth.json"),
+                    {"tokens": {"access_token": "fixture-official"}})
+        assert inspector.inspect("codex", self.lay.ctx())["auth_status"] == "not_configured"
+
+    def test_proxy_cannot_borrow_an_unattributed_native_key(self):
         _make_db(self.lay.cc, [
             ("codex-official", "codex", "OpenAI Official", False,
              {"auth": {}, "config": ""}),
@@ -210,7 +216,7 @@ class TestCodex(unittest.TestCase):
                     {"OPENAI_API_KEY": "sk-provider-key-9988"})
         out = inspector.inspect("codex", self.lay.ctx())
         assert out["route_mode"] == "cc-switch-proxy"
-        assert out["auth_status"] == "configured"
+        assert out["auth_status"] == "not_configured"
 
     def test_no_current_row_falls_back_to_codex_official(self):
         _make_db(self.lay.cc, [("deepseek", "codex", "DeepSeek", False,

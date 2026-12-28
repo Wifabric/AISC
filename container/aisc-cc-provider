@@ -43,6 +43,9 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import codex_home
+
 PROTOCOL = "aisc.cc-switch-provider/v1"
 AGENTS = ("claude", "codex")
 PRESET_MODULE_CANDIDATES = (
@@ -580,14 +583,11 @@ def _real_run_cli(
 ) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     _t0 = time.monotonic()
-    completed = subprocess.run(
-        ["cc-switch", *args],
-        input=stdin_text,
-        capture_output=True,
-        text=True,
-        timeout=CLI_TIMEOUT_S,
-        env=env,
-    )
+    with codex_home.proxy_environment(env, "codex" in args or args[:2] == ["daemon", "start"]) as scope:
+        completed = subprocess.run(
+            ["cc-switch", *args], input=stdin_text, capture_output=True, text=True,
+            timeout=CLI_TIMEOUT_S, env=scope,
+        )
     _trace_step(["cc-switch", *args], time.monotonic() - _t0,
                 completed.returncode)
     # Redact in place: nothing downstream may ever see a raw key, including
@@ -607,14 +607,11 @@ def _real_run_raw(argv: list[str], input_text: str) -> subprocess.CompletedProce
     Output still goes through redaction — no code path may emit a raw key.
     """
     _t0 = time.monotonic()
-    completed = subprocess.run(
-        argv,
-        input=input_text,
-        capture_output=True,
-        text=True,
-        timeout=CLI_TIMEOUT_S,
-        env=dict(os.environ),
-    )
+    with codex_home.proxy_environment(dict(os.environ), any("-a codex " in arg for arg in argv)) as scope:
+        completed = subprocess.run(
+            argv, input=input_text, capture_output=True, text=True,
+            timeout=CLI_TIMEOUT_S, env=scope,
+        )
     _trace_step(argv, time.monotonic() - _t0, completed.returncode)
     completed.stdout = redact(completed.stdout or "", [])
     completed.stderr = redact(completed.stderr or "", [])
@@ -1374,9 +1371,8 @@ def native_profile_matches(agent, ordered):
         key = _selected_codex_provider(stored, pid)["api_key"]
         if not key or key == "PROXY_MANAGED" or settings["auth"].get("OPENAI_API_KEY") != key:
             return False
-    auth = json.loads(_codex_auth_path().read_text(encoding="utf-8"))
-    if auth != json.loads(_AUTH_PLACEHOLDER) and not (
-            auth.get("tokens", {}).get("access_token") and not auth.get("OPENAI_API_KEY")):
+    auth = json.loads(_relay_auth_path().read_text(encoding="utf-8"))
+    if auth != json.loads(_AUTH_PLACEHOLDER):
         return False
     config = tomllib.loads((_codex_config_dir() / "config.toml").read_text(encoding="utf-8"))
     stored = tomllib.loads(head["settings"]["config"])
@@ -1418,7 +1414,7 @@ def sync_native_queue(agent: str, ordered: list[str], *, has_open_tabs=False) ->
     rows = _migration_rows(agent)
     if agent == "codex":
         root = _codex_config_dir()
-        files = [root / "config.toml", root / "auth.json", root / _CODEX_CATALOG_FILENAME]
+        files = [root / "config.toml", _relay_auth_path(), root / _CODEX_CATALOG_FILENAME]
     else:
         files = [Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"]
     saved = {path: _read_optional(path) for path in files}
@@ -1559,7 +1555,7 @@ def _apply_native_queue(agent, ordered, running, snapshot, secrets):
         # Headless takeover does not generate the native /model picker or
         # the login marker required for the interactive CLI's first run.
         head = next(row for row in snapshot if row["id"] == ordered[0])
-        _manage_codex_auth_placeholder(remove=False)
+        _write_relay_auth("AISC_PROXY_PLACEHOLDER")
         _apply_codex_model_catalog(head, live=False, override_foreign=True)
 
 
@@ -1598,15 +1594,7 @@ def _ensure_route_serving(
     _recover_route(agent, secrets)
 
 
-def _preserve_codex_login(agent, provider_id, secrets):
-    if agent == "codex" and provider_id != _OFFICIAL_ROW_ID["codex"] and _official_login_tokens():
-        # The direct CLI switch runs before proxy takeover and can overwrite auth.json.
-        _cli(["settings", "codex-auth-preservation", "enable"], secrets=secrets,
-             what="preserve Codex official login")
-
-
 def _cli_switch(agent: str, provider_id: str, secrets: list[str]) -> None:
-    _preserve_codex_login(agent, provider_id, secrets)
     _cli(
         ["-a", agent, "provider", "switch", provider_id],
         secrets=secrets,
@@ -2145,59 +2133,21 @@ def _codex_auth_path() -> Path:
     return Path(root) / "auth.json"
 
 
-def _manage_codex_auth_placeholder(*, remove: bool, previous_key: str = "") -> None:
-    """Interactive codex refuses to start without an auth.json (its own
-    onboarding wizard — IDEA-4 round 5 manual find). Only an EMPTY auth.json
-    gets the marker: a row whose auth carries the real key has already been
-    live-synced by the switch itself, and that is the token the proxy worker
-    captures at enable (it does NOT inject one of its own — live-probed
-    2026-08-21). The official login tokens are retained, and the marker is
-    removed again when switching back to official.
+def _relay_auth_path() -> Path:
+    return codex_home.runtime(_codex_config_dir()) / "auth.json"
 
-    Cancel-proxy (remove=True) additionally drops a BARE third-party key
-    left in auth.json — useless against the official endpoint and it
-    silenced the not-configured guide (user report 2026-08-21). The
-    provider row keeps its key copy, so switching back restores it."""
-    path = _codex_auth_path()
-    try:
-        existing = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
-    except OSError:
-        return
-    if remove:
-        if existing == _AUTH_PLACEHOLDER:
-            try:
-                path.unlink()
-            except OSError:
-                pass
-            return
-        # A BARE third-party key synced from a provider row is useless
-        # against the official endpoint and silences the not-configured
-        # guide (user report 2026-08-21) — remove it so the guide shows.
-        # Keep all ChatGPT login fields when removing the outgoing relay key.
-        try:
-            data = json.loads(existing)
-        except (json.JSONDecodeError, ValueError):
-            return
-        if (previous_key and isinstance(data, dict) and data.get("tokens")
-                and data.get("OPENAI_API_KEY") == previous_key):
-            del data["OPENAI_API_KEY"]  # undo our relay staging, retaining the CLI login
-            with ExitStack() as stack:
-                staged = _stage_catalog_file(stack, path, json.dumps(data, ensure_ascii=False).encode())
-                staged.chmod(0o600)
-                staged.replace(path)
-        elif isinstance(data, dict) and set(data.keys()) <= {"OPENAI_API_KEY"}:
-            try:
-                path.unlink()
-            except OSError:
-                pass
-        return
-    if not existing:
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(_AUTH_PLACEHOLDER, encoding="utf-8")
-            os.chmod(path, 0o600)
-        except OSError:
-            pass  # best-effort: the wizard stays, but the switch itself holds
+
+def _write_relay_auth(key: str) -> bool:
+    """Publish a complete, key-only identity. Never merge a native login."""
+    path = _relay_auth_path()
+    content = json.dumps({"OPENAI_API_KEY": key}, separators=(",", ":")).encode()
+    if not path.is_symlink() and _read_optional(path) == content:
+        return False
+    with ExitStack() as stack:
+        staged = _stage_catalog_file(stack, path, content)
+        staged.chmod(0o600)
+        staged.replace(path)
+    return True
 
 
 def _clear_local_login(agent: str) -> None:
@@ -2315,45 +2265,9 @@ def _seed_official_codex_config(row: dict[str, Any]) -> None:
 
 
 def _sync_codex_live_auth(row: dict[str, Any]) -> bool:
-    """Stage the row's own key into live ``~/.codex/auth.json`` between the
-    proxy disable and the enable — the worker captures the upstream token
-    from THIS file at enable time and never reads the db again (live-probed
-    2026-08-21), while the headless official switch NEVER writes it
-    (live-probed 2026-09-12, 手测 r6#1): without this, every codex
-    third-party→third-party switch keeps serving the PREVIOUS provider's key
-    → 401. Returns True when the file changed (the caller re-arms the route
-    so the fresh token is captured). A ChatGPT ``{"tokens": ...}`` login
-    keeps its tokens; the marker placeholder is replaced; keyless rows leave
-    the file alone."""
-    key = _codex_provider_fields(row.get("settings") or {},
-                                 str(row.get("id") or ""))["api_key"]
-    if not key or key == "PROXY_MANAGED":
-        return False
-    try:
-        path = _codex_auth_path()
-    except AdapterError:
-        return False  # no codex config dir in this environment — nothing to stage
-    data: dict[str, Any] = {}
-    try:
-        existing = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
-        if existing:
-            parsed = json.loads(existing)
-            if isinstance(parsed, dict):
-                data = parsed
-    except (OSError, json.JSONDecodeError, ValueError):
-        data = {}
-    if str(data.get("OPENAI_API_KEY") or "") == key:
-        return False
-    data["OPENAI_API_KEY"] = key
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".json.aisc-tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        tmp.replace(path)
-        return True
-    except OSError:
-        return False
+    """cc-switch captures the active relay key at proxy enable time."""
+    key = _codex_provider_fields(row.get("settings") or {}, str(row.get("id") or ""))["api_key"]
+    return _write_relay_auth(key if key and key != "PROXY_MANAGED" else "AISC_PROXY_PLACEHOLDER")
 
 
 # ---------------------------------------------------------------------------
@@ -3316,7 +3230,6 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
             _normalize_codex_row_auth(agent, row)
         _cli_switch(agent, provider_id, secrets)
     else:
-        _preserve_codex_login(agent, provider_id, secrets)
         _cli_switch_empty_config(agent, provider_id)
     # The disable is PRECAUTIONARY — in broken states (dead daemon, zombie
     # worker) the CLI itself errors ("managed proxy session did not exit",
@@ -3349,13 +3262,9 @@ def op_switch(agent: str, provider_id: str) -> list[dict[str, Any]]:
     if agent == "codex":
         if to_official:
             _restore_shared_codex_config(provider_id)
-        # Interactive codex ALSO demands an auth.json before it starts — a
-        # marker placeholder that never carries a secret and never touches a
-        # real ChatGPT login is managed post-switch.
-        previous_key = ""
-        if to_official and previous and _settings_are_real(agent, previous):
-            previous_key = _codex_provider_fields(previous["settings"], previous["id"])["api_key"]
-        _manage_codex_auth_placeholder(remove=to_official, previous_key=previous_key)
+            _relay_auth_path().unlink(missing_ok=True)
+        else:
+            _sync_codex_live_auth(row)
         # Zero-step goal: /model lists the provider's models right after the
         # switch (no TUI visit, no manual model entry). O4 (D-11): the
         # STATIC catalog lands synchronously (zero network); fresh /models
@@ -3884,6 +3793,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("op", choices=["list", "add", "edit", "switch", "delete",
                                        "usage", "fetch-models", "catalog-sync",
                                        "restore-ports", "templates", "routing", "new-thread"])
+    parser.add_argument("--require-provider-isolation", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--agent", default=None, choices=list(AGENTS),
                         help="agent (required for every op except usage)")
     parser.add_argument("--id", default=None, help="provider id (add/edit/delete)")
