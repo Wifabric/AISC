@@ -1269,6 +1269,7 @@ export const zhCN = {
   // 批 2 聊天式 UI：只读对话查看器
   "history.viewMenu": "查看对话",
   "history.viewTooltip": "查看对话记录（只读）",
+  "history.viewer.legacy": "目标 CLI 不支持还原原始输入。当前显示旧版记录，标题、正文或附件可能不完整。请升级目标 CLI。",
   "history.viewer.original": "原文",
   "history.viewer.reconstructed": "按字段还原",
   "history.viewer.missing": "原文信息缺失",

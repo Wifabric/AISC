@@ -10,7 +10,7 @@ import { i18n } from "../../../i18n";
 import { useWorkspaceExplorerStore } from "../../../stores/workspaceExplorer";
 import ConversationViewer from "../ConversationViewer.vue";
 
-it("shows the same Claude input in the CLI list and the Workbench reader", async () => {
+it.each(["claude", "codex"] as const)("shows the same %s input in the CLI list and the Workbench reader", async agent => {
   const temp = mkdtempSync(join(tmpdir(), "aisc-history-"));
   let viewer: VueWrapper | undefined;
   try {
@@ -26,10 +26,13 @@ it("shows the same Claude input in the CLI list and the Workbench reader", async
     const folder = join(python("-c", [
       "import sys", "from pathlib import Path", "from aisc.application.data_root import DataRootResolver",
       "print(DataRootResolver().resolve(Path(sys.argv[1])).workspace_dir)",
-    ].join("\n"), workspace).trim(), "claude", "projects");
+    ].join("\n"), workspace).trim(), agent, agent === "claude" ? "projects" : "sessions");
     mkdirSync(folder, { recursive: true });
-    const path = join(folder, "c8931e67-2321-492d-8557-4158e3ef2ee7.jsonl");
-    const rows = [
+    const path = join(folder, agent === "claude" ? "c8931e67-2321-492d-8557-4158e3ef2ee7.jsonl"
+      : "rollout-2026-12-28T11-13-07-01a04ca9-d3f6-7021-b9e7-50d48d818c65.jsonl");
+    const rows = agent === "codex"
+      ? readFileSync(join(root, "tests/fixtures/conversation/codex_image.jsonl"), "utf8").trim().split("\n")
+      : [
       "<command-name>/demo</command-name>\n<command-args>one\n  中文</command-args>",
       [{ type: "text", text: "before" }, { type: "document", filename: "a.pdf", url: "a.pdf" },
         { type: "text", text: "after" }],
@@ -54,11 +57,20 @@ it("shows the same Claude input in the CLI list and the Workbench reader", async
     await explorer.loadConversations();
     expect(explorer.conversationsError).toBeNull();
     const [item] = explorer.conversations;
-    expect(item.title).toBe("/demo one\n  中文");
-    explorer.openConversationViewer("claude", item.conversation_id, item.title);
+    const expected = agent === "claude" ? "/demo one\n  中文" : "[$demo](/sample/SKILL.md)\n  test";
+    expect(item.title).toBe(expected);
+    explorer.openConversationViewer(agent, item.conversation_id, item.title);
     viewer = mount(ConversationViewer, { attachTo: document.body, global: { plugins: [pinia, i18n] } });
     await flushPromises();
     const questions = [...document.querySelectorAll(".cv-question")];
+    expect(readFileSync(path, "utf8")).toBe(rows.join("\n"));
+    if (agent === "codex") {
+      expect(questions).toHaveLength(1);
+      expect(questions[0].textContent).toContain(i18n.global.t("history.viewer.original"));
+      expect(questions[0].querySelector(".cv-input-text")?.textContent).toBe(expected);
+      expect([...questions[0].querySelectorAll("img, .cv-input-text")].map(el => el.tagName)).toEqual(["IMG", "DIV"]);
+      return;
+    }
     expect(questions).toHaveLength(3);
     expect(questions[0].textContent).toContain("/demo one\n  中文");
     expect(questions[1].textContent).toMatch(/before\s*a\.pdf\s*after/);
@@ -66,7 +78,6 @@ it("shows the same Claude input in the CLI list and the Workbench reader", async
     for (const [i, status] of ["reconstructed", "original", "missing"].entries()) {
       expect(questions[i].textContent).toContain(i18n.global.t("history.viewer." + status));
     }
-    expect(readFileSync(path, "utf8")).toBe(rows.join("\n"));
   } finally {
     viewer?.unmount();
     clearMocks();

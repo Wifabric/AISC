@@ -253,6 +253,7 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
     /** v2.1.8 T4: agent history conversations (变更页第 5 组). */
     conversations: [] as ConversationSummary[],
     conversationsLoading: false,
+    conversationInputDegraded: false,
     conversationsError: null as string | null,
     /** Per-conversation inline resume error (preflight failure keeps the
      *  layout — no tab is created; design §1c). */
@@ -401,6 +402,7 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
         // v2.1.8 T4: conversations belong to the outgoing workspace; inline
         // resume errors equally so.
         this.conversations = [];
+        this.conversationInputDegraded = false;
         this.resumeErrors = {};
         // 批 2: the read-only viewer reads THIS workspace's transcript.
         this.conversationViewer = null;
@@ -816,6 +818,7 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
       try {
         const result = await conversationList(this.workspace);
         this.conversations = result.conversations;
+        this.conversationInputDegraded = !!result.input_degraded;
       } catch (e) {
         this.conversationsError = String(e);
       } finally {

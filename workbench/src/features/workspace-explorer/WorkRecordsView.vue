@@ -816,6 +816,7 @@ watch(() => props.workspace, async (workspace) => {
       </label>
     </div>
 
+    <p v-if="explorer.conversationInputDegraded" class="explorer-empty" role="status">{{ t("history.viewer.legacy") }}</p>
       <p v-if="records.error" class="explorer-error" role="alert">{{ records.error }}</p>
     <p v-if="sessionLaunchError" class="explorer-error" role="alert" data-testid="work-record-session-error">{{ sessionLaunchError }}</p>
 
