@@ -201,3 +201,7 @@ fresh-005 原 .542 的[安装版 T1 复验](evidence/T12/u99.md)通过。主开�
 ### 2026-12-28 · D-166 · P01 正常路径 PASS
 
 主开发采纳 [T01](owners/wangyuncepu/tickets/T01.md) 的 [.542 开发侧证据](evidence/T12/u104.md)，按[裁定](../../DECISION.md)将双引擎与 Linux 对照转第 2 批，主开发交互复验转 Preview。保留历史失败和 U-103。未执行新测试，未代填人工报告。[U-107](acceptance-scope.md#引擎异常断开的归属) 活动会话异常断连仍为 NOT RUN，未裁前 P01 整项阻塞，Batch 1 尚未签收。
+
+### 2026-12-28 · D-167 · U-107 留在 Batch 1
+
+[主开发裁定](../../DECISION.md)选 A。[P01 异常断连](acceptance-scope.md#引擎异常断开的归属)仅补一次隔离环境开发侧安装版实测，故障注入另行授权。NOT RUN，P01 整项仍阻塞。D-166 正常路径结论不变。未操作来宾，未重跑测试。[P02 边界](acceptance-scope.md#p02-能力协商与版本配对)仍在讨论，P03 前置未满足。
