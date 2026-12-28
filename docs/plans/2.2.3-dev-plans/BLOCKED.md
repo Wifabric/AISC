@@ -9,7 +9,8 @@
 - D-182 · [U-110](batches/b1/remediation.md#u-108-与-u-109-迁移验收整改) 两项隔离样本 FAIL。较早预览可能进入手动指引，保持未修复。实际应验的迁移不能因此跳过。
 - D-173 · [P06](batches/b1/acceptance-scope.md#p06-docker-资源清理与故障) 待 P05 同条件四组证据，另补四组正常卸载和双语确认、取消。引擎不可用与部分清理失败两项均未授权、未执行。
 - D-172 · [P05](batches/b1/acceptance-scope.md#p05-卸载保留与四种组合) 四组安装版实测及双语确认、取消均待 P04 通过。P05 未签收，P06 前置未满足。
-- D-187 · [P04 英文首装及四组核心验证](batches/b1/evidence/T04/README.md#结果与证据索引)通过，中文两组保留早期异常。待分语言补更新入口、异目录与 /D=、独立卸载和确认继续、矛盾状态。P04 未签收，本轮未授权卸载或故障注入。
+- D-187 · [P04 英文首装及四组核心验证](batches/b1/evidence/T04/README.md#结果与证据索引)通过，中文两组保留早期异常。
+- D-188 · [双语离线更新提示和异目录](batches/b1/evidence/T04/README.md#L81)通过。独立入口出现确认窗口，取消后未改变七项状态，启动器均返回 2。[U-111](DECISION.md#L615) 待裁。保留原始 FAIL。另缺实际卸载及矛盾状态实机验证，须另行授权。真实 Actions 异目录尚未执行，P04 未签收。
 - D-186 · [P02 实连](batches/b1/evidence/T02/README.md#三组安装版连接结果) 三组本地复验通过，保留首轮脚本失败。独立 SSH 测试机未提供，仍为 NOT RUN，不启动服务或用回环抵扣。
 - D-169 · [P03](batches/b1/acceptance-scope.md#p03-cli-来源与资源校验) 四组安装版验证待 P02 本批四项通过。按相同条件复用 P02、P05 的证据，缺项单补。故障注入未授权。
 - U-108 · [D-184](DECISION.md#L579) 将真实降级检查和 P04 降级两格转 Preview V04、V12，NOT RUN。[缺高版本](batches/b1/acceptance.md#L255)不再是 Batch 1 的验收前置。异目录自动化留本批。D-185 已本地修正[阶段判定](batches/b1/acceptance-scope.md#u-108-整改归属)，尚未执行真实 Actions。D-183 暂缓构建不变。
