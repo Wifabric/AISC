@@ -774,6 +774,19 @@ decision|D-193|batch|2.2.3|主开发|b2 plan 04a 04b 04c 05a 05b 05c 06a 06b|正
 
 历史 FAIL 与边界保留：原 Windows 首测 FAIL、T07 单验 `continuity-timeout` FAIL、修前复跑 FAIL 及历次临时对照记录不改写。修复位于 `2.2.3-b2-u115`，待集成复核；`--isolation`、`--exchange-keys` 专项及 T07 完整矩阵本次未跑。交接未签收，本裁定不代主开发签收；安装版、Preview 与 Batch 1 延期（D-189、U-112）边界不变。
 
+### D-205 · Batch 2 正式签收
+
+2026-12-31 · 用户／验收负责人原话「Batch 2 正式签收，后准备 Batch 3 开批」。依[开发职责](../../workflows/development-roles.md)第 1 节分工，用户／需求与验收负责人作出本批次正式验收结论；此结论不是 wangyuncepu 本人签字，也不是 GitHub PR 审批通过。
+
+签收依据：
+
+- 本地集成提交 `6c11e5dc`（含 U-115 修复）的 Linux 非 scoped 全量门禁 PASS，T16 两个原始入口 `resumeView.mjs`、`nativeContinuity.mjs` 集成复验 PASS（18+4），U-115 本地技术阻断解除；记录见 [source.md](batches/b2/source.md) 与 [T16 证据](batches/b2/evidence/T16/README.md)。
+- 远端分支 `2.2.3-wangyuncepu-integration` tip `a1be4869`（`ls-remote` 与 gh headSha 核对一致）的 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/52930195870)（`cli`、`rust`、`frontend`）与 [Documentation](https://github.com/Wifabric/AISC/actions/runs/52930195855)（`documentation`）经 gh 核对 run conclusion 均为 success，共 4 个 job 全部 success。
+
+保留边界：历史首测 FAIL、Windows T16 FAIL、T07 `continuity-timeout` FAIL 及历次审查原判全部保留不改写。PR 合并继续暂缓（[PR #175](https://github.com/Wifabric/AISC/pull/175) 未合并、未合入 develop），本签收不构成合并、基线推进或发布授权。T07 完整矩阵（含发布前完整矩阵及 `--isolation`、`--exchange-keys` 专项）仍未执行，留既定发布前节点；Preview 安装版与主开发手测边界不变。Batch 1 延期（D-189、U-112）与 incomplete、未签收状态不变。
+
+后续仅启动 Batch 3 开批准备（按[实施安排](README.md#实施安排)第 3 批任务 07、08 核对范围与依赖）。Batch 3 尚未开批，本次未授权澄清豁免、SPEC 或工单确认、正式实施。见[开批准备清单](batches/b3/INTAKE.md)。
+
 ## 开题记录
 
 来源为 2026-12-18 主开发 wangyuncepu 在本轮开题对话中的逐项答复。U 编号保留讨论顺序，D 编号按裁定顺序登记。合并讨论的输入共用一次裁定。以下仅确定范围与验收，不授权开批。

@@ -41,3 +41,6 @@ confirm-tickets|docs/plans/2.2.3-dev-plans/DECISION.md|b2 D-197 确认 T01 至 T
 implement-spec|docs/plans/2.2.3-dev-plans/batches/b2/HANDOFF.md|b2 D-199 路径 B，T01 至 T16 代码及测试已集成，U-115 阻断交接
 source-test|docs/plans/2.2.3-dev-plans/batches/b2/source.md|FAIL 7c99d587 默认全量 771f1c8b52fe 通过，T16 实际联验失败
 code-review|docs/plans/2.2.3-dev-plans/batches/b2/review.md|FAIL 三轮修正复核，U-115 未裁
+source-test|docs/plans/2.2.3-dev-plans/batches/b2/source.md|PASS 6c11e5dc Linux 全量门禁 PASS，T16 两原入口集成复验 PASS（18+4）；远端 a1be4869 Workbench CI 与 Documentation 4 jobs success
+code-review|docs/plans/2.2.3-dev-plans/batches/b2/review.md|PASS U-115 本地技术阻断解除，历史 FAIL 保留
+HANDOFF|docs/plans/2.2.3-dev-plans/batches/b2/HANDOFF.md|PASS D-205 用户／验收负责人正式签收 Batch 2（非 wangyuncepu 本人签字或 GitHub 审批），暂缓合并，B3 仅准备未开批
