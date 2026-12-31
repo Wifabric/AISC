@@ -44,3 +44,22 @@ pwsh -NoProfile -File scripts/agent-gates.ps1
 历史入口用实际协议 4 进程分别运行 4,000、3,999、4,000 条间隔的输入，每轮 90 个请求。352,890 字节的单窗样本原始 41 页、跨引擎导入 42 页，各 4,002 条，末技能唯一关联首问，导出摘要一致。默认临时长路径导致 38 项夹具创建失败，独立短路径复验历史 140 项通过。摘要记录 `.tools/history-7c99d587/compact.json`。100 MiB 普通 UUID 文件冷读 P95 为 64.57 ms，特殊长跨度样本单独留证。详见[三轮审查修正及复验](evidence/review/README.md)。
 
 全部 16 个工单工作树和 2 个整改工作树已合入，按 D-201 归档并退役。复核 3,783 份额外文件和 215 份工具证据的清单及摘要。Git 保留分支，仅剩主工作树。当前不进入验收签收、基线合并或发布。
+
+## 2026-12-31 U-115 本地集成 Linux 复验
+
+本地集成分支 `2.2.3-wangyuncepu-integration` 提交 `6c11e5dc52c47fad97dd8d0c19d382ca42ecb89c`（含 U-115 `PaneTree.vue` 一行 key 修复及文档，合入时 T16 既有历史 FAIL 段落保留）。独立 worktree `u115` 运行，起止 Git 工作树干净，验证未再改动产品源码。上文历史 Windows FAIL、T07 `continuity.json` FAIL 及首轮未取得的 `18+4` 记录均保留，本节只记 2026-12-31 Linux 实测。
+
+Linux 非 scoped 全量门禁执行 `bash scripts/local-gates.sh`，完整日志存 `/tmp/opencode/u115-integration-gates.log`（1,834 行，SHA-256 `3e639feee47ebd7fcf75cfbcfffd73f78fd1a913c9c8fb2a8d6c3083fa026d24`），日志末尾为 `LOCAL GATES: PASS`：
+
+| 阶段 | 本次 Linux 结果 |
+|---|---|
+| Python 全测（排除 integration） | 2,679 通过，147 跳过，316 子测试通过，54 warnings，81.22 s（无 failed 报告） |
+| Rust `cargo test --lib` | 426 通过，0 失败，5 忽略，0.72 s |
+| Vitest | 118 文件通过、2 跳过（共 120）；1,154 通过、4 跳过（共 1,158），22.00 s |
+| 类型、vendor、计划一致性 | `vue-tsc --noEmit` 无报错进入后续步骤；vendor 616 项校验通过、0 缺失/不匹配；`check-plan-consistency` 输出 `OK`（当时 891 Markdown、2,925 链接、637 fragments）；日志末行 `LOCAL GATES: PASS` |
+
+门禁保留既有 jsdom Canvas `getContext()` 提示与 i18n 孤儿 key 非阻断黄字提示，以及 Python CLI sidecar 重建提醒。Linux Python/Rust 通过数与第 39–40 行 Windows 数字不同（跳过和平台门控测试差异），不跨平台互相替代。
+
+同一提交另跑 T16 原始两个入口（`workbench/` 下未加专项 flag，产品源码零替换）：`node src/features/terminal/__tests__/resumeView.mjs` 退出码 0，输出 `New PTY first output visible, split peer intact`；`node src/features/terminal/__tests__/nativeContinuity.mjs` 退出码 0，输出 `native continuity PASS`。程序解析日志确认实收 `arrivals` 为 **18 + 4**（主工作区第 6 位含 `codex a 22`），Bash 计数 `Bash 1 to 494` 且首尾同 SID/PID，`codex` 与 `claude` 均 `exit 0` 自动关页。两份完整日志分别为 `/tmp/opencode/u115-integrated-resume.log`（SHA-256 `911a570bc150cc85d73b2f3784d8561c85c9727e04f0dc93b30c6a606d501053`）和 `/tmp/opencode/u115-integrated-native.log`（SHA-256 `edb5e21050f4ccfabf448f540d35bae9da82bb52dd80176b0940883417d18f33`），隔离及环境替代细节见 [T16 证据](evidence/T16/README.md) 同名日期复核段。
+
+环境限制：本段为 Linux 无头 Chromium 加 mock Tauri IPC 与断网一次性合成容器结果；浏览器用缓存 `1255` 替代 `1259`，临时 bundle 取自本地不同镜像 ID 的同版本二进制（用后已删），全量门禁日志在文档追加前生成。未跑 `--isolation`、`--exchange-keys` 与发布前完整矩阵；未覆盖 Windows、WebView2、安装版和真实 Tauri IPC；未跑远端 CI。本节不构成主开发正式签收、安装版验收或发布通过结论。
