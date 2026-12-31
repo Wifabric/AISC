@@ -2,7 +2,7 @@
 
 2026-12-28 · [规格 #176](https://github.com/Wifabric/AISC/issues/176) · [工单图](TICKETS.md) · [集成 PR #175](https://github.com/Wifabric/AISC/pull/175)
 
-集成分支 2.2.3-wangyuncepu-integration。开发基点和双线审查起点均为 d9baf1ce。16 张工单集成到 336f9f96，最终源码 7c99d587，全量门禁 771f1c8b52fe。完整安装版及主开发手测按 D-190 归 Preview。**未完成交接。** U-115 仍阻断 T16 和完整发布验证。Batch 1 延期未签收，未合入 develop。
+集成分支 2.2.3-wangyuncepu-integration。开发基点和双线审查起点均为 d9baf1ce。16 张工单集成到 336f9f96，最终源码 7c99d587，全量门禁 771f1c8b52fe。完整安装版及主开发手测按 D-190 归 Preview。**未完成交接、未签收（不代主开发签收）。** U-115 已按 [D-204](../../DECISION.md#d-204--u-115-修复裁定与-linux-复验) 局部修复（仅 Terminal 按 PTY sessionId 重新挂载，保留独立分屏），两个原始入口在 2.2.3-b2-u115 Linux 复验 PASS，见 [T16 新证据](evidence/T16/README.md#2026-12-31-linux-复验u-115-局部修复后未正式签收)；修复仍待集成复核，T07 完整矩阵未跑。历史 T16 与 T07 continuity-timeout FAIL 保留。Batch 1 延期未签收不变，未合入 develop。
 
 | 工单及证据 | 主实现 | 范围门禁 | 开发侧实测和边界 |
 |---|---|---|---|
@@ -12,7 +12,7 @@
 | [T04](evidence/T04/README.md) | 41b0fd27 | 6f39e270be7e | 双标签热切、直连失败和按序回退，22 回合、26 次主请求。官方重试保留。原生状态栏可能缓存旧模型，跨供应商续接首测失败另见 T05、T06。 |
 | [T05](evidence/T05/README.md) | 9f320451 | ded28f863d3c | 两引擎 A → 官方 → B 原 ID 继续，每轮各一次。无法确认旧 ID 可恢复时在关闭原标签前阻止。替代 Tauri 传输和确认框，保留真实引擎。 |
 | [T06](evidence/T06/README.md) | 2278db1a、7423c878 | 09d945856682、68c44f223dbf | 旧对话保持，取消无外发。一次主请求带最终摘录，辅助请求无摘录。custom 仅在本运行时可证实原供应商时恢复。T04 追加首测异常未能归因。 |
-| [T07](evidence/T07/README.md) | 51825624 | fe5501eaf2bc | 两轮真实快速 12/12 与四类负对照。完整模式含 16 组和专项，T16 单验 FAIL / continuity-timeout，完整发布前矩阵未执行。 |
+| [T07](evidence/T07/README.md) | 51825624 | fe5501eaf2bc | 两轮真实快速 12/12 与四类负对照。完整模式含 16 组和专项，T16 单验旧 FAIL / continuity-timeout 保留；U-115 修复后 T07 完整矩阵未跑。 |
 | [T08](evidence/T08/README.md) | f1d99257 | 383476c9f65f | 真实 CLI 验证 Claude 首问、分页、改名与分支。修正首行侧分支误归父会话。 |
 | [T09](evidence/T09/README.md) | b04437a7 | 10bf9e1fa807 | Codex 真实输入与图片、技能顺序，v2.2.2 旧端只读对照。旧式 user_message 为合成样本。 |
 | [T10](evidence/T10/README.md) | 2e237f02 | 0fad370c8821 | 完整标题、脱敏复制与嵌套技能。双语 Chromium 三种宽度共 12 组，展开 P95 最高 34.9 ms，剪贴板仅验参数。 |
@@ -21,7 +21,7 @@
 | [T13](evidence/T13/README.md) | ab2eb14c | 4a63f0408a25 | 独立滚动探针覆盖双渲染五阶段与六组负对照。无头 Chromium 无法证明硬件 GPU。 |
 | [T14](evidence/T14/README.md) | af9a0954 | eb32f416f593 | DOM 6 组、WebGL 7 组恢复及两轮 Linux PTY。首轮门禁中 3 个登录用例超时，保留判据并发降至 3 后通过。 |
 | [T15](evidence/T15/README.md) | c501cf27 | 194317539228 | 双端 F08–F12，Linux PTY 逐行核对 4 万行中文及 0、7、130。保留末屏覆盖重连后非零退出，普通退出规则未改。 |
-| [T16](evidence/T16/README.md) | df5237f2 | 1aa70739464f | 业务 FAIL。原位重连遗漏新首屏，U-115 待裁。临时对照 22 次实收正确，未覆盖原失败。 |
+| [T16](evidence/T16/README.md) | df5237f2 | 1aa70739464f | 旧业务 FAIL（原位重连遗漏新首屏）保留。按 D-204 仅按 PTY sessionId 重挂载对应 Terminal 后，resumeView.mjs 与 nativeContinuity.mjs 两原入口在 2.2.3-b2-u115 Linux 复验 PASS（见证据末节），待集成复核，未签收。 |
 
 ## 交叉核验
 

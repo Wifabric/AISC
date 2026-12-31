@@ -1,11 +1,11 @@
 # Workbench 2.2.3 · 宿主代理与运行可靠性
 
 <!-- version-cycle:phases=1-5 -->
-**状态：阶段 2（Batch 2 已按 D-193 正式开批，八项全部纳入，D-194 采用 Matt 标准流程，D-195 测试入口已确认，D-196 规格已确认并发布，D-197 已确认并发布 16 张工单，D-199 实施前检查通过，路径 B 已集成 16 张工单的代码与测试，双线审查已复核，U-115 待裁，未交接。Batch 1 incomplete，D-189、U-112 延期未签收）**
+**状态：阶段 2（Batch 2 已按 D-193 正式开批，八项全部纳入，D-194 采用 Matt 标准流程，D-195 测试入口已确认，D-196 规格已确认并发布，D-197 已确认并发布 16 张工单，D-199 实施前检查通过，路径 B 已集成 16 张工单的代码与测试，双线审查已复核，U-115 已按 D-204 裁定局部修复并在 2.2.3-b2-u115 Linux 复验两原入口 PASS（待集成复核），交接未签收、T07 完整矩阵未跑。Batch 1 incomplete，D-189、U-112 延期未签收）**
 
 [Batch 2 范围与依赖](batches/b2/INTAKE.md) · [04a 诊断](batches/b2/04a.md) · [04b、05a 诊断](batches/b2/diagnosis.md) · [开批清单](batches/b2/INTAKE.md#开批清单) · [正式开批](DECISION.md#L680) · [确认规格](batches/b2/SPEC.md) · [GitHub #176](https://github.com/Wifabric/AISC/issues/176) · [工单与依赖](batches/b2/TICKETS.md) · [Preview 手测草案](HANDTEST.md#batch-2-运行可靠性手测草案) · [独立步骤](batches/b2/steps.txt)。按 [D-190](DECISION.md#L631) 将完整安装版矩阵与主开发手测集中到 Preview，保留必要的开发侧实测。
 
-[实施交接草案](batches/b2/HANDOFF.md) · [集成门禁与实测](batches/b2/source.md) · [双线审查](batches/b2/review.md) · [T16 原始失败及对照](batches/b2/evidence/T16/README.md)。默认全量通过，U-115 仍阻断真实联验。
+[实施交接草案](batches/b2/HANDOFF.md) · [集成门禁与实测](batches/b2/source.md) · [双线审查](batches/b2/review.md) · [T16 原始失败与 Linux 复验](batches/b2/evidence/T16/README.md#2026-12-31-linux-复验u-115-局部修复后未正式签收)。集成基线默认全量门禁原记录通过；U-115 原联验 FAIL 保留，按 [D-204](DECISION.md#d-204--u-115-修复裁定与-linux-复验) 仅让 Terminal 按 PTY sessionId 重新挂载、保留独立分屏后，两原入口在 2.2.3-b2-u115 Linux 复验 PASS。修复待集成复核，交接未签收，T07 完整矩阵未跑，B1 延期不变。
 
 [主开发裁定 D-189 与延期记录 U-112](DECISION.md#L619) · 停止追加 Batch 1 验收，保留已有实现及证据。已核对[Batch 2 运行可靠性](#实施安排)对任务 01 的依赖，不自动重启旧矩阵。
 

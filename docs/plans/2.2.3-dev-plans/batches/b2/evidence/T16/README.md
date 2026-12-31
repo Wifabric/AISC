@@ -57,3 +57,48 @@ U-115 待裁，产品未改。原分支重连后新输出不可见，验收仍�
 - `1aa70739464f` 重跑 PASS，382.39 秒。Python 2691 通过、76 跳过、2 项预期失败、298 个子测试通过。Vitest 118 文件 1147 项通过，另 1 文件 2 项跳过。vue-tsc 和计划检查通过。保留既有 jsdom Canvas 提示和孤立翻译键。范围未选 Cargo。
 - 合入 `4b0906698d0e5bee57f8bce10367a486f57616ac` 得 `f4ea7bb6b86496f122ad73539f9b6ae48781dd1a`。快速复现仍为 FAIL，NEW-A 等待 1500 ms 未见，临时视图标识对照 PASS。完整脚本第一次复跑在页面初始化时超时，未开始会话。重跑两引擎均通过忙碌阻止和中断，再次切至 Claude 官方时已显示实际供应商与部分失败提示，脚本先检查模拟退出标签，可见 code 7，但未见新 PTY 首段 FIXTURE EXIT，30 秒超时，仍为 FAIL。临时对照下 18 + 4 个带标记请求按表实收，双引擎中断、退出和显示恢复通过，Bash 计数 1 → 595，脚本最后输出 `native continuity PASS`。诊断过程中未改产品文件，结束后删除临时测试入口。
 - 范围门禁通过只证明所选自动检查通过。独立运行的两个 T16 场景因 [U-115](../../../../DECISION.md) 失败。门禁后只补录本段证据，单独执行差异检查与计划一致性检查。
+
+## 2026-12-31 Linux 复验（U-115 局部修复后，未正式签收）
+
+### 基点与改动
+
+- 独立 worktree `u115`，分支 `2.2.3-b2-u115`，基点/HEAD 为 `2f61a7cf1044ab8325dd90f591a23ac548ec4aa9`。`bash scripts/setup-subagent-worktree.sh --check-only origin/2.2.3-wangyuncepu-integration` 核对 HEAD 与远端集成分支 tip 左右计数为 `0 0`；随后用不带 `--check-only` 的同分支脚本软链主树 `workbench/node_modules` 准备依赖。
+- 产品改动（本记录追加时未提交，工作区仅此一个受控文件，`+1/-1`）：`workbench/src/features/terminal/PaneTree.vue` 第 155 行 `<Terminal>` 增加 `:key="paneRuntime?.sessionId ?? undefined"`。同一 PTY 会话期间 `sessionId` 不变，组件继续复用；重连换 SID 时只重挂载对应窗格的 `Terminal`，使其视图内 `consumed` 从新会话流状态重新建立，避免复用旧消费位置漏掉新首屏。
+- `resumeView.mjs`、`nativeContinuity.mjs`、`nativeContinuity.html` 等原始测试入口均未修改。上文历史 Windows 首测 FAIL、T07 `continuity-timeout`、临时对照与旧范围门禁记录全部保留，本节不改写历史 FAIL，也不替代主开发的正式裁定、U-115 核销或 Preview/安装版签收。
+
+### 前后结果
+
+- 本次修前只复跑了快速入口，未重跑修前完整连续性脚本。在 `workbench/` 下以 Node `v22.23.2` 运行 `node src/features/terminal/__tests__/resumeView.mjs`：FAIL，退出码 1，左侧 `NEW-A` 等待 1500 ms 超时（`Timeout 1500ms exceeded`），与 U-115 漏新首屏现象一致。修前 `nativeContinuity.mjs` 结论沿用本节上方历史 FAIL。
+- 修后在 `workbench/` 下运行原始两个入口（`nativeContinuity.mjs` 未加 `--isolation` 或 `--exchange-keys` 参数，这两个专项变体本次未执行、不计结论）：
+  - `node src/features/terminal/__tests__/resumeView.mjs`：PASS，退出码 0，输出 `New PTY first output visible, split peer intact`。左侧可见 `NEW-A`、无 `OLD-` 与 `Session exited` 残留；右侧 bash 原 SID 收到并显示 `PEER-B`，重连前取得的右侧 DOM 节点引用在重连后仍 `isConnected`；页面 `pageerror` 数组为空。
+  - `node src/features/terminal/__tests__/nativeContinuity.mjs`（`AISC_RESUME_BUNDLE` 指向下方临时 bundle）：PASS，退出码 0，输出 `native continuity PASS`。脚本断言全部通过：主工作区 `arrivals` 18 条（轮次 11、21、31、41、29、22、19、12、13、32、14、33、15、23、24、25、26、16），另一工作区 4 条（轮次 51、61、52、62），两个工作区的实收序列均与预期逐项一致。重连确认换 SID 与 PID 且保留原生 `conversation_id`；第三方热切和单次 CDP 写故障恢复后保持原 SID/PID；模拟重开失败的标签点击重开后单独恢复；`codex` 与 `claude` 发 `/exit` 后子进程退出码均为 0 且对应窗格自行关闭；主工作区 Bash 计数日志为 `Bash 1 to 493`（满足脚本末值大于初值加 100 的断言），首尾 `native("bash", false)` 三元组一致，打开尝试总数断言为 15、供应商写入序列断言通过。
+
+### 环境、隔离与替代差异
+
+- 宿主环境：Linux x86_64，Docker Server `29.10.2` 可达。系统默认 `node` 为 `v26.15.1`，运行测试时前置 `PATH=$HOME/.nvm/versions/node/v22.23.2/bin:$PATH` 使用 Node 22（`.nvmrc` 要求 22）。未使用 Windows、WebView2、安装版、真实 Tauri IPC 或真实物理键盘；测试页内 Tauri IPC 为 mock，上游与身份消息均为合成数据。
+- 浏览器替代：本机 `playwright` 为 `1.66.0`，其 `browsers.json` 要求 `chromium_headless_shell` 修订版 `1259`，而本机 `~/.cache/ms-playwright` 仅有 `1243`、`1255`、`1260`。未下载浏览器、未改共享 `node_modules`，在 `/tmp/opencode/pw-browsers` 建立隔离目录，将 `chromium_headless_shell-1259` 软链到现有 `chromium_headless_shell-1255`（同时软链 `chromium-1259` 到 `chromium-1255`），以 `PLAYWRIGHT_BROWSERS_PATH=/tmp/opencode/pw-browsers` 运行。实际内核修订版为 `1255` 而非脚本默认期望的 `1259`，属于环境替代差异。
+- Bundle 替代与版本核对：`container/downloads` 内有 `cc-switch-cli-v5.13.0-linux-x64-musl.tar.gz` 及 npm 包 `claude-code-2.1.346.tgz`、`codex-0.177.4.tgz`，但缺 `replay_native_switch.py` 安装步骤要求的 `claude-code-linux-x64-2.1.346.tgz` 和 `codex-linux-x64-0.177.4-linux-x64.tgz`。本机 `super-claude:latest` 镜像 ID 为 `213453be3021`（与首测证据所记 `ef2baa4dbfbf` 不同）。使用 `docker create`（`--network none`，不启动容器）加 `docker cp` 从镜像只读提取 `@anthropic-ai/claude-code/bin/claude.exe`（实测 `2.1.346 (Claude Code)`）和 `@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex`（实测 `codex-cli 0.177.4`），打包为 tar 内成员 `package/claude` 和 `package/bin/codex`（分别匹配安装脚本要求的 `/claude`、`/bin/codex` 后缀），外加从 `container/downloads` 复制的 cc-switch 包，组装到临时目录 `/tmp/opencode/u115-bundle`。三个组件版本与 `config/versions.env` 的 `CLAUDE_CODE_VERSION=2.1.346`、`CODEX_VERSION=0.177.4`、`CC_SWITCH_VERSION=v5.13.0` 一致。打包后曾在 `--network none --pull never` 一次性容器内解包复核两个二进制 `--version` 输出正确。该临时 bundle 在测试完成后已删除。
+- 容器与凭据隔离核验：`nativeContinuity.mjs` 固定使用 `docker run -i --rm --pull never --network none --platform linux/amd64`，并通过 `--add-host` 将 `api.anthropic.com`、`chatgpt.com`、`api.openai.com` 映射到容器内 `127.0.0.1` 本地合成上游，不访问外网或真实供应商。挂载（bundle、`container/`、`container/aisc-cc-provider`、`container/lib`、`tests/integration/docker`、`config/versions.env`）全部为 `:ro` 只读；HOME、`.claude`、`.codex`、`.cc-switch` 在一次性容器内临时路径新建，不挂载宿主真实凭据目录。运行前后 `docker ps` 名称与镜像列表 diff 为空（原有 4 个无关容器未受影响），结束后无残留测试容器。全程未修改主 checkout 源文件、未向主树提交、未联网下载依赖。
+
+### 可复用命令与前提
+
+前提：Docker daemon 可达且本地已有 `super-claude:latest`（拉取策略禁用，不自动拉镜像）；`workbench/node_modules` 可解析 `playwright` 和 `vite`；使用 Node 22；Playwright 浏览器路径下有可执行的 `chromium_headless_shell-1259/chrome-headless-shell-linux64/chrome-headless-shell`（标准安装版或用现有缓存建立的隔离 `PLAYWRIGHT_BROWSERS_PATH` 软链目录）；`AISC_RESUME_BUNDLE` 目录含与 `config/versions.env` 版本一致的三个归档：`cc-switch-cli-${CC_SWITCH_VERSION}-linux-x64-musl.tar.gz`、`claude-code-linux-x64-${CLAUDE_CODE_VERSION}.tgz`（内有路径以 `/claude` 结尾的原生可执行文件成员）和 `codex-linux-x64-${CODEX_VERSION}-linux-x64.tgz`（内有路径以 `/bin/codex` 结尾的原生可执行文件成员）。
+
+```bash
+cd workbench
+export PATH=$HOME/.nvm/versions/node/v22.23.2/bin:$PATH
+export PLAYWRIGHT_BROWSERS_PATH=/tmp/opencode/pw-browsers   # 或标准浏览器缓存目录
+export AISC_RESUME_BUNDLE=/tmp/opencode/u115-bundle         # 或符合上述三归档要求的目录
+node src/features/terminal/__tests__/resumeView.mjs
+node src/features/terminal/__tests__/nativeContinuity.mjs
+```
+
+### 焦点与门禁边界
+
+- 卸载不关闭 PTY（只读源码核查）：`Terminal.vue` 的 `onBeforeUnmount`（2613–2647 行）仅清理定时器、`ResizeObserver`、window/document 事件监听、滚轮与鼠标选择监听并 `term?.dispose()`，不调用 `closeSession`；因此 Terminal 视图因 `:key` 变化被卸载本身不发起关闭 PTY 的 IPC。
+- `termRefs` 与焦点实测（一次性内联 Playwright 脚本驱动 `nativeContinuity.html`，未写入仓库测试文件）：重连换 SID 后，左叶子 `PaneTree` 组件实例 uid 不变（重挂载的是其内部 `Terminal`），左侧新 `Terminal` DOM 元素替换旧元素；左叶子 `setupState.termRefs`（Vue 已解包为 Map）包含左 `paneId` 键，且取到的实例 `$`/`$props` 对应新挂载的左 `Terminal`；调用 `store.setActivePane(tabId, leftPaneId)` 并等待渲染后，调用该左叶子 `focusActivePane()`，`document.activeElement` 为左窗格内的新 `.xterm-helper-textarea`；右侧 bash `Terminal` 根 DOM 节点引用前后相同、组件 vnode key 不变。
+- 既有焦点结构边界（非本次改动引入，按 U-115 范围未改）：每个递归 `PaneTree` 实例各自持有一份 `termRefs`，而 `<Terminal>` 只在叶子实例模板中注册 ref。多分屏时根 split `PaneTree` 实例自身的 `termRefs` 为空 Map（实测根 map 键列表为 `[]`），因此 `WorkspaceView.vue` 的 `focusTabTerminal` 若只调用根 `PaneTree` 的 `focusActivePane()`，在多叶分屏树上查不到叶子 `Terminal`；此外 `focusActivePane()` 读取的是当前 `activePaneId`，若重连期间 `activePaneId` 仍指向另一分屏 pane，单叶 `focusActivePane()` 也不会聚焦被重连叶。上述行为修改前后一致。
+- 自动检查与门禁（本节文档追加前运行）：
+  - 定向契约与组件测试 `npx vitest run src/lib/__tests__/tokens.test.ts src/domain/__tests__/layerContract.test.ts src/features/terminal/__tests__/paneCloseHit.test.ts src/stores/__tests__/paneTree.test.ts`：32 通过、0 失败，退出码 0。
+  - Linux 范围门禁：因当前分支相对 `develop` 的 `scripts/gate-scope.sh` 包含 b2 全分支差异而非仅 U-115 改动，使用脚本自带的 `AISC_DOCKER_SCOPE` 文件清单接口将范围限定为 `workbench/src/features/terminal/PaneTree.vue`，执行 `AISC_DOCKER_SCOPE=<scope 清单文件> VITEST_MAX_WORKERS=3 bash scripts/local-gates.sh --scoped`：结果 `LOCAL GATES: PASS`，退出码 0。其中 vitest 118 个文件通过、2 个跳过（1154 项通过、4 项跳过），`vue-tsc --noEmit` 通过，`check-plan-consistency` 输出 `OK`；i18n 孤儿 key 为预存非阻断黄字提示；Python 全测和 Cargo 因 scope 仅含前端文件被脚本按 `--scoped` 规则标 N/A 跳过。
+- 本节记录的是文档追加前的那一轮门禁结果；本次证据追加后由主实施者再跑最终门禁并执行提交。安装版（Windows x64 + WebView2 + 真实 Tauri IPC）、物理按键、可见/隐藏窗口下首屏与键盘响应均未在本次 Linux 无头测试中覆盖，仍按 `docs/agents/hidden-dependencies.md` 的安装版验收链路留给 Preview 核验。

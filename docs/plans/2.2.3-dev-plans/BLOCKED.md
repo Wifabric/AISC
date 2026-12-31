@@ -2,9 +2,9 @@
 
 [D-191](DECISION.md#L637) 八项范围已确认。[D-192](DECISION.md#L658) 已逐项核对主开发原话，U-113 已解决。[D-193](DECISION.md#L680) 已按[开批清单](batches/b2/INTAKE.md#开批清单)正式开批。[D-194](DECISION.md#L688) 选择 Matt 标准流程，[D-195](DECISION.md#L694) 已确认三组测试入口和验收分层。[D-196](DECISION.md#L700) 已确认 [SPEC](batches/b2/SPEC.md)，发布至 [GitHub #176](https://github.com/Wifabric/AISC/issues/176)。[16 张工单与 15 条依赖](batches/b2/TICKETS.md)及验收安排已按 [D-197](DECISION.md#L706) 确认，#177–#192 已发布并回读。D-199 实施前检查通过，按依赖顺序实施。
 
-## b2 · U-115 待裁
+## b2 · U-115 已裁待集成复核，交接未签收
 
-[首次集成 336f9f96](batches/b2/source.md) 的默认全量门禁通过。[U-115](DECISION.md#u-115--供应商重连后原标签仍显示旧进程末屏待裁) 导致 [T16 原标签联验失败](batches/b2/evidence/T16/README.md)，[T07 专项](batches/b2/evidence/T07/README.md) 正确阻断。保留原判和诊断对照，禁止以临时变换或单项门禁替代。其余[双线审查发现](batches/b2/review.md)已完成三轮修正复核。见[实施交接草案](batches/b2/HANDOFF.md)。
+[首次集成 336f9f96](batches/b2/source.md) 的默认全量门禁原记录通过。[U-115](DECISION.md#d-204--u-115-修复裁定与-linux-复验) 原导致 [T16 原标签联验失败](batches/b2/evidence/T16/README.md)，[T07 专项](batches/b2/evidence/T07/README.md) 曾以 continuity-timeout FAIL 正确阻断；历史 FAIL 和诊断对照全部保留。按 [D-204](DECISION.md#d-204--u-115-修复裁定与-linux-复验) 裁定，仅 Terminal 按 PTY sessionId 重新挂载并保留独立分屏；两个原始入口 resumeView.mjs 与 nativeContinuity.mjs 在 2.2.3-b2-u115 Linux 复验 PASS，见 [T16 新证据](batches/b2/evidence/T16/README.md#2026-12-31-linux-复验u-115-局部修复后未正式签收)。修复待集成复核，交接未签收（不代主开发签收），T07 完整矩阵未跑；B1 延期（D-189、U-112）不变。其余[双线审查发现](batches/b2/review.md)已完成三轮修正复核。见[实施交接草案](batches/b2/HANDOFF.md)。
 
 ## b1 · incomplete · 已跳过剩余验收
 

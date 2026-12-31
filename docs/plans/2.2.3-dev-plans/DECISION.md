@@ -762,9 +762,17 @@ decision|D-193|batch|2.2.3|主开发|b2 plan 04a 04b 04c 05a 05b 05c 06a 06b|正
 
 补充 D-40。隔离对照确认 cc-switch 5.13 直连和路由逐请求读取持久库中的 auth 副本，旧值可能导致认证身份错误。仅允许上述按需校正，重复使用不重复写，不新增归档表或密钥备份。官方登录保持原样。缺失或归属不明只要求补填受影响行。
 
-### U-115 · 供应商重连后原标签仍显示旧进程末屏（待裁）
+### U-115 · 供应商重连后原标签仍显示旧进程末屏（D-204 已裁）
 
 2026-12-28 · T16 在 33c907de 联验时，Claude 三标签部分恢复后，成功标签 30 秒仍显示旧进程退出 143。独立双分屏对照中，原终端已消费两段旧输出，重连后工作区将流游标归零，复用的 Terminal 保留旧消费位置，新 PTY 的第一段输出不可见。测试时仅按 PTY 会话 ID 更新 PaneTree 中对应 Terminal 实例，新输出立即可见，另一侧 DOM 节点保持。先保留失败与对照，修复范围待主开发裁定。
+
+### D-204 · U-115 修复裁定与 Linux 复验
+
+2026-12-31 · 主开发批准 U-115 局部修复裁定及上述本地复验记录。仅在 `workbench/src/features/terminal/PaneTree.vue` 叶子模板给 `<Terminal>` 增加 `:key="paneRuntime?.sessionId ?? undefined"`，使 Terminal 按 PTY sessionId 重新挂载：同一 PTY 会话期间 sessionId 不变、组件复用；重连换 SID 时只重新挂载对应窗格的 Terminal，使其视图内消费位置从新会话流重建、显示新首屏；保留独立分屏，另一分屏、Bash 及其他工作区的 PTY、进程和 DOM 节点不重建。不改 `workspaceRuntime` 游标语义，不关闭 PTY。
+
+本地复验在独立工作树分支 `2.2.3-b2-u115`（HEAD `2f61a7cf`）Linux 无头 Chromium 与断网一次性容器环境执行，两个原始入口 `node src/features/terminal/__tests__/resumeView.mjs` 与 `node src/features/terminal/__tests__/nativeContinuity.mjs` 均 PASS（修前 `resumeView.mjs` 复跑 FAIL）。证据见 [T16 · 2026-12-31 Linux 复验](batches/b2/evidence/T16/README.md#2026-12-31-linux-复验u-115-局部修复后未正式签收)。
+
+历史 FAIL 与边界保留：原 Windows 首测 FAIL、T07 单验 `continuity-timeout` FAIL、修前复跑 FAIL 及历次临时对照记录不改写。修复位于 `2.2.3-b2-u115`，待集成复核；`--isolation`、`--exchange-keys` 专项及 T07 完整矩阵本次未跑。交接未签收，本裁定不代主开发签收；安装版、Preview 与 Batch 1 延期（D-189、U-112）边界不变。
 
 ## 开题记录
 
