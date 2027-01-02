@@ -7,7 +7,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from host_channel import fixture_root
+from host_channel import PROCESS_ARGUMENTS, fixture_root
 from aisc.adapters.docker_ import RealDockerExecutor
 from aisc.application.runtime import (
     HostRuntimeAuthority, remove_runtime, resolve_mount_docker_sock,
@@ -25,13 +25,20 @@ def report(message):
 
 
 # The unassociated control has no NET_ADMIN or host Docker socket. Use a
-# temporary loopback-only HTTP client of the same offline Shadowsocks binary
+# temporary loopback-only TCP client of the same offline Shadowsocks binary
 # to test a supplied synthetic credential, including on a different port.
 PROBE = r"""
-import json, os, socket, subprocess, sys, tempfile, time
+import ipaddress, json, os, socket, subprocess, sys, tempfile, time
 assert not os.path.exists('/var/run/docker.sock')
 mode, port, key = json.load(sys.stdin)
 gateway = 'host.docker.internal'
+print("probe_started", flush=True)
+if mode != "business":
+    mapped = next(str(ipaddress.IPv4Address(cols[0])) for line in open('/etc/hosts')
+                  if gateway in (cols := line.split())[1:] and ":" not in cols[0])
+    print("gateway_match" if socket.gethostbyname(gateway) == mapped else "gateway_different",
+          flush=True)
+    gateway = mapped
 
 def business(conn):
     conn.sendall(b'test')
@@ -55,22 +62,30 @@ else:
         free.bind(('127.0.0.1', 0))
         local = free.getsockname()
     config = {
-        'port': local[1], 'allow-lan': False, 'log-level': 'silent',
+        'allow-lan': False, 'log-level': 'warning', 'tun': {'enable': False},
+        'tunnels': [{'network': ['tcp'], 'address': f'127.0.0.1:{local[1]}',
+                     'target': '192.0.2.2:8080', 'proxy': 'workbench'}],
         'geo-auto-update': False, 'find-process-mode': 'off', 'mode': 'rule',
-        'proxies': [{'type': 'ss', 'name': 'test', 'server': socket.gethostbyname(gateway),
+        'proxies': [{'type': 'ss', 'name': 'workbench', 'server': gateway, 'udp': True,
                      'port': port, 'cipher': '2022-blake3-aes-128-gcm', 'password': key}],
-        'rules': ['MATCH,test'],
+        'rules': ['MATCH,workbench'],
     }
+    print("config_ready", flush=True)
     with tempfile.TemporaryDirectory() as temp:
         core = subprocess.Popen(['/usr/local/bin/mihomo', '-d', temp, '-f', '-'],
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            cwd=temp, env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin'},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
             with core.stdin as pipe:
                 pipe.write(json.dumps(config).encode())
+            print("core_spawned", flush=True)
+            # A bound TCP listener can precede the core accepting application traffic.
+            time.sleep(1)
             for _ in range(60):
                 assert core.poll() is None
                 try:
-                    conn = socket.create_connection(local, timeout=3)
+                    conn = socket.create_connection(local, timeout=6)
+                    print("listener_reached", flush=True)
                     break
                 except ConnectionRefusedError:
                     time.sleep(.1)
@@ -79,22 +94,22 @@ else:
             with conn:
                 delivered = False
                 try:
-                    conn.sendall(b'CONNECT 192.0.2.2:8080 HTTP/1.1\r\nHost: 192.0.2.2:8080\r\n\r\n')
-                    header = b''
-                    while not header.endswith(b'\r\n\r\n') and len(header) < 4096:
-                        part = conn.recv(1)
-                        if not part:
-                            break
-                        header += part
-                    if header.startswith(b'HTTP/1.1 200 '):
-                        delivered = business(conn)
-                except (TimeoutError, ConnectionResetError, BrokenPipeError):
-                    pass
+                    delivered = business(conn)
+                    print("echo_received" if delivered else "no_echo", flush=True)
+                except (TimeoutError, ConnectionResetError, BrokenPipeError) as exc:
+                    print(type(exc).__name__, flush=True)
                 assert core.poll() is None and delivered == (mode == 'valid')
         finally:
             if core.poll() is None:
                 core.terminate()
             core.wait(timeout=4)
+            with core.stdout as stream:
+                log = stream.read(32768).lower()
+            for tag in ("refused", "reset", "permission denied", "timeout", "invalid",
+                        "handshake", "resolve", "unreachable", "dial", "reject",
+                        "authentication", "EOF", "failed", "proxy", "loopback", "error"):
+                if tag.lower().encode() in log:
+                    print("category_" + tag.replace(" ", "_"), flush=True)
 """
 
 
@@ -142,9 +157,12 @@ def run(root):
         return rid
 
     def audit(cid):
-        for argv in (["inspect", cid], ["logs", cid], ["top", cid, "-eo", "args"]):
+        for argv in (["inspect", cid], ["logs", cid],
+                     ["exec", "--user", "0", cid, "/usr/bin/python3", "-I", "-B", "-c", PROCESS_ARGUMENTS]):
             result = engine.run_captured(argv, timeout=8)
-            assert result.exit_code == 0
+            if result.exit_code:
+                report("evidence_unavailable=" + argv[0])
+                raise RuntimeError("private delivery evidence unavailable")
             if argv[0] == "inspect":
                 mounts = json.loads(result.stdout)[0]["Mounts"]
                 assert not any(m["Destination"] == "/var/run/docker.sock" for m in mounts)
@@ -159,6 +177,23 @@ def run(root):
         )
         after = request("count")
         report(f"{label} client={checked.exit_code} selected={after - before}")
+        if checked.exit_code or mode in ("valid", "anonymous", "management"):
+            for stage in ("probe_started", "gateway_match", "gateway_different",
+                          "config_ready", "core_spawned", "listener_reached",
+                          "TimeoutError", "ConnectionResetError", "BrokenPipeError",
+                          "echo_received", "no_echo"):
+                if stage in checked.stdout.splitlines():
+                    report("probe_stage=" + stage)
+            for tag in ("refused", "reset", "permission_denied", "timeout", "invalid",
+                        "handshake", "resolve", "unreachable", "dial", "reject",
+                        "authentication", "EOF", "failed", "proxy", "loopback", "error"):
+                if "category_" + tag in checked.stdout.splitlines():
+                    report("probe_category=" + tag)
+            for reason in ("PermissionError", "ConnectionRefusedError", "ConnectionResetError",
+                           "TimeoutError", "FileNotFoundError", "AssertionError", "RuntimeError",
+                           "OSError", "gaierror"):
+                if reason in checked.stderr:
+                    report("probe_error=" + reason)
         assert checked.exit_code == 0 and after - before == int(mode in ("business", "valid"))
 
     def rebuild(rid, mode):
@@ -187,9 +222,15 @@ def run(root):
         assert old["port"] != other["port"]
         probe("a", a)
         probe("b", b)
-        probe("control_positive", control, "valid", old["port"], old["key"])
         probe("anonymous", control, "anonymous", old["port"])
         probe("management_401", control, "management", request("management"))
+        probe("a_after_b", a)
+        try:
+            probe("control_positive", control, "valid", old["port"], old["key"])
+        except AssertionError:
+            probe("a_after_control", a)
+            probe("b_control", control, "valid", other["port"], other["key"])
+            raise
         probe("a_to_b", control, "deny", other["port"], old["key"])
         probe("b_to_a", control, "deny", old["port"], other["key"])
         probe("b_after_cross", b)

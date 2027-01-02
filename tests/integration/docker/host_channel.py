@@ -49,6 +49,24 @@ with socket.create_connection(('host.docker.internal', int(sys.stdin.readline())
     report("unassociated_no_credentials=true")
 
 
+# Keep NUL-separated argument bytes in captured memory only. The key never
+# appears in this command, its input, Docker metadata, logs or test reports.
+PROCESS_ARGUMENTS = """import os, sys
+seen = set()
+for name in os.listdir('/proc'):
+    if not name.isdigit():
+        continue
+    try:
+        with open('/proc/' + name + '/cmdline', 'rb') as args:
+            raw = args.read()
+    except (FileNotFoundError, ProcessLookupError):
+        continue
+    seen.add(int(name))
+    sys.stdout.buffer.write(raw + b'\\0')
+assert 1 in seen and os.getpid() in seen
+"""
+
+
 def run(root):
     os.environ.update(AISC_DATA_ROOT=str(root / "data"), XDG_CONFIG_HOME=str(root / "config"))
     workspace = root / "ws"
@@ -78,9 +96,14 @@ def run(root):
         # Only the dedicated exec stdin may carry the ephemeral key.
         ports.append(json.loads(grant)["port"])
         key = json.loads(grant)["key"]
-        for argv in (["inspect", cid], ["logs", cid], ["top", cid, "-eo", "args"]):
+        for argv in (["inspect", cid], ["logs", cid],
+                     ["exec", "--user", "0", cid, "/usr/bin/python3", "-I", "-B", "-c", PROCESS_ARGUMENTS]):
             observed = engine.run_captured(argv, timeout=8)
-            if observed.exit_code or key in observed.stdout or key in observed.stderr:
+            if observed.exit_code:
+                report("evidence_unavailable=" + argv[0])
+                return False
+            if key in observed.stdout or key in observed.stderr:
+                report("credential_visible=" + argv[0])
                 return False
         report("private_delivery=true")
         return True
