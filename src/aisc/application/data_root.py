@@ -25,7 +25,7 @@ import json
 import os
 import stat
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Iterator, Mapping, Optional
 
 from aisc.domain.data_root import (
     DATA_ROOT_PROTOCOL,
@@ -334,6 +334,19 @@ def shared_root(env=None) -> Path:
     root, _origin = resolver._select_root(Path("_"))  # placeholder ws, unused
     resolver._check_reparse_segments(root)
     return root
+
+
+def local_runtime_registries() -> Iterator[Path]:
+    """Existing registries only. Discovery must not adopt or create state."""
+    directory = shared_root() / "workspaces"
+    if _is_reparse_point(directory) or not directory.is_dir():
+        return
+    for entry in directory.iterdir():
+        runtime = entry / "runtime"
+        registry = runtime / "containers.json"
+        if (not _is_reparse_point(entry) and not _is_reparse_point(runtime)
+                and not _is_reparse_point(registry) and registry.is_file()):
+            yield runtime
 
 
 def workspace_state_dir(workspace: Path, *, env=None) -> Path:

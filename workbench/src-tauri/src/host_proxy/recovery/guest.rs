@@ -35,6 +35,10 @@ impl Bridge {
 }
 
 impl RuntimeOwner for Mutex<Bridge> {
+    fn workspace_name(&self, _: &WorkspaceIdentity) -> Option<String> {
+        Some("workspace".into())
+    }
+
     fn renew(&self, id: &WorkspaceIdentity, outlet: &HostOutlet) -> Result<WorkspaceChannel, String> {
         let mut io = self.lock().unwrap();
         io.attempts.push(Instant::now());
@@ -46,6 +50,101 @@ impl RuntimeOwner for Mutex<Bridge> {
         if result.is_ok() { assert_eq!(io.read(), "renewed"); }
         result
     }
+}
+
+#[test]
+#[ignore = "D-218 normal disable and restart, isolated offline guest only"]
+fn guest_restart() {
+    assert_eq!(std::env::var("AISC_TEST_OFFLINE_GUEST").unwrap(), "b3-proxy-001");
+    let root = tempfile::tempdir().unwrap();
+    let selected = TcpListener::bind(loopback(0)).unwrap();
+    let udp = UdpSocket::bind(loopback(0)).unwrap();
+    selected.set_nonblocking(true).unwrap();
+    udp.set_nonblocking(true).unwrap();
+    let upstream = loopback(selected.local_addr().unwrap().port());
+    let boot = || {
+        let bundle = std::env::var_os("AISC_TEST_HOST_BUNDLE").unwrap().into();
+        let proxy = HostProxy::controlled_socks(bundle, upstream, "192.0.2.53".parse().unwrap());
+        crate::recovery::startup(root.path(), Some(root.path())).unwrap().start_host_proxy(proxy)
+    };
+    let first = boot();
+    assert_eq!(first.enable().phase, HostProxyPhase::Ready);
+    let outlet = first.outlet().unwrap().unwrap();
+    let mut child = Command::new(std::env::var_os("AISC_TEST_PYTHON").unwrap())
+        .current_dir(std::env::var_os("AISC_TEST_ROOT").unwrap())
+        .args(["-I", "-B", "tests/integration/docker/host_restart.py"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut io = Bridge {
+        input: child.stdin.take().unwrap(),
+        output: BufReader::new(child.stdout.take().unwrap()),
+        ports: Vec::new(), attempts: Vec::new(),
+    };
+    let id = serde_json::from_str::<WorkspaceIdentity>(&io.read()).expect("initial identity");
+    let channel = io.activate(&id, &outlet).unwrap();
+    let bridge = Arc::new(Mutex::new(io));
+    first.track_workspace(id.clone(), channel, bridge.clone()).unwrap();
+    let discover = |proxy: &HostProxy| {
+        let found = {
+            let mut io = bridge.lock().unwrap();
+            io.send("discover");
+            serde_json::from_str::<WorkspaceIdentity>(&io.read()).expect("verified identity")
+        };
+        assert!(found == id);
+        proxy.resume_workspace(found, bridge.clone()).unwrap();
+    };
+    let fresh = |child: &mut std::process::Child, marker: &[u8; 4]| {
+        let mut io = bridge.lock().unwrap();
+        io.send("fresh");
+        receive(&selected, &udp, child, marker);
+        assert_eq!(io.read(), "fresh");
+        eprintln!("tcp_udp_dns_ipv6=1/1/1/1");
+    };
+    let blocked = || {
+        let mut io = bridge.lock().unwrap();
+        io.send(&format!("blocked {}", upstream.port()));
+        assert_eq!(io.read(), "blocked");
+        let addr = loopback(*io.ports.last().unwrap());
+        let _tcp = TcpListener::bind(addr).unwrap();
+        let _udp = UdpSocket::bind(addr).unwrap();
+        assert_eq!(selected.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(udp.recv_from(&mut [0;1024]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    };
+    let impact = first.disable().impact.unwrap();
+    assert_eq!(impact.workspaces.len(), 1);
+    assert!(impact.workspaces[0].starts_with("workspace"));
+    outlet.check().unwrap();
+    fresh(&mut child, b"test");
+    assert_eq!(first.disable_confirmed(Some(&impact.revision)).phase, HostProxyPhase::Disabled);
+    assert!(outlet.check().is_err() && first.outlet().unwrap().is_none());
+    blocked();
+    first.shutdown().unwrap();
+    let second = boot();
+    discover(&second);
+    assert_eq!(second.status().phase, HostProxyPhase::Disabled);
+    assert!(bridge.lock().unwrap().attempts.is_empty());
+    assert_eq!(second.enable().phase, HostProxyPhase::Ready);
+    let outlet = second.outlet().unwrap().unwrap();
+    fresh(&mut child, b"next");
+    second.shutdown().unwrap();
+    assert!(outlet.check().is_err());
+    blocked();
+    let third = boot();
+    assert_eq!(third.status().phase, HostProxyPhase::Ready);
+    discover(&third);
+    fresh(&mut child, b"boot");
+    third.detach_workspace(&id).unwrap();
+    third.shutdown().unwrap();
+    let mut io = bridge.lock().unwrap();
+    assert_eq!(io.attempts.len(), 2);
+    io.send("stop");
+    assert!(child.wait().unwrap().success());
+    for &port in &io.ports {
+        let _tcp = TcpListener::bind(loopback(port)).unwrap();
+        let _udp = UdpSocket::bind(loopback(port)).unwrap();
+    }
+    assert_eq!(selected.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(udp.recv_from(&mut [0;1024]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    eprintln!("impact=1 cancel=true disabled_boot=true enabled_boot=true renewals=2 extra=0 released=tcp+udp");
 }
 
 #[test]

@@ -1071,6 +1071,38 @@ def _local_docker(executor) -> bool:
     }
 
 
+def discover_host_runtimes(executor: Any, *, mount_docker_sock: bool) -> List[Dict[str, str]]:
+    """Collect current local candidates only. Each grant still requires reauthorization."""
+    from aisc.adapters.container_registry import list_containers_readonly
+    from aisc.application.data_root import local_runtime_registries
+    from aisc.domain.data_root import workspace_dir_name, workspace_hash_v1
+
+    candidates = []
+    for root in local_runtime_registries():
+        try:
+            entries = list_containers_readonly(root)
+        except (ValueError, OSError):
+            continue
+        for name, meta in entries.items():
+            if (not isinstance(meta, dict) or meta.get("network") != "host_proxy"
+                    or meta.get("owner") != "workbench" or meta.get("machine")):
+                continue
+            try:
+                rid, key, cid = meta["runtime_id"], meta["workspace_key"], meta["container_id"]
+                workspace = Path(meta["workspace"])
+                if (not all(isinstance(v, str) for v in (rid, key, cid))
+                        or not validate_uuid_v4(rid) or name != container_name_for(rid)
+                        or not workspace.is_absolute() or workspace.anchor.startswith("\\\\")
+                        or root.parent.name != workspace_dir_name(workspace_hash_v1(workspace))
+                        or key != workspace_key_for(str(workspace)) or not _local_docker(executor)
+                        or not _host_runtime_matches(executor, cid, key, rid, mount_docker_sock)):
+                    continue
+            except (KeyError, TypeError, ValueError, OSError, CliError):
+                continue
+            candidates.append(dict(runtime_id=rid, workspace_key=key, container_id=cid))
+    return candidates
+
+
 def reauthorize_host_runtime(identity: Dict[str, str], executor: Any, registry_root: Path,
                              authority: HostRuntimeAuthority, *, mount_docker_sock: bool) -> bool:
     """Renew only the exact running instance. Never stop, recreate or reattach it."""

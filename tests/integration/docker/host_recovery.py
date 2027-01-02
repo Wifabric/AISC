@@ -52,13 +52,17 @@ def read():
     return line.decode("ascii").strip()
 
 
-def run(root, scenario):
+def run(root, scenario, *, lifecycle=None):
     os.environ.update(AISC_DATA_ROOT=str(root / "data"), XDG_CONFIG_HOME=str(root / "cfg"),
                       APPDATA=str(root / "cfg"))
     engine = RealDockerExecutor()
     ws = root / "workspace"
     ws.mkdir()
-    registry = root / "registry"
+    if lifecycle is None:
+        registry = root / "registry"
+    else:
+        from aisc.application.data_root import workspace_state_dir
+        registry = workspace_state_dir(ws)
     rid = str(uuid.uuid4())
     identities = []
     keys = []
@@ -127,6 +131,12 @@ def run(root, scenario):
 
             terminal.stdin.write(b"marker=live\n")
             original = ping()
+            if lifecycle is not None:
+                lifecycle(engine, registry, authority, audit, business, ping, original, identities, keys)
+                terminal.stdin.close()
+                assert terminal.wait(timeout=8) == 0
+                report("same_shell=true private_delivery=true")
+                return
             business("test")
             print("ready", flush=True)
             op, port = read().split()

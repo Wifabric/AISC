@@ -116,6 +116,51 @@ it("shows a blocked host proxy until the user explicitly disables it", async () 
   wrapper.unmount();
 });
 
+it("previews the affected workspaces, allows cancellation and shows protection after confirmation", async () => {
+  await useSettingsStore().load();
+  const impact = { revision: "reviewed", workspaces: ["alpha · 12345678 / 88888888", "beta · 23456789 / 99999999"] };
+  mockIpc.hostProxyStatus.mockResolvedValueOnce({ phase: "ready", impact });
+  mockIpc.disableHostProxy.mockResolvedValueOnce({ phase: "disabled", impact });
+  vi.mocked(confirm).mockResolvedValueOnce(false);
+  const wrapper = mount(SettingsForm, { global: { plugins: [i18n] } });
+  await wrapper.findAll(".nav-item")[6]!.trigger("click");
+  await flushPromises();
+  const disable = wrapper.get('[data-testid="disable-host-proxy"]');
+  await disable.trigger("click");
+  await flushPromises();
+  for (const name of impact.workspaces) expect(vi.mocked(confirm).mock.calls[0]?.[0]).toContain(name);
+  expect(mockIpc.disableHostProxy).not.toHaveBeenCalled();
+  await disable.trigger("click");
+  await flushPromises();
+  expect(mockIpc.disableHostProxy).toHaveBeenCalledWith("reviewed");
+  expect(wrapper.text()).toContain(i18n.global.t("settings.proxy.protected"));
+  for (const name of impact.workspaces) expect(wrapper.text()).toContain(name);
+  expect(mockIpc.enableHostProxy).not.toHaveBeenCalled();
+  wrapper.unmount();
+});
+
+it("requires another confirmation when a workspace joined during reconnect", async () => {
+  await useSettingsStore().load();
+  const impact = { revision: "old", workspaces: ["alpha"] };
+  const changed = { revision: "new", workspaces: ["alpha", "beta"] };
+  mockIpc.hostProxyStatus.mockResolvedValueOnce({ phase: "blocked", impact });
+  mockIpc.disableHostProxy.mockResolvedValueOnce({ phase: "blocked", impact: changed })
+    .mockResolvedValueOnce({ phase: "disabled", impact: changed });
+  const wrapper = mount(SettingsForm, { global: { plugins: [i18n] } });
+  await wrapper.findAll(".nav-item")[6]!.trigger("click");
+  await flushPromises();
+  const disable = wrapper.get('[data-testid="disable-host-proxy"]');
+  await disable.trigger("click");
+  await flushPromises();
+  expect(mockIpc.disableHostProxy).toHaveBeenCalledOnce();
+  expect(wrapper.text()).toContain(i18n.global.t("settings.proxy.impactChanged"));
+  await disable.trigger("click");
+  await flushPromises();
+  expect(vi.mocked(confirm).mock.calls[1]?.[0]).toContain("beta");
+  expect(mockIpc.disableHostProxy).toHaveBeenLastCalledWith("new");
+  wrapper.unmount();
+});
+
 describe("Docker official reset handoff", () => {
   async function ready() {
     await useSettingsStore().load();

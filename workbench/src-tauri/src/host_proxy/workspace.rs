@@ -20,7 +20,7 @@ pub(crate) struct WorkspaceIdentity {
 }
 
 impl WorkspaceIdentity {
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         let digest = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
         digest(&self.workspace_key) && digest(&self.container_id)
             && Uuid::parse_str(&self.runtime_id).is_ok_and(|id| id.get_version_num() == 4 && id.to_string() == self.runtime_id)

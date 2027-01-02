@@ -29,6 +29,8 @@ pub struct HostProxyStatus {
     pub reason: Option<String>,
     #[cfg(windows)]
     pub recovery: Vec<recovery::Progress>,
+    #[cfg(windows)]
+    pub impact: Option<recovery::Impact>,
 }
 
 #[derive(Default)]
@@ -162,7 +164,8 @@ impl HostProxy {
         let old = {
             let mut state = self.0.state.lock().unwrap();
             state.status = HostProxyStatus { phase: HostProxyPhase::Starting, generation: status.generation + 1,
-                #[cfg(windows)] recovery: status.recovery, ..Default::default() };
+                #[cfg(windows)] recovery: status.recovery,
+                #[cfg(windows)] impact: status.impact, ..Default::default() };
             state.core.take()
         };
         if let Some(old) = old {
@@ -197,8 +200,17 @@ impl HostProxy {
     }
 
     pub fn disable(&self) -> HostProxyStatus {
+        self.disable_confirmed(None)
+    }
+
+    fn disable_confirmed(&self, _revision: Option<&str>) -> HostProxyStatus {
         let mut lifecycle = self.0.lifecycle.lock().unwrap();
         if lifecycle.exiting {
+            return self.status();
+        }
+        // Compare under the same lock as track, detach, renewal and stop.
+        #[cfg(windows)]
+        if lifecycle.recovery.revision() != _revision {
             return self.status();
         }
         if lifecycle.config.as_deref().is_some_and(|dir| crate::settings::save_host_proxy_enabled(dir, false).is_err()) {
@@ -207,8 +219,11 @@ impl HostProxy {
             return state.status.clone();
         }
         #[cfg(windows)]
-        lifecycle.recovery.cancel();
-        self.stop_locked()
+        lifecycle.recovery.pause();
+        self.stop_locked();
+        #[cfg(windows)]
+        lifecycle.recovery.publish(self);
+        self.status()
     }
 
     /// Confirmed process exit is terminal and never changes the restart choice.
@@ -229,9 +244,7 @@ impl HostProxy {
     fn stop_locked(&self) -> HostProxyStatus {
         let old = {
             let mut state = self.0.state.lock().unwrap();
-            if state.status.phase == HostProxyPhase::Disabled {
-                return state.status.clone();
-            }
+            // Exit after a manual stop must clear the paused impact list too.
             state.status.phase = HostProxyPhase::Stopping;
             state.core.take()
         };
@@ -316,7 +329,7 @@ impl HostOutlet {
 
 enum Action {
     Enable,
-    Disable,
+    Disable(Option<String>),
     Status,
 }
 
@@ -326,7 +339,7 @@ impl HostProxy {
         tauri::async_runtime::spawn_blocking(move || {
             let status = match action {
                 Action::Enable => manager.enable(),
-                Action::Disable => manager.disable(),
+                Action::Disable(revision) => manager.disable_confirmed(revision.as_deref()),
                 Action::Status => return manager.status(),
             };
             #[cfg(not(test))]
@@ -351,8 +364,8 @@ pub async fn enable_host_proxy(proxy: tauri::State<'_, HostProxy>) -> Result<Hos
 }
 
 #[tauri::command]
-pub async fn disable_host_proxy(proxy: tauri::State<'_, HostProxy>) -> Result<HostProxyStatus, String> {
-    proxy.perform(Action::Disable).await
+pub async fn disable_host_proxy(proxy: tauri::State<'_, HostProxy>, revision: Option<String>) -> Result<HostProxyStatus, String> {
+    proxy.perform(Action::Disable(revision)).await
 }
 
 #[cfg(test)]
@@ -466,7 +479,7 @@ mod windows_tests {
         };
         timeout(Duration::from_secs(5), async { tokio::join!(receiver, send) }).await.unwrap();
         assert_eq!(origin.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-        assert_eq!(proxy.perform(Action::Disable).await.unwrap().phase, HostProxyPhase::Disabled);
+        assert_eq!(proxy.perform(Action::Disable(None)).await.unwrap().phase, HostProxyPhase::Disabled);
         assert!(transport.apply(reqwest::Client::builder()).is_err());
     }
 }

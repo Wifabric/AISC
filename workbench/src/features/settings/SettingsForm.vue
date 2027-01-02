@@ -174,6 +174,7 @@ const visibleGroups = computed<SettingsGroup[]>(() => {
 });
 const hostProxy = ref<Awaited<ReturnType<typeof store.hostProxyStatus>> | null>(null);
 const proxyBusy = ref(false);
+const proxyImpactChanged = ref(false);
 const retryAvailable = computed(() => hostProxy.value?.recovery?.some(item => item.exhausted));
 let latestProxyRead = 0;
 async function controlProxy(action: "hostProxyStatus" | "enableHostProxy" | "disableHostProxy") {
@@ -181,8 +182,22 @@ async function controlProxy(action: "hostProxyStatus" | "enableHostProxy" | "dis
   const request = ++latestProxyRead;
   proxyBusy.value = action !== "hostProxyStatus";
   try {
-    const status = await store[action]();
-    if (!disposed && request === latestProxyRead) hostProxy.value = status;
+    const impact = hostProxy.value?.impact;
+    if (action === "disableHostProxy" && impact) {
+      const message = t("settings.proxy.confirmDisable", { workspaces: impact.workspaces.join("\n") });
+      if (!await confirm(message, { kind: "warning" }) || disposed) return;
+    }
+    const status = action === "disableHostProxy"
+      ? await store.disableHostProxy(impact?.revision)
+      : await store[action]();
+    if (!disposed && request === latestProxyRead) {
+      hostProxy.value = status;
+      if (action === "disableHostProxy") {
+        proxyImpactChanged.value = status.phase !== "disabled" && status.impact?.revision !== impact?.revision;
+      } else if (action === "enableHostProxy" || status.phase === "disabled") {
+        proxyImpactChanged.value = false;
+      }
+    }
   } catch {
     if (request === latestProxyRead) hostProxy.value = null;
   } finally {
@@ -1018,6 +1033,11 @@ async function reopenOnboarding() {
                       @click="controlProxy('disableHostProxy')">
                 {{ t("settings.proxy.disable") }}
               </button>
+            </div>
+            <p v-if="proxyImpactChanged" class="err-text" role="alert">{{ t("settings.proxy.impactChanged") }}</p>
+            <div v-if="hostProxy?.phase === 'disabled' && hostProxy.impact" role="status" class="note">
+              {{ t("settings.proxy.protected") }}
+              <ul><li v-for="workspace in hostProxy.impact.workspaces" :key="workspace">{{ workspace }}</li></ul>
             </div>
             <p v-for="item in hostProxy?.recovery" :key="item.scope" role="status">
               {{ item.scope }} · {{ t(`settings.proxy.${item.cause}`) }} ·

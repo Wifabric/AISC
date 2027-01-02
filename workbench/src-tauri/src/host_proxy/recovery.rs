@@ -7,6 +7,12 @@ use std::time::{Duration, Instant};
 const DELAYS: [u64; 5] = [1, 2, 4, 8, 15];
 
 #[derive(Clone, Debug, serde::Serialize)]
+pub struct Impact {
+    pub revision: String,
+    pub workspaces: Vec<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Progress {
     pub scope: String,
     pub cause: &'static str,
@@ -38,10 +44,12 @@ impl Retry {
 /// opening and delivering a new grant and again before returning it.
 pub(crate) trait RuntimeOwner: Send + Sync {
     fn renew(&self, id: &WorkspaceIdentity, outlet: &HostOutlet) -> Result<WorkspaceChannel, String>;
+    fn workspace_name(&self, _id: &WorkspaceIdentity) -> Option<String> { None }
 }
 
 struct Association {
     id: WorkspaceIdentity,
+    scope: String,
     channel: Option<WorkspaceChannel>,
     owner: Arc<dyn RuntimeOwner>,
     retry: Option<Retry>,
@@ -53,12 +61,27 @@ impl HostProxy {
         let mut lifecycle = self.0.lifecycle.lock().unwrap();
         let recovery = &mut lifecycle.recovery;
         let outlet = self.outlet()?.ok_or(BLOCKED)?;
-        if !channel.matches(&id, &outlet) || recovery.workspaces.iter().any(|entry|
-            entry.id.runtime_id == id.runtime_id || entry.id.container_id == id.container_id) {
+        if !channel.matches(&id, &outlet) {
             return Err(BLOCKED.into());
         }
-        recovery.workspaces.push(Association { id, channel: Some(channel), owner, retry: None });
+        recovery.associate(id, Some(channel), owner)?;
+        recovery.publish(self);
         recovery.watch(self);
+        Ok(())
+    }
+
+    /// Called by the private local owner after registry and Docker discovery.
+    /// A disabled preference keeps the association without requesting a grant.
+    pub(crate) fn resume_workspace(&self, id: WorkspaceIdentity, owner: Arc<dyn RuntimeOwner>) -> Result<(), String> {
+        let mut lifecycle = self.0.lifecycle.lock().unwrap();
+        if lifecycle.exiting { return Err(BLOCKED.into()); }
+        let recovery = &mut lifecycle.recovery;
+        recovery.associate(id, None, owner)?;
+        recovery.publish(self);
+        if self.status().phase == HostProxyPhase::Ready {
+            recovery.restore_workspaces(self, 0);
+            recovery.watch(self);
+        }
         Ok(())
     }
 
@@ -67,6 +90,7 @@ impl HostProxy {
         let recovery = &mut lifecycle.recovery;
         let index = recovery.workspaces.iter().position(|e| &e.id == id).ok_or(BLOCKED)?;
         let entry = recovery.workspaces.remove(index);
+        recovery.refresh_revision();
         recovery.publish(self);
         if let Some(channel) = entry.channel { channel.revoke(id)?; }
         Ok(())
@@ -76,11 +100,34 @@ impl HostProxy {
 #[derive(Default)]
 pub(super) struct Recovery {
     workspaces: Vec<Association>,
+    revision: Option<String>,
     core: Option<Retry>,
     watching: bool,
 }
 
 impl Recovery {
+    pub(super) fn revision(&self) -> Option<&str> { self.revision.as_deref() }
+
+    fn refresh_revision(&mut self) {
+        self.revision = (!self.workspaces.is_empty()).then(|| uuid::Uuid::new_v4().to_string());
+    }
+
+    fn associate(&mut self, id: WorkspaceIdentity, channel: Option<WorkspaceChannel>,
+                 owner: Arc<dyn RuntimeOwner>) -> Result<(), String> {
+        if !id.valid() || self.workspaces.iter().any(|entry|
+            entry.id.runtime_id == id.runtime_id || entry.id.container_id == id.container_id) {
+            return Err(BLOCKED.into());
+        }
+        let short = format!("{} / {}", &id.workspace_key[..8], &id.runtime_id[..8]);
+        let scope = match owner.workspace_name(&id) {
+            Some(name) => format!("{name} · {short}"),
+            None => short,
+        };
+        self.workspaces.push(Association { id, scope, channel, owner, retry: None });
+        self.refresh_revision();
+        Ok(())
+    }
+
     pub(super) fn watch(&mut self, proxy: &HostProxy) {
         if self.watching { return; }
         self.watching = true;
@@ -97,12 +144,16 @@ impl Recovery {
         });
     }
 
-    fn publish(&self, proxy: &HostProxy) {
+    pub(super) fn publish(&self, proxy: &HostProxy) {
         let mut state = proxy.0.state.lock().unwrap();
+        state.status.impact = self.revision.as_ref().map(|revision| Impact {
+            revision: revision.clone(),
+            workspaces: self.workspaces.iter().map(|entry| entry.scope.clone()).collect(),
+        });
         let progress = self.core.iter().map(|r| r.progress("Workbench".into()));
         state.status.recovery = progress.chain(self.workspaces.iter().filter_map(|entry| {
             let retry = entry.retry.as_ref().or(self.core.as_ref())?;
-            Some(retry.progress(format!("{} / {}", &entry.id.workspace_key[..8], &entry.id.runtime_id[..8])))
+            Some(retry.progress(entry.scope.clone()))
         })).collect();
     }
 
@@ -192,13 +243,23 @@ impl Recovery {
         for entry in &mut self.workspaces {
             if entry.retry.as_ref().is_some_and(|r| r.due.is_none()) { entry.retry = None; }
         }
-        self.restore_workspaces(proxy, 1);
+        self.restore_workspaces(proxy, 0);
         self.publish(proxy);
+    }
+
+    pub(super) fn pause(&mut self) {
+        self.core = None;
+        for entry in &mut self.workspaces {
+            entry.retry = None;
+            entry.channel = None;
+        }
+        self.refresh_revision();
     }
 
     pub(super) fn cancel(&mut self) {
         self.core = None;
         self.workspaces.clear();
+        self.refresh_revision();
     }
 }
 
@@ -206,6 +267,72 @@ impl Recovery {
 mod tests {
     use super::*;
     use crate::host_proxy::{HostProxy, HostProxyPhase};
+
+    struct Unavailable;
+    impl RuntimeOwner for Unavailable {
+        fn renew(&self, _: &WorkspaceIdentity, _: &HostOutlet) -> Result<WorkspaceChannel, String> {
+            panic!("no authorization while disabled or blocked");
+        }
+    }
+
+    #[test]
+    fn disable_requires_current_impact_and_keeps_workspaces_protected() {
+        let proxy = HostProxy::default();
+        let identity = |prefix: &str| WorkspaceIdentity {
+            workspace_key: prefix.repeat(64),
+            container_id: prefix.repeat(64),
+            runtime_id: uuid::Uuid::new_v4().to_string(),
+        };
+        let first = identity("a");
+        proxy.resume_workspace(first.clone(), Arc::new(Unavailable)).unwrap();
+        assert!(proxy.outlet().unwrap().is_none());
+        let status = proxy.enable();
+        let preview = status.impact.unwrap();
+        assert_eq!(preview.workspaces.len(), 1);
+        assert!(preview.workspaces[0].contains("aaaaaaaa"));
+        assert_eq!(proxy.disable().phase, HostProxyPhase::Blocked);
+        assert!(proxy.outlet().is_err());
+        proxy.resume_workspace(identity("b"), Arc::new(Unavailable)).unwrap();
+        let changed = proxy.disable_confirmed(Some(&preview.revision));
+        assert_eq!(changed.phase, HostProxyPhase::Blocked);
+        let current = changed.impact.unwrap();
+        assert_eq!(current.workspaces.len(), 2);
+        let closed = proxy.disable_confirmed(Some(&current.revision));
+        assert_eq!(closed.phase, HostProxyPhase::Disabled);
+        assert!(closed.recovery.is_empty());
+        assert!(proxy.outlet().unwrap().is_none());
+        assert_eq!(closed.impact.unwrap().workspaces.len(), 2);
+        proxy.detach_workspace(&first).unwrap();
+        assert_eq!(proxy.status().impact.unwrap().workspaces.len(), 1);
+        proxy.shutdown().unwrap();
+        assert!(proxy.resume_workspace(first, Arc::new(Unavailable)).is_err());
+    }
+
+    #[test]
+    fn close_during_backoff_cancels_future_attempts_and_exit_drops_paused_owners() {
+        let proxy = HostProxy::default();
+        let id = WorkspaceIdentity {
+            workspace_key: "a".repeat(64),
+            container_id: "b".repeat(64),
+            runtime_id: uuid::Uuid::new_v4().to_string(),
+        };
+        proxy.resume_workspace(id, Arc::new(Unavailable)).unwrap();
+        proxy.enable();
+        let now = Instant::now();
+        // The same synthetic clock and unavailable transport as the T12 limit test.
+        proxy.0.lifecycle.lock().unwrap().recovery.interrupt_core(&proxy, now);
+        let pending = proxy.status();
+        assert_eq!(pending.recovery.len(), 2);
+        let closed = proxy.disable_confirmed(Some(&pending.impact.unwrap().revision));
+        assert!(closed.recovery.is_empty());
+        for seconds in [1, 3, 7, 15, 30, 3600] {
+            proxy.0.lifecycle.lock().unwrap().recovery.poll(&proxy, now + Duration::from_secs(seconds));
+            assert_eq!(proxy.status().generation, closed.generation);
+            assert!(proxy.outlet().unwrap().is_none());
+        }
+        proxy.shutdown().unwrap();
+        assert!(proxy.status().impact.is_none());
+    }
 
     #[test]
     fn interrupted_host_blocks_and_exhausts_once_until_manual_retry() {

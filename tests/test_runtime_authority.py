@@ -146,3 +146,31 @@ def test_reauthorization_with_changed_owner_revokes_without_destroying_the_termi
     assert not runtime.reauthorize_host_runtime(
         engine.authorized[0], engine, registry, owner, mount_docker_sock=False)
     assert revoked == engine.authorized and not engine.removed
+
+
+@pytest.fixture
+def short_data_root(monkeypatch):
+    # A registry path includes two full digests before the lock filename.
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory() as root:
+        monkeypatch.setenv("AISC_DATA_ROOT", root)
+        yield
+
+
+def test_restart_discovers_only_live_local_host_runtimes_without_issuing_a_grant(local, short_data_root):
+    from aisc.application.data_root import workspace_state_dir
+
+    workspace, _, engine = local
+    owner = runtime.HostRuntimeAuthority(
+        lambda identity: engine.authorized.append(identity) is None, lambda _: True,
+    )
+    registry = workspace_state_dir(workspace)
+    first = start((workspace, registry, engine), owner)
+    identity, = engine.authorized
+    discover = lambda: runtime.discover_host_runtimes(engine, mount_docker_sock=False)
+    assert discover() == [identity]
+    assert runtime.discover_host_runtimes(engine, mount_docker_sock=True) == []
+    engine.containers[first.container_name]["owner"] = "other"
+    assert discover() == []
+    assert engine.authorized == [identity] and not engine.removed
