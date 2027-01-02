@@ -31,6 +31,14 @@ pwsh -NoProfile -File scripts/agent-gates.ps1 -Scoped -Base e5bca7bb
 - 托盘取消首测缺少工作区退出入口。跨窗退出首测中主窗无活动会话，确认调用次数实际 0、预期 1。接线后工作区、token 及分层契约共 24 项通过。
 - 并发设置首测 1 项失败，旧快照覆盖刚保存的开启偏好。增加锁内复查后旧写入返回冲突，重启读取开启，复测通过。
 
+## 范围检查与合入复验
+
+实现提交 `58f389df`，提交前对 `e5bca7bb` 运行范围检查，报告 `3a6962aede02` 为 PASS。Rust 454 项通过、10 项忽略，Vitest 1158 项通过、4 项跳过。vue-tsc 与计划一致性通过，已有 i18n 孤立键提示仍在。合入 [T05](../T05/README.md) 的 `f507ec05` 后，在合并提交 `7f2c45b8` 复验以下 11 项，全部通过。范围限于偏好、关闭分流、更新退出及受控更新与订阅，含两个获准的实核用例。
+
+```powershell
+cargo test --offline --manifest-path workbench/src-tauri/Cargo.toml --lib -- --include-ignored --test-threads=1 host_proxy_preference explicit_install managed_update_and_subscription tray::close::
+```
+
 ## 未覆盖
 
 NOT RUN。未实际运行桌面多窗口及托盘菜单、安装更新、无 Docker 来宾、真实工作区、真实网络基线与外部应用对照、故障注入或 Preview V07。界面分流和受控核心两组证据分别记录。系统 TUN 状态及全部资源残留的独立观测为 UNKNOWN。关联工作区确认与重新授权归 T13。不得据此签收代理 P02、安装 P07 或分发。
