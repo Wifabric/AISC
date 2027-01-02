@@ -91,6 +91,7 @@ pwsh -NoProfile -File scripts/agent-gates.ps1 -Scoped -Base 5e9608a4
 
 | 文件 | SHA256 |
 |---|---|
+| 首测传输包 | bdc6ab1ddd96a59e41327e21a2e68b5ab51fc3ff99dc3ad1386a0c9194e2c5f5 |
 | t14p.exe | 8357a164ceb8ce100b7872299efc6469f734186c638168e2630a2eec57c7364f |
 | 首测 host_private.py | 39b614ec45ac8ee94eb38947871fa085a12ac08c2dc2c959e638849c75768966 |
 | t14q.exe | 27dd6a9b67376113e38ce626526f7de2d7d4c7391c012b80ad1d900c90da454f |
@@ -101,6 +102,26 @@ pwsh -NoProfile -File scripts/agent-gates.ps1 -Scoped -Base 5e9608a4
 | 前两轮 cli/commands/workspace_owner.py | b4ecb39d905d04805fb7929e64e71cb8007ad15d3550f42cb0adb97ed919f3f3 |
 
 首测 **FAIL**，0.01 秒，退出 101。测试根已有工作区，启动时缺少数据归属标记，未启动容器或核心。将管理器设置放到独立空目录，并修正观察进程参数数量。复跑 **PASS**，103.44 秒，退出 0。未启用时拒绝，启用后预检成功，收到授权请求、准备登记和最终回执。首次启动、重新启用及同进程重建管理器后各读回一次原容器，TCP、UDP、DNS、IPv6 每轮各实收一次，额外 0 次。自动续接 2 次，停止和移除分别确认撤销并返回，释放 TCP、UDP 端口，容器和核心残留 0。
+
+### 最终快照复验
+
+补同连接裸命令复核、私有错误脱敏和撤销结果核查后，主实施者以相同入口及镜像复跑。其余脚本同上次复跑。
+
+| 文件 | SHA256 |
+|---|---|
+| 最终传输包 | 3838cf66cff22bd94be0d2d5299bf1f1103a41f1a8d5c33a2e1122e9ee432ff5 |
+| t14r.exe | 603e3143a080cce43763e8d15c0856bf3c795c43ed1cefd7c6aacf07ef02eda5 |
+| cli/commands/workspace_owner.py | 6dae1ededa4cac5ed2916f65a4f1a581abf559e6b53cafc44d72da03e0d1d17e |
+
+~~~powershell
+./t14r.exe --ignored --exact host_proxy::private::guest::guest_private --nocapture
+~~~
+
+最终复验 **PASS**，61.32 秒，退出 0。停用时拒绝、启用后预检通过，读回 3 次，续接 2 次，TCP、UDP、DNS、IPv6 每轮各实收 1 次，额外 0 次。两次撤销回执、TCP 和 UDP 端口释放、测试容器移除均通过，残留容器及核心均为 0。
+
+### 范围门禁
+
+实现 d400da8f，以 5e9608a4 为基点，范围门禁 10a842767fa2 **PASS**，484.91 秒。Python 2806 项及 310 个子测试通过，76 跳过，2 预期失败。Rust 471 通过，24 忽略。Vitest 1177 通过，4 跳过。vue-tsc、计划一致性及本地链接检查通过，保留已有 i18n 孤立键提示。安装版联验前需重建 CLI sidecar。
 
 ### 验证边界
 
