@@ -40,37 +40,57 @@ def allow_channel(host, port):
                        check=True, timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def launch(host, grant):
+def configuration(host, grant, dns_port=53):
     config = {
         "mode": "rule", "allow-lan": False, "log-level": "silent",
         "geo-auto-update": False, "find-process-mode": "off",
+        "ipv6": True, "dns": {"enable": False},
         "tun": {"enable": True, "device": DEVICE, "stack": "gvisor",
+                "inet6-address": ["fdfe:dcba:9876::1/126"], "dns-hijack": [],
                 "auto-route": True, "auto-detect-interface": True,
                 "route-exclude-address": [host + "/32"]},
         "proxies": [{"type": "ss", "name": "workbench", "server": host,
                      "port": grant["port"], "cipher": "2022-blake3-aes-128-gcm",
                      "password": grant["key"], "udp": True}],
-        "rules": ["MATCH,workbench"],
+        "rules": ["MATCH,workbench", "MATCH,REJECT"],
     }
+    # Forward raw A/AAAA queries, including TCP retries, to the resolver
+    # chosen by the host. No local resolution, fake-IP mapping or fallback.
+    if grant.get("resolver") is not None:
+        resolver = ipaddress.IPv4Address(grant["resolver"])
+        config["tunnels"] = [{"network": ["tcp", "udp"], "address": f"127.0.0.1:{dns_port}",
+                              "target": f"{resolver}:53", "proxy": "workbench"}]
+    return config
+
+
+def launch(host, grant):
+    config = configuration(host, grant)
+    environment = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
+    # On an IPv4-only Docker bridge, mihomo sees no global IPv6 address
+    # until it creates our TUN. Only the encrypted IPv4 channel needs a
+    # route on that bridge. The IPv6 firewall was installed before launch.
+    if (Path("/proc/net/if_inet6").exists() and
+            Path("/proc/sys/net/ipv6/conf/all/disable_ipv6").read_text().strip() == "0"):
+        environment["SKIP_SYSTEM_IPV6_CHECK"] = "true"
     child = subprocess.Popen(
         ["/usr/local/bin/mihomo", "-d", str(ROOT), "-f", "-"],
         cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"},
+        stderr=subprocess.DEVNULL, env=environment,
     )
     with child.stdin as pipe:
         pipe.write(json.dumps(config).encode("ascii"))
     return child
 
 
-def probe(child, grant):
+def probe(child, grant, target=None):
     # The host's exact TEST-NET target is routed to the reserved verifier.
     # Never use an external URL, proxy environment or real business request.
     deadline = time.monotonic() + 12
     while child.poll() is None and time.monotonic() < deadline:
         try:
-            with socket.create_connection(("192.0.2.1", grant["health"]), timeout=1) as conn:
+            with socket.create_connection(target or ("192.0.2.1", grant["health"]), timeout=1) as conn:
                 conn.sendall(grant["nonce"].encode("ascii"))
-                if conn.recv(2, socket.MSG_WAITALL) == b"OK" and child.poll() is None:
+                if conn.makefile("rb").read(2) == b"OK" and child.poll() is None:
                     return
         except OSError:
             pass
@@ -110,6 +130,11 @@ def start():
                 child = launch(host, grant)
                 stage = "loopback"
                 probe(child, grant)
+                stage = "resolver"
+                resolvers = [line.split()[1] for line in Path("/etc/resolv.conf").read_text().splitlines()
+                             if line.split()[:1] == ["nameserver"]]
+                if resolvers != ["127.0.0.1"]:
+                    raise RuntimeError()
                 conn.sendall(b"OK")
         os.unlink(CONTROL)
     except Exception:
@@ -135,7 +160,7 @@ def deliver():
         else:
             return 1
         conn.sendall(raw)
-        return 0 if conn.recv(2, socket.MSG_WAITALL) == b"OK" else 1
+        return 0 if conn.makefile("rb").read(2) == b"OK" else 1
 
 
 if __name__ == "__main__":

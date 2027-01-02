@@ -68,3 +68,17 @@ $env:AISC_TEST_CHANNEL_DENIAL='1'
 | 轮换后的 B、A 切换后旧身份、切换后的 B、销毁后的 B 身份 | 1、0、1、0 |
 
 各客户端检查退出码均为 0，共实收 9 次。合成密钥未见于容器 inspect、日志或进程参数。三个入口的 TCP 与 UDP 均释放，临时容器、夹具均清理，复核核心和容器为 0。本轮覆盖 T11 新请求和显式重建。长期连接、故障恢复、安装版及 Preview 仍为 **NOT RUN**。
+
+同一夹具独立复测 **PASS**，134.34 秒，16 项计数与上表一致。另跑错误工作区、运行时、容器身份不得撤权及单次交付用例，7.95 秒 **PASS**。
+
+## 合入 T10
+
+- 驱动及证据提交 4df3ee98，增量门禁 87505e8acdce（基点 86cf33a0）PASS。Python 2791 项与 310 个子测试通过、76 跳过、2 预期失败，计划和链接检查通过。该轮仅驱动及文档，Rust 与前端沿用前两轮范围门禁。
+- 合入 8ec227c6，保留双栈探针、进程参数核查与 T11 私有授权回调。T09、T10 共用后台撤权确认，以便业务送达前回滚。重跑上列定向 pytest 并加 tests/test_build_network_contracts.py，105 项和 6 个子测试通过。Rust 编译、四个用例清单及诊断包定向用例通过。
+- 合并后程序 t11-integrated.exe 的 SHA256 为 c0f2b4666377af99c8e4be75f6f461527ad4401035e091fc3e5495fd311ae8d3。T10 [已验镜像](../T10/README.md) 54a008ed，转发入口 882831ee，合并后 host_channel.py 为 e3b755c872ebf91a8d25eb27a1f2aa39b2b7e739be604d6f672554ea91e7c3f7，host_identity.py 仍为 285e20f9。使用同一来宾环境，替换为合并版 src/aisc 与两份驱动。下列合并后实测结果由[开发联验记录](../../guest.md)单列，合并前结果不能代签。
+
+~~~powershell
+./t11-integrated.exe --ignored --exact host_proxy::workspace::tests::guest_workspace_tcp_delivery --nocapture
+./t11-integrated.exe --ignored --exact host_proxy::dual_stack::guest_workspace_delivery --nocapture
+./t11-integrated.exe --ignored --exact host_proxy::workspace::identity_tests::guest_workspace_authorization --nocapture
+~~~

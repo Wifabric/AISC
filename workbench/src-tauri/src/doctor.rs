@@ -263,7 +263,7 @@ async fn run_docker(args: &[&str]) -> Option<std::process::Output> {
 }
 
 fn forwarding_stages(raw: &str) -> String {
-    ["guard", "grant", "gateway", "core", "loopback"].iter()
+    ["guard", "grant", "gateway", "core", "loopback", "resolver"].iter()
         .map(|stage| format!("AISC workspace forwarding blocked at {stage}"))
         .filter(|message| raw.lines().any(|line| line.ends_with(message.as_str())))
         .collect::<Vec<_>>().join("\n")

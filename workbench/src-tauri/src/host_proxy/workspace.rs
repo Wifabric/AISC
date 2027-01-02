@@ -165,7 +165,7 @@ impl WorkspaceChannel {
         let grant = json!({
             "port": self.port, "key": channel.key,
             "runtime_id": channel.identity.runtime_id, "workspace_key": channel.identity.workspace_key,
-            "health": health, "nonce": nonce,
+            "health": health, "nonce": nonce, "resolver": self.core.resolver,
         });
         deliver(format!("{grant}\n").as_bytes()).map_err(|_| CHANNEL)?;
         let deadline = Instant::now() + Duration::from_secs(18);
@@ -217,6 +217,32 @@ impl Drop for WorkspaceChannel {
     fn drop(&mut self) {
         let _ = self.release(None);
     }
+}
+
+/// Read the owner's revocation independently of the business receiver.
+/// Rollback can precede the first business request.
+#[cfg(test)]
+pub(super) fn serve_guest(
+    mut runtime: std::process::Child,
+    mut reader: std::io::BufReader<std::process::ChildStdout>,
+    mut input: std::process::ChildStdin,
+    channel: WorkspaceChannel,
+    receive: impl FnOnce(&mut std::process::Child),
+) {
+    use std::io::BufRead;
+    std::thread::scope(|scope| {
+        let revoke = scope.spawn(move || {
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let identity = serde_json::from_str(&request).expect("runtime revocation");
+            channel.revoke(&identity).unwrap();
+            input.write_all(b"OK\n").unwrap();
+        });
+        receive(&mut runtime);
+        let status = runtime.wait().unwrap();
+        revoke.join().unwrap();
+        assert!(status.success(), "workspace driver failed");
+    });
 }
 
 #[cfg(test)]
@@ -283,22 +309,23 @@ mod tests {
             let _ = runtime.wait();
             panic!("{e}");
         }
-        eprintln!("authenticated=true");
-        let mut socket = accept(&upstream, Duration::from_secs(60)).expect("selected receiver");
-        assert!(connect_target(&mut socket, "192.0.2.2:8080").is_some());
-        let mut mark = [0u8; 4];
-        socket.read_exact(&mut mark).unwrap();
-        assert_eq!(&mark, b"test");
-        socket.write_all(b"pass").unwrap();
-        drop(socket);
-        request.clear();
-        reader.read_line(&mut request).unwrap();
-        channel.revoke(&serde_json::from_str(&request).unwrap()).unwrap();
-        input.write_all(b"OK\n").unwrap();
-        drop(input);
-        assert!(runtime.wait().unwrap().success());
+        eprintln!("channel_nonce_verified=true");
+        serve_guest(runtime, reader, input, channel, |runtime| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut socket = loop {
+                if let Some(socket) = accept(&upstream, Duration::from_millis(100)) {
+                    break socket;
+                }
+                assert!(runtime.try_wait().unwrap().is_none(), "driver exited before TCP delivery");
+                assert!(Instant::now() < deadline, "selected receiver timeout");
+            };
+            assert!(connect_target(&mut socket, "192.0.2.2:8080").is_some());
+            let mut mark = [0u8; 4];
+            socket.read_exact(&mut mark).unwrap();
+            assert_eq!(&mark, b"test");
+            socket.write_all(b"pass").unwrap();
+        });
         assert_eq!(upstream.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-        drop(channel);
         let _tcp = TcpListener::bind(addr).unwrap();
         let _udp = UdpSocket::bind(addr).unwrap();
         assert_eq!(proxy.disable().phase, HostProxyPhase::Disabled);

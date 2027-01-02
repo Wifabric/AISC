@@ -51,6 +51,8 @@ pub(super) struct Core {
     // Keep the sole loopback health destination reserved for this generation.
     pub(super) receiver: TcpListener,
     #[cfg(windows)]
+    pub(super) resolver: Option<Ipv4Addr>,
+    #[cfg(windows)]
     pub(super) channels: Mutex<super::workspace::Channels>,
     #[cfg(windows)]
     base: serde_json::Value,
@@ -79,24 +81,32 @@ impl Core {
         receiver.set_nonblocking(true).map_err(|_| DATA)?;
         let port = receiver.local_addr().map_err(|_| DATA)?.port();
         // Only the reserved health target can use DIRECT in production.
-        let mut rules = vec![format!("AND,((IP-CIDR,127.0.0.1/32,no-resolve),(DST-PORT,{port})),DIRECT")];
+        let mut rules = vec![format!("AND,((NETWORK,TCP),(IP-CIDR,127.0.0.1/32,no-resolve),(DST-PORT,{port})),DIRECT")];
         #[cfg(test)]
         if let Some(target) = outbound.direct_target {
             rules.push(format!("AND,((IP-CIDR,{}/32,no-resolve),(DST-PORT,{})),DIRECT", target.ip(), target.port()));
         }
-        rules.push(format!("AND,((IP-CIDR,192.0.2.1/32,no-resolve),(DST-PORT,{port})),workspace-check"));
+        rules.push(format!("AND,((NETWORK,TCP),(IP-CIDR,192.0.2.1/32,no-resolve),(DST-PORT,{port})),workspace-check"));
         // HTTP has no UDP transport. Never allow an unsupported network
         // to fall through to mihomo's unmatched direct path.
-        rules.push("NETWORK,UDP,REJECT".to_owned());
+        let (kind, resolver) = match outbound.transport {
+            super::Transport::Http => {
+                rules.push("NETWORK,UDP,REJECT".to_owned());
+                ("http", None)
+            }
+            super::Transport::Socks5 { resolver } => ("socks5", Some(resolver)),
+        };
         rules.push("MATCH,selected".to_owned());
+        // Never fall through to implicit DIRECT for an unsupported network.
+        rules.push("MATCH,REJECT".to_owned());
         let config = json!({
             "mode": "rule", "allow-lan": false, "port": http.addr.port(),
             "external-controller": control.addr.to_string(), "secret": control.secret,
             "authentication": [format!("aisc:{}", http.secret)], "skip-auth-prefixes": [],
             "log-level": "silent", "geo-auto-update": false, "find-process-mode": "off",
-            "tun": {"enable": false}, "dns": {"enable": false},
-            "proxies": [{"type": "http", "name": "selected", "server": outbound.http.ip().to_string(),
-                        "port": outbound.http.port()},
+            "tun": {"enable": false}, "dns": {"enable": false}, "ipv6": true,
+            "proxies": [{"type": kind, "name": "selected", "server": outbound.server.ip().to_string(),
+                        "port": outbound.server.port(), "udp": resolver.is_some()},
                         {"type": "http", "name": "workspace-check", "server": "127.0.0.1", "port": port}],
             "rules": rules
         });
@@ -112,6 +122,7 @@ impl Core {
             job: None,
             _home: home,
             receiver,
+            resolver,
             channels: Mutex::default(),
             base: config,
             control,
@@ -210,6 +221,7 @@ impl Core {
                 _ => return None
             }
         };
+        server.set_nonblocking(false).ok()?;
         server.set_read_timeout(Some(TIMEOUT)).ok()?;
         server.set_write_timeout(Some(TIMEOUT)).ok()?;
         let mut head = [0u8;4096];

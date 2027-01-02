@@ -36,9 +36,15 @@ struct State {
 }
 
 struct Outbound {
-    http: SocketAddrV4,
+    server: SocketAddrV4,
+    transport: Transport,
     #[cfg(test)]
     direct_target: Option<SocketAddrV4>,
+}
+
+enum Transport {
+    Http,
+    Socks5 { resolver: std::net::Ipv4Addr },
 }
 
 #[derive(Default)]
@@ -71,8 +77,9 @@ impl HostProxy {
     /// control address, executable or raw core configuration.
     pub(crate) fn new(selected_http: Option<SocketAddrV4>) -> Self {
         Self(Arc::new(Manager {
-            outbound: selected_http.map(|http| Outbound {
-                http,
+            outbound: selected_http.map(|server| Outbound {
+                server,
+                transport: Transport::Http,
                 #[cfg(test)]
                 direct_target: None,
             }),
@@ -85,6 +92,14 @@ impl HostProxy {
         assert!(upstream.ip().is_loopback() && upstream.port() != 0);
         let mut proxy = Self::new(Some(upstream));
         Arc::get_mut(&mut proxy.0).unwrap().bundle = Some(bundle);
+        proxy
+    }
+
+    #[cfg(all(windows, test))]
+    fn controlled_socks(bundle: std::path::PathBuf, upstream: SocketAddrV4, resolver: std::net::Ipv4Addr) -> Self {
+        let mut proxy = Self::controlled(bundle, upstream);
+        let outbound = Arc::get_mut(&mut proxy.0).unwrap().outbound.as_mut().unwrap();
+        outbound.transport = Transport::Socks5 { resolver };
         proxy
     }
 
@@ -440,3 +455,5 @@ mod windows_tests {
 
 #[cfg(windows)]
 pub(crate) mod workspace;
+#[cfg(all(windows, test))]
+mod dual_stack;
