@@ -2775,6 +2775,7 @@ def _cmd_update(
 def _cmd_runtime(
     args: argparse.Namespace,
     effective_format: str,
+    *, _owner=None, _executor=None,
 ) -> Tuple[Any, int, List[Dict[str, Any]]]:
     """Execute ``aisc runtime`` subcommands.  Supports --format json."""
     from aisc.cli.commands.runtime import (
@@ -2794,9 +2795,11 @@ def _cmd_runtime(
     )
 
     sub = args.runtime_command
+    private = {"_host_authority": _owner, "executor": _executor} if _owner is not None else {}
 
     if sub == "preflight":
         result = cmd_runtime_preflight(
+            **private,
             runtime_id=args.runtime_id,
             workspace=args.workspace,
             image=args.image,
@@ -2810,6 +2813,7 @@ def _cmd_runtime(
         return result, 0, []
     elif sub == "start":
         data = cmd_runtime_start(
+            **private,
             runtime_id=args.runtime_id,
             workspace=args.workspace,
             image=args.image,
@@ -2844,6 +2848,7 @@ def _cmd_runtime(
         return data, 0, []
     elif sub == "stop":
         data = cmd_runtime_stop(
+            **private,
             runtime_id=args.runtime_id,
             workspace=args.workspace,
             grace_seconds=args.grace,
@@ -2851,12 +2856,14 @@ def _cmd_runtime(
         return data, 0, []
     elif sub == "restart":
         data = cmd_runtime_restart(
+            **private,
             runtime_id=args.runtime_id,
             workspace=args.workspace,
         )
         return data, 0, []
     elif sub == "remove":
         data = cmd_runtime_remove(
+            **private,
             runtime_id=args.runtime_id,
             workspace=args.workspace,
             force=args.force,
@@ -3211,6 +3218,13 @@ def _log_cli_exit(
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
     """Main CLI entry point."""
+    # Private one-operation child. No route through the public parser, Serve
+    # dispatcher, or terminal/interactive input.
+    if argv is None and sys.argv[1:] == ["serve", "--stdio", "--workspace-owner"]:
+        from aisc.cli.commands.workspace_owner import serve_owner
+
+        raise SystemExit(serve_owner(sys.stdin.buffer, sys.stdout.buffer))
+
     import time as _time
 
     started = _time.monotonic()

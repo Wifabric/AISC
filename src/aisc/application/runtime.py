@@ -1025,6 +1025,7 @@ class HostRuntimeAuthority:
 
     authorize: Callable[[Dict[str, str]], bool]
     revoke: Callable[[Dict[str, str]], bool]
+    before_commit: Optional[Callable[[], bool]] = None
 
 
 def _has_host_authority(authority) -> bool:
@@ -1085,7 +1086,8 @@ def _local_docker(executor) -> bool:
     }
 
 
-def discover_host_runtimes(executor: Any, *, mount_docker_sock: bool) -> List[Dict[str, str]]:
+def discover_host_runtimes(executor: Any, *, mount_docker_sock: Optional[bool],
+                           include_workspace: bool = False) -> List[Dict[str, str]]:
     """Collect current local candidates only. Each grant still requires reauthorization."""
     from aisc.adapters.container_registry import list_containers_readonly
     from aisc.application.data_root import local_runtime_registries
@@ -1109,11 +1111,17 @@ def discover_host_runtimes(executor: Any, *, mount_docker_sock: bool) -> List[Di
                         or not workspace.is_absolute() or workspace.anchor.startswith("\\\\")
                         or root.parent.name != workspace_dir_name(workspace_hash_v1(workspace))
                         or key != workspace_key_for(str(workspace)) or not _local_docker(executor)
-                        or not _host_runtime_matches(executor, cid, key, rid, mount_docker_sock)):
+                        or not _host_runtime_matches(
+                            executor, cid, key, rid,
+                            resolve_mount_docker_sock(workspace) if mount_docker_sock is None else mount_docker_sock,
+                        )):
                     continue
             except (KeyError, TypeError, ValueError, OSError, CliError):
                 continue
-            candidates.append(dict(runtime_id=rid, workspace_key=key, container_id=cid))
+            candidate = dict(runtime_id=rid, workspace_key=key, container_id=cid)
+            if include_workspace:
+                candidate["workspace"] = str(workspace)
+            candidates.append(candidate)
     return candidates
 
 
@@ -1638,6 +1646,10 @@ def start_runtime(
                          container_port=45871, host_port=gw_host_port,
                          protocol="http")
 
+            # A cancelled owner closes its private input. Keep rollback armed
+            # through the last acknowledgment before persisting the runtime.
+            if host and _host_authority.before_commit and not _host_authority.before_commit():
+                raise _restart_error("No confirmation for host_proxy registration")
             # --- commit registry entry (registry lock acquired inside register) ---
             try:
                 register(reg_root, container_name, {

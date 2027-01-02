@@ -348,6 +348,23 @@ pub fn run(cli_arg: Option<String>) {
                 std::thread::spawn(move || update::cleanup_completed_updates(&cleanup_app));
             }
 
+            // D-223. Re-discover only verified local associations. Discovery
+            // never requests a grant while the preference is disabled.
+            #[cfg(windows)]
+            {
+                use tauri::Manager;
+                let handle = app.handle().clone();
+                let proxy = app.state::<host_proxy::HostProxy>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(exe) = session::resolve_cli(&handle).await {
+                        let cli = host_proxy::private::ManagedCli::new(exe);
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            cli.discover(&proxy, &tokio_util::sync::CancellationToken::new())
+                        }).await;
+                    }
+                });
+            }
+
             // G-10: restore window geometry on startup (before the window
             // is shown, so the user sees the saved position immediately).
             let app_handle = app.handle().clone();

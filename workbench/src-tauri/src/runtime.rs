@@ -1459,6 +1459,39 @@ pub async fn usage_overview(
     aisc_data_call(&app, &window, argv, None, USAGE_OVERVIEW_TIMEOUT).await
 }
 
+// The dedicated owner is never pooled. It validates its own ready frame
+// before receiving the operation and accepts no interactive input.
+async fn run_workspace_operation(
+    proxy: &crate::host_proxy::HostProxy,
+    target: &crate::cli::CliTarget,
+    managed: bool,
+    argv: Vec<String>,
+    timeout: Duration,
+    cancel: CancellationToken,
+) -> Result<crate::cli::Envelope, WorkbenchError> {
+    if !managed {
+        return run_control_target(target, argv, timeout, cancel).await;
+    }
+    let crate::cli::CliTarget::Local(exe) = target else {
+        let mut err = WorkbenchError::map_aisc("AISC_ERR_NETWORK_INVALID");
+        err.message = "宿主代理仅限本机工作区。".into();
+        return Err(err);
+    };
+    #[cfg(windows)]
+    {
+        let cli = crate::host_proxy::private::ManagedCli::new(exe.clone());
+        let proxy = proxy.clone();
+        let _cancel_on_drop = cancel.clone().drop_guard();
+        tauri::async_runtime::spawn_blocking(move || cli.runtime(&proxy, &argv, timeout, &cancel))
+            .await.map_err(|_| WorkbenchError::cli_protocol())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (proxy, exe);
+        Err(WorkbenchError::capability_unsupported())
+    }
+}
+
 // D-213. The effective workspace binding wins over the window's selector.
 // Never use a healthy core as a substitute for a per-runtime channel grant.
 async fn check_workspace_network(
@@ -1476,12 +1509,14 @@ async fn check_workspace_network(
         return Err(err);
     }
     let proxy = proxy.clone();
-    let status = tauri::async_runtime::spawn_blocking(move || proxy.status()).await;
+    let check = proxy.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || check.status()).await;
     if !status.is_ok_and(|s| s.phase == crate::host_proxy::HostProxyPhase::Ready) {
         err.message = "宿主代理未就绪。请在 Workbench 中检查代理状态。".into();
         return Err(err);
     }
-    if launch {
+    #[cfg(windows)]
+    if launch && !proxy.forwarding_ready() {
         err.message = "工作区尚未取得宿主代理通道授权，已阻止启动。".into();
         return Err(err);
     }
@@ -1499,7 +1534,9 @@ pub async fn runtime_preflight(
     scope: Option<String>,
 ) -> Result<PreflightReport, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
-    check_workspace_network(app.state::<crate::host_proxy::HostProxy>().inner(), &target, network.as_deref().unwrap_or("direct"), false).await?;
+    let proxy = app.state::<crate::host_proxy::HostProxy>();
+    let managed = network.as_deref() == Some("host_proxy");
+    check_workspace_network(proxy.inner(), &target, network.as_deref().unwrap_or("direct"), false).await?;
     let mut argv = vec![
         "runtime".into(),
         "preflight".into(),
@@ -1522,7 +1559,7 @@ pub async fn runtime_preflight(
         argv.push("--scope".into());
         argv.push(v);
     }
-    let env = run_control_target(&target, argv, PREFLIGHT_TIMEOUT, CancellationToken::new()).await?;
+    let env = run_workspace_operation(proxy.inner(), &target, managed, argv, PREFLIGHT_TIMEOUT, CancellationToken::new()).await?;
     if let Some(e) = envelope_error(&env) {
         return Err(e);
     }
@@ -1539,7 +1576,23 @@ pub async fn runtime_inspect(
     workspace: String,
 ) -> Result<RuntimeSnapshot, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
-    inspect_on_target(&target, &runtime_id, &workspace).await
+    let mut snapshot = inspect_on_target(&target, &runtime_id, &workspace).await?;
+    if snapshot.config.network == "host_proxy" && snapshot.state == "running"
+        && !channel_ready(&app, &target, &runtime_id, &snapshot.container_id).await {
+        snapshot.stale = true;
+    }
+    Ok(snapshot)
+}
+
+async fn channel_ready(app: &AppHandle, target: &crate::cli::CliTarget, rid: &str, cid: &str) -> bool {
+    #[cfg(windows)]
+    if matches!(target, crate::cli::CliTarget::Local(_)) {
+        let proxy = app.state::<crate::host_proxy::HostProxy>().inner().clone();
+        let (rid, cid) = (rid.to_owned(), cid.to_owned());
+        return tauri::async_runtime::spawn_blocking(move || proxy.workspace_port(&rid, &cid).is_some())
+            .await.unwrap_or(false);
+    }
+    false
 }
 
 async fn inspect_on_target(
@@ -1573,7 +1626,11 @@ pub async fn runtime_status(
     if let Some(e) = envelope_error(&env) {
         return Err(e);
     }
-    let data = env.data.unwrap_or(Value::Null);
+    let mut data = env.data.unwrap_or(Value::Null);
+    if data["snapshot"]["config"]["network"] == "host_proxy" && data["snapshot"]["state"] == "running"
+        && !channel_ready(&app, &target, &runtime_id, data["snapshot"]["container_id"].as_str().unwrap_or("")).await {
+        data["snapshot"]["stale"] = Value::Bool(true);
+    }
     if data.get("snapshot").is_some() {
         Ok(data)
     } else {
@@ -1637,7 +1694,14 @@ pub async fn start_runtime(
     scope: Option<String>,
 ) -> Result<RuntimeStartResult, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
-    check_workspace_network(app.state::<crate::host_proxy::HostProxy>().inner(), &target, network.as_deref().unwrap_or("direct"), true).await?;
+    let proxy = app.state::<crate::host_proxy::HostProxy>();
+    let managed = network.as_deref() == Some("host_proxy");
+    let _op_guard = if managed {
+        Some(acquire_op_lock(app.state::<OpMutexes>().inner(), &runtime_id).await)
+    } else {
+        None
+    };
+    check_workspace_network(proxy.inner(), &target, network.as_deref().unwrap_or("direct"), true).await?;
     crate::target::bind_workspace_target(&app, &workspace, &target)?;
     crate::logging::append_event(
         "info", "app", "target_route", None, serde_json::json!({
@@ -1707,7 +1771,7 @@ pub async fn start_runtime(
         argv.push("--max-cpus".into());
         argv.push(format!("{}", perf.container_cpus));
     }
-    let env = run_control_target(&target, argv, START_TIMEOUT, cancel).await;
+    let env = run_workspace_operation(proxy.inner(), &target, managed, argv, START_TIMEOUT, cancel).await;
     // Clear the in-flight token regardless of outcome.
     remove_op(&start_ops.0, &start_key);
     let env = env?;
@@ -1739,16 +1803,17 @@ pub async fn runtime_restart(
     workspace: String,
 ) -> Result<RuntimeSnapshot, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
+    let proxy = app.state::<crate::host_proxy::HostProxy>();
     let _op_guard = acquire_op_lock(app.state::<OpMutexes>().inner(), &runtime_id).await;
     // Restart accepts no network flag. Inspect the same bound target first,
     // including when an old peer would otherwise accept a bare restart.
     let current = inspect_on_target(&target, &runtime_id, &workspace).await?;
-    if current.runtime_id != runtime_id {
-        return Err(WorkbenchError::cli_protocol().with_detail("restart runtime mismatch"));
+    if current.runtime_id != runtime_id || current.stale {
+        return Err(WorkbenchError::cli_protocol().with_detail("restart snapshot stale or mismatched"));
     }
-    check_workspace_network(app.state::<crate::host_proxy::HostProxy>().inner(), &target, &current.config.network, true).await?;
+    check_workspace_network(proxy.inner(), &target, &current.config.network, true).await?;
     let argv = runtime_restart_argv(&runtime_id, &workspace);
-    let env = run_control_target(&target, argv, RESTART_TIMEOUT, CancellationToken::new()).await?;
+    let env = run_workspace_operation(proxy.inner(), &target, current.config.network == "host_proxy", argv, RESTART_TIMEOUT, CancellationToken::new()).await?;
     if let Some(e) = envelope_error(&env) {
         return Err(e);
     }
@@ -1783,9 +1848,14 @@ pub async fn stop_runtime(
     workspace: String,
 ) -> Result<RuntimeSnapshot, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
+    let proxy = app.state::<crate::host_proxy::HostProxy>();
     let _op_guard = acquire_op_lock(app.state::<OpMutexes>().inner(), &runtime_id).await;
+    let current = inspect_on_target(&target, &runtime_id, &workspace).await?;
+    if current.runtime_id != runtime_id || current.stale {
+        return Err(WorkbenchError::cli_protocol());
+    }
     let argv = runtime_stop_argv(&runtime_id, &workspace);
-    let env = run_control_target(&target, argv, STOP_TIMEOUT, CancellationToken::new()).await?;
+    let env = run_workspace_operation(proxy.inner(), &target, current.config.network == "host_proxy", argv, STOP_TIMEOUT, CancellationToken::new()).await?;
     if let Some(e) = envelope_error(&env) {
         return Err(e);
     }
@@ -1831,9 +1901,14 @@ pub async fn remove_runtime(
     force: bool,
 ) -> Result<RuntimeSnapshot, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
+    let proxy = app.state::<crate::host_proxy::HostProxy>();
     let _op_guard = acquire_op_lock(app.state::<OpMutexes>().inner(), &runtime_id).await;
+    let current = inspect_on_target(&target, &runtime_id, &workspace).await?;
+    if current.runtime_id != runtime_id || current.stale {
+        return Err(WorkbenchError::cli_protocol());
+    }
     let argv = runtime_remove_argv(&runtime_id, &workspace, force);
-    let env = run_control_target(&target, argv, REMOVE_TIMEOUT, CancellationToken::new()).await?;
+    let env = run_workspace_operation(proxy.inner(), &target, current.config.network == "host_proxy", argv, REMOVE_TIMEOUT, CancellationToken::new()).await?;
     if let Some(e) = envelope_error(&env) {
         return Err(e);
     }
@@ -2502,6 +2577,17 @@ async fn install_docker_desktop_bundled(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn managed_dispatch_rejects_remote_even_when_a_bare_operation_has_no_network_flag() {
+        let remote = crate::cli::CliTarget::Remote(crate::cli::SshTarget {
+            host: "test.invalid".into(), port: None, key_path: None, extra_args: vec![],
+        });
+        let proxy = crate::host_proxy::HostProxy::default();
+        let error = run_workspace_operation(&proxy, &remote, true, runtime_stop_argv("rid", "/w"),
+                                            STOP_TIMEOUT, CancellationToken::new()).await.unwrap_err();
+        assert!(error.message.contains("本机工作区"));
+    }
 
     #[tokio::test]
     async fn host_proxy_rejects_remote_and_unready_without_disturbing_existing_modes() {

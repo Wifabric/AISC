@@ -85,9 +85,32 @@ impl HostProxy {
         Ok(())
     }
 
+    pub(crate) fn workspace_port(&self, runtime: &str, container: &str) -> Option<u16> {
+        let lifecycle = self.0.lifecycle.lock().ok()?;
+        let entry = lifecycle.recovery.workspaces.iter().find(|entry|
+            entry.id.runtime_id == runtime && entry.id.container_id == container)?;
+        let channel = entry.channel.as_ref()?;
+        let outlet = self.outlet().ok()??;
+        (channel.matches(&entry.id, &outlet) && channel.interruption(Instant::now()).is_none())
+            .then(|| channel.port())
+    }
+
+    pub(crate) fn retire_workspace(&self, id: &WorkspaceIdentity) -> Result<(), String> {
+        self.detach(id, true)
+    }
+
     pub(crate) fn detach_workspace(&self, id: &WorkspaceIdentity) -> Result<(), String> {
+        self.detach(id, false)
+    }
+
+    fn detach(&self, id: &WorkspaceIdentity, absent_ok: bool) -> Result<(), String> {
         let mut lifecycle = self.0.lifecycle.lock().unwrap();
         let recovery = &mut lifecycle.recovery;
+        if absent_ok && !recovery.workspaces.iter().any(|e|
+            e.id.runtime_id == id.runtime_id || e.id.container_id == id.container_id) {
+            // A previous stop or a complete exit has already retired this grant.
+            return Ok(());
+        }
         let index = recovery.workspaces.iter().position(|e| &e.id == id).ok_or(BLOCKED)?;
         let entry = recovery.workspaces.remove(index);
         recovery.refresh_revision();

@@ -62,6 +62,46 @@ $env:AISC_TEST_OFFLINE_GUEST='b3-proxy-001'
 
 补测与修正提交 0ab43b64。以合入计划后的 7ee61688 为基点重跑范围门禁，6da2e85542eb **PASS**，120.75 秒。含上述回归的 Rust 467 项通过，23 忽略。Vitest 1177 项通过，4 跳过。vue-tsc、计划与本地链接通过，保留已有 i18n 提示。第二轮未修改 Python，沿用首轮结果。
 
-## 未完成项
+## D-223 本机私有授权
 
-[U-119](../../../../DECISION.md#u-119--本机工作区私有授权回调) 尚待主开发裁定，涉及生产本机 Workbench 与 CLI 子进程间私有授权、续期、撤销和启动发现。当前保持生产启动拒绝和能力不声明。受控来宾直接调用 CLI 命令函数，生产进程间贯通 **NOT RUN**。不得判 T14 整票通过。异常注入沿用 [T12 范围](../T12/README.md)，重启验证边界同 [T13](../T13/README.md)。独立远程实测、三工作区矩阵、独立应用与安装版联验未在本票执行。
+[U-119](../../../../DECISION.md#u-119--本机工作区私有授权回调) 已按 [D-223](../../../../DECISION.md#d-223--本机私有授权通道) 获批。基点 5e9608a4，合入裁定 65fa0f02。向导和常规启动共用同一批 Tauri 命令。仅本机显式宿主选择使用[独立子进程](../../../../../../../workbench/src-tauri/src/host_proxy/private.rs)，每次操作独立绑定请求 ID、协议 4 及 hostProxyForwarding 精确值。[本机 CLI](../../../../../../../src/aisc/cli/commands/workspace_owner.py) 在授权前核验运行时身份，密钥只通过私有标准输入传给容器。普通 Serve、终端、公开 CLI 和默认网络值不变。启动发现只考虑验证过的本机运行中实例。缺出口、失去通道或身份不符时禁止报告就绪。停用保留关联，续接经 T12、T13 管理器重新授权。
+
+### 本机开发回归
+
+- 首次补测发现私有 stop、remove、restart 能接受已换回直连的登记。三例先失败，补同连接登记、机器、所有者和路径复核后通过。Rust 接收私有错误原文的用例先失败，去除原文回传后通过。rustfmt 在当前离线工具链中缺失，未安装组件。
+- [Python 测试](../../../../../../../tests/test_host_proxy_private.py) 与此前五组共 153 项及 6 个子测试通过。真实本机 CLI 子进程拒绝旧协议、终端输入、混入的普通输入和远程参数。合成 Docker 执行器验证交付中断、交付后登记前取消会清理未登记容器，以及续接时拒绝更换过的容器。
+- Rust 以真实本机合成子进程验证缺能力、错误版本、旧连接回执、取消后接到 EOF 并清理退出、私有错误文本不回传。3 项通过，独立来宾用例默认忽略。另有远程目标派发拒绝 1 项通过。取消覆盖尚未提交登记的操作，登记提交后收到不确定回执时拒绝报告成功，不自动重发。
+
+~~~powershell
+. ./scripts/agent-env.ps1
+python -m pytest -q tests/test_host_proxy_private.py tests/test_runtime_authority.py tests/test_runtime_lifecycle.py tests/test_runtime_commands.py tests/test_workspace_reconcile.py tests/test_proxy_node_diagnostics.py --tb=short
+cargo test --offline --manifest-path workbench/src-tauri/Cargo.toml --lib host_proxy::private
+cargo test --offline --manifest-path workbench/src-tauri/Cargo.toml --lib managed_dispatch
+$env:VITEST_MAX_WORKERS='3'
+pwsh -NoProfile -File scripts/agent-gates.ps1 -Scoped -Base 5e9608a4
+~~~
+
+### 离线来宾生产进程路径
+
+主实施者仅在 b3-proxy-001 复用上述 T12 镜像、独立测试根和合成出口。Rust 管理器实际启动 Python [来宾入口](../../../../../../../tests/integration/docker/host_private.py)，由真实 CLI main 进入私有命令。驱动关闭 Docker 管理挂载。读回和业务观察由独立进程执行。
+
+~~~powershell
+./t14q.exe --ignored --exact host_proxy::private::guest::guest_private --nocapture
+~~~
+
+| 文件 | SHA256 |
+|---|---|
+| t14p.exe | 8357a164ceb8ce100b7872299efc6469f734186c638168e2630a2eec57c7364f |
+| 首测 host_private.py | 39b614ec45ac8ee94eb38947871fa085a12ac08c2dc2c959e638849c75768966 |
+| t14q.exe | 27dd6a9b67376113e38ce626526f7de2d7d4c7391c012b80ad1d900c90da454f |
+| 复跑传输包 | e7574c91dbbb5ca59f161dd150875a66ca2732f24313487a43830600695c33fd |
+| 复跑 host_private.py | 11f90f8f257fa223a25b035271d67cefd2a3cdfc335b33097f28821866e8396d |
+| application/runtime.py | 2fef76e59d0a6a66f36c219d788fed2b588973c42d2a427187082f5f6bb325d6 |
+| cli/main.py | 5d4d9e066fd3301f9742225be6fbac0ac7b465e5c9c9a69fef1b77515317660c |
+| 前两轮 cli/commands/workspace_owner.py | b4ecb39d905d04805fb7929e64e71cb8007ad15d3550f42cb0adb97ed919f3f3 |
+
+首测 **FAIL**，0.01 秒，退出 101。测试根已有工作区，启动时缺少数据归属标记，未启动容器或核心。将管理器设置放到独立空目录，并修正观察进程参数数量。复跑 **PASS**，103.44 秒，退出 0。未启用时拒绝，启用后预检成功，收到授权请求、准备登记和最终回执。首次启动、重新启用及同进程重建管理器后各读回一次原容器，TCP、UDP、DNS、IPv6 每轮各实收一次，额外 0 次。自动续接 2 次，停止和移除分别确认撤销并返回，释放 TCP、UDP 端口，容器和核心残留 0。
+
+### 验证边界
+
+开发联验使用受控出口，生产未配置有效上游时继续阻断。来宾仅验证正常关闭、恢复、重建管理器和撤销。没有在来宾注入取消、崩溃或宿主控制异常，异常覆盖沿用 [T12 范围](../T12/README.md)，重启边界同 [T13](../T13/README.md)。真实远端、三工作区矩阵、独立应用和安装版界面联验未在本票执行。

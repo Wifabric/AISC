@@ -490,3 +490,6 @@ pub(crate) mod workspace;
 mod dual_stack;
 #[cfg(windows)]
 pub(crate) mod recovery;
+
+#[cfg(windows)]
+pub(crate) mod private;
