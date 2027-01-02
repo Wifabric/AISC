@@ -1,7 +1,7 @@
 # Workbench 2.2.3 · 宿主代理与运行可靠性
 
 <!-- version-cycle:phases=1-5 -->
-**状态：阶段 2（Batch 2 已按 D-205 签收，[PR #175 已合入 develop](batches/b2/merge.md)，合并后 CI 通过，[S5 复盘](batches/b2/retro.md)三项待裁定。[Batch 3 仅开批准备](batches/b3/INTAKE.md)，未开批。Batch 1 incomplete，D-189、U-112 延期未签收）**
+**状态：阶段 2（Batch 2 已按 D-205 签收，[PR #175 已合入 develop](batches/b2/merge.md)，合并后 CI 通过，[S5 复盘](batches/b2/retro.md)按 D-206 确认 B2-R1 必修，B2-R2、B2-R3 裁定后统一实施。[Batch 3 仅开批准备](batches/b3/INTAKE.md)，未开批。Batch 1 incomplete，D-189、U-112 延期未签收）**
 
 [Batch 2 范围与依赖](batches/b2/INTAKE.md) · [04a 诊断](batches/b2/04a.md) · [04b、05a 诊断](batches/b2/diagnosis.md) · [开批清单](batches/b2/INTAKE.md#开批清单) · [正式开批](DECISION.md#L680) · [确认规格](batches/b2/SPEC.md) · [GitHub #176](https://github.com/Wifabric/AISC/issues/176) · [工单与依赖](batches/b2/TICKETS.md) · [Preview 手测草案](HANDTEST.md#batch-2-运行可靠性手测草案) · [独立步骤](batches/b2/steps.txt)。按 [D-190](DECISION.md#L631) 将完整安装版矩阵与主开发手测集中到 Preview，保留必要的开发侧实测。
 

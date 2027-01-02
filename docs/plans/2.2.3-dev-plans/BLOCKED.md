@@ -4,7 +4,7 @@
 
 ## b2 · 合入已核验，待 S5 复盘裁定
 
-2027-01-02 · [逐项验收](batches/b2/acceptance.md)与[合入证据](batches/b2/merge.md)已核对。合并后 CI 通过，[步骤记录](batches/b2/steps.txt)推进至 merge。[复盘建议](batches/b2/retro.md)已整理，三项待裁定，未结批。
+2027-01-02 · [逐项验收](batches/b2/acceptance.md)与[合入证据](batches/b2/merge.md)已核对。合并后 CI 通过，[步骤记录](batches/b2/steps.txt)推进至 merge。[复盘建议](batches/b2/retro.md)中 [B2-R1 已裁定](DECISION.md#d-206--b2-r1-终端重连首屏回归纳入收尾整改)为本批必修，待 B2-R2、B2-R3 裁定完毕后统一实施。尚未结批。
 
 [U-115](DECISION.md#d-204--u-115-修复裁定与-linux-复验) 原导致 T16 联验失败与 [T07 专项](batches/b2/evidence/T07/README.md) continuity-timeout FAIL，历史 FAIL 和诊断对照全部保留。按 D-204 修复后，2026-12-31 本地已快进 6c11e5dc：Linux 全量门禁 PASS，T16 两原入口集成复验 PASS（18+4），U-115 本地技术阻断解除，见 [source.md](batches/b2/source.md) 与 [T16 README](batches/b2/evidence/T16/README.md)；远端 a1be4869 的 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/52930195870) 与 [Documentation](https://github.com/Wifabric/AISC/actions/runs/52930195855) 经 gh 核对 4 jobs 全部 success。用户／验收负责人已按 [D-205](DECISION.md#d-205--batch-2-正式签收) 正式签收 Batch 2（非 wangyuncepu 本人签字或 GitHub 审批），签收时暂缓合并，后续合入另见上文。T07 完整矩阵未跑，Preview 与发布前矩阵边界不变；B1 延期（D-189、U-112）不变。其余[双线审查发现](batches/b2/review.md)已完成三轮修正复核。Batch 3 仅开批准备、未开批，见[开批准备清单](batches/b3/INTAKE.md)。见[实施交接](batches/b2/HANDOFF.md)。
 
