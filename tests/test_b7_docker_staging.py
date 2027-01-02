@@ -226,6 +226,15 @@ def test_geodata_checksum_mismatch_fails_instead_of_installing(sandbox: Path, lo
     assert result.returncode != 0, "corrupt geodata must fail the build"
 
 
+def test_target_geodata_cannot_fall_back_to_download(sandbox: Path):
+    geo_fixture(sandbox, sandbox / "tmp/dl")
+    result = shell(DOWNLOADS + remap(run_block("mkdir -p /opt/aisc/mihomo"), sandbox),
+                   sandbox, MIHOMO_VERSION="v1.19.36")
+    assert result.returncode != 0
+    assert "geoip.metadb" in result.stderr
+    assert not (sandbox / "requests.log").exists()
+
+
 def test_geodata_missing_checksum_entry_fails(sandbox: Path):
     manifest = geo_fixture(sandbox, sandbox / "tmp/dl")
     manifest.write_text("".join(manifest.read_text().splitlines(True)[:2]))
@@ -264,6 +273,31 @@ export -f uname
 unset MIHOMO_VERSION GEODATA_VERSION GEODATA_COMMIT
 '''
     return shell(prelude + f'bash "$AISC_TEST_ROOT/tools/stage-mihomo.sh" {args}\n', root, **env)
+
+
+def test_offline_stage_both_arches_without_changing_checkout(sandbox: Path):
+    dl = stage_fixture(sandbox)
+    for name in GEO:
+        shutil.copyfile(sandbox / "fixtures" / name, dl / name)
+    before = {p.name: p.read_bytes() for p in dl.iterdir()}
+    assets = json.loads((sandbox / "fixtures/release.json").read_text())["assets"]
+    (dl.parent / "mihomo-linux.sha256").write_text("".join(
+        f"{item['digest'][7:]}  {item['name']}\n" for item in assets))
+    args = "--all-arches --offline-from fixtures --output isolated"
+    result = stage(sandbox, args)
+    assert result.returncode == 0, result.stderr
+    out = sandbox / "isolated"
+    for item in assets:
+        assert (out / item["name"]).read_bytes() == (sandbox / "fixtures" / item["name"]).read_bytes()
+    for name in (*GEO, "geodata-20261027.sha256"):
+        assert (out / name).read_bytes() == before[name]
+    assert stage(sandbox, args).returncode != 0
+    (sandbox / "fixtures" / assets[-1]["name"]).write_bytes(b"wrong architecture payload")
+    rejected = stage(sandbox, args.replace("isolated", "rejected"))
+    assert rejected.returncode != 0 and "SHA256 mismatch" in rejected.stderr
+    assert not (sandbox / "rejected").exists()
+    assert {p.name: p.read_bytes() for p in dl.iterdir()} == before
+    assert not (sandbox / "requests.log").exists()
 
 
 def test_stage_reads_ssot_verifies_all_arches_then_removes_old_version(sandbox: Path):
@@ -325,19 +359,55 @@ def executable(version: str) -> bytes:
     return f"#!/usr/bin/env bash\necho '{version}'\n".encode()
 
 
-def native_install(root: Path, marker: str, **env: str) -> subprocess.CompletedProcess[str]:
+def native_install(root: Path, marker: str, arch: str = "amd64", **env: str) -> subprocess.CompletedProcess[str]:
     commands = DOWNLOADS + '\ndpkg() { echo "$AISC_TEST_ARCH"; }\n'
-    return shell(commands + remap(run_block(marker), root), root, AISC_TEST_ARCH="amd64", **env)
+    return shell(commands + remap(run_block(marker), root), root, AISC_TEST_ARCH=arch, **env)
 
 
-def test_mihomo_ignores_stale_local_pin_and_fetches_exact_target_arch(sandbox: Path):
-    (sandbox / "tmp/dl/mihomo-linux-amd64-v1.19.27.gz").write_bytes(gzip.compress(executable("stale")))
-    (sandbox / "tmp/dl/mihomo-linux-arm64-v1.19.33.gz").write_bytes(gzip.compress(executable("wrong arch")))
-    (sandbox / "fixtures/mihomo-linux-amd64-v1.19.33.gz").write_bytes(gzip.compress(executable("v1.19.33")))
-    result = native_install(sandbox, "/usr/local/bin/mihomo -v")
+@pytest.mark.parametrize("arch,other", [("amd64", "arm64"), ("arm64", "amd64")])
+def test_mihomo_ignores_stale_local_pin_and_fetches_exact_target_arch(sandbox: Path, arch: str, other: str):
+    (sandbox / f"tmp/dl/mihomo-linux-{arch}-v1.19.27.gz").write_bytes(gzip.compress(executable("stale")))
+    (sandbox / f"tmp/dl/mihomo-linux-{other}-v1.19.33.gz").write_bytes(gzip.compress(executable("wrong arch")))
+    name = f"mihomo-linux-{arch}-v1.19.33.gz"
+    payload = gzip.compress(executable(f"Mihomo Meta v1.19.33 linux {arch} with go1.26.10"))
+    (sandbox / "fixtures" / name).write_bytes(payload)
+    (sandbox / "tmp/mihomo-linux.sha256").write_text(f"{hashlib.sha256(payload).hexdigest()}  {name}\n")
+    result = native_install(sandbox, "/usr/local/bin/mihomo -v", arch=arch)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip().endswith("v1.19.33")
-    assert "/v1.19.33/mihomo-linux-amd64-v1.19.33.gz" in (sandbox / "requests.log").read_text()
+    assert f"Mihomo Meta v1.19.33 linux {arch}" in result.stdout
+    assert f"/v1.19.33/{name}" in (sandbox / "requests.log").read_text()
+
+
+def test_target_mihomo_requires_exact_offline_asset(sandbox: Path):
+    name = "mihomo-linux-amd64-v1.19.36.gz"
+    payload = gzip.compress(executable("Mihomo Meta v1.19.36 linux amd64"))
+    (sandbox / "fixtures" / name).write_bytes(payload)
+    (sandbox / "tmp/dl/mihomo-linux-arm64-v1.19.36.gz").write_bytes(payload)
+    result = native_install(sandbox, "/usr/local/bin/mihomo -v", MIHOMO_VERSION="v1.19.36")
+    assert result.returncode != 0
+    assert name in result.stderr
+    assert not (sandbox / "requests.log").exists()
+
+
+@pytest.mark.parametrize("arch", ["amd64", "arm64"])
+@pytest.mark.parametrize("case", ["valid", "corrupt", "wrong_arch", "wrong_version"])
+def test_target_mihomo_checks_archive_then_version_and_arch(sandbox: Path, arch: str, case: str):
+    name = f"mihomo-linux-{arch}-v1.19.36.gz"
+    version = "v1.19.33" if case == "wrong_version" else "v1.19.36"
+    actual_arch = "other" if case == "wrong_arch" else arch
+    payload = gzip.compress(executable(f"Mihomo Meta {version} linux {actual_arch} with go1.26.12"))
+    (sandbox / "tmp/mihomo-linux.sha256").write_text(f"{hashlib.sha256(payload).hexdigest()}  {name}\n")
+    if case == "corrupt":
+        payload = gzip.compress(executable(f"Mihomo Meta {version} linux {arch}"))
+    (sandbox / "tmp/dl" / name).write_bytes(payload)
+    result = native_install(sandbox, "/usr/local/bin/mihomo -v", arch=arch, MIHOMO_VERSION="v1.19.36")
+    if case == "valid":
+        assert result.returncode == 0, result.stderr
+        assert f"Mihomo Meta v1.19.36 linux {arch}" in result.stdout
+    else:
+        assert result.returncode != 0
+        assert name in result.stderr
+    assert not (sandbox / "requests.log").exists()
 
 
 def yazi_package(path: Path, arch: str, version: str):

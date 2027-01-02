@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Stage pinned Mihomo + one AISC geodata snapshot as a validated group.
 # Default: host architecture; --arch amd64|arm64 or --all-arches overrides it.
+# --offline-from DIR --output NEW_DIR uses local archives and the checked-in Geo snapshot only.
 # The snapshot date is not an upstream release tag: URLs use GEODATA_COMMIT.
 set -euo pipefail
 
@@ -21,8 +22,12 @@ GEODATA_COMMIT="${GEODATA_COMMIT:-$(read_pin GEODATA_COMMIT)}"
 }
 
 ARCHES=""
+OFFLINE_FROM=""
+OUTPUT=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --offline-from) OFFLINE_FROM="${2:?--offline-from needs a local archive directory}"; shift ;;
+    --output) OUTPUT="${2:?--output needs a new directory}"; shift ;;
     --all-arches) [ -z "$ARCHES" ] || { echo "Choose one architecture option" >&2; exit 2; }; ARCHES="amd64 arm64" ;;
     --arch)
       [ -z "$ARCHES" ] || { echo "Choose one architecture option" >&2; exit 2; }
@@ -64,6 +69,37 @@ if digest.hexdigest().lower() != sys.argv[1].lower():
 ' "$1" "$2"
 }
 
+digest_for() {
+  awk -v file="$1" '$2 == file { n++; digest=$1 } END { if (n == 1 && length(digest) == 64) print digest }' "$2"
+}
+
+CHECKSUMS="$DST/geodata-${GEODATA_VERSION}.sha256"
+[ -f "$CHECKSUMS" ] || { echo "Missing snapshot checksums: $CHECKSUMS" >&2; exit 1; }
+if [ -n "$OFFLINE_FROM$OUTPUT" ]; then
+  [ -n "$OFFLINE_FROM" ] && [ -n "$OUTPUT" ] || {
+    echo "Use --offline-from and --output together" >&2; exit 2;
+  }
+  # Reserve a fresh directory. Never run the in-place updater on an isolated copy.
+  mkdir -- "$OUTPUT"
+  STAGE="$(mktemp -d "$OUTPUT/.stage-mihomo.XXXXXXXX")"
+  trap 'rm -rf -- "$STAGE"; rmdir -- "$OUTPUT" 2>/dev/null || true' EXIT
+  for arch in $ARCHES; do
+    asset="mihomo-linux-${arch}-${VER}.gz"
+    digest="$(digest_for "$asset" "$ROOT/container/mihomo-linux.sha256")"
+    cp -- "$OFFLINE_FROM/$asset" "$STAGE/$asset"
+    verify_sha256 "$digest" "$STAGE/$asset"
+  done
+  cp -- "$CHECKSUMS" "$STAGE/"
+  for file in geoip.metadb geosite.dat country.mmdb; do
+    digest="$(digest_for "$file" "$CHECKSUMS")"
+    cp -- "$DST/$file" "$STAGE/$file"
+    verify_sha256 "$digest" "$STAGE/$file"
+  done
+  mv -- "$STAGE"/* "$OUTPUT/"
+  echo "Validated offline Mihomo $VER ($ARCHES) + geodata snapshot $GEODATA_VERSION"
+  exit 0
+fi
+
 if [ -n "${MIHOMO_GH_PROXY:-}" ]; then
   MIRRORS=("$MIHOMO_GH_PROXY")
 else
@@ -89,9 +125,6 @@ dl_url() {
   return 1
 }
 
-mkdir -p "$DST"
-CHECKSUMS="$DST/geodata-${GEODATA_VERSION}.sha256"
-[ -f "$CHECKSUMS" ] || { echo "Missing snapshot checksums: $CHECKSUMS" >&2; exit 1; }
 STAGE="$(mktemp -d "$DST/.stage-mihomo.XXXXXXXX")"
 COMMITTING=0
 cleanup() {
