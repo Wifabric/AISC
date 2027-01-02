@@ -45,10 +45,13 @@ $env:AISC_TEST_RECOVERY='rotation'
 ./t12.exe --ignored --exact host_proxy::recovery::guest::guest_recovery --nocapture
 ~~~
 
-每个场景先确认四类正常送达，再单独改变自有测试入口的合成密钥、停止本次自有核心或占用已分配的回环端口。轮换场景前五次以不匹配的合成工作区身份复核，耗尽后手动恢复。预期失败流量无回应，独立宿主测试端口无法绕行，原 shell 和控制仍可用。恢复后核对同一容器和新密钥，四类新请求各一次且无额外请求，释放两组 TCP、UDP 端口，清理容器及夹具。来宾实测由主实施者单列，冻结时为 **NOT RUN**，不能代签 P06。
+每个场景先确认四类正常送达，再单独改变自有测试入口的合成密钥、停止本次自有核心或占用已分配的回环端口。轮换场景前五次以不匹配的合成工作区身份复核，耗尽后手动恢复。预期失败流量无回应，独立宿主测试端口无法绕行，原 shell 和控制仍可用。恢复后核对同一容器和新密钥，四类新请求各一次且无额外请求，释放两组 TCP、UDP 端口，清理容器及夹具。冻结时来宾实测为 **NOT RUN**，随后由主实施者独立复验，见下节。P06 仍需 T13 的主动关闭与重启验证。
+
 ## 门禁与快照
 
-本机工具链在 Git Bash 中直接执行 npx vitest run src/lib/__tests__/tokens.test.ts src/domain/__tests__/layerContract.test.ts，2 个文件共 7 项通过。独立执行 tools/vendor-verify.sh，618 项匹配。首次范围门禁 41be47df49a2 启动后因离线打包需要将驱动加入 Git 索引，输入快照发生变化。该轮不作为签收依据，固定索引后重跑。
+本机工具链在 Git Bash 中直接执行 npx vitest run src/lib/__tests__/tokens.test.ts src/domain/__tests__/layerContract.test.ts，2 个文件共 7 项通过。独立执行 tools/vendor-verify.sh，618 项匹配。首次范围门禁 41be47df49a2 启动后因离线打包需要将驱动加入 Git 索引，输入快照发生变化。该轮各项检查退出 0，报告为 **UNKNOWN**，不作为签收依据。
+
+实现与来宾证据提交 d0816074。以 be4402a0 为基点，固定快照门禁 5d8942a26cb3 **PASS**，用时 579.73 秒。Python 2793 项及 310 个子测试通过、76 跳过、2 预期失败。Rust 464 通过、21 忽略。Vitest 1168 通过、4 跳过。vue-tsc、618 项供应商摘要、计划与本地链接检查通过，保留已有 i18n 孤立键提示。
 
 ## 离线来宾实测
 
