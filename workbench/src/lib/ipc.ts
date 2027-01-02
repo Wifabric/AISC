@@ -1034,6 +1034,7 @@ export const workspaceOpen = (workspace: string, relativePath: string) =>
 export const workspaceReadImage = (workspace: string, relativePath: string) =>
   invoke<string>("workspace_read_image", { workspace, relativePath });
 
+export const recordWebImage = (url: string) => invoke<string>("record_web_image", { url });
 
 export const workspaceReveal = (workspace: string, relativePath: string) =>
   invoke<void>("workspace_reveal", { workspace, relativePath });

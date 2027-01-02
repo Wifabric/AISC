@@ -22,6 +22,7 @@ pub mod history;
 pub mod host_mcp;
 pub mod host_proxy_resources;
 pub mod host_proxy;
+mod record_image;
 pub mod identity;
 pub mod installer;
 pub mod lease;
@@ -285,6 +286,7 @@ pub fn run(cli_arg: Option<String>) {
             workspace_list,
             workspace_open,
             workspace_read_image,
+            record_image::record_web_image,
             workspace_reveal,
             workspace_forget_preview,
             workspace_forget,

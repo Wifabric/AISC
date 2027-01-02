@@ -2048,9 +2048,9 @@ pub async fn workspace_open(
     open_path(Path::new(&workspace), &relative_path)
 }
 
-const RECORD_IMAGE_MAX: usize = 8 * 1024 * 1024;
+pub(crate) const RECORD_IMAGE_MAX: usize = 8 * 1024 * 1024;
 
-fn record_image_data_url(bytes: &[u8]) -> Result<String, WorkbenchError> {
+pub(crate) fn record_image_data_url(bytes: &[u8]) -> Result<String, WorkbenchError> {
     use base64::Engine;
     if bytes.len() > RECORD_IMAGE_MAX {
         return Err(WorkbenchError::input_too_large());
