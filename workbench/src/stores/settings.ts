@@ -476,6 +476,7 @@ export const useSettingsStore = defineStore("settings", () => {
     scanDockerResources,
     runDockerCleanup,
     runDockerRebuild,
+    checkHostProxyResources: () => ipc.checkHostProxyResources(),
     async openDockerReset(): Promise<void> {
       if (targetRef.value?.kind === "remote") return;
       await ipc.openDockerReset();

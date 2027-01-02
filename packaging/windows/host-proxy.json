@@ -1,0 +1,10 @@
+{
+  "version": "v1.19.36",
+  "source": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-windows-amd64-v1-v1.19.36.zip",
+  "archiveSha256": "a8d1ed596cf647bcc6075a4b277c75b5a11335e4c8d894efc3d663c412f99da1",
+  "executableSha256": "2f36ba5c4168001334f949a3017a6baed7a31dafe106a0d5ac3f492eb1cebcad",
+  "license": "https://github.com/MetaCubeX/mihomo/blob/v1.19.36/LICENSE",
+  "geoVersion": "20261030",
+  "geoCommit": "10f120b9f0cd1bcae8b8ff88b3f999237b919702",
+  "distribution": "development-only"
+}

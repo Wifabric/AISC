@@ -1189,6 +1189,7 @@ export interface UpdateDownloadResult {
   size: number;
 }
 
+export const checkHostProxyResources = () => invoke<string>("check_host_proxy_resources");
 export const appCheckUpdate = () => invoke<UpdateInfo>("app_check_update");
 
 /** Progress events ride the `update://progress` Tauri event. */

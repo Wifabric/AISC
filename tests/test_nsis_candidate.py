@@ -246,3 +246,11 @@ def test_workflow_collects_independent_baselines_before_lock_and_preserves_block
     assert "GH_TOKEN" in lookup["env"] and "GH_TOKEN" not in step("migration.py candidate").get("env", {})
     assert all("--releases" in s["run"] for s in (lock, step("nsis-candidate.py seal")))
     assert "always()" in step("candidate.py candidate")["if"]
+
+
+def test_development_host_proxy_must_not_enter_installer(tmp_path, staged):
+    host = tmp_path / "workbench/src-tauri/nsis/bundle/aisc-bundle/host-proxy"
+    host.mkdir()
+    (host / "mihomo.exe").write_bytes(b"development fixture")
+    candidate(tmp_path, "prepare", staged, error="development-only")
+    assert not (tmp_path / ".nsis-inputs.json").exists()

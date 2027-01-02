@@ -23,6 +23,22 @@ const store = useSettingsStore();
 const rebuild = useImageRebuildStore();
 const update = useUpdateStore();
 const supportsInstaller = update.supportsInstaller();
+const proxyChecking = ref(false);
+const proxyVersion = ref("");
+const proxyNeedsRepair = ref(false);
+async function checkHostProxy() {
+  if (proxyChecking.value) return;
+  proxyChecking.value = true;
+  proxyVersion.value = "";
+  proxyNeedsRepair.value = false;
+  try {
+    proxyVersion.value = await store.checkHostProxyResources();
+  } catch {
+    proxyNeedsRepair.value = true;
+  } finally {
+    proxyChecking.value = false;
+  }
+}
 const confirmationPending = ref(false);
 const showDockerReset = ref(false);
 const dockerResetOpening = ref(false);
@@ -961,6 +977,15 @@ async function reopenOnboarding() {
               {{ update.status === "checking" ? t("settings.about.checking") : update.info ? t("settings.about.checkAgain") : t("settings.about.check") }}
             </button>
           </div>
+          <template v-if="supportsInstaller">
+            <div class="field">
+              <button type="button" data-testid="check-host-proxy" :disabled="proxyChecking" @click="checkHostProxy">
+                {{ t(proxyChecking ? "settings.about.checking" : "settings.about.proxyCheck") }}
+              </button>
+            </div>
+            <p v-if="proxyNeedsRepair" class="err-text" role="alert">{{ t("settings.about.proxyRepair") }}</p>
+            <p v-else-if="proxyVersion" class="note" role="status">{{ t("settings.about.proxyVerified", { version: proxyVersion }) }}</p>
+          </template>
           <p class="note">{{ t("settings.about.sidecarNote") }}</p>
         </template>
       </template>

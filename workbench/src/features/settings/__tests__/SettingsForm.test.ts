@@ -35,6 +35,7 @@ const mockIpc = vi.hoisted(() => ({
   imageTag: vi.fn(),
   targetSet: vi.fn(),
   appCheckUpdate: vi.fn(),
+  checkHostProxyResources: vi.fn(),
   appDownloadUpdate: vi.fn(),
   appInstallUpdate: vi.fn(),
   lowSpecStatus: vi.fn().mockResolvedValue({ totalRam: 16 * 1024 ** 3, lowSpec: false }),
@@ -73,6 +74,25 @@ beforeEach(() => {
   vi.mocked(confirm).mockReset().mockResolvedValue(true);
   mockIpc.loadSettings.mockResolvedValue(JSON.parse(JSON.stringify(doc)));
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+});
+
+it("shows repair guidance for missing host resources and lets users check again offline", async () => {
+  await useSettingsStore().load();
+  mockIpc.checkHostProxyResources.mockRejectedValueOnce("untrusted path")
+    .mockResolvedValueOnce("v1.19.36");
+  const wrapper = mount(SettingsForm, { global: { plugins: [i18n] } });
+  await wrapper.findAll(".nav-item")[6]!.trigger("click");
+  const check = wrapper.get('[data-testid="check-host-proxy"]');
+  await check.trigger("click");
+  await flushPromises();
+  expect(wrapper.get('[role="alert"]').text()).toContain(i18n.global.t("settings.about.proxyRepair"));
+  expect(wrapper.text()).not.toContain("untrusted path");
+  await check.trigger("click");
+  await flushPromises();
+  expect(wrapper.text()).toContain("v1.19.36");
+  expect(wrapper.text()).not.toContain(i18n.global.t("settings.about.proxyRepair"));
+  expect(mockIpc.appCheckUpdate).not.toHaveBeenCalled();
+  wrapper.unmount();
 });
 
 describe("Docker official reset handoff", () => {

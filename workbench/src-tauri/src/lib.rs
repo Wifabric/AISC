@@ -20,6 +20,7 @@ pub mod env;
 pub mod error;
 pub mod history;
 pub mod host_mcp;
+pub mod host_proxy_resources;
 pub mod identity;
 pub mod installer;
 pub mod lease;
@@ -155,6 +156,7 @@ pub fn run(cli_arg: Option<String>) {
         .manage(target::ActiveTarget::default())
         .manage(tunnel::TunnelRegistry::default())
         .invoke_handler(tauri::generate_handler![
+            host_proxy_resources::check_host_proxy_resources,
             cli_discover,
             cli_pin,
             cli_clear_pin,
