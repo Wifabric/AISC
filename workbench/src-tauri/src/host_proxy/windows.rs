@@ -65,3 +65,30 @@ pub(super) fn owned_peer(stream: &TcpStream, pid: u32) -> bool {
     }
     false
 }
+
+/// Require the IPv4 UDP socket on this exact loopback port to belong to the
+/// same managed core as the authenticated control and accepted TCP sockets.
+pub(super) fn owned_udp(port: u16, pid: u32) -> bool {
+    let mut bytes = 0;
+    let mut table = Vec::<u32>::new();
+    for _ in 0..4 {
+        let buffer = if table.is_empty() { ptr::null_mut() } else { table.as_mut_ptr().cast() };
+        let result = unsafe {
+            GetExtendedUdpTable(buffer, &mut bytes, 0, AF_INET.into(), UDP_TABLE_OWNER_PID, 0)
+        };
+        if result == ERROR_INSUFFICIENT_BUFFER {
+            table.resize((bytes as usize).div_ceil(4), 0);
+            continue;
+        }
+        if result != 0 || table.is_empty() { return false; }
+        let words = std::mem::size_of::<MIB_UDPROW_OWNER_PID>() / 4;
+        return table[1..].chunks_exact(words).take(table[0] as usize).any(|row| {
+            // As for TCP above, all fields are DWORDs.
+            let row = unsafe { &*row.as_ptr().cast::<MIB_UDPROW_OWNER_PID>() };
+            row.dwOwningPid == pid
+                && row.dwLocalAddr == u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets())
+                && u16::from_be(row.dwLocalPort as u16) == port
+        });
+    }
+    false
+}

@@ -437,3 +437,6 @@ mod windows_tests {
         assert!(transport.apply(reqwest::Client::builder()).is_err());
     }
 }
+
+#[cfg(windows)]
+pub(crate) mod workspace;

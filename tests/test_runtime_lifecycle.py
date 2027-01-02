@@ -1107,5 +1107,96 @@ class TestMountDockerSockConfig(unittest.TestCase):
                 self.assertIs(_resolve_mount_docker_sock(Path(ws)), False)
 
 
+class HostEngine(RuntimeFakeExecutor):
+    def run_captured(self, argv, *, timeout=None):
+        if argv[0] == "context":
+            return ProcessResult(stdout="npipe:////./pipe/dockerDesktopLinuxEngine", stderr="", exit_code=0)
+        if argv[0] == "run":
+            self.create_args = argv
+            super().run_captured(argv)
+            self.containers[container_name_for(RID_A)]["container_id"] = "b" * 64
+            return ProcessResult(stdout="b" * 64, stderr="", exit_code=0)
+        if argv[0] == "exec":
+            assert self.authorized
+            argv = ["exec", self._name(argv[1]), *argv[2:]]
+        return super().run_captured(argv, timeout=timeout)
+
+    def inspect_container(self, name):
+        result = super().inspect_container(name)
+        data = json.loads(result.stdout)
+        data[0]["Config"]["Entrypoint"] = ["/usr/local/bin/aisc-workspace-forward"]
+        return ProcessResult(stdout=json.dumps(data), stderr="", exit_code=0)
+
+
+def test_new_local_workspace_waits_for_authenticated_channel_before_normal_ready(tmp_path, monkeypatch):
+    authorized = []
+    monkeypatch.setenv("AISC_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    engine = HostEngine()
+    engine.authorized = authorized
+
+    def approve(identity):
+        authorized.append(identity)
+        return True
+
+    result = start_runtime(
+        RID_A, str(ws), "test:local", "host_proxy", "temporary", "workbench", engine,
+        mount_docker_sock=False, _authorize_host=approve, ready_timeout=0.5,
+        registry_root=tmp_path / "registry",
+    )
+    assert result.ready and result.config["network"] == "host_proxy"
+    assert authorized == [dict(workspace_key=workspace_key_for(str(ws)),
+                               runtime_id=RID_A, container_id="b" * 64)]
+    args = engine.create_args
+    assert engine._arg_after(args, "--entrypoint") == "/usr/local/bin/aisc-workspace-forward"
+    assert "--cap-add=NET_ADMIN" in args and "/dev/net/tun" in args
+    assert not any("/var/run/docker.sock" in a or "/etc/mihomo" in a for a in args)
+
+
+def test_workbench_denial_never_returns_ordinary_ready_or_private_failure(tmp_path, monkeypatch):
+    import pytest
+    monkeypatch.setenv("AISC_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    engine = HostEngine()
+
+    def deny(identity):
+        raise RuntimeError("private-marker")
+
+    with pytest.raises(CliError) as exc:
+        start_runtime(RID_A, str(ws), "test:local", "host_proxy", "temporary", "workbench",
+                      engine, registry_root=tmp_path / "registry", mount_docker_sock=False,
+                      _authorize_host=deny, ready_timeout=0.1)
+    assert "private-marker" not in exc.value.message and "loopback" in exc.value.message
+    assert engine.removed == [container_name_for(RID_A)]
+    assert not list_containers_readonly(tmp_path / "registry")
+
+
+def test_workbench_never_delivers_to_a_changed_container(tmp_path, monkeypatch):
+    import pytest
+    monkeypatch.setenv("AISC_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+
+    class OtherContainer(HostEngine):
+        def inspect_container(self, name):
+            result = super().inspect_container(name)
+            data = json.loads(result.stdout)
+            data[0]["Id"] = "c" * 64
+            return ProcessResult(stdout=json.dumps(data), stderr="", exit_code=0)
+
+    deliveries = []
+    engine = OtherContainer()
+    with pytest.raises(CliError):
+        start_runtime(RID_A, str(ws), "test:local", "host_proxy", "temporary", "workbench",
+                      engine, registry_root=tmp_path / "registry", mount_docker_sock=False,
+                      _authorize_host=deliveries.append, ready_timeout=0.1)
+    assert not deliveries and not engine.containers
+
+
 if __name__ == "__main__":
     unittest.main()

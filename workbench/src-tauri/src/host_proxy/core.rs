@@ -17,7 +17,7 @@ const CONTROL: &str = "宿主代理控制接口未通过身份或版本核验。
 const DATA: &str = "宿主代理本地出口未通过认证和传输检查。";
 const TIMEOUT: Duration = Duration::from_millis(750);
 
-fn loopback(port: u16) -> SocketAddrV4 {
+pub(super) fn loopback(port: u16) -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)
 }
 
@@ -49,7 +49,11 @@ pub(super) struct Core {
     job: Option<std::os::windows::io::OwnedHandle>,
     _home: tempfile::TempDir,
     // Keep the sole loopback health destination reserved for this generation.
-    receiver: TcpListener,
+    pub(super) receiver: TcpListener,
+    #[cfg(windows)]
+    pub(super) channels: Mutex<super::workspace::Channels>,
+    #[cfg(windows)]
+    base: serde_json::Value,
     control: Endpoint,
     http: Endpoint,
     pub(super) version: String,
@@ -80,6 +84,10 @@ impl Core {
         if let Some(target) = outbound.direct_target {
             rules.push(format!("AND,((IP-CIDR,{}/32,no-resolve),(DST-PORT,{})),DIRECT", target.ip(), target.port()));
         }
+        rules.push(format!("AND,((IP-CIDR,192.0.2.1/32,no-resolve),(DST-PORT,{port})),workspace-check"));
+        // HTTP has no UDP transport. Never allow an unsupported network
+        // to fall through to mihomo's unmatched direct path.
+        rules.push("NETWORK,UDP,REJECT".to_owned());
         rules.push("MATCH,selected".to_owned());
         let config = json!({
             "mode": "rule", "allow-lan": false, "port": http.addr.port(),
@@ -88,7 +96,8 @@ impl Core {
             "log-level": "silent", "geo-auto-update": false, "find-process-mode": "off",
             "tun": {"enable": false}, "dns": {"enable": false},
             "proxies": [{"type": "http", "name": "selected", "server": outbound.http.ip().to_string(),
-                        "port": outbound.http.port()}],
+                        "port": outbound.http.port()},
+                        {"type": "http", "name": "workspace-check", "server": "127.0.0.1", "port": port}],
             "rules": rules
         });
         let child = Command::new(resources.executable)
@@ -103,6 +112,8 @@ impl Core {
             job: None,
             _home: home,
             receiver,
+            channels: Mutex::default(),
+            base: config,
             control,
             http,
             version: resources.version,
@@ -111,7 +122,7 @@ impl Core {
         core.job = Some(super::windows::supervise(child).ok_or(PROCESS)?);
         drop((reserved_control, reserved_http));
         // Private inherited pipe. No secrets in argv, environment or files.
-        child.stdin.take().ok_or(PROCESS)?.write_all(config.to_string().as_bytes()).map_err(|_| PROCESS)?;
+        child.stdin.take().ok_or(PROCESS)?.write_all(core.base.to_string().as_bytes()).map_err(|_| PROCESS)?;
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut failure = CONTROL;
         while Instant::now() < deadline {
@@ -136,7 +147,7 @@ impl Core {
         Ok(proxy.basic_auth("aisc", &self.http.secret))
     }
 
-    fn pid(&self) -> u32 {
+    pub(super) fn pid(&self) -> u32 {
         self.child.lock().unwrap().id()
     }
 
@@ -161,6 +172,20 @@ impl Core {
         let Some((head, body)) = reply.split_once("\r\n\r\n") else { return false; };
         head.starts_with("HTTP/1.1 200 ") && serde_json::from_str::<serde_json::Value>(body)
             .is_ok_and(|v| v["version"] == self.version)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn replace_listeners(&self, listeners: Vec<serde_json::Value>) -> Option<()> {
+        let mut config = self.base.clone();
+        config["listeners"] = listeners.into();
+        let body = json!({"payload": config.to_string()}).to_string();
+        let mut conn = self.control.connect(self.pid())?;
+        write!(conn, "PUT /configs?force=true HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\n\
+            Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            self.control.addr, self.control.secret, body.len()).ok()?;
+        let mut status = [0; 12];
+        conn.read_exact(&mut status).ok()?;
+        (&status == b"HTTP/1.1 204").then_some(())
     }
 
     fn probe(&self) -> Option<()> {

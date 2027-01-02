@@ -412,7 +412,8 @@ RUN chmod +x /usr/local/bin/lib/*.sh
 
 # 拷贝并赋予 entrypoint 脚本执行权限
 COPY container/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+COPY container/aisc-workspace-forward /usr/local/bin/aisc-workspace-forward
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/aisc-workspace-forward
 
 # Mihomo 配置构建器：原始订阅 → mihomo 配置（格式自动转换 yaml/base64订阅/URI直链/JSON
 #   + 强制注入 TUN/DNS）。entrypoint 调用，Node 运行，无外部依赖。
@@ -475,6 +476,7 @@ RUN chmod +x /usr/local/bin/aisc-web-gateway /usr/local/bin/aisc-web-expose \
 # sed -i 会破坏其结构导致运行时 segfault。
 RUN sed -i 's/\r$//' \
         /usr/local/bin/entrypoint.sh \
+        /usr/local/bin/aisc-workspace-forward \
         /usr/local/bin/claude \
         /usr/local/bin/codex \
         /usr/local/bin/aisc-session-wrapper \
