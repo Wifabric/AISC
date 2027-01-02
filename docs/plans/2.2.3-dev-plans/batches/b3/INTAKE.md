@@ -2,7 +2,7 @@
 
 2026-12-31 · b3 开批前准备（未开批） · 主开发 wangyuncepu · 依据 [D-99](../../DECISION.md#L1042)、[D-205](../../DECISION.md#d-205--batch-2-正式签收)、[README 第 3 批安排](../../README.md#L50)、[D-174](../../DECISION.md#L501)、[D-189 / U-112](../../DECISION.md#L619)、[D-190 分层先例](../../DECISION.md#L631)、[实施安排](../../README.md#实施安排)、[宿主代理技术裁定](../../DECISION.md#宿主代理技术裁定)与[技术方案](../../TECHNICAL.md#开题覆盖对账)。来源编号沿用开题快照与[开题纳入范围](../../INTAKE.md#纳入范围与验收)，未重新拉取外部反馈。
 
-- 当前状态为 Batch 2 已按 [D-205](../../DECISION.md#d-205--batch-2-正式签收) 签收。[PR #175 已合入 develop](../b2/merge.md)，合并后 CI 通过，复盘已裁定，待 B2-R1 整改合入核验。**Batch 3 仅开批准备、尚未开批**，未授权澄清豁免、SPEC 或工单确认、正式实施。
+- 当前状态为 Batch 2 已按 [D-205](../../DECISION.md#d-205--batch-2-正式签收) 签收。[PR #175 已合入 develop](../b2/merge.md)，合并后 CI 通过，[B2-R1 整改及复盘](../b2/retro.md)已完成，Batch 2 已结批。**Batch 3 仅开批准备、尚未开批**，未授权澄清豁免、SPEC 或工单确认、正式实施。
 - 事实基线：核对工作树为 `2.2.3-wangyuncepu-integration`（本地 HEAD `a1be4869`，本文件撰写时工作区另有并行文档更新未提交）。版本事实源 [Workbench](../../../../../workbench/src-tauri/tauri.conf.json) 仍为 `2.2.2`、CLI 为 `0.3.2`（目标 `2.2.3` / `0.4.0` / Serve Protocol 4，见[版本边界](../../README.md#版本边界)）。Batch 1 仍为 `incomplete`、未签收（D-189 / U-112）。完整安装版与主开发手测尚无 2.2.3 Preview 实测。
 
 ## 07 与 08 边界

@@ -23,3 +23,13 @@
 | [Documentation](https://github.com/Wifabric/AISC/actions/runs/53254376305) | 文档 | 1/1 成功 |
 
 核验结果为 PASS，4 条工作流、9 个作业全部成功。未触发 Windows NSIS 安装包或发布任务。完整安装版和主开发手测仍归 Preview，T07 完整矩阵归发布前。合入后按 [S5 复盘](retro.md)逐项裁定，结果以[批次步骤](steps.txt)为准。
+
+## B2-R1 整改合入
+
+[PR #193](https://github.com/Wifabric/AISC/pull/193) 承载 [B2-R1 测试整改](evidence/B2-R1/README.md)和复盘记录。提交 `40747f795fee4a29d5aacfc1b77abd5833522fb3` 相比集成全量门禁提交 `275a865b` 仅补文档，文档范围门禁 `392c3d5519b5` 通过。
+
+1. PR 的 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/53260637258) 3 项及 [Documentation](https://github.com/Wifabric/AISC/actions/runs/53260637273) 1 项全部成功。[前端日志](https://github.com/Wifabric/AISC/actions/runs/53260637258/job/164938619389)实见三段命令和新首屏通过标记。合入前核对 head、base、可合并状态、审查及讨论，未见阻断。按[授权](../../DECISION.md#d-208--b2-r3-步骤记录与复验移交)限定预期 head 合入 develop。
+2. 2027-01-02（UTC+8）[合并提交 67e10168](https://github.com/Wifabric/AISC/commit/67e10168f290e325df7789b161a84b19abe171ed) 的两个父提交依次为 `8ee13135`、`40747f79`。GitHub 回读 merged，Git 核对合并树 `7de80bef7723aabf39dafd90cb90a6835a8e8de9` 与 PR head 一致，`git diff --exit-code 40747f79 67e10168` 返回 0。
+3. 针对 `67e10168` 的 push 事件复核 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/53261099671) 3 项、[Documentation](https://github.com/Wifabric/AISC/actions/runs/53261099668) 1 项和 [Linux/macOS 打包](https://github.com/Wifabric/AISC/actions/runs/53261099676) 2 项，全部成功。[合并后前端日志](https://github.com/Wifabric/AISC/actions/runs/53261099671/job/164940080086)再次确认执行了 `resumeView.mjs` 并输出 `New PTY first output visible, split peer intact`。本次变更未命中独立 CLI sidecar 工作流的触发路径，不计入结果。
+
+工单工作树已归档退役，保留分支。合并后结批记录按仓库规则写回集成分支。未构建 Windows 安装候选，未发布或开启下一批。

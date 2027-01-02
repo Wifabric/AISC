@@ -1071,3 +1071,5 @@ D-44 至 D-52 技术方案收束，以下为后续实施和验收要求。[原�
 [B2-R3](batches/b2/retro.md#b2-r3--分开记录历史失败和当前步骤) 已在独立迭代仓 skill-iteration/version-cycle/verification.md 追加下一轮输入，本地提交 `c089fee`，12 项检查通过。仅登记有效步骤与历史证据的区分、模板示例和回归建议。未修改或发布技能。三项裁定完毕，按 D-206 执行本批唯一必修项 B2-R1，按 D-207 保留任务 08 的后续自动化要求。
 
 主开发另行授权「A，允许新建整改 PR，CI 全绿且无阻断后合入 develop，再核验合并后 CI 并写回结批记录」。限 B2-R1 与复盘记录，未授权发布、打标签或启动 Batch 3。
+
+2027-01-02 · 执行结果见 [B2-R1 红绿对照](batches/b2/evidence/B2-R1/README.md)、[PR #193 合入及 CI 核验](batches/b2/merge.md#b2-r1-整改合入)与[复盘写回](batches/b2/retro.md)。按既有授权完成 Batch 2 结批，未启动 Batch 3，未进入 Preview。
