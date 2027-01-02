@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 const CHANNEL: &str = "本机工作区通道不可用，已阻止外网访问。";
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceIdentity {
     pub workspace_key: String,
@@ -29,6 +29,8 @@ impl WorkspaceIdentity {
 
 struct Listener {
     identity: WorkspaceIdentity,
+    lease: Uuid,
+    delivered: bool,
     port: u16,
     key: String,
 }
@@ -67,6 +69,7 @@ impl Channels {
 /// serialize it into runtime state, a Serve result or a diagnostic event.
 pub(crate) struct WorkspaceChannel {
     core: Arc<Core>,
+    lease: Uuid,
     port: u16,
 }
 
@@ -86,12 +89,15 @@ impl HostOutlet {
             let Ok(udp) = UdpSocket::bind(loopback(port)) else { continue };
             let mut key = [0; 16];
             getrandom::fill(&mut key).map_err(|_| CHANNEL)?;
-            channels.0.push(Listener { identity, port, key: STANDARD.encode(key) });
+            let lease = Uuid::new_v4();
+            channels.0.push(Listener {
+                identity, lease, delivered: false, port, key: STANDARD.encode(key),
+            });
             drop((tcp, udp));
             channels.apply(&core)?;
             if channels.0.last().unwrap().owned(core.pid()) && self.check().is_ok() {
                 drop(channels);
-                return Ok(WorkspaceChannel { core, port });
+                return Ok(WorkspaceChannel { core, lease, port });
             }
             identity = channels.0.pop().unwrap().identity;
             channels.apply(&core)?;
@@ -105,6 +111,9 @@ fn accept(listener: &TcpListener, timeout: Duration) -> Option<TcpStream> {
     while Instant::now() < deadline {
         match listener.accept() {
             Ok((socket, _)) => {
+                // Winsock inherits the nonblocking listener mode. This connection
+                // still needs to wait for the client's reply after HTTP CONNECT.
+                socket.set_nonblocking(false).ok()?;
                 let bound = Some(Duration::from_secs(2));
                 socket.set_read_timeout(bound).ok()?;
                 socket.set_write_timeout(bound).ok()?;
@@ -136,9 +145,21 @@ impl WorkspaceChannel {
     pub(crate) fn activate(
         &self, deliver: impl FnOnce(&[u8]) -> std::io::Result<()>,
     ) -> Result<(), String> {
-        let channels = self.core.channels.lock().map_err(|_| BLOCKED)?;
-        let channel = channels.0.iter().find(|c| c.port == self.port).ok_or(BLOCKED)?;
-        if !self.core.running() { return Err(BLOCKED.into()); }
+        let mut channels = self.core.channels.lock().map_err(|_| BLOCKED)?;
+        let channel = channels.0.iter_mut().find(|c| c.lease == self.lease).ok_or(BLOCKED)?;
+        if channel.delivered || !self.core.running() { return Err(BLOCKED.into()); }
+        channel.delivered = true;
+        let result = self.deliver_once(channel, deliver);
+        drop(channels);
+        if result.is_err() {
+            self.release(None)?;
+        }
+        result
+    }
+
+    fn deliver_once(
+        &self, channel: &Listener, deliver: impl FnOnce(&[u8]) -> std::io::Result<()>,
+    ) -> Result<(), String> {
         let nonce = Uuid::new_v4().simple().to_string();
         let health = self.core.receiver.local_addr().map_err(|_| CHANNEL)?.port();
         let grant = json!({
@@ -159,18 +180,42 @@ impl WorkspaceChannel {
     }
 
     pub(crate) fn port(&self) -> u16 { self.port }
+
+    /// Acknowledgement to the trusted lifecycle owner, never to a workspace.
+    pub(crate) fn revoke(&self, identity: &WorkspaceIdentity) -> Result<(), String> {
+        self.release(Some(identity))
+    }
+
+    fn release(&self, expected: Option<&WorkspaceIdentity>) -> Result<(), String> {
+        let Ok(mut channels) = self.core.channels.lock() else {
+            self.core.stop();
+            return Err(BLOCKED.into());
+        };
+        // A late Drop or duplicate stop must never act on a recycled port.
+        let Some(index) = channels.0.iter().position(|c| c.lease == self.lease) else {
+            return Ok(());
+        };
+        if expected.is_some_and(|id| *id != channels.0[index].identity) {
+            return Err(CHANNEL.into());
+        }
+        channels.0.remove(index);
+        if self.core.running() {
+            channels.apply(&self.core)?;
+            if windows::owned_udp(self.port, self.core.pid())
+                || TcpStream::connect_timeout(&loopback(self.port).into(), Duration::from_millis(200))
+                    .is_ok_and(|s| windows::owned_peer(&s, self.core.pid()))
+            {
+                self.core.stop();
+                return Err(CHANNEL.into());
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Drop for WorkspaceChannel {
     fn drop(&mut self) {
-        let Ok(mut channels) = self.core.channels.lock() else {
-            self.core.stop();
-            return;
-        };
-        channels.0.retain(|c| c.port != self.port);
-        if self.core.running() {
-            let _ = channels.apply(&self.core);
-        }
+        let _ = self.release(None);
     }
 }
 
@@ -233,8 +278,8 @@ mod tests {
         let addr = loopback(channel.port());
         let mut input = runtime.stdin.take().unwrap();
         let sent = channel.activate(|bytes| input.write_all(bytes));
-        drop(input);
         if let Err(e) = sent {
+            drop(input);
             let _ = runtime.wait();
             panic!("{e}");
         }
@@ -246,6 +291,11 @@ mod tests {
         assert_eq!(&mark, b"test");
         socket.write_all(b"pass").unwrap();
         drop(socket);
+        request.clear();
+        reader.read_line(&mut request).unwrap();
+        channel.revoke(&serde_json::from_str(&request).unwrap()).unwrap();
+        input.write_all(b"OK\n").unwrap();
+        drop(input);
         assert!(runtime.wait().unwrap().success());
         assert_eq!(upstream.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         drop(channel);
@@ -255,3 +305,6 @@ mod tests {
         eprintln!("selected=1 extra=0 released=tcp+udp");
     }
 }
+
+#[cfg(test)]
+mod identity_tests;

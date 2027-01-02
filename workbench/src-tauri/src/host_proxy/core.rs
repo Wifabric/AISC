@@ -147,6 +147,9 @@ impl Core {
         Ok(proxy.basic_auth("aisc", &self.http.secret))
     }
 
+    #[cfg(all(windows, test))]
+    pub(super) fn control_port(&self) -> u16 { self.control.addr.port() }
+
     pub(super) fn pid(&self) -> u32 {
         self.child.lock().unwrap().id()
     }

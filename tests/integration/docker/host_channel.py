@@ -8,7 +8,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 from aisc.adapters.docker_ import RealDockerExecutor
-from aisc.application.runtime import remove_runtime, start_runtime
+from aisc.application.runtime import HostRuntimeAuthority, remove_runtime, start_runtime
 from aisc.domain.models import CliError
 
 
@@ -84,10 +84,15 @@ def run(root):
         report("private_delivery=true")
         return True
 
+    def revoke(identity):
+        print(json.dumps(identity), flush=True)
+        return sys.stdin.buffer.readline(8) == b"OK\n"
+
+    authority = HostRuntimeAuthority(authorize, revoke)
     try:
         result = start_runtime(
             runtime_id, str(workspace), image, "host_proxy", "temporary", "workbench", engine,
-            registry_root=registry, mount_docker_sock=False, _authorize_host=authorize,
+            registry_root=registry, mount_docker_sock=False, _host_authority=authority,
         )
     except CliError as exc:
         report("start_failed=" + str(exc.error_code))
@@ -114,7 +119,7 @@ with socket.create_connection(('192.0.2.2', 8080), timeout=8) as conn:
             raise SystemExit(1)
         report("transparent_tcp=true")
     finally:
-        removed = remove_runtime(runtime_id, engine, registry, force=True)
+        removed = remove_runtime(runtime_id, engine, registry, force=True, _host_authority=authority)
         assert removed.state == "not_found"
         check = engine.run_captured(
             ["ps", "-aq", "--filter", "label=io.aisc.runtime-id=" + runtime_id], timeout=8

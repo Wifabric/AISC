@@ -25,6 +25,7 @@ from aisc.adapters.container_registry import (
     register,
 )
 from aisc.application.runtime import (
+    HostRuntimeAuthority,
     _READY_COLD_TIMEOUT,
     _READY_DEFAULT_TIMEOUT,
     _registry_has_history,
@@ -1114,12 +1115,16 @@ class HostEngine(RuntimeFakeExecutor):
         if argv[0] == "run":
             self.create_args = argv
             super().run_captured(argv)
-            self.containers[container_name_for(RID_A)]["container_id"] = "b" * 64
-            return ProcessResult(stdout="b" * 64, stderr="", exit_code=0)
+            cid = ("b" * 64 if self._next == 1 else f"{self._next:064x}")
+            self.containers[container_name_for(RID_A)]["container_id"] = cid
+            return ProcessResult(stdout=cid, stderr="", exit_code=0)
         if argv[0] == "exec":
             assert self.authorized
             argv = ["exec", self._name(argv[1]), *argv[2:]]
         return super().run_captured(argv, timeout=timeout)
+
+    def stop_container(self, name, timeout=10):
+        return super().stop_container(self._name(name), timeout)
 
     def inspect_container(self, name):
         result = super().inspect_container(name)
@@ -1143,7 +1148,7 @@ def test_new_local_workspace_waits_for_authenticated_channel_before_normal_ready
 
     result = start_runtime(
         RID_A, str(ws), "test:local", "host_proxy", "temporary", "workbench", engine,
-        mount_docker_sock=False, _authorize_host=approve, ready_timeout=0.5,
+        mount_docker_sock=False, _host_authority=HostRuntimeAuthority(approve, lambda _: True), ready_timeout=0.5,
         registry_root=tmp_path / "registry",
     )
     assert result.ready and result.config["network"] == "host_proxy"
@@ -1169,7 +1174,7 @@ def test_workbench_denial_never_returns_ordinary_ready_or_private_failure(tmp_pa
     with pytest.raises(CliError) as exc:
         start_runtime(RID_A, str(ws), "test:local", "host_proxy", "temporary", "workbench",
                       engine, registry_root=tmp_path / "registry", mount_docker_sock=False,
-                      _authorize_host=deny, ready_timeout=0.1)
+                      _host_authority=HostRuntimeAuthority(deny, lambda _: True), ready_timeout=0.1)
     assert "private-marker" not in exc.value.message and "loopback" in exc.value.message
     assert engine.removed == [container_name_for(RID_A)]
     assert not list_containers_readonly(tmp_path / "registry")
@@ -1194,7 +1199,7 @@ def test_workbench_never_delivers_to_a_changed_container(tmp_path, monkeypatch):
     with pytest.raises(CliError):
         start_runtime(RID_A, str(ws), "test:local", "host_proxy", "temporary", "workbench",
                       engine, registry_root=tmp_path / "registry", mount_docker_sock=False,
-                      _authorize_host=deliveries.append, ready_timeout=0.1)
+                      _host_authority=HostRuntimeAuthority(deliveries.append, lambda _: True), ready_timeout=0.1)
     assert not deliveries and not engine.containers
 
 
