@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -57,6 +56,12 @@ print("config_sha256", hashlib.sha256(config.read_bytes()).hexdigest(), flush=Tr
 
 class Receiver(http.server.BaseHTTPRequestHandler):
     count = 0
+    health_count = 0
+
+    def do_HEAD(self):
+        Receiver.health_count += 1
+        self.send_response(204)
+        self.end_headers()
 
     def do_GET(self):
         Receiver.count += 1
@@ -71,18 +76,36 @@ with http.server.HTTPServer(("127.0.0.1", 0), Receiver) as receiver:
     threading.Thread(target=receiver.serve_forever, daemon=True).start()
     with subprocess.Popen(cmd, stdout=subprocess.DEVNULL) as core:
         try:
+            url = f"http://127.0.0.1:{receiver.server_port}/"
+            # 先直连验证合成接收方，再经代理独立探活。业务 GET 只发送一次。
+            check = http.client.HTTPConnection("127.0.0.1", receiver.server_port, timeout=2)
+            check.request("HEAD", "/ready")
+            assert check.getresponse().status == 204 and Receiver.health_count == 1
+            check.close()
+            failures = 0
             for _ in range(200):
                 assert core.poll() is None
+                check = http.client.HTTPConnection("127.0.0.1", 7890, timeout=2)
                 try:
-                    with socket.create_connection(("127.0.0.1", 7890), timeout=1):
+                    check.request("HEAD", url + "ready")
+                    status = check.getresponse().status
+                    if status == 204 and Receiver.health_count > 1:
                         break
+                    print("health status", status)
+                    failures += 1
                 except ConnectionRefusedError:
-                    time.sleep(.1)
+                    pass
+                finally:
+                    check.close()
+                time.sleep(.1)
+            else:
+                raise RuntimeError("代理未就绪")
             conn = http.client.HTTPConnection("127.0.0.1", 7890, timeout=5)
-            conn.request("GET", f"http://127.0.0.1:{receiver.server_port}/")
-            assert conn.getresponse().status == 204 and Receiver.count == 1
+            conn.request("GET", url)
+            status = conn.getresponse().status
+            print("mixed-port", status, "receives", Receiver.count, "health failures", failures)
+            assert status == 204 and Receiver.count == 1
             conn.close()
-            print("mixed-port=204 receives=1")
         finally:
             core.terminate()
             core.wait(timeout=10)
