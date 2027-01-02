@@ -36,6 +36,9 @@ const mockIpc = vi.hoisted(() => ({
   targetSet: vi.fn(),
   appCheckUpdate: vi.fn(),
   checkHostProxyResources: vi.fn(),
+  hostProxyStatus: vi.fn().mockResolvedValue({ phase: "disabled" }),
+  enableHostProxy: vi.fn(),
+  disableHostProxy: vi.fn(),
   appDownloadUpdate: vi.fn(),
   appInstallUpdate: vi.fn(),
   lowSpecStatus: vi.fn().mockResolvedValue({ totalRam: 16 * 1024 ** 3, lowSpec: false }),
@@ -92,6 +95,24 @@ it("shows repair guidance for missing host resources and lets users check again 
   expect(wrapper.text()).toContain("v1.19.36");
   expect(wrapper.text()).not.toContain(i18n.global.t("settings.about.proxyRepair"));
   expect(mockIpc.appCheckUpdate).not.toHaveBeenCalled();
+  wrapper.unmount();
+});
+
+it("shows a blocked host proxy until the user explicitly disables it", async () => {
+  await useSettingsStore().load();
+  mockIpc.enableHostProxy.mockResolvedValueOnce({ phase: "blocked", reason: "未选择出站" });
+  mockIpc.disableHostProxy.mockResolvedValueOnce({ phase: "disabled" });
+  const wrapper = mount(SettingsForm, { global: { plugins: [i18n] } });
+  await wrapper.findAll(".nav-item")[6]!.trigger("click");
+  await flushPromises();
+  expect(mockIpc.enableHostProxy).not.toHaveBeenCalled();
+  await wrapper.get('[data-testid="enable-host-proxy"]').trigger("click");
+  await flushPromises();
+  expect(wrapper.text()).toContain("未选择出站");
+  await wrapper.get('[data-testid="disable-host-proxy"]').trigger("click");
+  await flushPromises();
+  expect(mockIpc.disableHostProxy).toHaveBeenCalledOnce();
+  expect(wrapper.text()).not.toContain("未选择出站");
   wrapper.unmount();
 });
 

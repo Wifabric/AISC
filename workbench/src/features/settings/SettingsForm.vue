@@ -172,6 +172,29 @@ const visibleGroups = computed<SettingsGroup[]>(() => {
   if (!searching.value) return [activeGroup.value];
   return GROUPS.filter(groupMatches);
 });
+const hostProxy = ref<Awaited<ReturnType<typeof store.hostProxyStatus>> | null>(null);
+const proxyBusy = ref(false);
+let latestProxyRead = 0;
+async function controlProxy(action: "hostProxyStatus" | "enableHostProxy" | "disableHostProxy") {
+  if (proxyBusy.value) return;
+  const request = ++latestProxyRead;
+  proxyBusy.value = action !== "hostProxyStatus";
+  try {
+    const status = await store[action]();
+    if (!disposed && request === latestProxyRead) hostProxy.value = status;
+  } catch {
+    if (request === latestProxyRead) hostProxy.value = null;
+  } finally {
+    if (request === latestProxyRead) proxyBusy.value = false;
+  }
+}
+watch(() => visibleGroups.value.includes("about"), (visible, _, cleanup) => {
+  if (!supportsInstaller || !visible) return;
+  const refresh = () => void controlProxy("hostProxyStatus");
+  refresh();
+  const timer = window.setInterval(refresh, 3000);
+  cleanup(() => window.clearInterval(timer));
+});
 function pickGroup(group: SettingsGroup): void {
   activeGroup.value = group;
   query.value = ""; // picking a nav entry always leaves search mode
@@ -978,6 +1001,24 @@ async function reopenOnboarding() {
             </button>
           </div>
           <template v-if="supportsInstaller">
+            <div class="field">
+              <span class="label">{{ t("settings.proxy.name") }}</span>
+              <span role="status">
+                {{ t(`settings.proxy.${hostProxy?.phase ?? "unknown"}`) }}
+                {{ hostProxy?.phase === "ready" ? hostProxy.version : "" }}
+              </span>
+              <button v-if="hostProxy?.phase === 'disabled' || hostProxy?.phase === 'blocked'"
+                      type="button" data-testid="enable-host-proxy" :disabled="proxyBusy"
+                      @click="controlProxy('enableHostProxy')">
+                {{ t("settings.proxy.enable") }}
+              </button>
+              <button v-if="hostProxy?.phase === 'ready' || hostProxy?.phase === 'blocked'"
+                      type="button" data-testid="disable-host-proxy" :disabled="proxyBusy"
+                      @click="controlProxy('disableHostProxy')">
+                {{ t("settings.proxy.disable") }}
+              </button>
+            </div>
+            <p v-if="hostProxy?.reason" class="err-text" role="alert">{{ hostProxy.reason }}</p>
             <div class="field">
               <button type="button" data-testid="check-host-proxy" :disabled="proxyChecking" @click="checkHostProxy">
                 {{ t(proxyChecking ? "settings.about.checking" : "settings.about.proxyCheck") }}

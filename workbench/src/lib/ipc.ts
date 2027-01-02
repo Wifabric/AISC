@@ -1190,6 +1190,15 @@ export interface UpdateDownloadResult {
 }
 
 export const checkHostProxyResources = () => invoke<string>("check_host_proxy_resources");
+export interface HostProxyStatus {
+  phase: "disabled" | "starting" | "ready" | "blocked" | "stopping";
+  generation: number;
+  version: string | null;
+  reason: string | null;
+}
+export const hostProxyStatus = () => invoke<HostProxyStatus>("host_proxy_status");
+export const enableHostProxy = () => invoke<HostProxyStatus>("enable_host_proxy");
+export const disableHostProxy = () => invoke<HostProxyStatus>("disable_host_proxy");
 export const appCheckUpdate = () => invoke<UpdateInfo>("app_check_update");
 
 /** Progress events ride the `update://progress` Tauri event. */

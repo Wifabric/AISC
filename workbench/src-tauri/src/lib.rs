@@ -21,6 +21,7 @@ pub mod error;
 pub mod history;
 pub mod host_mcp;
 pub mod host_proxy_resources;
+pub mod host_proxy;
 pub mod identity;
 pub mod installer;
 pub mod lease;
@@ -139,6 +140,7 @@ pub fn run(cli_arg: Option<String>) {
     let cli_arg_state = CliArg(std::sync::Arc::new(std::sync::Mutex::new(cli_arg)));
     tauri::Builder::default()
         .manage(WatcherState::default())
+        .manage(host_proxy::HostProxy::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -157,6 +159,9 @@ pub fn run(cli_arg: Option<String>) {
         .manage(tunnel::TunnelRegistry::default())
         .invoke_handler(tauri::generate_handler![
             host_proxy_resources::check_host_proxy_resources,
+            host_proxy::host_proxy_status,
+            host_proxy::enable_host_proxy,
+            host_proxy::disable_host_proxy,
             cli_discover,
             cli_pin,
             cli_clear_pin,
@@ -417,6 +422,8 @@ pub fn run(cli_arg: Option<String>) {
         .expect("error while building tauri application")
         .run(|_app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                use tauri::Manager;
+                _app.state::<host_proxy::HostProxy>().disable();
                 // 2.1.11 r6: statics never Drop — without an explicit drain
                 // the pooled resident serve children (local `aisc serve`,
                 // especially) outlive the process as orphans.
