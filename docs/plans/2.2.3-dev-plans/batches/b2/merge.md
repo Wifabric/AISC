@@ -22,4 +22,4 @@
 | [CLI sidecar build](https://github.com/Wifabric/AISC/actions/runs/53254376368) | Linux x64、macOS arm64、Windows x64 | 3/3 成功 |
 | [Documentation](https://github.com/Wifabric/AISC/actions/runs/53254376305) | 文档 | 1/1 成功 |
 
-核验结果为 PASS，4 条工作流、9 个作业全部成功。未触发 Windows NSIS 安装包或发布任务。完整安装版和主开发手测仍归 Preview，T07 完整矩阵归发布前。合入后按 S5 复盘逐项裁定，结果以[批次步骤](steps.txt)为准。
+核验结果为 PASS，4 条工作流、9 个作业全部成功。未触发 Windows NSIS 安装包或发布任务。完整安装版和主开发手测仍归 Preview，T07 完整矩阵归发布前。合入后按 [S5 复盘](retro.md)逐项裁定，结果以[批次步骤](steps.txt)为准。
