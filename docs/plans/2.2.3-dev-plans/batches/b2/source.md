@@ -86,3 +86,7 @@ pwsh -NoProfile -File scripts/agent-gates.ps1
 | 类型、依赖与文档 | vue-tsc 通过，依赖 616/616，892 份 Markdown、2,987 个本地链接、678 个片段通过。保留已有 i18n 孤立键与 jsdom Canvas 提示 |
 
 本地 `.tools/gates/835f65bfb42e/gate.log` SHA-256 为 `add02b9fd5c902c5f9b8921002712e154698b2f985b88d6e6d0f8a8fcf6224c9`。门禁与 [T16 单独实跑的四组入口](evidence/T16/README.md#2027-01-02-windows-复验)输入摘要均为 `78d5d3f5bcfe9e24df398378a9eda803f0f6272428fce597e0ccd94d4d694dae`。同一提交的 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/52935306217) 三项和 [Documentation](https://github.com/Wifabric/AISC/actions/runs/52935306215) 一项均成功。此记录对应补写文档前的源码，完整安装版和发布前完整矩阵未执行。
+
+## 2027-01-02 · B2-R1 增量验证
+
+[修复前后的完整命令对照与门禁](evidence/B2-R1/README.md)已验证新增用例失败会传递至命令退出码。

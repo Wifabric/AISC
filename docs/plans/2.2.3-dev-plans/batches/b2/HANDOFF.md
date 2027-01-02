@@ -1,10 +1,10 @@
-# Batch 2 · wangyuncepu 实施交接（已正式签收，暂缓合并）
+# Batch 2 · wangyuncepu 实施交接（已正式签收，已合入 develop）
 
 2026-12-28 · [规格 #176](https://github.com/Wifabric/AISC/issues/176) · [工单图](TICKETS.md) · [集成 PR #175](https://github.com/Wifabric/AISC/pull/175)
 
-集成分支 2.2.3-wangyuncepu-integration。开发基点和双线审查起点均为 d9baf1ce。16 张工单集成到 336f9f96，修复前 Windows 验证提交 7c99d587，Windows 全量门禁 771f1c8b52fe。完整安装版及主开发手测按 D-190 归 Preview。**Batch 2 已按 [D-205](../../DECISION.md#d-205--batch-2-正式签收) 由用户／验收负责人正式签收（非 wangyuncepu 本人签字或 GitHub 审批），暂缓 PR 合并（未合入 develop）。** U-115 按 [D-204](../../DECISION.md#d-204--u-115-修复裁定与-linux-复验) 局部修复后，2026-12-31 本地已快进 6c11e5dc，Linux 全量门禁 PASS，T16 两原入口集成复验 PASS（18+4），U-115 本地技术阻断解除，见 [source.md](source.md) 与 [T16 README](evidence/T16/README.md)；远端 a1be4869 的 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/52930195870) 与 [Documentation](https://github.com/Wifabric/AISC/actions/runs/52930195855) 经 gh 核对 4 jobs 全部 success。T07 完整矩阵未跑，Preview 与发布前矩阵边界不变。历史 T16 与 T07 continuity-timeout FAIL 保留，Batch 1 延期未签收不变。Batch 3 仅开批准备、未开批。
+集成分支 2.2.3-wangyuncepu-integration。开发基点和双线审查起点均为 d9baf1ce。16 张工单集成到 336f9f96，修复前 Windows 验证提交 7c99d587，Windows 全量门禁 771f1c8b52fe。完整安装版及主开发手测按 D-190 归 Preview。**Batch 2 已按 [D-205](../../DECISION.md#d-205--batch-2-正式签收) 由用户／验收负责人正式签收（非 wangyuncepu 本人签字或 GitHub 审批），[PR #175 已合入 develop](merge.md)。** U-115 按 [D-204](../../DECISION.md#d-204--u-115-修复裁定与-linux-复验) 局部修复后，2026-12-31 本地已快进 6c11e5dc，Linux 全量门禁 PASS，T16 两原入口集成复验 PASS（18+4），U-115 本地技术阻断解除，见 [source.md](source.md) 与 [T16 README](evidence/T16/README.md)；远端 a1be4869 的 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/52930195870) 与 [Documentation](https://github.com/Wifabric/AISC/actions/runs/52930195855) 经 gh 核对 4 jobs 全部 success。T07 完整矩阵未跑，Preview 与发布前矩阵边界不变。历史 T16 与 T07 continuity-timeout FAIL 保留，Batch 1 延期未签收不变。Batch 3 仅开批准备、未开批。
 
-2027-01-02 · [逐项验收](acceptance.md)。修复提交 `6c11e5dc`，Windows 验证提交 `e2eafc46`，全量门禁 `835f65bfb42e` 通过。两个 T16 原入口、身份交换和暂停隔离对照均通过。此次仅补证，合入仍暂缓。
+2027-01-02 · [逐项验收](acceptance.md)。修复提交 `6c11e5dc`，Windows 验证提交 `e2eafc46`，全量门禁 `835f65bfb42e` 通过。两个 T16 原入口、身份交换和暂停隔离对照均通过。随后合入 8ee13135，合并后 9 个作业全部通过。
 
 | 工单及证据 | 主实现 | 范围门禁 | 开发侧实测和边界 |
 |---|---|---|---|
@@ -23,9 +23,11 @@
 | [T13](evidence/T13/README.md) | ab2eb14c | 4a63f0408a25 | 独立滚动探针覆盖双渲染五阶段与六组负对照。无头 Chromium 无法证明硬件 GPU。 |
 | [T14](evidence/T14/README.md) | af9a0954 | eb32f416f593 | DOM 6 组、WebGL 7 组恢复及两轮 Linux PTY。首轮门禁中 3 个登录用例超时，保留判据并发降至 3 后通过。 |
 | [T15](evidence/T15/README.md) | c501cf27 | 194317539228 | 双端 F08–F12，Linux PTY 逐行核对 4 万行中文及 0、7、130。保留末屏覆盖重连后非零退出，普通退出规则未改。 |
-| [T16](evidence/T16/README.md) | df5237f2 | 1aa70739464f | 旧业务 FAIL（原位重连遗漏新首屏）保留。按 D-204 修复后 6c11e5dc 集成复验两原入口 PASS（18+4），[Windows 复验](evidence/T16/README.md#2027-01-02-windows-复验)同样通过，U-115 阻断解除；Batch 2 已按 D-205 由用户／验收负责人正式签收，暂缓合并。 |
+| [T16](evidence/T16/README.md) | df5237f2 | 1aa70739464f | 旧业务 FAIL（原位重连遗漏新首屏）保留。按 D-204 修复后 6c11e5dc 集成复验两原入口 PASS（18+4），[Windows 复验](evidence/T16/README.md#2027-01-02-windows-复验)同样通过，U-115 阻断解除；Batch 2 已按 D-205 由用户／验收负责人正式签收，已合入。 |
 
 ## 交叉核验
+
+[复盘整改 B2-R1](evidence/B2-R1/README.md) 单独交接。原 PR #175 合入后只补测试接线及相应记录，未调整产品行为。
 
 - [T03 与 T15 的 CI 复验](evidence/CI/README.md) · 10cbae04 的 [Linux 与 Chromium 首测失败](https://github.com/Wifabric/AISC/actions/runs/52294202699)。18c02cee 补齐 MCP 测试库，退场动画期间按标签身份选择目标，保留产品行为及原时限。[891f8398 复验](https://github.com/Wifabric/AISC/actions/runs/52297067426) 三项通过。
 - 共享协议继续使用 4。按 D-200 核验 providerIsolation、providerSwitch、conversationInput 和 conversationPaging，保留旧字段。T02 兼容 U-114 主题调用。T03 按 D-203 修正可证实归属的派生副本。
