@@ -1127,3 +1127,9 @@ decision|D-210|batch|2.2.3|主开发|b3 plan 07 08|沿用原方案，全部纳�
 按 [父规格 #194](https://github.com/Wifabric/AISC/issues/194) 确认 [T01–T16](batches/b3/TICKETS.md) 和 20 条直接依赖，沿用 D-212 分层与 D-213 契约。授权发布这 16 张子工单并建立原生父子和阻塞关系，完成实施前检查。未授权正式派工、推送分支、安装、故障注入或发布版本。
 
 执行结果见[实施前检查](batches/b3/PRECHECK.md)。子工单 #195–#210 已发布并逐张回读，父规格 #194 的子工单集合和 20 条直接阻塞关系均与确认版相符。无前置项为 T01、T02，未派工。
+
+### D-215 · Batch 3 路径 B 实施与同步
+
+2027-01-02 · 主开发原话「选 B，严格按照 version-cycle 继续 AISC 2.2.3 Batch 3，使用 `/implement-spec` 正式实施全部 16 张工单，授权本批快进推送集成分支并创建草稿 PR，不合入 develop、不打标签、不发布。完整安装版验收集中到 Preview 阶段，故障注入另行授权。」
+
+依 [D-214 工单图](batches/b3/TICKETS.md) 和 [实施前检查](batches/b3/PRECHECK.md)，在 `2.2.3-wangyuncepu-integration` 上依次合入工单，确认推送后再派发依赖项。PR 保持草稿。D-212 入口与 D-213 协议约束不变。未授予任何故障注入、安装或来宾操作权限。

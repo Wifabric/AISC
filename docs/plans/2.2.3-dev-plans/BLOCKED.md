@@ -2,7 +2,7 @@
 
 2027-01-02 · [U-116](DECISION.md#u-116--batch-3-开批指令与单项记录) 记录主开发开批指令。按 [07、08 清单](batches/b3/INTAKE.md)和[独立步骤](batches/b3/steps.txt)核对逐项答复。首次检查停在 07。D-209 两项豁免及纳入已逐条核对，U-116 解决。D-210 的 `b3 plan 07 08` 裁定校验通过，D-211 已选 Matt。尚未授权实施。
 
-[D-212](DECISION.md#d-212--batch-3-测试入口和验收分层) 确认两组测试入口。[D-213](DECISION.md#d-213--batch-3-规格和宿主转发共享契约) 已确认 [SPEC](batches/b3/SPEC.md) 和 U-117。已发布并回读[父规格 #194](https://github.com/Wifabric/AISC/issues/194)。[D-214](DECISION.md#d-214--batch-3-工单及实施前检查) 确认的[16 张子工单](batches/b3/TICKETS.md)及 20 条直接依赖已发布并回读。[实施前检查](batches/b3/PRECHECK.md)完成，待 S4 实施指令。T01、T02 无工单前置，尚未派工。开发侧代理 P01–P06 与 Preview V07 均未执行。
+[D-212](DECISION.md#d-212--batch-3-测试入口和验收分层) 确认两组测试入口。[D-213](DECISION.md#d-213--batch-3-规格和宿主转发共享契约) 已确认 [SPEC](batches/b3/SPEC.md) 和 U-117。已发布并回读[父规格 #194](https://github.com/Wifabric/AISC/issues/194)。[D-214](DECISION.md#d-214--batch-3-工单及实施前检查) 确认的[16 张子工单](batches/b3/TICKETS.md)及 20 条直接依赖已发布并回读。[实施前检查](batches/b3/PRECHECK.md)完成，D-215 已授权路径 B 正式实施，首批为 T01、T02。开发侧代理 P01–P06 与 Preview V07 均未执行。
 
 ## b2 · 已结批
 
