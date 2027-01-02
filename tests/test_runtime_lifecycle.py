@@ -1152,6 +1152,9 @@ def test_new_local_workspace_waits_for_authenticated_channel_before_normal_ready
     args = engine.create_args
     assert engine._arg_after(args, "--entrypoint") == "/usr/local/bin/aisc-workspace-forward"
     assert "--cap-add=NET_ADMIN" in args and "/dev/net/tun" in args
+    assert engine._arg_after(args, "--dns") == "127.0.0.1"
+    assert args.count("--dns") == 1
+    assert engine._arg_after(args, "--sysctl") == "net.ipv6.conf.all.disable_ipv6=0"
     assert not any("/var/run/docker.sock" in a or "/etc/mihomo" in a for a in args)
 
 

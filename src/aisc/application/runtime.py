@@ -1396,8 +1396,12 @@ def start_runtime(
                 toolchain_storage = "host_bind"
             if host:
                 # Old images must fail at exec, before their ordinary entrypoint.
+                # The forwarding core owns DNS inside this network namespace.
+                # No secondary resolver or Docker/host search suffix.
                 argv.extend(["--entrypoint", _HOST_ENTRY, "--pull=never",
                              "--cap-add=NET_ADMIN", "--device", "/dev/net/tun",
+                             "--dns", "127.0.0.1", "--dns-search", ".",
+                             "--sysctl", "net.ipv6.conf.all.disable_ipv6=0",
                              "--tmpfs", "/run/aisc-forward:mode=0700"])
             if network == "proxy":
                 argv.extend(["--cap-add=NET_ADMIN", "--device", "/dev/net/tun"])

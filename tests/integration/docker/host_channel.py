@@ -70,7 +70,7 @@ def run(root):
         )
         if result.exit_code != 0:
             logs = engine.run_captured(["logs", cid], timeout=4)
-            for stage in ("guard", "grant", "gateway", "core", "loopback"):
+            for stage in ("guard", "grant", "gateway", "core", "loopback", "resolver"):
                 if "AISC workspace forwarding blocked at " + stage in logs.stderr:
                     report("blocked=" + stage)
             return False
@@ -104,7 +104,7 @@ for name in list(os.environ):
         del os.environ[name]
 with socket.create_connection(('192.0.2.2', 8080), timeout=8) as conn:
     conn.sendall(b'test')
-    assert conn.recv(4, socket.MSG_WAITALL) == b'pass'
+    assert conn.makefile("rb").read(4) == b'pass'
 """
         sent = engine.run_captured(
             ["exec", result.container_id, "/usr/bin/python3", "-I", "-c", code], timeout=12
@@ -113,6 +113,8 @@ with socket.create_connection(('192.0.2.2', 8080), timeout=8) as conn:
             report("business_failed")
             raise SystemExit(1)
         report("transparent_tcp=true")
+        if os.getenv("AISC_TEST_CHANNEL_DUAL_STACK") == "1":
+            dual_stack(engine, result.container_id)
     finally:
         removed = remove_runtime(runtime_id, engine, registry, force=True)
         assert removed.state == "not_found"
@@ -121,6 +123,41 @@ with socket.create_connection(('192.0.2.2', 8080), timeout=8) as conn:
         )
         assert check.exit_code == 0 and not check.stdout.strip()
         report("container_removed=true")
+
+
+def dual_stack(engine, cid):
+    """Run in the same container as the TCP probe. Report only fixed stages."""
+    code = """import os, socket
+assert not os.path.exists('/var/run/docker.sock')
+for name in list(os.environ):
+    if name.lower().endswith('_proxy'):
+        del os.environ[name]
+assert [line.split()[1] for line in open('/etc/resolv.conf')
+        if line.startswith('nameserver ')] == ['127.0.0.1']
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as conn:
+    conn.settimeout(6)
+    conn.sendto(b'echo', ('192.0.2.3', 8080))
+    assert conn.recvfrom(512) == (b'pong', ('192.0.2.3', 8080))
+print('udp', flush=True)
+assert socket.gethostbyname('probe.test.') == '192.0.2.42'
+print('dns', flush=True)
+with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as conn:
+    conn.settimeout(6)
+    conn.connect(('2001:db8::2', 8080))
+    conn.sendall(b'ipv6')
+    assert conn.makefile("rb").read(4) == b'pass'
+print('ipv6', flush=True)
+"""
+    sent = engine.run_captured(
+        ["exec", "-e", "RES_OPTIONS=attempts:1 timeout:6", cid, "/usr/bin/python3", "-I", "-c", code],
+        timeout=24,
+    )
+    for stage in ("udp", "dns", "ipv6"):
+        if stage not in sent.stdout.splitlines():
+            report("delivery_failed=" + stage)
+            raise SystemExit(1)
+        report("transparent_" + stage + "=true")
+    assert sent.exit_code == 0
 
 
 if __name__ == "__main__":

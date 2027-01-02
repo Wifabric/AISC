@@ -105,6 +105,9 @@ fn accept(listener: &TcpListener, timeout: Duration) -> Option<TcpStream> {
     while Instant::now() < deadline {
         match listener.accept() {
             Ok((socket, _)) => {
+                // Winsock inherits the nonblocking listener mode. This connection
+                // still needs to wait for the client's reply after HTTP CONNECT.
+                socket.set_nonblocking(false).ok()?;
                 let bound = Some(Duration::from_secs(2));
                 socket.set_read_timeout(bound).ok()?;
                 socket.set_write_timeout(bound).ok()?;
@@ -144,7 +147,7 @@ impl WorkspaceChannel {
         let grant = json!({
             "port": self.port, "key": channel.key,
             "runtime_id": channel.identity.runtime_id, "workspace_key": channel.identity.workspace_key,
-            "health": health, "nonce": nonce,
+            "health": health, "nonce": nonce, "resolver": self.core.resolver,
         });
         deliver(format!("{grant}\n").as_bytes()).map_err(|_| CHANNEL)?;
         let deadline = Instant::now() + Duration::from_secs(18);
