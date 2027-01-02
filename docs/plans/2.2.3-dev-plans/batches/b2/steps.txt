@@ -44,5 +44,6 @@ implement-spec|docs/plans/2.2.3-dev-plans/batches/b2/HANDOFF.md|b2 D-199 路径 
 # code-review|docs/plans/2.2.3-dev-plans/batches/b2/review.md|FAIL 三轮修正复核，U-115 未裁
 source-test|docs/plans/2.2.3-dev-plans/batches/b2/source.md|PASS 6c11e5dc Linux 全量门禁 PASS，T16 两原入口集成复验 PASS（18+4）；远端 a1be4869 Workbench CI 与 Documentation 4 jobs success，Windows e2eafc46 全量 835f65bfb42e、T16 两入口与两对照 PASS
 code-review|docs/plans/2.2.3-dev-plans/batches/b2/review.md|PASS U-115 R6 与 S01 双线复核通过，历史 FAIL 保留
-HANDOFF|docs/plans/2.2.3-dev-plans/batches/b2/HANDOFF.md|PASS D-205 用户／验收负责人正式签收 Batch 2（非 wangyuncepu 本人签字或 GitHub 审批），暂缓合并，B3 仅准备未开批
+HANDOFF|docs/plans/2.2.3-dev-plans/batches/b2/HANDOFF.md|PASS D-205 用户／验收负责人正式签收 Batch 2（非 wangyuncepu 本人签字或 GitHub 审批），签收时暂缓合并，B3 仅准备未开批
 acceptance|docs/plans/2.2.3-dev-plans/batches/b2/acceptance.md|PASS D-205 开发侧 T01 至 T16 已签收，完整安装版与主开发手测留 Preview
+merge|docs/plans/2.2.3-dev-plans/batches/b2/merge.md|PASS PR #175 合入 develop 8ee13135，文件树与 d23bbd00 相同，合并后 CI 4 条工作流共 9 个作业全部成功
