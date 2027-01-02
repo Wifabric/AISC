@@ -74,7 +74,13 @@ impl Core {
         let receiver = TcpListener::bind(loopback(0)).map_err(|_| DATA)?;
         receiver.set_nonblocking(true).map_err(|_| DATA)?;
         let port = receiver.local_addr().map_err(|_| DATA)?.port();
-        // Only the synthetic HEAD to this exact local destination can use DIRECT.
+        // Only the reserved health target can use DIRECT in production.
+        let mut rules = vec![format!("AND,((IP-CIDR,127.0.0.1/32,no-resolve),(DST-PORT,{port})),DIRECT")];
+        #[cfg(test)]
+        if let Some(target) = outbound.direct_target {
+            rules.push(format!("AND,((IP-CIDR,{}/32,no-resolve),(DST-PORT,{})),DIRECT", target.ip(), target.port()));
+        }
+        rules.push("MATCH,selected".to_owned());
         let config = json!({
             "mode": "rule", "allow-lan": false, "port": http.addr.port(),
             "external-controller": control.addr.to_string(), "secret": control.secret,
@@ -83,7 +89,7 @@ impl Core {
             "tun": {"enable": false}, "dns": {"enable": false},
             "proxies": [{"type": "http", "name": "selected", "server": outbound.http.ip().to_string(),
                         "port": outbound.http.port()}],
-            "rules": [format!("AND,((IP-CIDR,127.0.0.1/32,no-resolve),(DST-PORT,{port})),DIRECT"), "MATCH,selected"]
+            "rules": rules
         });
         let child = Command::new(resources.executable)
             .current_dir(home.path()).env_clear()

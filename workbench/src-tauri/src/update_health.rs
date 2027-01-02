@@ -16,6 +16,7 @@ pub enum UpdateRoute {
 pub enum UpdateTransport {
     Direct,
     SystemProxy,
+    HostProxy,
 }
 #[derive(Debug, Clone, Copy)]
 pub enum UpdateOutcome {
@@ -91,6 +92,7 @@ fn append_attempt(
         transport: match transport {
             UpdateTransport::Direct => "direct",
             UpdateTransport::SystemProxy => "system-proxy",
+            UpdateTransport::HostProxy => "host-proxy",
         },
         status,
         latency_ms: millis(latency),

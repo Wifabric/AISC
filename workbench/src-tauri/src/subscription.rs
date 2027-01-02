@@ -8,8 +8,8 @@
 //! 103.14.76.98): source hardened beyond that — every stack including
 //! clash-verge itself and Chrome dies (its own logs show all three update
 //! stages failing), while the same airport's domain-fronted endpoint
-//! (plain HTTP) passes every stack. On download failure the caller falls
-//! back to the Python transport, then the UI's paste-import path.
+//! (plain HTTP) passes every stack. Only unmanaged downloads may fall
+//! back to the Python transport.
 //!
 //! This module downloads with the clash-family UA, captures the
 //! `subscription-userinfo` header, then hands body+header to the CLI's
@@ -29,6 +29,7 @@ use serde_json::Value;
 
 use crate::cli::run_control_input_target;
 use crate::error::WorkbenchError;
+use crate::host_proxy::{HostOutlet, HostProxy};
 
 /// The clash-family UA the whole subscription plane already uses — providers
 /// gate payload format on it.
@@ -106,41 +107,58 @@ pub(crate) fn system_http_proxy() -> Option<String> {
     None
 }
 
-/// Flatten an error with its cause chain — reqwest's top-level message alone
-/// ("error sending request for url …") hides whether the failure is proxy
-/// connect, TLS, or read.
-fn err_chain(e: &dyn std::error::Error) -> String {
-    let mut s = e.to_string();
-    let mut src = std::error::Error::source(e);
-    while let Some(x) = src {
-        s.push_str(&format!(": {x}"));
-        src = std::error::Error::source(x);
-    }
-    s
+fn subscription_error(message: impl Into<String>) -> WorkbenchError {
+    let message = message.into();
+    let mut err = WorkbenchError::usage(&message);
+    err.message = message;
+    err
 }
 
-/// Download the subscription (30s timeout, one retry on transient failures).
+/// Only Ok(None) authorizes Python to perform a network fetch. A managed
+/// download may call the local store-downloaded command, never urllib.
+pub(crate) async fn fetch(
+    proxy: &HostProxy,
+    url: Option<&str>,
+) -> Result<Option<DownloadedSubscription>, WorkbenchError> {
+    let outlet = proxy.outlet().map_err(subscription_error)?;
+    let result = match url.filter(|s| !s.trim().is_empty()) {
+        Some(url) => download(url, outlet.as_ref()).await,
+        None => Err("没有已保存的订阅地址，请先导入订阅链接。".into()),
+    };
+    match (outlet, result) {
+        (_, Ok(dl)) => Ok(Some(dl)),
+        (Some(_), Err(message)) => Err(subscription_error(message)),
+        (None, Err(_)) => {
+            if proxy.outlet().map_err(subscription_error)?.is_some() {
+                return Err(subscription_error("宿主代理已启用，请重新发起订阅请求。"));
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// Download the subscription (30s timeout, one retry only when unmanaged).
 /// `danger_accept_invalid_certs`: IP-hosted airports almost universally ship
 /// self-signed certs; the payload is node-list data persisted by the Python
 /// layer (documented tradeoff, mirrors clash-verge's lenient default).
-pub(crate) async fn download(url: &str) -> Result<DownloadedSubscription, String> {
+async fn download(url: &str, outlet: Option<&HostOutlet>) -> Result<DownloadedSubscription, String> {
     let mut builder = reqwest::Client::builder()
         .user_agent(SUBSCRIPTION_UA)
         .timeout(DOWNLOAD_TIMEOUT)
         .danger_accept_invalid_certs(true)
         .redirect(reqwest::redirect::Policy::limited(5));
-    if let Some(proxy_url) = system_http_proxy() {
-        match reqwest::Proxy::all(&proxy_url) {
-            Ok(proxy) => {
-                builder = builder.proxy(proxy);
-            }
-            Err(_) => {}
+    if let Some(outlet) = outlet {
+        builder = outlet.apply_with_redirects(builder, 5)?;
+    } else if let Some(proxy_url) = system_http_proxy() {
+        if let Ok(proxy) = reqwest::Proxy::all(&proxy_url) {
+            builder = builder.proxy(proxy);
         }
     }
-    let client = builder.build().map_err(|e| e.to_string())?;
+    let client = builder.build().map_err(|_| "无法初始化订阅下载。")?;
 
     let mut last_err = String::new();
-    for _attempt in 0..2 {
+    let attempts = if outlet.is_some() { 1 } else { 2 };
+    for _attempt in 0..attempts {
         match client.get(url).send().await {
             Ok(resp) => {
                 let status = resp.status().as_u16();
@@ -150,24 +168,24 @@ pub(crate) async fn download(url: &str) -> Result<DownloadedSubscription, String
                         .get("subscription-userinfo")
                         .and_then(|v| v.to_str().ok())
                         .map(|s| s.to_string());
-                    let body = resp.bytes().await.map_err(|e| e.to_string())?;
+                    let body = resp.bytes().await.map_err(|_| "通过宿主代理读取订阅内容失败。")?;
                     if body.is_empty() {
-                        return Err("subscription source returned an empty body".into());
+                        return Err("订阅源返回空内容。".into());
                     }
                     if body.len() > MAX_BODY_BYTES {
-                        return Err(format!("subscription body exceeds {} bytes", MAX_BODY_BYTES));
+                        return Err("订阅内容超过 10 MiB。".into());
                     }
                     return Ok(DownloadedSubscription {
                         body: body.to_vec(),
                         userinfo,
                     });
                 }
-                last_err = format!("HTTP {status}");
+                last_err = format!("通过宿主代理下载订阅时收到 HTTP {status}，请检查订阅地址和代理设置。");
                 if (400..500).contains(&status) {
                     break; // deterministic — no retry
                 }
             }
-            Err(e) => last_err = err_chain(&e),
+            Err(_) => last_err = "订阅下载失败，请检查宿主代理和订阅地址。".into(),
         }
     }
     Err(last_err)
@@ -202,14 +220,17 @@ pub(crate) async fn store_downloaded(
         Duration::from_secs(30),
         tokio_util::sync::CancellationToken::new(),
     )
-    .await?;
+    .await
+    .map_err(|mut error| {
+        // CLI stderr can contain snippets of the document being parsed.
+        error.technical_detail = None;
+        error
+    })?;
     if let Some(err) = env.errors.first() {
         let mut wb = WorkbenchError::map_aisc(&err.code);
-        if err.code.starts_with("AISC_ERR_NETWORK_SUBSCRIPTION_") {
-            wb.message = err.message.clone();
-            wb.retryable = false;
-        }
-        return Err(wb.with_detail(err.message.clone()));
+        wb.message = "订阅下载完成，但保存失败。请检查订阅内容和存储位置。".into();
+        wb.retryable = false;
+        return Err(wb);
     }
     Ok(env.data.unwrap_or(Value::Null))
 }
@@ -217,6 +238,21 @@ pub(crate) async fn store_downloaded(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn blocked_import_and_refresh_never_request_a_python_fetch() {
+        let proxy = crate::host_proxy::HostProxy::default();
+        proxy.enable();
+        for source in [Some("http://127.0.0.1:0/private-marker"), None] {
+            let Err(error) = fetch(&proxy, source).await else {
+                panic!("blocked subscriptions must stop before fallback");
+            };
+            assert!(error.message.contains("宿主代理"));
+            assert!(!serde_json::to_string(&error).unwrap().contains("private-marker"));
+        }
+        proxy.disable();
+        assert!(fetch(&proxy, None).await.unwrap().is_none());
+    }
 
     #[test]
     fn wininet_proxy_forms() {

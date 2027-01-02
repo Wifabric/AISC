@@ -14,8 +14,8 @@
 //! request. The picker ranks by (semver, final > preview, preview number).
 //! The payload is the Workbench NSIS ONLY (`AISC-Workbench-*-setup.exe`);
 //! the CLI rides inside it (pip is the other CLI channel).
-//! Transport: reqwest + system proxy (WinINET probe, subscription.rs
-//! pattern — same-stack reuse, no new deps).
+//! Transport: a single host outlet per operation while managed. Only
+//! unmanaged requests use the system proxy, direct and mirror strategies.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -24,13 +24,21 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tauri::Emitter;
+use tauri::Manager;
 
 use crate::error::WorkbenchError;
+use crate::host_proxy::{HostOutlet, HostProxy};
 use crate::update_health::{record_attempt, UpdateOutcome, UpdateRoute, UpdateTransport};
 
 const RELEASES_URL: &str = "https://api.github.com/repos/Wifabric/AISC/releases?per_page=30";
 const RELEASES_ATOM_URL: &str = "https://github.com/Wifabric/AISC/releases.atom";
 const UPDATE_ERROR_NETWORK: &str = "app.update/network";
+
+struct UpdateEndpoints<'a> {
+    atom: &'a str,
+    api: &'a str,
+    raw: &'a str,
+}
 
 fn update_error(message: impl Into<String>) -> WorkbenchError {
     WorkbenchError::usage(crate::error::redact(&message.into()))
@@ -63,11 +71,15 @@ pub fn normalize_version(v: &str) -> String {
     }
 }
 
-fn client_builder(proxy: Option<&str>) -> Result<reqwest::Client, WorkbenchError> {
-    let mut builder = reqwest::Client::builder()
+fn update_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .user_agent("aisc-workbench-selfupdate")
         .connect_timeout(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(60));
+        .read_timeout(Duration::from_secs(60))
+}
+
+fn client_builder(proxy: Option<&str>) -> Result<reqwest::Client, WorkbenchError> {
+    let mut builder = update_builder();
     if let Some(proxy) = proxy {
         let proxy = reqwest::Proxy::all(proxy)
             .map_err(|_| update_error("app.update/proxy: invalid system proxy configuration"))?;
@@ -97,16 +109,6 @@ fn update_clients() -> Result<Vec<(reqwest::Client, UpdateTransport)>, Workbench
     }
 }
 
-fn err_chain(error: &dyn std::error::Error) -> String {
-    let mut out = error.to_string();
-    let mut source = error.source();
-    while let Some(next) = source {
-        out.push_str(&format!(": {next}"));
-        source = next.source();
-    }
-    out
-}
-
 fn github_url_candidates(url: &str) -> Vec<String> {
     let mut candidates = vec![url.to_string()];
     if url.starts_with("https://api.github.com/") {
@@ -123,9 +125,22 @@ fn github_url_candidates(url: &str) -> Vec<String> {
 }
 
 async fn get_with_fallback(
+    outlet: Option<&HostOutlet>,
     url: &str,
-    headers: reqwest::header::HeaderMap,
 ) -> Result<reqwest::Response, WorkbenchError> {
+    let headers = gh_headers(url);
+    if let Some(outlet) = outlet {
+        let client = outlet.apply_with_redirects(update_builder(), 10)
+            .map_err(update_error)?
+            .build()
+            .map_err(|_| update_error("无法初始化宿主代理更新请求。"))?;
+        return get_candidates(
+            &[(client, UpdateTransport::HostProxy)],
+            &[url.to_owned()],
+            headers,
+            record_attempt,
+        ).await;
+    }
     let clients = update_clients()?;
     let candidates = github_url_candidates(url);
     get_candidates(&clients, &candidates, headers, record_attempt).await
@@ -151,9 +166,13 @@ async fn get_candidates(
             };
             for (client, transport) in clients {
                 let start = std::time::Instant::now();
+                let mut request_headers = headers.clone();
+                if index != 0 {
+                    request_headers.remove(reqwest::header::AUTHORIZATION);
+                }
                 let response = client
                     .get(candidate.as_str())
-                    .headers(headers.clone())
+                    .headers(request_headers)
                     .send()
                     .await;
                 let outcome = match &response {
@@ -165,23 +184,32 @@ async fn get_candidates(
                     Err(_) => UpdateOutcome::NetworkError,
                 };
                 observe(candidate, route, *transport, outcome, start.elapsed());
+                // Managed traffic has exactly one selected outlet. Even an
+                // HTTP error must not try a mirror, direct client or retry.
+                if matches!(transport, UpdateTransport::HostProxy) {
+                    return match response {
+                        Ok(response) if response.status().is_success() => Ok(response),
+                        Ok(response) => Err(update_error(format!(
+                            "{UPDATE_ERROR_NETWORK}: 宿主代理更新请求 HTTP {}", response.status().as_u16()
+                        ))),
+                        Err(_) => Err(update_error("宿主代理更新请求失败，请检查代理或重新选点。")),
+                    };
+                }
                 match response {
                     Ok(response) if response.status().is_success() => return Ok(response),
                     Ok(response) => {
                         let status = response.status();
                         errors.push(format!(
-                            "attempt {} {}: HTTP {}",
+                            "attempt {} {route:?}: HTTP {}",
                             attempt + 1,
-                            candidate,
-                            status
+                            status.as_u16()
                         ));
                         last_response = Some(response);
                     }
                     Err(e) => errors.push(format!(
-                        "attempt {} {}: {}",
+                        "attempt {} {route:?}: {}",
                         attempt + 1,
-                        candidate,
-                        err_chain(&e)
+                        if e.is_timeout() { "timeout" } else { "request failed" }
                     )),
                 }
             }
@@ -199,9 +227,13 @@ async fn get_candidates(
     )))
 }
 
-fn gh_headers() -> reqwest::header::HeaderMap {
+fn gh_headers(url: &str) -> reqwest::header::HeaderMap {
     let mut h = reqwest::header::HeaderMap::new();
     h.insert("Accept", "application/vnd.github+json".parse().unwrap());
+    if !url.starts_with("https://api.github.com/") && !url.starts_with("https://github.com/")
+        && !url.starts_with("https://raw.githubusercontent.com/") {
+        return h;
+    }
     if let Ok(token) = std::env::var("AISC_GH_API_TOKEN") {
         if !token.is_empty() {
             if let Ok(v) = format!("Bearer {token}").parse() {
@@ -417,10 +449,13 @@ fn local_cli_version() -> Option<String> {
     cli_version_from_envelope(&output.stdout)
 }
 
-async fn bundled_cli_version(latest_tag: &str) -> Result<String, WorkbenchError> {
-    let url =
-        format!("https://raw.githubusercontent.com/Wifabric/AISC/v{latest_tag}/src/aisc/VERSION");
-    let response = get_with_fallback(&url, gh_headers()).await?;
+async fn bundled_cli_version(
+    outlet: Option<&HostOutlet>,
+    raw: &str,
+    latest_tag: &str,
+) -> Result<String, WorkbenchError> {
+    let url = format!("{raw}/v{latest_tag}/src/aisc/VERSION");
+    let response = get_with_fallback(outlet, &url).await?;
     if !response.status().is_success() {
         return Err(update_error(format!(
             "{UPDATE_ERROR_NETWORK}: bundled CLI HTTP {}",
@@ -430,7 +465,7 @@ async fn bundled_cli_version(latest_tag: &str) -> Result<String, WorkbenchError>
     let text = response
         .text()
         .await
-        .map_err(|e| update_error(format!("{UPDATE_ERROR_NETWORK}: bundled CLI body: {e}")))?;
+        .map_err(|_| update_error(format!("{UPDATE_ERROR_NETWORK}: bundled CLI body unavailable")))?;
     let version = text.trim().to_string();
     if version.is_empty() {
         return Err(update_error(format!(
@@ -440,30 +475,42 @@ async fn bundled_cli_version(latest_tag: &str) -> Result<String, WorkbenchError>
     Ok(version)
 }
 
-/// Check for a newer FINAL release. Network failures degrade to a
-/// note-carrying UpdateInfo (a check must never crash the menu), except
-/// when a hard error object is needed by tests.
+/// Managed failures return immediately. Unmanaged checks retain API fallback.
 #[tauri::command]
 pub async fn app_check_update(app: AppHandle) -> Result<UpdateInfo, WorkbenchError> {
-    let current = current_version(&app);
-    let cli_current = local_cli_version();
+    let proxy = app.state::<HostProxy>();
+    check_update(&proxy, current_version(&app), local_cli_version(), UpdateEndpoints {
+        atom: RELEASES_ATOM_URL,
+        api: RELEASES_URL,
+        raw: "https://raw.githubusercontent.com/Wifabric/AISC",
+    }).await
+}
+
+async fn check_update(
+    proxy: &HostProxy,
+    current: String,
+    cli_current: Option<String>,
+    endpoints: UpdateEndpoints<'_>,
+) -> Result<UpdateInfo, WorkbenchError> {
+    let outlet = proxy.outlet().map_err(update_error)?;
 
     // GitHub's unauthenticated API has a 60/hour limit and field users have
     // already hit HTTP 403. The Atom feed is public, current, and not subject
     // to that core quota; use it first and keep the API as fallback only.
-    let atom_candidate = match get_with_fallback(RELEASES_ATOM_URL, gh_headers()).await {
-        Ok(response) if response.status().is_success() => response
-            .text()
-            .await
-            .ok()
-            .and_then(|xml| pick_latest_atom(&xml)),
+    let atom_candidate = match get_with_fallback(outlet.as_ref(), endpoints.atom).await {
+        Ok(response) if response.status().is_success() => match response.text().await {
+            Ok(xml) => pick_latest_atom(&xml),
+            Err(_) if outlet.is_some() => return Err(update_error("通过宿主代理读取更新信息失败。")),
+            Err(_) => None,
+        },
+        Err(error) if outlet.is_some() => return Err(error),
         _ => None,
     };
 
-    let releases = if atom_candidate.is_some() {
+    let releases = if atom_candidate.is_some() || outlet.is_some() {
         None
     } else {
-        match get_with_fallback(RELEASES_URL, gh_headers()).await {
+        match get_with_fallback(None, endpoints.api).await {
             Ok(response) if response.status().is_success() => match response.text().await {
                 Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
                     Ok(body) => Some(body),
@@ -534,14 +581,7 @@ pub async fn app_check_update(app: AppHandle) -> Result<UpdateInfo, WorkbenchErr
         }
     };
 
-    let picked = if let Some(candidate) = atom_candidate {
-        Some(candidate)
-    } else {
-        let Some(body) = releases else {
-            unreachable!("releases is Some on the only fallthrough path");
-        };
-        pick_latest(&body)
-    };
+    let picked = atom_candidate.or_else(|| releases.as_ref().and_then(pick_latest));
     let Some((latest, setup, sha, page)) = picked else {
         return Ok(UpdateInfo {
             current,
@@ -557,7 +597,7 @@ pub async fn app_check_update(app: AppHandle) -> Result<UpdateInfo, WorkbenchErr
         });
     };
 
-    let cli_latest = match bundled_cli_version(&latest).await {
+    let cli_latest = match bundled_cli_version(outlet.as_ref(), endpoints.raw, &latest).await {
         Ok(version) => Some(version),
         Err(e) => {
             let version = e.technical_detail.unwrap_or_default();
@@ -835,7 +875,7 @@ async fn stage_update_response(
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| update_error(format!("{UPDATE_ERROR_NETWORK}: {e}")))?
+        .map_err(|_| update_error(format!("{UPDATE_ERROR_NETWORK}: setup stream failed")))?
     {
         hasher.update(&chunk);
         staging
@@ -886,33 +926,8 @@ pub async fn app_download_update(
     target_version: String,
     request_id: Option<String>,
 ) -> Result<DownloadResult, WorkbenchError> {
-    let sidecar = get_with_fallback(&sha256_url, gh_headers()).await?;
-    if !sidecar.status().is_success() {
-        return Err(update_error(format!(
-            "{UPDATE_ERROR_NETWORK}: sha256 sidecar HTTP {}",
-            sidecar.status()
-        )));
-    }
-    let sidecar_text = sidecar
-        .text()
-        .await
-        .map_err(|e| update_error(format!("{UPDATE_ERROR_NETWORK}: {e}")))?;
-    let expected = sidecar_text
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(update_error("sha256 sidecar malformed"));
-    }
-
-    let resp = get_with_fallback(&setup_url, gh_headers()).await?;
-    if !resp.status().is_success() {
-        return Err(update_error(format!(
-            "{UPDATE_ERROR_NETWORK}: setup download HTTP {}",
-            resp.status()
-        )));
-    }
+    let proxy = app.state::<HostProxy>();
+    let (resp, expected) = fetch_update(&proxy, &setup_url, &sha256_url).await?;
     let dest = staging_path(&app, &target_version);
     let result = stage_update_response(
         resp,
@@ -928,6 +943,42 @@ pub async fn app_download_update(
         return Err(update_error(format!("update receipt write failed: {e}")));
     }
     Ok(result)
+}
+
+async fn fetch_update(
+    proxy: &HostProxy,
+    setup_url: &str,
+    sha256_url: &str,
+) -> Result<(reqwest::Response, String), WorkbenchError> {
+    let outlet = proxy.outlet().map_err(update_error)?;
+    let sidecar = get_with_fallback(outlet.as_ref(), sha256_url).await?;
+    if !sidecar.status().is_success() {
+        return Err(update_error(format!(
+            "{UPDATE_ERROR_NETWORK}: sha256 sidecar HTTP {}",
+            sidecar.status()
+        )));
+    }
+    let sidecar_text = sidecar
+        .text()
+        .await
+        .map_err(|_| update_error(format!("{UPDATE_ERROR_NETWORK}: sha256 sidecar unavailable")))?;
+    let expected = sidecar_text
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(update_error("sha256 sidecar malformed"));
+    }
+
+    let resp = get_with_fallback(outlet.as_ref(), setup_url).await?;
+    if !resp.status().is_success() {
+        return Err(update_error(format!(
+            "{UPDATE_ERROR_NETWORK}: setup download HTTP {}",
+            resp.status()
+        )));
+    }
+    Ok((resp, expected))
 }
 
 /// Injectable launch sequence. Errors retain the app, including shell/UAC
@@ -1097,6 +1148,9 @@ mod sha2_compatible {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    mod managed;
+
     #[test]
     fn invalid_configured_proxy_is_rejected_instead_of_mislabeled() {
         assert!(super::client_builder(Some("http://[")).is_err());
@@ -1692,6 +1746,23 @@ mod tests {
             }
         });
         format!("http://{address}/asset")
+    }
+
+    #[tokio::test]
+    async fn managed_update_stops_after_first_response_without_mirror_or_retry() {
+        let origin = observed_endpoint(403, 1, Duration::ZERO).await;
+        let mirror = observed_endpoint(200, 1, Duration::ZERO).await;
+        let mut observations = Vec::new();
+        let result = get_candidates(
+            &[(client_builder(None).unwrap(), UpdateTransport::HostProxy)],
+            &[origin, mirror],
+            Default::default(),
+            |_, route, transport, outcome, _| observations.push((route, transport, outcome)),
+        ).await;
+        assert!(result.is_err());
+        assert!(matches!(observations.as_slice(), [
+            (UpdateRoute::Direct, UpdateTransport::HostProxy, UpdateOutcome::HttpError(403))
+        ]));
     }
 
     #[tokio::test]

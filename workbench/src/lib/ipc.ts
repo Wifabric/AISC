@@ -1277,7 +1277,7 @@ export interface UpdateHealthObservation {
   scope: string;
   endpoint: string;
   route: "direct" | "mirror";
-  transport: "direct" | "system-proxy";
+  transport: "direct" | "system-proxy" | "host-proxy";
   status: string;
   latencyMs: number;
   errorCode: string | null;
