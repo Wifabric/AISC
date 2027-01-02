@@ -945,7 +945,8 @@ impl WindowRuntimes {
         let mut entries = self.0.lock().unwrap_or_else(|p| p.into_inner());
         entries.retain(|(label, peer, t)| label != window || !same_machine(peer, cli) || t.runtime_id != rid);
         entries.push((window.into(), cli.clone(), ShutdownTarget {
-            workspace: workspace.into(), runtime_id: rid.into(), retention: default_retention(),
+            workspace: crate::data_root::strip_verbatim(workspace),
+            runtime_id: rid.into(), retention: default_retention(),
         }));
     }
 
@@ -965,7 +966,9 @@ impl WindowRuntimes {
                 same_machine(cli, peer) && t.runtime_id == target.runtime_id) {
                 if let Some(t) = explicit { prior.retention = t.retention.clone(); }
             } else {
-                result.push((cli.clone(), explicit.unwrap_or(target).clone()));
+                let mut pinned = target.clone();
+                if let Some(t) = explicit { pinned.retention = t.retention.clone(); }
+                result.push((cli.clone(), pinned));
             }
         }
         result
@@ -1620,6 +1623,38 @@ mod tests {
     }
 
     // --- runtime-lifecycle-ux Stage 2: structured shutdown (02 §4) ---------
+
+    #[test]
+    fn review_followup_exit_matches_verbatim_drives_and_unc_without_conflating_roots() {
+        let local = crate::cli::CliTarget::Local("test.exe".into());
+        let owned = WindowRuntimes::default();
+        let key = crate::target::workspace_target_key;
+        for (rid, raw, canonical) in [
+            ("drive", "c:/work/p", r"\\?\C:\work\p"),
+            ("unc", r"\\server\share\p", r"\\?\UNC\server\share\p"),
+        ] {
+            owned.record("second", &local, raw, rid);
+            owned.record("second", &local, canonical, rid);
+            owned.record("first", &local, canonical, rid);
+            let request = ShutdownRequest {
+                reason: "tray_exit".into(), workspaces: vec![ShutdownTarget {
+                    workspace: raw.into(), runtime_id: rid.into(), retention: "keep_stopped".into(),
+                }],
+            };
+            let targets = owned.confirmed_exit("first", &request);
+            let target = targets.iter().find(|(_, t)| t.runtime_id == rid).unwrap();
+            assert_eq!(key(&target.1.workspace), key(raw));
+            assert_eq!(target.1.retention, "keep_stopped");
+            let other = owned.confirmed_exit("third", &request);
+            let other = other.iter().find(|(_, t)| t.runtime_id == rid).unwrap();
+            assert_eq!(key(&other.1.workspace), key(raw));
+            assert!(!other.1.workspace.starts_with(r"\\?\"));
+        }
+        assert_ne!(key(r"\\server\share\p"), key("/server/share/p"));
+        assert_ne!(key(r"\\server\share\p"), key(r"\\other\share\p"));
+        assert_ne!(key(r"C:\work\p"), key(r"D:\work\p"));
+        assert_ne!(key("/work/p"), key("/work/P"));
+    }
 
     #[test]
     fn confirmed_exit_collects_other_windows_once_per_machine_and_runtime() {

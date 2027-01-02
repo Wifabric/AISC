@@ -221,24 +221,33 @@ impl Recovery {
                 self.publish(proxy);
             } else if entry.retry.as_ref().and_then(|r| r.due).is_some_and(|due| now >= due) {
                 entry.retry.as_mut().unwrap().attempt += 1;
-                self.renew(proxy, index);
+                self.renew(proxy, index, proxy.outlet().ok().flatten());
             }
         }
     }
 
-    fn renew(&mut self, proxy: &HostProxy, index: usize) {
+    fn renew(&mut self, proxy: &HostProxy, index: usize, outlet: Option<HostOutlet>) {
         self.publish(proxy);
         let entry = &mut self.workspaces[index];
-        let channel = proxy.outlet().ok().flatten().and_then(|outlet| {
-            entry.owner.renew(&entry.id, &outlet).ok().filter(|c| c.matches(&entry.id, &outlet))
+        let result = outlet.ok_or_else(|| BLOCKED.to_string()).and_then(|outlet| {
+            let channel = entry.owner.renew(&entry.id, &outlet)?;
+            if !channel.matches(&entry.id, &outlet) { return Err(BLOCKED.into()); }
+            Ok(channel)
         });
-        if let Some(channel) = channel {
-            entry.channel = Some(channel);
-            entry.retry = None;
-        } else {
-            let retry = entry.retry.as_mut().unwrap();
-            retry.cause = "identity";
-            retry.failed(Instant::now());
+        match result {
+            Ok(channel) => {
+                entry.channel = Some(channel);
+                entry.retry = None;
+            }
+            Err(reason) => {
+                let retry = entry.retry.as_mut().unwrap();
+                retry.cause = if reason == super::workspace::LOOPBACK_INCOMPATIBLE {
+                    "loopback"
+                } else {
+                    "identity"
+                };
+                retry.failed(Instant::now());
+            }
         }
         self.publish(proxy);
     }
@@ -250,7 +259,7 @@ impl Recovery {
                 let mut retry = Retry::new("core", Instant::now());
                 retry.attempt = attempt;
                 entry.retry = Some(retry);
-                self.renew(proxy, index);
+                self.renew(proxy, index, proxy.outlet().ok().flatten());
             }
         }
     }
@@ -355,6 +364,34 @@ mod tests {
         }
         proxy.shutdown().unwrap();
         assert!(proxy.status().impact.is_none());
+    }
+
+    #[test]
+    fn review_followup_recovery_publishes_loopback_without_exposing_other_errors() {
+        struct Failed(&'static str);
+        impl RuntimeOwner for Failed {
+            fn renew(&self, _: &WorkspaceIdentity, _: &HostOutlet) -> Result<WorkspaceChannel, String> {
+                Err(self.0.into())
+            }
+        }
+        for (reason, expected) in [
+            (super::super::workspace::LOOPBACK_INCOMPATIBLE, "loopback"),
+            ("private-marker", "identity"),
+        ] {
+            let proxy = HostProxy::default();
+            let mut recovery = Recovery::default();
+            let id = WorkspaceIdentity {
+                workspace_key: "a".repeat(64), runtime_id: uuid::Uuid::new_v4().to_string(),
+                container_id: "b".repeat(64),
+            };
+            recovery.associate(id, None, Arc::new(Failed(reason))).unwrap();
+            recovery.workspaces[0].retry = Some(Retry::new("authentication", Instant::now()));
+            let outlet = HostOutlet { owner: Arc::downgrade(&proxy.0), generation: 0 };
+            recovery.renew(&proxy, 0, Some(outlet));
+            let status = proxy.status();
+            assert_eq!(status.recovery[0].cause, expected);
+            assert!(!serde_json::to_string(&status).unwrap().contains("private-marker"));
+        }
     }
 
     #[test]

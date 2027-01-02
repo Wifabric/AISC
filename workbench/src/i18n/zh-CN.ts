@@ -945,6 +945,7 @@ export const zhCN = {
   "settings.proxy.core": "核心中断",
   "settings.proxy.port": "入口端口不可用",
   "settings.proxy.authentication": "通道认证失效",
+  "settings.proxy.loopback": "Docker 无法通过回环地址完成工作区通道认证，当前环境不兼容。",
   "settings.proxy.identity": "工作区授权失败",
   "settings.proxy.reconnecting": "重连中，已阻止外网请求",
   "settings.proxy.exhausted": "重试已耗尽，继续阻止外网请求",

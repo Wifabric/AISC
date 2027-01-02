@@ -945,6 +945,7 @@ export const enUS: Record<string, string> = {
   "settings.proxy.core": "Core disconnected",
   "settings.proxy.port": "Port unavailable",
   "settings.proxy.authentication": "Channel authentication lost",
+  "settings.proxy.loopback": "Docker cannot authenticate over loopback. This environment is incompatible.",
   "settings.proxy.identity": "Workspace authorization failed",
   "settings.proxy.reconnecting": "Reconnecting, external traffic blocked",
   "settings.proxy.exhausted": "Retries exhausted, external traffic blocked",

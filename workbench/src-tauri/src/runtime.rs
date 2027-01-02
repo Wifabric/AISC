@@ -1781,8 +1781,10 @@ pub async fn start_runtime(
     }
     // F2 (D-10): pin the host-exec cwd base to the workspace that just
     // started (host_mcp refuses exec while no workspace is active).
-    if let Some(state) = app.try_state::<std::sync::Arc<crate::host_mcp::HostMcpState>>() {
-        state.set_workspace(Some(std::path::PathBuf::from(&workspace)));
+    if !managed {
+        if let Some(state) = app.try_state::<std::sync::Arc<crate::host_mcp::HostMcpState>>() {
+            state.set_workspace(Some(std::path::PathBuf::from(&workspace)));
+        }
     }
     let data = env.data.unwrap_or(Value::Null);
     let started = serde_json::from_value::<RuntimeStartResult>(data)

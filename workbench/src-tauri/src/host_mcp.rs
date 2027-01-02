@@ -5,7 +5,8 @@
 //! through `http://host.docker.internal:<port>/mcp` (channel proven by the
 //! T-F2a PoC). Every defense is server-side:
 //!
-//! - **Token auth**: a random per-process token; requests without a matching
+//! - **Token auth**: managed launches have separate workspace grants.
+//!   Standalone launches retain the process token. Requests without a matching
 //!   `Authorization: Bearer` are refused. The token does travel into the
 //!   container (env injection, T-F2c) — the standing threat model accepts
 //!   "the container IS the highest-privilege subject"; the token's job is
@@ -61,9 +62,39 @@ pub struct HostMcpState {
     token: String,
     port: Mutex<Option<u16>>,
     workspace: Mutex<Option<PathBuf>>,
+    managed: Mutex<std::collections::HashMap<String, PathBuf>>,
     whitelist: Mutex<Vec<HostToolEntry>>,
     cancel: CancellationToken,
     permits: Semaphore,
+}
+
+/// Only the verified runtime owner holds this lease. Losing the proxy
+/// channel does not revoke local control. Retiring the owner does.
+#[cfg(windows)]
+pub(crate) struct ManagedControl {
+    state: std::sync::Arc<HostMcpState>,
+    token: String,
+    path: PathBuf,
+    identity: crate::host_proxy::workspace::WorkspaceIdentity,
+}
+
+#[cfg(windows)]
+impl ManagedControl {
+    pub(crate) fn token(&self) -> &str { &self.token }
+
+    pub(crate) fn activate(&self, id: &crate::host_proxy::workspace::WorkspaceIdentity) -> bool {
+        if &self.identity != id || self.state.whitelist().is_empty() { return false; }
+        self.state.managed.lock().unwrap_or_else(|p| p.into_inner())
+            .insert(self.token.clone(), self.path.clone());
+        true
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ManagedControl {
+    fn drop(&mut self) {
+        self.state.managed.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.token);
+    }
 }
 
 impl Default for HostMcpState {
@@ -78,6 +109,7 @@ impl HostMcpState {
             token: uuid::Uuid::new_v4().simple().to_string(),
             port: Mutex::new(None),
             workspace: Mutex::new(None),
+            managed: Mutex::new(std::collections::HashMap::new()),
             whitelist: Mutex::new(Vec::new()),
             cancel: CancellationToken::new(),
             permits: Semaphore::new(MAX_CONCURRENT),
@@ -100,6 +132,34 @@ impl HostMcpState {
 
     pub fn workspace(&self) -> Option<PathBuf> {
         self.workspace.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn prepare_control(self: &std::sync::Arc<Self>, path: &Path,
+                                  id: &crate::host_proxy::workspace::WorkspaceIdentity) -> Option<ManagedControl> {
+        let canonical = std::fs::canonicalize(path).ok()?;
+        if !path.is_absolute() || !canonical.is_dir()
+            || crate::data_root::workspace_key_for(&canonical, None) != id.workspace_key {
+            return None;
+        }
+        Some(ManagedControl {
+            state: self.clone(), path: canonical, identity: id.clone(),
+            token: uuid::Uuid::new_v4().simple().to_string(),
+        })
+    }
+
+    fn accepts(&self, token: &str) -> bool {
+        token == self.token || self.managed.lock().unwrap_or_else(|p| p.into_inner()).contains_key(token)
+    }
+
+    fn workspace_for(&self, token: &str) -> Option<PathBuf> {
+        if token == self.token { return self.workspace(); }
+        self.managed.lock().unwrap_or_else(|p| p.into_inner()).get(token).cloned()
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn managed_workspaces(&self) -> Vec<PathBuf> {
+        self.managed.lock().unwrap().values().cloned().collect()
     }
 
     /// Replace the whitelist (called when settings load/save; empty = the
@@ -201,7 +261,7 @@ async fn handle_connection(
         (k == "token").then(|| v.to_string())
     }).unwrap_or_default();
     let mut content_length: usize = 0;
-    let mut auth_ok = false;
+    let mut bearer = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             let k = k.trim().to_ascii_lowercase();
@@ -209,7 +269,7 @@ async fn handle_connection(
             if k == "content-length" {
                 content_length = v.parse().unwrap_or(0);
             } else if k == "authorization" {
-                auth_ok = v == format!("Bearer {}", state.token);
+                bearer = v.strip_prefix("Bearer ");
             }
         }
     }
@@ -218,7 +278,8 @@ async fn handle_connection(
         respond(&mut stream, 404, "{\"error\":\"not found\"}").await?;
         return Ok(());
     }
-    if !auth_ok && query_token != state.token {
+    let token = bearer.unwrap_or(&query_token);
+    if (!query_token.is_empty() && token != query_token) || !state.accepts(token) {
         respond(&mut stream, 401, "{\"error\":\"unauthorized\"}").await?;
         return Ok(());
     }
@@ -255,7 +316,7 @@ async fn handle_connection(
         return Ok(());
     }
 
-    let result = dispatch(&parsed, &state).await;
+    let result = dispatch(&parsed, &state, token).await;
     let payload = serde_json::to_string(&result.unwrap_or_else(|| json!({ "jsonrpc": "2.0", "id": parsed.get("id").cloned().unwrap_or(Value::Null), "result": {} })))
         .unwrap_or_else(|_| "{\"error\":\"encode\"}".to_string());
     respond(&mut stream, 200, &payload).await?;
@@ -264,7 +325,7 @@ async fn handle_connection(
 
 /// JSON-RPC method dispatch. Always answers a RESPONSE object (errors ride
 /// as JSON-RPC errors, never HTTP 5xx — the agent surfaces them as text).
-async fn dispatch(req: &Value, state: &std::sync::Arc<HostMcpState>) -> Option<Value> {
+async fn dispatch(req: &Value, state: &std::sync::Arc<HostMcpState>, token: &str) -> Option<Value> {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or_default();
     let params = req.get("params").cloned().unwrap_or(json!({}));
@@ -318,7 +379,7 @@ async fn dispatch(req: &Value, state: &std::sync::Arc<HostMcpState>) -> Option<V
                     (json!({ "content": [ { "type": "text", "text": r.to_string() } ], "isError": false }), false)
                 }
                 "host_exec" => {
-                    let r = host_exec(state, &args).await;
+                    let r = host_exec(state, &args, token).await;
                     // tool errors are CONTENT (isError) so the agent reads them
                     let is_err = r.get("isError").and_then(Value::as_bool).unwrap_or(false);
                     (json!({ "content": [ { "type": "text", "text": r.to_string() } ], "isError": is_err }), false)
@@ -346,7 +407,7 @@ fn host_tools_list(state: &std::sync::Arc<HostMcpState>) -> Value {
 
 /// Whitelist + preset + cwd containment + budgets. Never panics; every
 /// refusal is a structured JSON object the agent can read.
-async fn host_exec(state: &std::sync::Arc<HostMcpState>, args: &Value) -> Value {
+async fn host_exec(state: &std::sync::Arc<HostMcpState>, args: &Value, token: &str) -> Value {
     let program = args.get("program").and_then(Value::as_str).unwrap_or_default().to_string();
     let argv: Vec<String> = args.get("args").and_then(Value::as_array).map(|a| {
         a.iter().filter_map(|v| v.as_str().map(String::from)).collect()
@@ -379,7 +440,7 @@ async fn host_exec(state: &std::sync::Arc<HostMcpState>, args: &Value) -> Value 
     if let Some(err) = check_read_only(entry, &argv) {
         return json!({ "isError": true, "error": err });
     }
-    let Some(workspace) = state.workspace() else {
+    let Some(workspace) = state.workspace_for(token) else {
         return json!({ "isError": true, "error": "no active workspace on the host side" });
     };
     let cwd = match resolve_cwd(&workspace, &cwd_rel) {
@@ -392,6 +453,10 @@ async fn host_exec(state: &std::sync::Arc<HostMcpState>, args: &Value) -> Value 
         Ok(p) => p,
         Err(_) => return json!({ "isError": true, "error": "executor closed" }),
     };
+    // An owner may have been retired while this request waited in the queue.
+    if !state.accepts(token) {
+        return json!({ "isError": true, "error": "workspace authorization expired" });
+    }
     let started = std::time::Instant::now();
     let mut cmd = tokio::process::Command::new(&entry.program);
     cmd.args(&argv)
@@ -601,6 +666,43 @@ mod tests {
         assert!(resolve_cwd(base, "/abs").is_err());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn review_followup_managed_control_uses_its_own_workspace() {
+        let state = std::sync::Arc::new(HostMcpState::new());
+        state.set_whitelist(vec![entry("never-run", None)]);
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let id = |path: &Path, prefix: &str| crate::host_proxy::workspace::WorkspaceIdentity {
+            workspace_key: crate::data_root::workspace_key_for(path, None),
+            runtime_id: uuid::Uuid::new_v4().to_string(), container_id: prefix.repeat(64),
+        };
+        let one = id(a.path(), "a");
+        let two = id(b.path(), "b");
+        assert!(state.prepare_control(b.path(), &one).is_none());
+        let first = state.prepare_control(a.path(), &one).unwrap();
+        assert!(!state.accepts(first.token()));
+        assert!(!first.activate(&id(a.path(), "c")));
+        assert!(first.activate(&one));
+        let second = state.prepare_control(b.path(), &two).unwrap();
+        assert!(second.activate(&two));
+        assert!(first.token() != second.token() && first.token() != state.token);
+        assert_eq!(state.workspace_for(first.token()), Some(a.path().canonicalize().unwrap()));
+        assert_eq!(state.workspace_for(second.token()), Some(b.path().canonicalize().unwrap()));
+        assert!(state.workspace().is_none());
+        let pending = state.prepare_control(a.path(), &one).unwrap();
+        let cancelled = pending.token().to_owned();
+        drop(pending);
+        assert!(!state.accepts(&cancelled));
+        assert_eq!(state.managed_workspaces().len(), 2);
+        let revoked = first.token().to_owned();
+        drop(first);
+        state.set_workspace(Some(a.path().into()));
+        assert!(!state.accepts(&revoked) && state.workspace_for(&revoked).is_none());
+        assert_eq!(state.workspace_for(second.token()), Some(b.path().canonicalize().unwrap()));
+        assert_eq!(state.workspace_for(&state.token), Some(a.path().into()));
+    }
+
     #[test]
     fn header_end_finder() {
         assert_eq!(find_header_end(b"POST /mcp HTTP/1.1\r\nA: b\r\n\r\nbody"), Some(24));
@@ -612,12 +714,12 @@ mod tests {
         let state = std::sync::Arc::new(HostMcpState::new());
         let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
                            "params": { "protocolVersion": "2025-03-26" } });
-        let out = dispatch(&init, &state).await.unwrap();
+        let out = dispatch(&init, &state, &state.token).await.unwrap();
         assert_eq!(out["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(out["result"]["serverInfo"]["name"], "aisc-host");
 
         let bad = json!({ "jsonrpc": "2.0", "id": 2, "method": "no/such" });
-        let out = dispatch(&bad, &state).await.unwrap();
+        let out = dispatch(&bad, &state, &state.token).await.unwrap();
         assert!(out.get("error").is_some());
     }
 
@@ -625,11 +727,11 @@ mod tests {
     async fn host_exec_refuses_unlisted_program_and_missing_workspace() {
         let state = std::sync::Arc::new(HostMcpState::new());
         // empty whitelist: everything refused
-        let r = host_exec(&state, &json!({ "program": "C:/git.exe" })).await;
+        let r = host_exec(&state, &json!({ "program": "C:/git.exe" }), &state.token).await;
         assert!(r["isError"].as_bool().unwrap());
         // listed but no workspace set
         state.set_whitelist(vec![entry("C:/tools/echo.exe", None)]);
-        let r = host_exec(&state, &json!({ "program": "C:/tools/echo.exe" })).await;
+        let r = host_exec(&state, &json!({ "program": "C:/tools/echo.exe" }), &state.token).await;
         assert!(r["isError"].as_bool().unwrap());
         assert!(r["error"].as_str().unwrap().contains("workspace"));
     }
@@ -654,17 +756,17 @@ mod tests {
         let (prog, args) = ("echo tool", vec!["/c", "echo", "ok"]);
         #[cfg(not(windows))]
         let (prog, args) = ("echo tool", vec!["ok"]);
-        let r = host_exec(&state, &json!({ "program": prog, "args": args })).await;
+        let r = host_exec(&state, &json!({ "program": prog, "args": args }), &state.token).await;
         assert_eq!(r["exitCode"], 0, "body: {r}");
         // by BASENAME (case-insensitive)
         #[cfg(windows)]
         let (prog2, args2) = ("CMD", vec!["/c", "echo", "ok2"]);
         #[cfg(not(windows))]
         let (prog2, args2) = ("echo", vec!["ok2"]);
-        let r = host_exec(&state, &json!({ "program": prog2, "args": args2 })).await;
+        let r = host_exec(&state, &json!({ "program": prog2, "args": args2 }), &state.token).await;
         assert_eq!(r["exitCode"], 0, "body: {r}");
         // a bare name that matches NOTHING in the whitelist stays refused
-        let r = host_exec(&state, &json!({ "program": "powershell" })).await;
+        let r = host_exec(&state, &json!({ "program": "powershell" }), &state.token).await;
         assert!(r["isError"].as_bool().unwrap());
         assert!(r["error"].as_str().unwrap().contains("not whitelisted"));
     }
@@ -682,7 +784,7 @@ mod tests {
         }]);
         let r = host_exec(&state, &json!({
             "program": "cmd", "args": ["/c", "echo", "host_mcp_ok"]
-        })).await;
+        }), &state.token).await;
         assert_eq!(r["exitCode"], 0, "body: {r}");
         assert!(r["stdout"].as_str().unwrap().contains("host_mcp_ok"));
     }
@@ -694,7 +796,7 @@ mod tests {
         let dir = std::env::temp_dir();
         state.set_workspace(Some(dir.clone()));
         state.set_whitelist(vec![entry("/bin/echo", None)]);
-        let r = host_exec(&state, &json!({ "program": "/bin/echo", "args": ["host_mcp_ok"] })).await;
+        let r = host_exec(&state, &json!({ "program": "/bin/echo", "args": ["host_mcp_ok"] }), &state.token).await;
         assert_eq!(r["exitCode"], 0, "body: {r}");
         assert!(r["stdout"].as_str().unwrap().contains("host_mcp_ok"));
     }

@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
+use crate::host_mcp::ManagedControl;
 
 type Result<T> = std::result::Result<T, WorkbenchError>;
 
@@ -86,7 +87,7 @@ impl ManagedCli {
             pipe.check()?;
             let path = PathBuf::from(item["workspace"].as_str().ok_or_else(refused)?);
             let id = identity(&item, &path, None)?;
-            let owner = LocalOwner { cli: self.clone(), path };
+            let owner = LocalOwner::new(self.clone(), path);
             // A concurrent start can have claimed this runtime while discovery
             // was in progress. Do not replace it or skip other workspaces.
             if proxy.resume_workspace(id, Arc::new(owner)).is_err() { failed = true; }
@@ -108,6 +109,20 @@ fn identity(frame: &Value, path: &Path, runtime: Option<&str>) -> Result<Workspa
 struct LocalOwner {
     cli: ManagedCli,
     path: PathBuf,
+    control: std::sync::Mutex<Option<ManagedControl>>,
+}
+
+impl LocalOwner {
+    fn new(cli: ManagedCli, path: PathBuf) -> Self {
+        Self { cli, path, control: std::sync::Mutex::new(None) }
+    }
+
+    fn commit_control(&self, id: &WorkspaceIdentity, control: Option<ManagedControl>) -> Result<()> {
+        let mut active = self.control.lock().map_err(|_| refused())?;
+        if control.as_ref().is_some_and(|grant| !grant.activate(id)) { return Err(refused()); }
+        *active = control;
+        Ok(())
+    }
 }
 
 impl RuntimeOwner for LocalOwner {
@@ -123,8 +138,12 @@ impl RuntimeOwner for LocalOwner {
                 "workspace_key":id.workspace_key,"runtime_id":id.runtime_id,"container_id":id.container_id
             }}))?;
             let frame = pipe.read()?;
+            if frame["type"] == "result" {
+                pipe.finish(frame)?;
+                return Err(refused());
+            }
             if frame["type"] != "authorize" || identity(&frame, &self.path, None)? != *id { return Err(refused()); }
-            let channel = pipe.authorize(outlet, id, &frame)?;
+            let (channel, control) = pipe.authorize(outlet, id, &frame, &self.path)?;
             let result = pipe.read()?;
             if result["type"] == "revoke" && identity(&result, &self.path, None)? == *id {
                 channel.revoke(id).map_err(|_| refused())?;
@@ -132,10 +151,19 @@ impl RuntimeOwner for LocalOwner {
                 return Err(refused());
             }
             let env = pipe.finish(result)?;
-            if !env.data.is_some_and(|v| v["renewed"] == true) { return Err(refused()); }
+            if !env.data.is_some_and(|v| v["renewed"] == true) || !channel.matches(id, outlet) {
+                return Err(refused());
+            }
+            self.commit_control(id, control)?;
             Ok(channel)
         };
-        renew().map_err(|_| super::BLOCKED.into())
+        renew().map_err(|error| {
+            if error.message == super::workspace::LOOPBACK_INCOMPATIBLE {
+                error.message
+            } else {
+                super::BLOCKED.into()
+            }
+        })
     }
 }
 
@@ -211,7 +239,8 @@ impl<'a> Pipe<'a> {
         }
     }
 
-    fn authorize(&mut self, outlet: &HostOutlet, id: &WorkspaceIdentity, frame: &Value) -> Result<WorkspaceChannel> {
+    fn authorize(&mut self, outlet: &HostOutlet, id: &WorkspaceIdentity, frame: &Value,
+                 path: &Path) -> Result<(WorkspaceChannel, Option<ManagedControl>)> {
         self.check()?;
         // Only the Workbench-owned listener can supply the endpoint. Never
         // forward a URL from argv, history, environment or the workspace.
@@ -226,15 +255,15 @@ impl<'a> Pipe<'a> {
                 return Err(error);
             }
             let port = tools.port().filter(|p| *p > 0).ok_or_else(refused)?;
-            Some(json!({"port": port, "token": tools.token()}))
+            Some((port, tools.prepare_control(path, id).ok_or_else(refused)?))
         };
         let channel = outlet.open_workspace(id.clone()).map_err(|_| refused())?;
         self.check()?;
         let input = self.input.as_mut().ok_or_else(refused)?;
         let delivered = channel.activate(|grant| {
-            if let Some(control) = control {
+            if let Some((port, binding)) = &control {
                 let mut payload: Value = serde_json::from_slice(grant)?;
-                payload["host_tools"] = control;
+                payload["host_tools"] = json!({"port": port, "token": binding.token()});
                 writeln!(input, "{payload}")
             } else {
                 input.write_all(grant)
@@ -244,7 +273,7 @@ impl<'a> Pipe<'a> {
         delivered.map_err(|reason| {
             if reason == super::workspace::LOOPBACK_INCOMPATIBLE { incompatible() } else { refused() }
         })?;
-        Ok(channel)
+        Ok((channel, control.map(|(_, binding)| binding)))
     }
 
     fn finish(&mut self, frame: Value) -> Result<Envelope> {
@@ -344,6 +373,15 @@ print(json.dumps(dict(type="result", id=bind["id"], ok=True, envelope=dict(meta=
         let err = cli.discover(&HostProxy::default(), &CancellationToken::new()).unwrap_err();
         assert!(err.message.contains("回环") && err.message.contains("不兼容"));
         assert!(!err.message.contains("private-marker") && err.technical_detail.is_none());
+        let proxy = HostProxy::default();
+        let owner = LocalOwner::new(cli, temp.path().to_owned());
+        let id = WorkspaceIdentity {
+            workspace_key: crate::data_root::workspace_key_for(temp.path(), None),
+            runtime_id: uuid::Uuid::new_v4().to_string(), container_id: "a".repeat(64),
+        };
+        let outlet = HostOutlet { owner: Arc::downgrade(&proxy.0), generation: 0 };
+        let reason = owner.renew(&id, &outlet).err().unwrap();
+        assert_eq!(reason, super::super::workspace::LOOPBACK_INCOMPATIBLE);
     }
 
     #[test]
@@ -445,6 +483,13 @@ mod guest {
         assert!(started["ready"] == true && started["config"]["network"] == "host_proxy");
         let cid = started["container_id"].as_str().unwrap();
         let probe = |proxy: &HostProxy, stage: &str| {
+            let registered = proxy.host_tools().managed_workspaces();
+            if control {
+                assert!(registered == [ws.canonicalize().unwrap()]);
+                assert!(proxy.host_tools().workspace().is_none());
+            } else {
+                assert!(registered.is_empty());
+            }
             let mut check = cli.observer();
             check.arg(stage).arg(&rid).arg(cid).arg(&ws);
             if control {
@@ -478,9 +523,13 @@ mod guest {
         assert_eq!(first.enable().phase, HostProxyPhase::Ready);
         verify(&first, b"next");
         first.shutdown().unwrap();
+        assert!(first.host_tools().managed_workspaces().is_empty());
         let second = boot();
         assert_eq!(second.status().phase, HostProxyPhase::Ready);
         cli.discover(&second, &cancel).unwrap();
+        if control {
+            assert!(second.host_tools().managed_workspaces() == [ws.canonicalize().unwrap()]);
+        }
         let reopen = |action: &str| {
             let fresh = uuid::Uuid::new_v4().to_string();
             let report = request(&second, "preflight", &fresh).unwrap().data.unwrap();
@@ -492,12 +541,14 @@ mod guest {
         probe(&second, "reopen");
         assert_eq!(op(&second, "stop").unwrap().data.unwrap()["state"], "stopped");
         assert!(second.workspace_port(&rid, cid).is_none());
+        assert!(second.host_tools().managed_workspaces().is_empty());
         reopen("restart");
         assert!(op(&second, "restart").unwrap().data.unwrap()["container_id"] == cid);
         verify(&second, b"same");
         probe(&second, "restart");
         assert_eq!(op(&second,"stop").unwrap().data.unwrap()["state"], "stopped");
         assert!(second.status().impact.is_none());
+        assert!(second.host_tools().managed_workspaces().is_empty());
         assert_eq!(op(&second,"remove").unwrap().data.unwrap()["state"], "not_found");
         second.shutdown().unwrap();
         assert!(cli.observer().arg("clean").arg(&rid).arg(cid).arg(&ws).status().unwrap().success());
@@ -508,7 +559,7 @@ mod guest {
         assert_eq!(selected.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         assert_eq!(udp.recv_from(&mut [0;1024]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         temp.close().unwrap();
-        eprintln!("reopen=true same_id=true revoke=true released=tcp+udp extra=0 removed=true");
+        eprintln!("reopen=true same_id=true revoke=true released=tcp+udp extra=0 removed=true control_scope={control} control_retired=true");
     }
 }
 
@@ -539,7 +590,7 @@ impl ManagedCli {
         }
         let mut pipe = Pipe::open(self, timeout, cancel)?;
         pipe.request("cli", json!({"argv": argv}))?;
-        let mut pending: Option<(WorkspaceIdentity, WorkspaceChannel)> = None;
+        let mut pending = None;
         let mut committed = false;
         let mut revoked = None;
         loop {
@@ -550,12 +601,12 @@ impl ManagedCli {
                 Some("authorize") if launching && pending.is_none() && !committed => {
                     let id = identity(&frame, &path, Some(runtime))?;
                     proxy.retire_workspace(&id).map_err(|_| refused())?;
-                    let channel = pipe.authorize(outlet.as_ref().ok_or_else(refused)?, &id, &frame)?;
-                    pending = Some((id, channel));
+                    let (channel, control) = pipe.authorize(outlet.as_ref().ok_or_else(refused)?, &id, &frame, &path)?;
+                    pending = Some((id, channel, control));
                 }
                 Some("revoke") if action != "preflight" && !committed => {
                     let id = identity(&frame, &path, Some(runtime))?;
-                    if let Some((current, channel)) = pending.take() {
+                    if let Some((current, channel, _)) = pending.take() {
                         if id != current { return Err(refused()); }
                         channel.revoke(&id).map_err(|_| refused())?;
                     } else {
@@ -573,7 +624,7 @@ impl ManagedCli {
                     let env = pipe.finish(frame)?;
                     let data = env.data.as_ref().ok_or_else(refused)?;
                     if launching {
-                        let (id, channel) = pending.take().ok_or_else(refused)?;
+                        let (id, channel, control) = pending.take().ok_or_else(refused)?;
                         if data["runtime_id"] != runtime || data["container_id"] != id.container_id
                             || data["state"] != "running" || data["config"]["network"] != "host_proxy"
                             || data["stale"] == true || (action == "start" && data["ready"] != true)
@@ -583,7 +634,8 @@ impl ManagedCli {
                             return Err(refused());
                         }
                         pipe.check()?;
-                        let owner = LocalOwner { cli: self.clone(), path };
+                        let owner = LocalOwner::new(self.clone(), path);
+                        owner.commit_control(&id, control)?;
                         proxy.track_workspace(id.clone(), channel, Arc::new(owner)).map_err(|_| refused())?;
                         if proxy.workspace_port(runtime, &id.container_id).is_none() || cancel.is_cancelled() {
                             let _ = proxy.retire_workspace(&id);
