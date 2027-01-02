@@ -1,7 +1,7 @@
 # Workbench 2.2.3 · 宿主代理与运行可靠性
 
 <!-- version-cycle:phases=1-5 -->
-**状态：阶段 2（Batch 2 已按 D-205 签收，[复盘](batches/b2/retro.md)及[整改合入核验](batches/b2/merge.md)完成，已结批。[Batch 3 宿主代理与通道](batches/b3/INTAKE.md#开批清单) 已按 D-210 正式开批，D-211 选择 Matt 标准流程，D-213 确认 [SPEC](batches/b3/SPEC.md) 和 U-117，[父规格 #194](https://github.com/Wifabric/AISC/issues/194) 已发布，D-214 [16 张工单及依赖](batches/b3/TICKETS.md)已确认、发布并核验，[实施前检查](batches/b3/PRECHECK.md)完成，D-215 已选择 S4 路径 B，[实施与验证](batches/b3/source.md)进行中，[PR #211](https://github.com/Wifabric/AISC/pull/211) 为草稿。Batch 1 incomplete，D-189、U-112 延期未签收）**
+**状态：阶段 2（Batch 2 已按 D-205 签收，[复盘](batches/b2/retro.md)及[整改合入核验](batches/b2/merge.md)完成，已结批。[Batch 3 宿主代理与通道](batches/b3/INTAKE.md#开批清单) 已按 D-210 正式开批，D-211 选择 Matt 标准流程，D-213 确认 [SPEC](batches/b3/SPEC.md) 和 U-117，[父规格 #194](https://github.com/Wifabric/AISC/issues/194) 已发布，D-214 [16 张工单及依赖](batches/b3/TICKETS.md)已确认、发布并核验，[实施前检查](batches/b3/PRECHECK.md)完成，D-215 已选择 S4 路径 B，[实施与验证](batches/b3/source.md)进行中，[PR #211](https://github.com/Wifabric/AISC/pull/211) 为草稿。T01 至 T13 已合入集成分支，T14 受控验证进行中，[U-119](DECISION.md#u-119--本机工作区私有授权回调) 待裁定。Batch 1 incomplete，D-189、U-112 延期未签收）**
 
 [Batch 3 范围和依赖](batches/b3/INTAKE.md) · [步骤记录](batches/b3/steps.txt) · [测试入口与分层](DECISION.md#d-212--batch-3-测试入口和验收分层) · [共享契约 U-117 已确认](DECISION.md#d-213--batch-3-规格和宿主转发共享契约) · [Preview V07 手测草案](HANDTEST.md#batch-3-宿主代理与通道手测草案)。完整安装版与主开发手测集中到 Preview。
 
