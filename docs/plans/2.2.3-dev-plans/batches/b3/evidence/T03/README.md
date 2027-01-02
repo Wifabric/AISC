@@ -38,3 +38,5 @@ NOT RUN。未停用宿主 Docker 服务，也未运行 Docker 命令，未在无
 ## 范围检查
 
 首轮 `a4c1490b5b05` 为 FAIL。Rust 451 项通过、9 项忽略。Vitest 的 ccSwitchUiTab 中 Codex 默认状态中文登录提示一项 5672 ms 超过既有 5000 ms，另 1155 项通过、4 项跳过。本票未改该链路。该用例同步调用两次 Python 夹具。复跑仅在当前进程用 `VITEST_MAX_WORKERS=4` 降低并发，不更改超时、用例或断言。
+
+实现提交 `0cb68ba4` 对应复跑 `665a0975b2d3`，范围检查 PASS。Rust 451 项通过、9 项忽略，Vitest 1156 项通过、4 项跳过，原超时用例通过，vue-tsc 与计划检查通过。原有 i18n 孤立键提示仍在。
