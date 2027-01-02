@@ -74,3 +74,23 @@ pwsh -NoProfile -File scripts/agent-gates.ps1 -Scoped -Base f468860f
 第三轮以 `f468860f` 为比较基点，合入 `d4f785e0` 后运行 592.48 秒，范围门禁 PASS。Python 2833 项、310 个子测试通过，76 项跳过、2 项预期失败。Rust 476 项通过、27 项忽略。Vitest 1178 项通过、4 项跳过。vue-tsc、618 项文件校验和计划一致性均通过。保留既有 i18n 孤立键提示。门禁编号 `34bcb3d870d7`，日志 SHA-256 为 `4dbbc81103071d694dff75791401b0394ce54af1ec209a0ca250a4a78ef8b55a`。
 
 最终 Rust 测试程序 SHA-256 为 `8c9e31cda02cd915b2f648d36c0f60a84e8bb2a54442ec671c8a76e549d2e9a8`。单独运行 `confirmed_exit_collects_other_windows_once_per_machine_and_runtime`、`loopback_failure_exposes_only_the_fixed_compatibility_message`、`extension_transport_retries_reads_only` 均通过。最后一项覆盖 15 种请求组合，计数只记录操作名。集成方仅替换程序复验 guest_scope 正常与异常停止，分别用时 140.10 和 176.83 秒，结果、清理与快照一致。详细记录见[来宾验收](../../guest.md)。
+
+## 第二次复核 · Windows 路径、续接错误和本机控制归属
+
+基点 `2a52a9dc`。本轮只调整工作台与定向检查，未修改 CLI、私有传输字段、容器脚本或镜像。
+
+- **H2**。合成的 Windows 盘符路径加入 `\\?\` 前缀后，退出聚合给出的键与普通路径不同。现复用已有的 Windows 前缀处理，保留 UNC 的双斜线和 POSIX 的路径大小写。退出列表沿用后端记录的路径，仅从发起窗口读取匹配的保留选项。测试覆盖两个窗口、不同盘符和服务器、同一路径的普通与扩展写法、无关窗口发起退出，以及 UNC 与同名 POSIX 路径的区分。
+- **S3**。临时子进程返回回环不兼容后，首次续接被转换成通用阻止。修正后独立验证恢复调度，发现仍把原因发布为 `identity`。现在仅保留固定的不兼容类别并发布 `loopback`，设置页通过已有恢复提示显示中英文文案。其他错误仍映射到授权失败，对端文本不进入状态。
+- **S2**。原合成状态依次登记 A、B，两个启动拿到相同控制身份，B 覆盖 A 的目录。现在受管授权先验证规范目录与工作区键，再独立签发认证。只有受信所有者核实运行时和容器身份后才激活。执行路径按该认证解析工作目录，等待并发许可后复核认证。管理中的工作区不会写入独立模式的全局目录。控制授权随所有者保留，代理中断不移除。授权未提交、替换、停止或退出时相应记录释放。
+- 本机验证用两个临时目录和不可执行的合成白名单项，覆盖错误路径、同目录不同身份、两个已绑定目录、全局目录为空或改变、未提交取消、单独撤销。仅检查合成状态。另用原有回环 HTTP 测试查询工具清单，未请求执行真实工具。
+
+~~~powershell
+. ./scripts/agent-env.ps1
+$env:VITEST_MAX_WORKERS = '3'
+cargo test --offline --manifest-path workbench/src-tauri/Cargo.toml --lib -- review_followup loopback_failure_exposes serve_end_to_end_auth confirmed_exit_collects workspace_keys_normalize
+pwsh -NoProfile -File scripts/agent-gates.ps1 -Scoped -Base 2a52a9dc
+~~~
+
+上述 Rust 定向测试 7 项通过。来宾测试程序 SHA-256 为 `391abc8a760c3d53f5af176d7c09e1ff4cb4e60d1e5a82c834b8b4b0efbcf4c2`。使用相同的离线脚本和镜像，`guest_private_control` 新增规范目录、发现恢复、退出和停止后的归属检查。 实际结果见[来宾验收](../../guest.md)。
+
+代码提交 `c098b3be`，范围门禁 `ae23921cb910` 用时 137.91 秒，结果 PASS。Rust 479 项通过、27 项忽略，Vitest 1178 项通过、4 项跳过，vue-tsc 和计划一致性均通过，保留既有 i18n 孤立键提示。日志 SHA-256 为 `069eb27a3985a65ea0f95606133fee5d5d9a20d33f237b91d281d5ce0ff0e691`。
