@@ -11,3 +11,6 @@ to-spec|docs/plans/2.2.3-dev-plans/batches/b3/SPEC.md|07、08 草案，D-212 确
 confirm-spec|docs/plans/2.2.3-dev-plans/DECISION.md|D-213 确认 07、08 SPEC 和 U-117，授权发布父规格
 to-tickets|docs/plans/2.2.3-dev-plans/batches/b3/TICKETS.md|父规格 #194，wangyuncepu 切片 16 张工单草案和 20 条直接依赖
 confirm-tickets|docs/plans/2.2.3-dev-plans/DECISION.md|b3 D-214 确认 T01 至 T16、20 条直接依赖及验收安排
+implement-spec|docs/plans/2.2.3-dev-plans/batches/b3/HANDOFF.md|b3 D-215 路径 B，T01 至 T16 已集成，草稿 #211，审查整改中
+source-test|docs/plans/2.2.3-dev-plans/batches/b3/source.md|PASS 24f08bfc Windows 全量 9af2a23034b4 及远端两项 CI 通过，开发实测见 guest.md，S5 至 S7 待验
+code-review|docs/plans/2.2.3-dev-plans/batches/b3/review.md|FAIL Standards 复核通过，Spec 仍有 S5 至 S7，U-120 和 U-121 待裁定

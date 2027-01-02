@@ -103,3 +103,19 @@ T02 首包复验发现监听端口可达时仍可能返回 502。改用与业务
 ### S2 同容器重开连续性
 
 代码 `47622046`，范围门禁 `4a7c478f6384`、证据增量 `6405e7ea6c94` 通过，合入 `a3716115`。11 项定向回归和[来宾复验](guest.md)通过。
+
+### 整改后源码验证 · 24f08bfc
+
+`47622046` 经范围门禁及来宾复验后合入。文档增量 `6eba96df41a1` 通过。在 Windows 主工作树 `E:\projects\projects\AISC` 以 `24f08bfc2e0ed9867088c917bb38eca950c61fbf` 冻结运行，下列核验前后均干净。开批基线及目标以远端 `origin/develop` 的 `67e10168` 为准，未改动本机旧 develop 引用。
+
+~~~powershell
+. ./scripts/agent-env.ps1
+python -c "import aisc; print(aisc.__file__)"
+python -m aisc runtime start --help
+$env:VITEST_MAX_WORKERS = '4'
+pwsh -NoProfile -File scripts/agent-gates.ps1
+~~~
+
+导入路径为当前工作树 src/aisc。帮助列出 direct、proxy、host_proxy，退出 0。全量门禁 `9af2a23034b4` 用时 583.75 秒，退出 0。Python 2833 项及 310 子测试通过、76 跳过、2 预期失败。Rust 480 通过、27 忽略，Vitest 1178 通过、4 跳过。类型、618 项资源、计划及远端 Workbench CI、Documentation 通过。保留已有 i18n 孤立键提示。与前次全量相同，独立隔离实测及所有历史失败见[离线记录](guest.md)。来宾保持离线，最终核对容器和核心均为 0。
+
+[复核三](review.md) 确认重开时本机控制连续性。Standards 已通过。Spec 保留 U-120、U-121 涉及的 S5、S6 和 S7，[交接草稿](HANDOFF.md)列明剩余验收。实际插件、普通应用和桌面未验证部分不计通过。归档后仅主工作树在用，没有合入 develop。
