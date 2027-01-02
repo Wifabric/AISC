@@ -94,3 +94,23 @@ pwsh -NoProfile -File scripts/agent-gates.ps1 -Scoped -Base 2a52a9dc
 上述 Rust 定向测试 7 项通过。来宾测试程序 SHA-256 为 `391abc8a760c3d53f5af176d7c09e1ff4cb4e60d1e5a82c834b8b4b0efbcf4c2`。使用相同的离线脚本和镜像，`guest_private_control` 新增规范目录、发现恢复、退出和停止后的归属检查。 实际结果见[来宾验收](../../guest.md)。
 
 代码提交 `c098b3be`，范围门禁 `ae23921cb910` 用时 137.91 秒，结果 PASS。Rust 479 项通过、27 项忽略，Vitest 1178 项通过、4 项跳过，vue-tsc 和计划一致性均通过，保留既有 i18n 孤立键提示。日志 SHA-256 为 `069eb27a3985a65ea0f95606133fee5d5d9a20d33f237b91d281d5ce0ff0e691`。
+
+## S2 再验 · 同一运行容器重开失败或取消
+
+基点 `90f22be7`，按[规格](../../SPEC.md)第 70 行保留必要本机控制和终端。本轮只改 Rust 工作区授权与恢复。CLI、私有传输字段、镜像、脚本和独立模式不变。
+
+- 首次用合成所有者登记工作区，在再次授权前执行原来的整项撤销。控制目录计数由 1 变为 0，断言失败。原容器仍在运行时，此时失去关联就无法再恢复。
+- [恢复管理](../../../../../../../workbench/src-tauri/src/host_proxy/recovery.rs)只对工作区键、运行时和容器三者完全一致的记录保留所有者。开始重开时先撤销旧代理通道，再尝试全新授权。等待私有子进程期间不占用生命周期锁。失败或取消后保留原控制和影响范围，重新调度恢复。停止、移除、关闭或核心中断可使这次尝试失效，迟到结果不能重建已撤销的关联。
+- [私有授权](../../../../../../../workbench/src-tauri/src/host_proxy/private.rs)在同一所有者续接和重开时沿用现有的独立控制认证，避免容器端先改写客户端注册，随后主进程取消而留下未激活的控制地址。代理身份仍由新通道独立生成，不恢复旧代理密钥。更换工作区键、运行时或容器时拒绝借用原控制。
+- `interrupted_reopen_keeps_the_exact_control_and_recovery_owner_until_stop` 使用临时目录、合成白名单和隔离 Python 子进程。回环失败在授权回调模拟，取消使用实际私有管道的取消检查。两种情况均验证控制登记、影响范围、重试原因及无可用代理端口。另查并发重开、三项身份各自错配和等待中停止后迟到释放。测试没有启动真实代理或请求工具执行，实际密钥轮换和业务收发另见[来宾验收](../../guest.md)。
+
+~~~powershell
+. ./scripts/agent-env.ps1
+$env:VITEST_MAX_WORKERS = '3'
+cargo test --offline --manifest-path workbench/src-tauri/Cargo.toml --lib -- interrupted_reopen review_followup host_proxy::recovery::tests host_proxy::private::tests
+pwsh -NoProfile -File scripts/agent-gates.ps1 -Scoped -Base 90f22be7
+~~~
+
+11 项定向检查通过。冻结测试程序 SHA-256 为 `091c9a2c72228bd0cf7e649264baf411644a810a9ee51593143334ec768fa9fe`，从该程序单独复跑上述重开用例通过。来宾入口仅比较合成认证是否变化，不输出认证值。
+
+代码提交 `47622046`。范围门禁 `4a7c478f6384` 耗时 128.19 秒，结果 PASS。Rust 480 项通过、27 项忽略，Vitest 1178 项通过、4 项跳过，vue-tsc 和计划一致性检查均通过。保留既有 i18n 孤立键提示。日志 SHA-256 为 `fac49ed4c46e176fe62ae6cbe0bd0fbaa9e329b720e2f36e60970950ae81da95`。
