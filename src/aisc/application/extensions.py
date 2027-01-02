@@ -130,6 +130,14 @@ def _exec_adapter_body(
         "aisc-scope", "/proc/1/environ", "--",
         ADAPTER_PATH, op,
     ])
+    from aisc.application.extension_operation_scope import managed_download
+    transfer = managed_download.get()
+    if transfer is not None:
+        if transfer[0] != op or stdin_text:
+            raise CliError(message="Unexpected managed download destination", exit_code=2,
+                           error_code="AISC_ERR_USAGE")
+        argv.append("--managed-download")
+        stdin_text = transfer[1]
     if ownership:
         argv.append('--ownership')
     if kind:
@@ -155,6 +163,12 @@ def _exec_adapter_body(
     result = executor.run_captured(argv, timeout=timeout, input_text=stdin_text)
     if result.exit_code != 0 and not (result.stdout or "").strip():
         stderr = (result.stderr or "").strip()
+        if transfer is not None:
+            unsupported = "unrecognized arguments: --managed-download" in stderr
+            raise CliError(message="Runtime adapter does not support managed downloads" if unsupported
+                           else "Runtime could not receive the managed download",
+                           exit_code=1, error_code=UNSUPPORTED_OP if unsupported
+                           else "AISC_ERR_EXTENSIONS_EXEC_FAILED")
         if ownership and 'unrecognized arguments: --ownership' in stderr:
             raise CliError(message='Runtime adapter cannot provide ownership fingerprints',
                            exit_code=1, error_code=UNSUPPORTED_OP)
