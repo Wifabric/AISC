@@ -1193,6 +1193,12 @@ export interface UpdateDownloadResult {
 
 export const checkHostProxyResources = () => invoke<string>("check_host_proxy_resources");
 export interface HostProxyStatus {
+  recovery?: Array<{
+    scope: string;
+    cause: "core" | "port" | "authentication" | "identity";
+    attempt: number;
+    exhausted: boolean;
+  }>;
   phase: "disabled" | "starting" | "ready" | "blocked" | "stopping";
   generation: number;
   version: string | null;

@@ -1071,6 +1071,38 @@ def _local_docker(executor) -> bool:
     }
 
 
+def reauthorize_host_runtime(identity: Dict[str, str], executor: Any, registry_root: Path,
+                             authority: HostRuntimeAuthority, *, mount_docker_sock: bool) -> bool:
+    """Renew only the exact running instance. Never stop, recreate or reattach it."""
+    from aisc.adapters.container_registry import find_by_runtime_id
+
+    def current():
+        rid = identity["runtime_id"]
+        if not validate_uuid_v4(rid) or not _local_docker(executor):
+            return False
+        found = find_by_runtime_id(registry_root, rid)
+        if not found:
+            return False
+        _, meta = found
+        key = identity["workspace_key"]
+        return (meta.get("network") == "host_proxy" and meta.get("owner") == "workbench"
+                and not meta.get("machine") and re.fullmatch(r"[0-9a-f]{64}", key)
+                and key == workspace_key_for(str(Path(meta["workspace"]).resolve()))
+                and identity == {k: meta[k] for k in ("runtime_id", "workspace_key", "container_id")}
+                and _host_runtime_matches(executor, identity["container_id"], key, rid,
+                                          mount_docker_sock))
+
+    if not isinstance(authority, HostRuntimeAuthority) or not current():
+        return False
+    try:
+        if authority.authorize(identity.copy()) is True and current():
+            return True
+    except Exception:
+        pass
+    _revoke_host(identity, authority)
+    return False
+
+
 def start_runtime(
     runtime_id: str,
     workspace: str,

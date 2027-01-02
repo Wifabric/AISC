@@ -28,7 +28,7 @@ fn ipv6_reply(payload: &[u8]) -> [u8; 4] {
     data
 }
 
-fn receive(selected: &TcpListener, udp: &UdpSocket, runtime: &mut std::process::Child) {
+pub(super) fn receive(selected: &TcpListener, udp: &UdpSocket, runtime: &mut std::process::Child, expected: &[u8; 4]) {
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut associations = Vec::new();
     let mut data = [0; 1024];
@@ -63,7 +63,7 @@ fn receive(selected: &TcpListener, udp: &UdpSocket, runtime: &mut std::process::
             conn.read_exact(&mut mark).unwrap();
             if n == 4 {
                 assert_eq!(&data[..n], &[192, 0, 2, 2]);
-                assert_eq!(&mark, b"test");
+                assert_eq!(&mark, expected);
                 conn.write_all(b"pass").unwrap();
                 counts[0] += 1;
             } else {
@@ -134,11 +134,11 @@ fn delivery(guest: bool) {
     eprintln!("channel_nonce_verified=true");
     if guest {
         super::workspace::serve_guest(runtime, reader, input, channel, |runtime| {
-            receive(&selected, &udp, runtime);
+            receive(&selected, &udp, runtime, b"test");
         });
     } else {
         drop(input);
-        receive(&selected, &udp, &mut runtime);
+        receive(&selected, &udp, &mut runtime, b"test");
         assert!(runtime.wait().unwrap().success());
         drop(channel);
     }

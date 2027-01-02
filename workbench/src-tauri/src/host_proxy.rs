@@ -27,6 +27,8 @@ pub struct HostProxyStatus {
     pub generation: u64,
     pub version: Option<String>,
     pub reason: Option<String>,
+    #[cfg(windows)]
+    pub recovery: Vec<recovery::Progress>,
 }
 
 #[derive(Default)]
@@ -51,6 +53,8 @@ enum Transport {
 struct Lifecycle {
     config: Option<std::path::PathBuf>,
     exiting: bool,
+    #[cfg(windows)]
+    recovery: recovery::Recovery,
 }
 
 #[derive(Default)]
@@ -128,19 +132,28 @@ impl HostProxy {
         {
             let mut lifecycle = self.0.lifecycle.lock().unwrap();
             lifecycle.config = Some(config);
-            if enabled {
-                self.start_locked(None);
+            if enabled && self.start_locked(None).phase == HostProxyPhase::Ready {
+                lifecycle.recovery.watch(&self);
             }
         }
         self
     }
 
     pub fn enable(&self) -> HostProxyStatus {
-        let lifecycle = self.0.lifecycle.lock().unwrap();
+        let mut lifecycle = self.0.lifecycle.lock().unwrap();
         if lifecycle.exiting {
             return self.status();
         }
-        self.start_locked(lifecycle.config.as_deref())
+        #[cfg(windows)]
+        if !lifecycle.recovery.allow_enable() { return self.status(); }
+        let status = self.start_locked(lifecycle.config.as_deref());
+        #[cfg(windows)]
+        if status.phase == HostProxyPhase::Ready {
+            lifecycle.recovery.manual(self);
+            lifecycle.recovery.watch(self);
+            return self.status();
+        }
+        status
     }
 
     fn start_locked(&self, save_to: Option<&std::path::Path>) -> HostProxyStatus {
@@ -148,7 +161,8 @@ impl HostProxy {
         if status.phase == HostProxyPhase::Ready { return status; }
         let old = {
             let mut state = self.0.state.lock().unwrap();
-            state.status = HostProxyStatus { phase: HostProxyPhase::Starting, generation: status.generation + 1, ..Default::default() };
+            state.status = HostProxyStatus { phase: HostProxyPhase::Starting, generation: status.generation + 1,
+                #[cfg(windows)] recovery: status.recovery, ..Default::default() };
             state.core.take()
         };
         if let Some(old) = old {
@@ -183,7 +197,7 @@ impl HostProxy {
     }
 
     pub fn disable(&self) -> HostProxyStatus {
-        let lifecycle = self.0.lifecycle.lock().unwrap();
+        let mut lifecycle = self.0.lifecycle.lock().unwrap();
         if lifecycle.exiting {
             return self.status();
         }
@@ -192,6 +206,8 @@ impl HostProxy {
             state.status.reason = Some("宿主代理关闭偏好保存失败，状态未变，请检查设置文件并重试。".into());
             return state.status.clone();
         }
+        #[cfg(windows)]
+        lifecycle.recovery.cancel();
         self.stop_locked()
     }
 
@@ -199,6 +215,8 @@ impl HostProxy {
     pub(crate) fn shutdown(&self) -> Result<(), String> {
         let mut lifecycle = self.0.lifecycle.lock().unwrap();
         lifecycle.exiting = true;
+        #[cfg(windows)]
+        lifecycle.recovery.cancel();
         let status = self.stop_locked();
         if status.phase == HostProxyPhase::Disabled {
             Ok(())
@@ -235,7 +253,7 @@ impl HostProxy {
         let mut state = self.0.state.lock().unwrap();
         if !healthy && state.status.generation == generation && state.status.phase == HostProxyPhase::Ready {
             state.status.phase = HostProxyPhase::Blocked;
-            state.status.reason = Some("宿主代理核心或控制接口不可用，请重新启用。".into());
+            state.status.reason = Some("宿主代理核心或控制接口不可用，受管请求已阻止。".into());
         }
         state.status.clone()
     }
@@ -457,3 +475,5 @@ mod windows_tests {
 pub(crate) mod workspace;
 #[cfg(all(windows, test))]
 mod dual_stack;
+#[cfg(windows)]
+pub(crate) mod recovery;

@@ -30,7 +30,8 @@ impl WorkspaceIdentity {
 struct Listener {
     identity: WorkspaceIdentity,
     lease: Uuid,
-    delivered: bool,
+    nonce: String,
+    last_seen: Option<Instant>,
     port: u16,
     key: String,
 }
@@ -55,6 +56,33 @@ impl Listener {
 pub(super) struct Channels(Vec<Listener>);
 
 impl Channels {
+    #[cfg(test)]
+    pub(super) fn invalidate_test_key(&self, core: &Core) {
+        assert_eq!(self.0.len(), 1);
+        let mut config = self.0[0].config();
+        config["password"] = STANDARD.encode(Uuid::new_v4().as_bytes()).into();
+        core.replace_listeners(Vec::new()).expect("retire synthetic listener");
+        core.replace_listeners(vec![config]).expect("rotate synthetic listener");
+        assert!(self.0[0].owned(core.pid()));
+    }
+
+    // Consume only local verifier traffic. Serialize with grant activation,
+    // which also reads this socket and must see its own challenge response.
+    pub(super) fn heartbeats(&mut self, core: &Core) {
+        let Ok(addr) = core.receiver.local_addr() else { return };
+        for _ in 0..self.0.len().saturating_mul(2) {
+            let Some(mut socket) = accept(&core.receiver, Duration::from_millis(1)) else { break };
+            let mut reply = [0; 32];
+            if connect_target(&mut socket, &format!("192.0.2.1:{}", addr.port())).is_some()
+                && socket.read_exact(&mut reply).is_ok() {
+                if let Some(entry) = self.0.iter_mut().find(|c| c.nonce.as_bytes() == reply) {
+                    entry.last_seen = Some(Instant::now());
+                    let _ = socket.write_all(b"OK");
+                }
+            }
+        }
+    }
+
     fn apply(&self, core: &Core) -> Result<(), String> {
         if core.replace_listeners(self.0.iter().map(Listener::config).collect()).is_none() {
             // An ambiguous acknowledgement may leave a credential live.
@@ -91,7 +119,8 @@ impl HostOutlet {
             getrandom::fill(&mut key).map_err(|_| CHANNEL)?;
             let lease = Uuid::new_v4();
             channels.0.push(Listener {
-                identity, lease, delivered: false, port, key: STANDARD.encode(key),
+                identity, lease, nonce: Uuid::new_v4().simple().to_string(),
+                last_seen: None, port, key: STANDARD.encode(key),
             });
             drop((tcp, udp));
             channels.apply(&core)?;
@@ -147,9 +176,9 @@ impl WorkspaceChannel {
     ) -> Result<(), String> {
         let mut channels = self.core.channels.lock().map_err(|_| BLOCKED)?;
         let channel = channels.0.iter_mut().find(|c| c.lease == self.lease).ok_or(BLOCKED)?;
-        if channel.delivered || !self.core.running() { return Err(BLOCKED.into()); }
-        channel.delivered = true;
+        if channel.last_seen.is_some() || !self.core.running() { return Err(BLOCKED.into()); }
         let result = self.deliver_once(channel, deliver);
+        channel.last_seen = Some(Instant::now());
         drop(channels);
         if result.is_err() {
             self.release(None)?;
@@ -160,7 +189,7 @@ impl WorkspaceChannel {
     fn deliver_once(
         &self, channel: &Listener, deliver: impl FnOnce(&[u8]) -> std::io::Result<()>,
     ) -> Result<(), String> {
-        let nonce = Uuid::new_v4().simple().to_string();
+        let nonce = &channel.nonce;
         let health = self.core.receiver.local_addr().map_err(|_| CHANNEL)?.port();
         let grant = json!({
             "port": self.port, "key": channel.key,
@@ -177,6 +206,22 @@ impl WorkspaceChannel {
             }
         }
         Err("Docker 无法通过回环地址完成工作区通道认证，当前环境不兼容。".into())
+    }
+
+    pub(super) fn matches(&self, id: &WorkspaceIdentity, outlet: &HostOutlet) -> bool {
+        if !outlet.core().is_ok_and(|core| Arc::ptr_eq(&core, &self.core)) { return false; }
+        self.core.channels.lock().is_ok_and(|channels| channels.0.iter().any(|c|
+            c.lease == self.lease && c.last_seen.is_some() && &c.identity == id))
+    }
+
+    pub(super) fn interruption(&self, now: Instant) -> Option<&'static str> {
+        let channels = self.core.channels.lock().ok()?;
+        let Some(c) = channels.0.iter().find(|c| c.lease == self.lease) else { return Some("identity"); };
+        if !c.owned(self.core.pid()) { return Some("port"); }
+        if c.last_seen.is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(12)) {
+            return Some("authentication");
+        }
+        None
     }
 
     pub(crate) fn port(&self) -> u16 { self.port }

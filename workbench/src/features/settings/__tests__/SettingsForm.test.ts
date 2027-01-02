@@ -629,3 +629,21 @@ describe("v2.1.16 preview b2 settings structure", () => {
     expect(settingsFormSource).not.toContain("group === 'hostTools'");
   });
 });
+
+it("shows affected workspaces and retries exhausted channels while the host stays ready", async () => {
+  await useSettingsStore().load();
+  mockIpc.hostProxyStatus.mockResolvedValueOnce({
+    phase: "ready", recovery: [{scope: "abcd1234", cause: "authentication", attempt: 5, exhausted: true}],
+  });
+  mockIpc.enableHostProxy.mockResolvedValueOnce({phase: "ready", recovery: []});
+  const wrapper = mount(SettingsForm, { global: { plugins: [i18n] } });
+  await wrapper.findAll(".nav-item")[6]!.trigger("click");
+  await flushPromises();
+  expect(wrapper.text()).toContain("abcd1234");
+  expect(wrapper.text()).toContain("5/5");
+  await wrapper.get('[data-testid="enable-host-proxy"]').trigger("click");
+  await flushPromises();
+  expect(mockIpc.enableHostProxy).toHaveBeenCalledOnce();
+  expect(wrapper.text()).not.toContain("abcd1234");
+  wrapper.unmount();
+});

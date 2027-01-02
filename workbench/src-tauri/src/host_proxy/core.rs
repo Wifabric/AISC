@@ -87,6 +87,9 @@ impl Core {
             rules.push(format!("AND,((IP-CIDR,{}/32,no-resolve),(DST-PORT,{})),DIRECT", target.ip(), target.port()));
         }
         rules.push(format!("AND,((NETWORK,TCP),(IP-CIDR,192.0.2.1/32,no-resolve),(DST-PORT,{port})),workspace-check"));
+        // A delayed heartbeat from a previous generation must never reach
+        // the selected external upstream.
+        rules.push("IP-CIDR,192.0.2.1/32,REJECT,no-resolve".into());
         // HTTP has no UDP transport. Never allow an unsupported network
         // to fall through to mihomo's unmatched direct path.
         let (kind, resolver) = match outbound.transport {

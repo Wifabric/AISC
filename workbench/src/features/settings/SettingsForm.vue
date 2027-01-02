@@ -174,6 +174,7 @@ const visibleGroups = computed<SettingsGroup[]>(() => {
 });
 const hostProxy = ref<Awaited<ReturnType<typeof store.hostProxyStatus>> | null>(null);
 const proxyBusy = ref(false);
+const retryAvailable = computed(() => hostProxy.value?.recovery?.some(item => item.exhausted));
 let latestProxyRead = 0;
 async function controlProxy(action: "hostProxyStatus" | "enableHostProxy" | "disableHostProxy") {
   if (proxyBusy.value) return;
@@ -1007,10 +1008,10 @@ async function reopenOnboarding() {
                 {{ t(`settings.proxy.${hostProxy?.phase ?? "unknown"}`) }}
                 {{ hostProxy?.phase === "ready" ? hostProxy.version : "" }}
               </span>
-              <button v-if="hostProxy?.phase === 'disabled' || hostProxy?.phase === 'blocked'"
+              <button v-if="retryAvailable || hostProxy?.phase === 'disabled' || (hostProxy?.phase === 'blocked' && !hostProxy.recovery?.length)"
                       type="button" data-testid="enable-host-proxy" :disabled="proxyBusy"
                       @click="controlProxy('enableHostProxy')">
-                {{ t("settings.proxy.enable") }}
+                {{ t(retryAvailable ? "settings.proxy.retry" : "settings.proxy.enable") }}
               </button>
               <button v-if="hostProxy?.phase === 'ready' || hostProxy?.phase === 'blocked'"
                       type="button" data-testid="disable-host-proxy" :disabled="proxyBusy"
@@ -1018,6 +1019,11 @@ async function reopenOnboarding() {
                 {{ t("settings.proxy.disable") }}
               </button>
             </div>
+            <p v-for="item in hostProxy?.recovery" :key="item.scope" role="status">
+              {{ item.scope }} · {{ t(`settings.proxy.${item.cause}`) }} ·
+              {{ t(item.exhausted ? "settings.proxy.exhausted" : "settings.proxy.reconnecting") }}
+              {{ item.attempt }}/5
+            </p>
             <p v-if="hostProxy?.reason" class="err-text" role="alert">{{ hostProxy.reason }}</p>
             <div class="field">
               <button type="button" data-testid="check-host-proxy" :disabled="proxyChecking" @click="checkHostProxy">

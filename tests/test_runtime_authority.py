@@ -112,3 +112,37 @@ def test_container_change_during_handoff_rolls_back_authority(local):
     with pytest.raises(runtime.CliError):
         start(local, authority)
     assert revoked and revoked == engine.authorized
+
+def test_reauthorize_only_current_owned_runtime_without_restarting(local):
+    workspace, registry, engine = local
+    owner = runtime.HostRuntimeAuthority(
+        lambda identity: engine.authorized.append(identity) is None, lambda _: True,
+    )
+    current = start(local, owner)
+    identity, = engine.authorized
+    renew = lambda i: runtime.reauthorize_host_runtime(i, engine, registry, owner, mount_docker_sock=False)
+    assert renew(identity)
+    assert engine.authorized == [identity, identity]
+    for field in identity:
+        assert not renew({**identity, field: "c" * 64})
+    engine.containers[current.container_name]["owner"] = "other"
+    assert not renew(identity)
+    assert len(engine.authorized) == 2
+    assert not engine.removed
+
+def test_reauthorization_with_changed_owner_revokes_without_destroying_the_terminal(local):
+    _, registry, engine = local
+    owner = runtime.HostRuntimeAuthority(
+        lambda identity: engine.authorized.append(identity) is None, lambda _: True,
+    )
+    first = start(local, owner)
+    revoked = []
+
+    def changed(identity):
+        engine.containers[first.container_name]["owner"] = "other"
+        return True
+
+    owner = runtime.HostRuntimeAuthority(changed, lambda i: revoked.append(i) is None)
+    assert not runtime.reauthorize_host_runtime(
+        engine.authorized[0], engine, registry, owner, mount_docker_sock=False)
+    assert revoked == engine.authorized and not engine.removed
