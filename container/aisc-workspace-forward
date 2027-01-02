@@ -65,10 +65,17 @@ def configuration(host, grant, dns_port=53):
 
 def launch(host, grant):
     config = configuration(host, grant)
+    environment = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
+    # On an IPv4-only Docker bridge, mihomo sees no global IPv6 address
+    # until it creates our TUN. Only the encrypted IPv4 channel needs a
+    # route on that bridge. The IPv6 firewall was installed before launch.
+    if (Path("/proc/net/if_inet6").exists() and
+            Path("/proc/sys/net/ipv6/conf/all/disable_ipv6").read_text().strip() == "0"):
+        environment["SKIP_SYSTEM_IPV6_CHECK"] = "true"
     child = subprocess.Popen(
         ["/usr/local/bin/mihomo", "-d", str(ROOT), "-f", "-"],
         cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"},
+        stderr=subprocess.DEVNULL, env=environment,
     )
     with child.stdin as pipe:
         pipe.write(json.dumps(config).encode("ascii"))

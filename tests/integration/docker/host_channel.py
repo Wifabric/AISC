@@ -1,9 +1,10 @@
 """T09 controlled child of the Rust guest test. No public CLI capability."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import sys
-import tempfile
+import shutil
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
@@ -48,6 +49,24 @@ with socket.create_connection(('host.docker.internal', int(sys.stdin.readline())
     report("unassociated_no_credentials=true")
 
 
+# Keep NUL-separated argument bytes in captured memory only. The key never
+# appears in this command, its input, Docker metadata, logs or test reports.
+PROCESS_ARGUMENTS = """import os, sys
+seen = set()
+for name in os.listdir('/proc'):
+    if not name.isdigit():
+        continue
+    try:
+        with open('/proc/' + name + '/cmdline', 'rb') as args:
+            raw = args.read()
+    except (FileNotFoundError, ProcessLookupError):
+        continue
+    seen.add(int(name))
+    sys.stdout.buffer.write(raw + b'\\0')
+assert 1 in seen and os.getpid() in seen
+"""
+
+
 def run(root):
     os.environ.update(AISC_DATA_ROOT=str(root / "data"), XDG_CONFIG_HOME=str(root / "config"))
     workspace = root / "ws"
@@ -69,6 +88,7 @@ def run(root):
             input_text=grant, timeout=30,
         )
         if result.exit_code != 0:
+            report("delivery_exec_failed=true")
             logs = engine.run_captured(["logs", cid], timeout=4)
             for stage in ("guard", "grant", "gateway", "core", "loopback", "resolver"):
                 if "AISC workspace forwarding blocked at " + stage in logs.stderr:
@@ -77,9 +97,14 @@ def run(root):
         # Only the dedicated exec stdin may carry the ephemeral key.
         ports.append(json.loads(grant)["port"])
         key = json.loads(grant)["key"]
-        for argv in (["inspect", cid], ["logs", cid], ["top", cid, "-eo", "args"]):
+        for argv in (["inspect", cid], ["logs", cid],
+                     ["exec", "--user", "0", cid, "/usr/bin/python3", "-I", "-B", "-c", PROCESS_ARGUMENTS]):
             observed = engine.run_captured(argv, timeout=8)
-            if observed.exit_code or key in observed.stdout or key in observed.stderr:
+            if observed.exit_code:
+                report("evidence_unavailable=" + argv[0])
+                return False
+            if key in observed.stdout or key in observed.stderr:
+                report("credential_visible=" + argv[0])
                 return False
         report("private_delivery=true")
         return True
@@ -160,8 +185,28 @@ print('ipv6', flush=True)
     assert sent.exit_code == 0
 
 
+@contextmanager
+def fixture_root(prefix):
+    if not prefix.isascii() or not prefix.rstrip("-").isalnum():
+        raise ValueError("invalid fixture prefix")
+    # Docker Desktop must be able to traverse the mount source. Use a fresh
+    # child of the isolated guest test root and inherit its normal permissions.
+    base = Path(os.environ["AISC_TEST_ROOT"]).resolve(strict=True)
+    if base != Path(__file__).resolve().parents[3]:
+        raise SystemExit(2)
+    fixture = base / (prefix + uuid.uuid4().hex)
+    fixture.mkdir()
+    try:
+        yield fixture
+    finally:
+        if fixture.resolve(strict=True) != fixture or fixture.parent != base:
+            raise RuntimeError("unexpected fixture path")
+        shutil.rmtree(fixture)
+        report("fixture_removed=true")
+
+
 if __name__ == "__main__":
     if os.environ.get("AISC_TEST_OFFLINE_GUEST") != "b3-proxy-001" or not sys.flags.isolated:
         raise SystemExit(2)
-    with tempfile.TemporaryDirectory(prefix="t09-") as temp:
-        run(Path(temp))
+    with fixture_root("t09-") as root:
+        run(root)

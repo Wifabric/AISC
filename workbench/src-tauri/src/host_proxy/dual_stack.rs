@@ -28,13 +28,14 @@ fn ipv6_reply(payload: &[u8]) -> [u8; 4] {
     data
 }
 
-fn receive(selected: &TcpListener, udp: &UdpSocket) {
+fn receive(selected: &TcpListener, udp: &UdpSocket, runtime: &mut std::process::Child) {
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut associations = Vec::new();
     let mut data = [0; 1024];
     let mut counts = [0; 4];
     while counts != [1; 4] {
         assert!(Instant::now() < deadline, "receiver counts {counts:?}");
+        assert!(runtime.try_wait().unwrap().is_none(), "driver exited at counts {counts:?}");
         if let Ok((mut conn, _)) = selected.accept() {
             conn.set_nonblocking(false).unwrap();
             conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -130,8 +131,8 @@ fn delivery(guest: bool) {
         let _ = runtime.wait();
         panic!("{e}");
     }
-    eprintln!("authenticated=true");
-    receive(&selected, &udp);
+    eprintln!("channel_nonce_verified=true");
+    receive(&selected, &udp, &mut runtime);
     assert!(runtime.wait().unwrap().success());
     assert_eq!(selected.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     assert_eq!(udp.recv_from(&mut [0; 1024]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);

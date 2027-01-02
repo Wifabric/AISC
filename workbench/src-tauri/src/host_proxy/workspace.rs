@@ -241,8 +241,15 @@ mod tests {
             let _ = runtime.wait();
             panic!("{e}");
         }
-        eprintln!("authenticated=true");
-        let mut socket = accept(&upstream, Duration::from_secs(60)).expect("selected receiver");
+        eprintln!("channel_nonce_verified=true");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut socket = loop {
+            if let Some(socket) = accept(&upstream, Duration::from_millis(100)) {
+                break socket;
+            }
+            assert!(runtime.try_wait().unwrap().is_none(), "driver exited before TCP delivery");
+            assert!(Instant::now() < deadline, "selected receiver timeout");
+        };
         assert!(connect_target(&mut socket, "192.0.2.2:8080").is_some());
         let mut mark = [0u8; 4];
         socket.read_exact(&mut mark).unwrap();
