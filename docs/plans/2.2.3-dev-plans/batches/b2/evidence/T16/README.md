@@ -128,4 +128,6 @@ node src/features/terminal/__tests__/nativeContinuity.mjs
 
 原始连续性输出 SHA-256 为 `98604f211caa8c766b9e43eef9f30c87aa7e88304b4a0c985f5de6623005e1cd`。将同一输出交给 `scripts/provider-regression.py` 的 `continuity` 与 `write_report` 复算，[T07 单项报告](windows/t07-continuity.json) 为 targeted PASS，22 个回合。此复算不重复计入派发次数。[原失败](../T07/continuity.json)另存，未覆盖。
 
+报告复核时注意行尾。`continuity.json` 中的 `targeted_report_sha256` 对应 Windows 原件（CRLF），为 `975ad7e6d504c1454cf2af38d0e0728584a6bfceb128234e31948d9893bb5641`。Git 按仓库规则以 LF 保存 `t07-continuity.json`，SHA-256 为 `33d0de65e938872caab8b12590378af27b4de4868b986e914afcb3655d8cbcbb`，按 CRLF 还原后摘要与原件一致。
+
 [联验](windows/continuity-containers.json)、[身份对照](windows/exchange-keys-containers.json)、[隔离对照](windows/isolation-containers.json)各使用两个断网一次性容器。逐个核对镜像、当前源码、6 个只读挂载和 3 个回环域名，结束后均已清理。使用真实引擎进程和 PTY、无头 Chromium 的 DOM 终端、模拟 Tauri IPC 与合成上游。未用真实凭据或验收虚拟机。T07 发布前完整矩阵、WebView2 安装版和主开发手测未执行。
