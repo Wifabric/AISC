@@ -498,6 +498,11 @@ def _build_parser() -> _AiscArgumentParser:
     _extensions_common(extmr)
     extmr.add_argument("--id", required=True)
 
+    # D-220. Old CLIs reject the unknown flag before dispatch. Do not
+    # advertise it as a user option or infer it from the presence of stdin.
+    for download in (extsi, extsig, extsu, extsug, extss, extsd, extms, extmi):
+        download.add_argument("--managed-download", action="store_true", help=argparse.SUPPRESS)
+
     # --- cc-switch (Stage 8d: provider data plane, aisc.cc-switch-provider/v1) ---
     csp = sub.add_parser(
         "cc-switch", help="Manage cc-switch providers (list/add/edit/delete)",
@@ -2156,6 +2161,27 @@ def _cmd_extensions(
     effective_format: str,
 ) -> Tuple[Dict[str, Any], int, List[Dict[str, Any]]]:
     """Execute ``aisc extensions`` subcommands (b5 data plane)."""
+    if getattr(args, "managed_download", False):
+        from aisc.application.extension_operation_scope import managed_download
+        try:
+            stream = getattr(sys.stdin, "buffer", sys.stdin)
+            body = stream.read(48 * 1024 * 1024 + 1)
+            if isinstance(body, bytes):
+                body = body.decode("utf-8")
+            if not body or len(body) > 48 * 1024 * 1024 or not isinstance(json.loads(body), dict):
+                raise ValueError()
+        except (ValueError, OSError, RecursionError):
+            raise CliError(message="Invalid managed extension download", exit_code=2,
+                           error_code="AISC_ERR_USAGE") from None
+        token = managed_download.set((args.extensions_command, body))
+        try:
+            return _dispatch_extensions(args, effective_format)
+        finally:
+            managed_download.reset(token)
+    return _dispatch_extensions(args, effective_format)
+
+
+def _dispatch_extensions(args: argparse.Namespace, effective_format: str):
     from aisc.cli.commands import extensions as ext_cmd
 
     sub = getattr(args, "extensions_command", None)

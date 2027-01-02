@@ -1019,8 +1019,75 @@ def _clone_skill_source(clone, url, requested_branch, git_env, office_only):
     return branch
 
 
+def _require_offline_installer() -> None:
+    """Constrain only this one-shot adapter and its local installer children.
+
+    Docker exec supplies pipes, not connected sockets. Deny new sockets at
+    the process boundary even if an installer ignores proxy settings.
+    """
+    import ctypes
+    import errno
+    try:
+        lib = ctypes.CDLL("libseccomp.so.2")
+        lib.seccomp_init.restype = ctypes.c_void_p
+        context = ctypes.c_void_p(lib.seccomp_init(0x7FFF0000))  # SCMP_ACT_ALLOW
+        if not context:
+            raise OSError()
+        try:
+            for name in (b"socket", b"io_uring_setup"):
+                syscall = lib.seccomp_syscall_resolve_name(name)
+                deny = 0x00050000 | errno.EPERM  # SCMP_ACT_ERRNO
+                if syscall < 0 or lib.seccomp_rule_add(context, deny, syscall, 0):
+                    raise OSError()
+            if lib.seccomp_load(context):
+                raise OSError()
+        finally:
+            lib.seccomp_release(context)
+    except (AttributeError, OSError):
+        raise AdapterError(ERR_CLI, "Workbench offline installation unavailable; rebuild runtime") from None
+
+
+def install_workbench_archives(specs: list[str], archives: dict[str, bytes], *, update: bool):
+    _require_offline_installer()
+    return _skill_group_operation(specs, update=update, archives=archives)
+
+
+def _extract_workbench_archive(data: bytes, clone: Path) -> None:
+    """Extract one bounded GitHub zip under a fresh temporary directory."""
+    import io
+    import shutil
+    import stat
+    import zipfile
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            entries = archive.infolist()
+            if (not entries or len(entries) > 20000
+                    or sum(f.file_size for f in entries) > 128 * 1024 * 1024):
+                raise ValueError()
+            prefix = entries[0].filename.split('/')[0]
+            for entry in entries:
+                parts = entry.filename.rstrip('/').split('/')
+                if (parts[0] != prefix or any(p in ('', '.', '..') for p in parts)
+                        or '\\' in entry.filename or ':' in entry.filename
+                        or stat.S_ISLNK(entry.external_attr >> 16)):
+                    raise ValueError()
+                if entry.is_dir():
+                    continue
+                if len(parts) < 2:
+                    raise ValueError()
+                destination = clone.joinpath(*parts[1:])
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(entry) as src, destination.open('xb') as dst:
+                    shutil.copyfileobj(src, dst)
+                if (entry.external_attr >> 16) & 0o111:
+                    destination.chmod(0o755)
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile):
+        raise AdapterError(ERR_BAD_REQUEST, 'Invalid or oversized Workbench skill archive') from None
+
+
 def _stage_skills_from_git_source(specs: list[str], repo: str,
-                                  git_env: dict[str, str], *, bundled: bool = False) -> list[str]:
+                                  git_env: dict[str, str], *, bundled: bool = False,
+                                  archive: bytes | None = None) -> list[str]:
     """Stage a repository's requested skills through one selected Git source.
 
     cc-switch builds GitHub archive URLs itself and ignores Git mirror config.
@@ -1042,7 +1109,10 @@ def _stage_skills_from_git_source(specs: list[str], repo: str,
 
     with tempfile.TemporaryDirectory(prefix="aisc-skill-mirror-") as temporary:
         clone = Path(temporary) / "repo"
-        if bundled and _is_bundled_office_hours(repo, specs):
+        if archive is not None:
+            _extract_workbench_archive(archive, clone)
+            branch = requested_branch or "HEAD"
+        elif bundled and _is_bundled_office_hours(repo, specs):
             shutil.copytree(_BUNDLED_OFFICE_HOURS, clone)
             branch = "main"
         else:
@@ -1378,7 +1448,8 @@ def _group_cancel_result(items: list[dict[str, Any]]) -> dict[str, Any]:
             "items": items}
 
 
-def _skill_group_operation(specs: list[str], *, update: bool) -> dict[str, Any]:
+def _skill_group_operation(specs: list[str], *, update: bool,
+                           archives: dict[str, bytes] | None = None) -> dict[str, Any]:
     global _ACTIVE_GROUP_OPERATION
 
     if not isinstance(specs, list) or not specs or not all(
@@ -1434,9 +1505,14 @@ def _skill_group_operation(specs: list[str], *, update: bool) -> dict[str, Any]:
         try:
             for repo, group_specs in grouped.items():
                 try:
-                    if _github_repo_identity(repo) is None:
+                    if archives is not None:
+                        data = archives.get(repo.casefold())
+                        if not data:
+                            raise AdapterError(ERR_BAD_REQUEST, "Workbench skill archive missing")
+                        missing = _stage_skills_from_git_source(group_specs, repo, {}, archive=data)
+                    elif _github_repo_identity(repo) is None:
                         continue
-                    if not update and _is_bundled_office_hours(repo, group_specs) and _skill_enable_states("office-hours") is None:
+                    elif not update and _is_bundled_office_hours(repo, group_specs) and _skill_enable_states("office-hours") is None:
                         missing = _stage_skills_from_git_source(group_specs, repo, {}, bundled=True)
                     else:
                         git_env = _github_skill_env(repo) or {}
@@ -1517,9 +1593,9 @@ def _skill_group_operation(specs: list[str], *, update: bool) -> dict[str, Any]:
             "cancelled": was_cancelled, "items": items}
 
 
-def skill_install_group(specs: list[str]) -> dict[str, Any]:
+def skill_install_group(specs: list[str], *, archives: dict[str, bytes] | None = None) -> dict[str, Any]:
     """Install a repository group with one source fetch and itemized results."""
-    return _skill_group_operation(specs, update=False)
+    return _skill_group_operation(specs, update=False, archives=archives)
 
 
 def skill_update_group(specs: list[str]) -> dict[str, Any]:
@@ -1787,13 +1863,28 @@ def _skill_detail_item(spec: str, directory: str, text: str, url: str, *, root=F
              'description_status': 'available' if description else 'empty'}]
 
 
-def skill_describe(spec: str) -> list[dict[str, Any]]:
+def skill_describe(spec: str, *, archives: dict[str, bytes] | None = None) -> list[dict[str, Any]]:
     repo, separator, directory = spec.partition(":")
     if (not separator or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
             or not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", directory)
             or any(part in (".", "..") for part in directory.split("/"))):
         raise AdapterError(ERR_BAD_REQUEST, "skill description requires owner/repo:directory")
     paths = [f"skills/{directory}/SKILL.md", f"{directory}/SKILL.md", "SKILL.md"]
+    if archives is not None:
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="aisc-skill-description-") as temporary:
+            clone = Path(temporary) / "repo"
+            _extract_workbench_archive(archives.get(repo.casefold(), b""), clone)
+            for path in paths:
+                manifest = clone / path
+                if not manifest.is_file() or manifest.stat().st_size > 65536:
+                    continue
+                url = f"https://github.com/{repo}/blob/HEAD/{path}"
+                result = _skill_detail_item(spec, directory, manifest.read_text(encoding="utf-8-sig"),
+                                            url, root=path == 'SKILL.md')
+                if result is not None:
+                    return result
+            raise AdapterError(ERR_NOT_FOUND, "Selected skill is absent from the Workbench archive")
     for path in paths:
         url = f"https://raw.githubusercontent.com/{repo}/HEAD/{path}"
         try:
@@ -1836,7 +1927,11 @@ def skill_search(query: str) -> list[dict[str, Any]]:
     return skill_search_result(query)["items"]
 
 
-def skill_search_result(query: str) -> dict[str, Any]:
+def skill_search_result(query: str, *, market: dict | None = None) -> dict[str, Any]:
+    if market is not None:
+        if not isinstance(market.get("skills"), list):
+            raise AdapterError(ERR_BAD_REQUEST, "Invalid Workbench skill search results")
+        return {"items": _parse_skills_api(market), "cache": {"source": "remote", "cached": False}}
     if not query.strip():
         raise AdapterError(ERR_BAD_REQUEST, "search query is required")
     return _market_search_with_cache(
@@ -2063,14 +2158,14 @@ def mcp_search(query: str) -> list[dict[str, Any]]:
     return mcp_search_result(query)["items"]
 
 
-def mcp_search_result(query: str) -> dict[str, Any]:
+def mcp_search_result(query: str, *, market: dict | None = None) -> dict[str, Any]:
     """Search Smithery; registry is primary and api.smithery.ai is a fallback."""
     import urllib.parse
     if not query.strip():
         raise AdapterError(ERR_BAD_REQUEST, "search query is required")
     def remote() -> list[dict[str, Any]]:
         encoded = urllib.parse.quote(query)
-        data = _http_json([
+        data = market if market is not None else _http_json([
             f"https://registry.smithery.ai/servers?q={encoded}&pageSize=10",
             f"https://api.smithery.ai/servers?q={encoded}&pageSize=10",
         ], timeout=15.0)
@@ -2092,16 +2187,20 @@ def mcp_search_result(query: str) -> dict[str, Any]:
                 "updated_at": str(server.get("updatedAt") or server.get("createdAt") or ""),
             })
         return out
+    if market is not None:
+        if not isinstance(market.get("servers"), list):
+            raise AdapterError(ERR_BAD_REQUEST, "Invalid Workbench MCP search results")
+        return {"items": remote(), "cache": {"source": "remote", "cached": False}}
     return _market_search_with_cache("mcp", query, remote)
 
 
-def mcp_market_install(market_id: str) -> str:
+def mcp_market_install(market_id: str, *, market: dict | None = None) -> str:
     """Fetch a Smithery server and build an MCP config.
 
     Smithery's deployed servers expose an HTTP connection URL. Legacy local
     command metadata is supported as a fallback, but must not be required.
     """
-    data = _http_json([
+    data = market if market is not None else _http_json([
         f"https://registry.smithery.ai/servers/{market_id}",
         f"https://api.smithery.ai/servers/{market_id}",
     ], timeout=15.0)
@@ -2117,6 +2216,13 @@ def mcp_market_install(market_id: str) -> str:
     if not http_url and server.get("deploymentUrl"):
         http_url = str(server["deploymentUrl"])
     name = market_id.rsplit("/", 1)[-1]
+    if market is not None:
+        # The legacy deeplink installer uses argv. Only a public HTTPS
+        # deployment is eligible, never credentials or executable metadata.
+        parsed = urllib.parse.urlsplit(http_url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.query or parsed.fragment):
+            raise AdapterError(ERR_BAD_REQUEST, "A public HTTPS deployment is required")
     if http_url:
         server_config = {"url": http_url}
     else:
@@ -2126,6 +2232,47 @@ def mcp_market_install(market_id: str) -> str:
             raise AdapterError(ERR_CLI, f"Smithery server {market_id} has no HTTP URL or command")
         server_config = {"command": cmd, "args": args if isinstance(args, list) else []}
     return json.dumps({"mcpServers": {name: server_config}})
+
+
+def _managed_download(args) -> dict:
+    """Consume a single host transfer. Never call the legacy network path."""
+    request = sys.stdin.read(48 * 1024 * 1024 + 1)
+    if len(request) > 48 * 1024 * 1024:
+        raise ValueError()
+    data = json.loads(request)
+    op = args.op
+    envelope = _envelope(op, True)
+    if op in ("skill-search", "mcp-search"):
+        market = data["market"]
+        if not isinstance(market, dict):
+            raise ValueError()
+        search = skill_search_result if op == "skill-search" else mcp_search_result
+        envelope.update(search(args.query or "", market=market))
+    elif op == "mcp-market-install":
+        if not isinstance(data["market"], dict):
+            raise ValueError()
+        config = mcp_market_install(args.id, market=data["market"])
+        _require_offline_installer()
+        mcp_add(config, list(AGENTS))
+    elif op in ("skill-describe", "skill-install", "skill-update", "skill-install-group", "skill-update-group"):
+        archives = {key: base64.b64decode(value, validate=True)
+                    for key, value in data["archives"].items()}
+        if op == "skill-describe":
+            envelope["items"] = skill_describe(args.id or "", archives=archives)
+        else:
+            group = op.endswith("-group")
+            specs = json.loads(args.specs) if group else [args.spec]
+            result = install_workbench_archives(specs, archives, update=op.startswith("skill-update"))
+            if group:
+                for item in result["items"]:
+                    if item.get("error"):
+                        item["error"] = "Offline skill installation: " + item["status"]
+                envelope.update(result)
+            elif result["completed"] != 1:
+                raise AdapterError(ERR_CLI, "Offline skill installation failed")
+    else:
+        raise ValueError()
+    return envelope
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -2143,6 +2290,7 @@ def _main(argv: list[str] | None = None) -> int:
                                        "mcp-search", "mcp-market-install",
                                        "sync-management",
                                        "updates-check", "github-auth-status", "github-auth-save", "github-auth-check"])
+    parser.add_argument("--managed-download", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--query", help="marketplace query (skill/plugin/MCP)")
     parser.add_argument("--url", help="deeplink: ccswitch://… URL")
     parser.add_argument("--kind", choices=list(KINDS))
@@ -2157,6 +2305,12 @@ def _main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.managed_download:
+            try:
+                print(json.dumps(_managed_download(args)))
+                return 0
+            except Exception:
+                raise AdapterError(ERR_CLI, "Invalid Workbench download or offline installation failed") from None
         if args.op.startswith('github-auth-'):
             sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
             from github_mcp_auth import handle, AuthError

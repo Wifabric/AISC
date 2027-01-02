@@ -36,6 +36,7 @@ pub mod serve;
 pub mod session;
 pub mod settings;
 pub mod extension_modules;
+mod extension_downloads;
 pub mod storage;
 pub mod subscription;
 pub mod target;

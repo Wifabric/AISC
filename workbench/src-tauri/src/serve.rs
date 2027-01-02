@@ -875,7 +875,7 @@ pub async fn cli_op_target(
             // evict, re-spawn, retry once.
             pool.0.lock().await.remove(&key);
             // A lost reply can follow a completed mutation. Never replay protected actions.
-            if matches!(argv, [cmd, ..] if matches!(cmd.as_str(), "cc-switch" | "network" | "provider"))
+            if matches!(argv, [cmd, ..] if matches!(cmd.as_str(), "cc-switch" | "network" | "provider" | "extensions"))
                 || matches!(argv, [cmd, op, ..] if cmd == "runtime" && matches!(op.as_str(), "start" | "restart"))
             {
                 return Err(e);

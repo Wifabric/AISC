@@ -885,7 +885,21 @@ async fn cc_switch_call_value_with_timeout(
     input: Option<String>,
     timeout: Duration,
 ) -> Result<Value, WorkbenchError> {
-    let target = crate::target::resolve_target_for(app, &window).await?;
+    let target = if matches!(argv.first(), Some(cmd) if cmd == "extensions") {
+        let workspace = argv.windows(2).find(|pair|pair[0] == "--workspace")
+            .ok_or_else(|| WorkbenchError::usage("扩展操作缺少工作区。"))?;
+        let target = crate::target::resolve_target_for_workspace(app, window, &workspace[1]).await?;
+        if matches!(target, crate::cli::CliTarget::Local(_)) {
+            let proxy = app.state::<crate::host_proxy::HostProxy>();
+            if let Some(data) = crate::extension_downloads::Sources::default()
+                .dispatch(&proxy, &target, &argv, timeout).await? {
+                return Ok(data);
+            }
+        }
+        target
+    } else {
+        crate::target::resolve_target_for(app, &window).await?
+    };
     // b13: provider/cc-switch state is workspace-runtime data. Make its drive
     // target explicit in diagnostics instead of leaving users to infer it.
     crate::logging::append_event(

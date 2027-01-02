@@ -7,6 +7,7 @@ import hashlib
 from aisc.adapters.data_root_store import file_lock
 
 _held = ContextVar('aisc_extension_locks', default=frozenset())
+managed_download = ContextVar('aisc_managed_download', default=None)
 operation_marker = ContextVar('aisc_extension_operation_marker', default='')
 expected_container = ContextVar('aisc_extension_expected_container', default='')
 READ_OPS = frozenset({'list', 'skill-search', 'skill-describe', 'mcp-search', 'plugin-search',
