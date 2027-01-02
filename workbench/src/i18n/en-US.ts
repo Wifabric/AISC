@@ -1518,6 +1518,8 @@ export const enUS: Record<string, string> = {
   "usage.scopeLabel": "Workspace",
   "usage.scope.all": "All workspaces",
   "usage.stats": "Usage statistics",
+  "usage.nodes.view": "View proxy",
+  "usage.nodes.follow": "Follow current workspace",
   "usage.nodes.title": "Proxy nodes",
   "usage.reload": "Refresh usage statistics",
   "usage.unitLabel": "Unit",

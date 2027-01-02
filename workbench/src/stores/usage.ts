@@ -141,6 +141,7 @@ export const useUsageStore = defineStore("usage", () => {
 
   return {
     proxyNodes,
+    hostProxyStatus: () => ipc.hostProxyStatus(),
     subscription,
     subBusy,
     subError,

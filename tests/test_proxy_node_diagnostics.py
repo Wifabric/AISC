@@ -18,7 +18,7 @@ def test_nodes_require_a_matching_container_proxy_before_exec(tmp_path, mode):
     registry = tmp_path / "registry"
     register(registry, name, {
         "workspace": str(tmp_path.resolve()), "runtime_id": RID_A, "network": mode,
-        "container_id": "cid-original",
+        "container_id": "cid-original", "workspace_key": "key", "owner": "workbench",
     }, set_default=False)
     ex = RuntimeFakeExecutor()
     ex.containers[name] = {
@@ -32,6 +32,12 @@ def test_nodes_require_a_matching_container_proxy_before_exec(tmp_path, mode):
             assert cmd_proxy_nodes(args) == {"groups": {}}
             assert run.call_args.args[0][:2] == ["exec", "cid-original"]
             run.reset_mock()
+            args.action = "select"
+            ex.containers[name]["workspace_key"] = "other"
+            with pytest.raises(CliError):
+                cmd_proxy_nodes(args)
+            run.assert_not_called()
+            ex.containers[name]["workspace_key"] = "key"
             ex.containers[name]["container_id"] = "cid-replacement"
         with pytest.raises(CliError):
             cmd_proxy_nodes(args)

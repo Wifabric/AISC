@@ -215,12 +215,12 @@ onMounted(() => void usage.fetchOverview());
             {{ t("usage.sub.clear") }}
           </button>
         </div>
-        <ProxyNodes />
       </template>
       <template v-else>
         <p class="dim">{{ t("usage.sub.none") }}</p>
         <SubscriptionForm />
       </template>
+      <ProxyNodes />
 
       </section>
       <section class="panel" :aria-label="t('usage.stats')">

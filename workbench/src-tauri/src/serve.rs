@@ -70,6 +70,41 @@ impl ReadyBanner {
             .collect()
     }
 
+    /// Bare lifecycle operations carry no network flag. The snapshot must
+    /// come from the very connection that will receive the operation.
+    pub(crate) fn check_runtime_target(
+        &self, action: &str, local: bool, runtime: &str, workspace: &str,
+        snapshot: &serde_json::Value,
+    ) -> Result<(), WorkbenchError> {
+        use crate::target::workspace_target_key;
+        let invalid = || WorkbenchError::map_aisc("AISC_ERR_NETWORK_INVALID");
+        if snapshot["runtime_id"] != runtime || snapshot["stale"] == true {
+            return Err(invalid());
+        }
+        if snapshot["state"] == "not_found" && matches!(action, "remove" | "stop") {
+            return Ok(());
+        }
+        let config = &snapshot["config"];
+        let observed = config["workspace"].as_str().ok_or_else(invalid)?;
+        if observed.is_empty() || workspace_target_key(observed) != workspace_target_key(workspace) {
+            return Err(invalid());
+        }
+        match config["network"].as_str() {
+            Some("proxy") if action == "nodes" && snapshot["state"] == "running" => Ok(()),
+            _ if action == "nodes" => Err(invalid()),
+            Some("direct" | "proxy") => Ok(()),
+            Some("host_proxy") if local => {
+                if self.capabilities[HOST_PROXY.0] != HOST_PROXY.1 {
+                    let mut err = WorkbenchError::capability_unsupported();
+                    err.message = "当前 CLI 连接缺少 hostProxyForwarding。".into();
+                    return Err(err);
+                }
+                Ok(())
+            }
+            _ => Err(invalid()),
+        }
+    }
+
     /// Check the actual peer for every request, including dedicated PTY
     /// sessions. Never infer support from the local pin or version number.
     pub fn check_operation(&self, op: &str, args: &serde_json::Value) -> Result<(), WorkbenchError> {
@@ -867,7 +902,21 @@ pub async fn cli_op_target(
             (local_target_key(p), s)
         }
     };
-    let first = first?.request("cli", &args, timeout, cancel).await;
+    let first = first?;
+    if matches!(argv, [cmd, op, ..] if (cmd == "runtime" && matches!(op.as_str(), "restart" | "stop" | "remove"))
+            || (cmd == "network" && op == "nodes")) {
+        let value = |key: &str| argv.windows(2).find(|pair| pair[0] == key)
+            .map(|pair| pair[1].as_str()).ok_or_else(WorkbenchError::cli_protocol);
+        let (rid, ws) = (value("--runtime-id")?, value("--workspace")?);
+        let query = serde_json::json!({
+            "argv": crate::runtime::runtime_inspect_argv(rid, ws), "run_id": run_id,
+        });
+        let observed = first.request("cli", &query, timeout, cancel).await?;
+        if let Some(error) = crate::runtime::envelope_error(&observed) { return Err(error); }
+        let snapshot = observed.data.as_ref().ok_or_else(WorkbenchError::cli_protocol)?;
+        first.banner().check_runtime_target(&argv[1], matches!(target, CliTarget::Local(_)), rid, ws, snapshot)?;
+    }
+    let first = first.request("cli", &args, timeout, cancel).await;
     match first {
         Ok(env) => Ok(env),
         Err(e) if !matches!(e.code.as_str(), "WB_ERR_CLI_TIMEOUT" | "WB_ERR_CLI_CANCELLED" | "WB_ERR_CAPABILITY_UNSUPPORTED") => {
@@ -876,7 +925,7 @@ pub async fn cli_op_target(
             pool.0.lock().await.remove(&key);
             // A lost reply can follow a completed mutation. Never replay protected actions.
             if matches!(argv, [cmd, ..] if matches!(cmd.as_str(), "cc-switch" | "network" | "provider" | "extensions"))
-                || matches!(argv, [cmd, op, ..] if cmd == "runtime" && matches!(op.as_str(), "start" | "restart"))
+                || matches!(argv, [cmd, op, ..] if cmd == "runtime" && matches!(op.as_str(), "start" | "restart" | "stop" | "remove" | "reconcile"))
             {
                 return Err(e);
             }
@@ -1066,6 +1115,41 @@ mod tests {
         let resume = serde_json::json!({"agent":"claude","resume_conversation_id":"id"});
         let e = remote.check_operation("session.open", &resume).unwrap_err();
         assert!(e.message.contains("sessionResume") && e.message.contains("providerConfig"));
+    }
+
+    #[test]
+    fn host_proxy_lifecycle_checks_the_inspected_target_on_this_connection() {
+        let legacy: ReadyBanner = serde_json::from_value(json!({
+            "serve_protocol":4, "capabilities":{"networkConfig":NETWORK.1, "providerIsolation":ISOLATION.1}
+        })).unwrap();
+        let mut capable = legacy.clone();
+        capable.capabilities["hostProxyForwarding"] = json!(HOST_PROXY.1);
+        let mut current = json!({
+            "runtime_id":"rid", "state":"running", "stale":false,
+            "config":{"workspace":"C:/WS","network":"host_proxy"}
+        });
+        for action in ["stop", "remove", "restart"] {
+            let check = |banner: &ReadyBanner, local, snapshot: &serde_json::Value| {
+                banner.check_runtime_target(action, local, "rid", "C:/WS", snapshot)
+            };
+            assert!(check(&legacy, true, &current).unwrap_err().message.contains("hostProxyForwarding"));
+            assert!(check(&capable, false, &current).is_err());
+            check(&capable, true, &current).unwrap();
+            for field in ["runtime_id", "workspace", "stale"] {
+                let mut other = current.clone();
+                match field {
+                    "runtime_id" => other[field] = json!("different"),
+                    "workspace" => other["config"][field] = json!("C:/other"),
+                    _ => other[field] = json!(true),
+                }
+                assert!(check(&capable, true, &other).is_err());
+            }
+        }
+        for mode in ["direct", "proxy"] {
+            current["config"]["network"] = json!(mode);
+            legacy.check_runtime_target("stop", true, "rid", "C:/WS", &current).unwrap();
+            assert_eq!(legacy.check_runtime_target("nodes", true, "rid", "C:/WS", &current).is_ok(), mode == "proxy");
+        }
     }
 
     #[test]

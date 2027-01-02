@@ -281,6 +281,7 @@ export interface SpoolPage {
 // --- S1.4: runtime control ---
 
 export interface RuntimeStartResult {
+  container_id?: string;
   config?: RuntimeConfig;
   runtime_id: string;
   container_name: string;

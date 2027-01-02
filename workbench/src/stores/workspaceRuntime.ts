@@ -936,6 +936,12 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
    * periodic full refresh re-settles). Transport failure falls back to the
    * P1 CLI path. Returns true when the light path served the tick. */
   async function refreshRuntimeLight(): Promise<boolean> {
+    // The engine's short ID cannot prove an existing channel still belongs
+    // to this workspace. Use the same full verification as initial readback.
+    if (launch.value.network === "host_proxy") {
+      await refreshRuntime();
+      return false;
+    }
     if (!runtimeId.value || !workspace.value.trim()) return false;
     if (inspectInFlight.value) return false;
     inspectInFlight.value = true;
@@ -2388,11 +2394,16 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
   async function ensureRuntime(): Promise<boolean> {
     const report = preflight.value;
     if (!report) return false;
-    const host = launch.value.network === "host_proxy";
+    const ws = workspace.value.trim();
+    const selected = launch.value.network;
+    const host = selected === "host_proxy";
+    const stillCurrent = (id: string) => workspace.value.trim() === ws && runtimeId.value === id
+      && launch.value.network === selected && preflight.value === report;
     const hostReuse = host && report.recommended_action === "reuse" && report.matching_runtime_id;
     if (report.recommended_action === "start" || hostReuse) {
       if (hostReuse) runtimeId.value = hostReuse;
       status.value = "starting";
+      const id = runtimeId.value;
       const started = await ipc.startRuntime(
         workspace.value.trim(),
         runtimeId.value,
@@ -2400,9 +2411,24 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
         launch.value.network,
         launch.value.scope
       );
-      if (host && (!started?.ready || started.state !== "running"
-        || started.runtime_id !== runtimeId.value || started.config?.network !== "host_proxy")) {
+      if (!stillCurrent(id)) return false;
+      if (started?.config?.network && started.config.network !== selected) {
         throw new Error(i18n.global.t("summary.network.unverified"));
+      }
+      if (host) {
+        if (!started?.ready || started.state !== "running" || started.runtime_id !== id
+          || started.config?.network !== selected || !sameWorkspace(started.config.workspace, ws)
+          || !/^[0-9a-f]{64}$/.test(started.container_id ?? "")) {
+          throw new Error(i18n.global.t("summary.network.unverified"));
+        }
+        const observed = await ipc.runtimeInspect(ws, id);
+        if (!stillCurrent(id)) return false;
+        if (observed.stale || observed.state !== "running" || observed.runtime_id !== id
+          || observed.config.network !== selected || !sameWorkspace(observed.config.workspace, ws)
+          || observed.container_id !== started.container_id) {
+          throw new Error(i18n.global.t("summary.network.unverified"));
+        }
+        applyRuntimeSnapshot(observed, ++requestSeq.value);
       }
       runtimeState.value = "running";
       // Generation boundary: supersede any in-flight poll observations.
@@ -2421,9 +2447,12 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
       runtimeId.value = report.matching_runtime_id;
       status.value = "starting";
       const seq = ++requestSeq.value;
-      const snap = await restartWithNotice(workspace.value.trim(), runtimeId.value);
-      if (host && (snap.runtime_id !== runtimeId.value || snap.state !== "running"
-        || snap.config.network !== "host_proxy")) {
+      const id = runtimeId.value;
+      const snap = await restartWithNotice(ws, id);
+      if (!stillCurrent(id)) return false;
+      if (host && (snap.runtime_id !== id || snap.state !== "running" || snap.stale
+        || !sameWorkspace(snap.config.workspace, ws) || !/^[0-9a-f]{64}$/.test(snap.container_id)
+        || snap.config.network !== selected)) {
         throw new Error(i18n.global.t("summary.network.unverified"));
       }
       applyRuntimeSnapshot(snap, seq);
@@ -2443,6 +2472,7 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     if (!wsPath || !rid) return;
     try {
       const result = await ipc.proxyNodes(wsPath, rid, "probe");
+      if (workspace.value.trim() !== wsPath || runtimeId.value !== rid || launch.value.network !== "proxy") return;
       if (result?.connected === true) {
         void ipc.logUiEvent?.("proxy_probe", "ok");
       } else if (result?.connected === false) {
@@ -2467,8 +2497,18 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     error.value = null;
     cancelInspect.value = null;
     startTimerTick();
+    const timer = startTimer;
+    const report = preflight.value;
+    const ws = workspace.value.trim();
+    const selected = launch.value.network;
+    const obsolete = () => preflight.value !== report || !sameWorkspace(workspace.value, ws)
+      || launch.value.network !== selected;
     try {
       const ok = await ensureRuntime();
+      if (obsolete()) {
+        if (timer === startTimer) stopTimer();
+        return;
+      }
       if (!ok) {
         stopTimer();
         status.value = "conflict";
@@ -2488,12 +2528,17 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
       } catch (e) {
         void ipc.logUiEvent?.("lease_claim", "error", (e as WorkbenchError)?.code ?? undefined);
       }
+      if (obsolete()) return;
       await initTabs(records, opts);
       // b35 (D-25): proxy-mode launches probe connectivity once the container
       // is up; a negative result surfaces as a toast without blocking tabs.
       if (launch.value.network === "proxy") void probeProxyConnectivity();
       void ipc.logUiEvent?.("launch", "ok");
     } catch (e) {
+      if (obsolete()) {
+        if (timer === startTimer) stopTimer();
+        return;
+      }
       stopTimer();
       const err = e as WorkbenchError;
       void ipc.logUiEvent?.("launch", "error", err?.code ?? undefined);
@@ -2519,7 +2564,8 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     if (observed && observed !== selected) return false;
     const network = preflight.value.checks.find((c) => c.id === "network");
     if (network?.status === "fail") return false;
-    if (selected === "host_proxy" && (observed !== selected || network?.status !== "pass")) return false;
+    if (selected === "host_proxy" && (observed !== selected || network?.status !== "pass"
+      || (preflight.value.recommended_action === "start" && !preflight.value.can_start))) return false;
     const action = preflight.value.recommended_action ?? "start";
     if (!["start", "reuse", "restart"].includes(action)) return false;
     const imageFail = preflight.value.checks.find((c) => c.id === "image");

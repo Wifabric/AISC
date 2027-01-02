@@ -55,6 +55,16 @@ impl RuntimeOwner for Mutex<Bridge> {
 #[test]
 #[ignore = "D-218 normal disable and restart, isolated offline guest only"]
 fn guest_restart() {
+    restart_case("tests/integration/docker/host_restart.py");
+}
+
+#[test]
+#[ignore = "D-218 T14 local command lifecycle, isolated offline guest only"]
+fn guest_commands() {
+    restart_case("tests/integration/docker/host_commands.py");
+}
+
+fn restart_case(driver: &str) {
     assert_eq!(std::env::var("AISC_TEST_OFFLINE_GUEST").unwrap(), "b3-proxy-001");
     let root = tempfile::tempdir().unwrap();
     let selected = TcpListener::bind(loopback(0)).unwrap();
@@ -72,7 +82,7 @@ fn guest_restart() {
     let outlet = first.outlet().unwrap().unwrap();
     let mut child = Command::new(std::env::var_os("AISC_TEST_PYTHON").unwrap())
         .current_dir(std::env::var_os("AISC_TEST_ROOT").unwrap())
-        .args(["-I", "-B", "tests/integration/docker/host_restart.py"])
+        .args(["-I", "-B", driver])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut io = Bridge {
         input: child.stdin.take().unwrap(),

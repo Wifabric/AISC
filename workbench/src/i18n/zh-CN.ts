@@ -1519,6 +1519,8 @@ export const zhCN = {
   "usage.scopeLabel": "工作区",
   "usage.scope.all": "全部工作区",
   "usage.stats": "用量统计",
+  "usage.nodes.view": "查看代理",
+  "usage.nodes.follow": "跟随当前工作区",
   "usage.nodes.title": "代理节点",
   "usage.reload": "刷新用量统计",
   "usage.unitLabel": "单位",

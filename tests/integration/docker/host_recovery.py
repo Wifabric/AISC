@@ -52,7 +52,7 @@ def read():
     return line.decode("ascii").strip()
 
 
-def run(root, scenario, *, lifecycle=None):
+def run(root, scenario, *, lifecycle=None, launch=None):
     os.environ.update(AISC_DATA_ROOT=str(root / "data"), XDG_CONFIG_HOME=str(root / "cfg"),
                       APPDATA=str(root / "cfg"))
     engine = RealDockerExecutor()
@@ -92,9 +92,12 @@ def run(root, scenario, *, lifecycle=None):
     # The host explicitly revokes this exact identity before 'stop'. On driver
     # failure EOF drops the Rust grant and removal still cleans the fixture.
     authority = HostRuntimeAuthority(authorize, lambda identity: identity == identities[0])
-    current = start_runtime(rid, str(ws), os.environ["AISC_TEST_IMAGE"], "host_proxy", "temporary",
-                            "workbench", engine, registry, mount_docker_sock=False,
-                            _host_authority=authority)
+    if launch is None:
+        current = start_runtime(rid, str(ws), os.environ["AISC_TEST_IMAGE"], "host_proxy", "temporary",
+                                "workbench", engine, registry, mount_docker_sock=False,
+                                _host_authority=authority)
+    else:
+        current = launch(ws, rid, engine, authority)
     cid = current.container_id
 
     def audit():

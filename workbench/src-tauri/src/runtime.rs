@@ -232,6 +232,8 @@ async fn acquire_op_lock(
 #[derive(Debug, Deserialize, Serialize)]
 pub struct RuntimeStartResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<RuntimeConfig>,
     pub runtime_id: String,
     pub container_name: String,
@@ -379,7 +381,7 @@ pub(crate) fn envelope_error(env: &crate::cli::Envelope) -> Option<WorkbenchErro
 
 // --- argv builders (pure, unit-testable; cf. session.rs) ---
 
-fn runtime_inspect_argv(runtime_id: &str, workspace: &str) -> Vec<String> {
+pub(crate) fn runtime_inspect_argv(runtime_id: &str, workspace: &str) -> Vec<String> {
     vec![
         "runtime".into(),
         "inspect".into(),
@@ -1434,10 +1436,13 @@ pub async fn proxy_nodes(app: AppHandle, window: tauri::WebviewWindow, workspace
     if !matches!(action.as_str(), "list" | "select" | "delay" | "delay-all" | "mode" | "tun" | "system-proxy" | "probe") {
         return Err(WorkbenchError::map_aisc("AISC_ERR_USAGE"));
     }
+    let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
     let argv = vec!["network".into(), "nodes".into(), action, "--workspace".into(), workspace,
                     "--runtime-id".into(), runtime_id, format!("--group={group}"), format!("--node={node}"),
                     format!("--value={value}"), "--format".into(), "json".into()];
-    aisc_data_call(&app, &window, argv, None, PROVIDER_TIMEOUT).await
+    let env = run_control_target(&target, argv, PROVIDER_TIMEOUT, CancellationToken::new()).await?;
+    if let Some(error) = envelope_error(&env) { return Err(error); }
+    Ok(env.data.unwrap_or(Value::Null))
 }
 
 #[tauri::command]

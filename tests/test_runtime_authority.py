@@ -9,6 +9,8 @@ from tests.test_runtime_lifecycle import HostEngine, RID_A
 def local(tmp_path, monkeypatch):
     monkeypatch.setenv("AISC_DATA_ROOT", str(tmp_path / "data"))
     monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "cfg"))
     workspace = tmp_path / "ws"
     workspace.mkdir()
     engine = HostEngine()
@@ -174,3 +176,93 @@ def test_restart_discovers_only_live_local_host_runtimes_without_issuing_a_grant
     engine.containers[first.container_name]["owner"] = "other"
     assert discover() == []
     assert engine.authorized == [identity] and not engine.removed
+
+
+def test_managed_preflight_checks_local_support_without_granting(local, short_data_root, monkeypatch):
+    from aisc.cli.commands.runtime import cmd_runtime_preflight
+
+    workspace, _, engine = local
+    owner = runtime.HostRuntimeAuthority(engine.authorized.append, engine.authorized.append)
+    def check():
+        return cmd_runtime_preflight(RID_A, str(workspace), "test:local", "host_proxy",
+                                     executor=engine, _host_authority=owner)
+
+    report = check()
+    assert report["spec"]["network"] == "host_proxy" and report["can_start"], report
+    monkeypatch.setenv("DOCKER_HOST", "tcp://remote.invalid")
+    denied = check()
+    assert not denied["can_start"]
+    assert any(c["id"] == "network" and c["status"] == "fail" for c in denied["checks"])
+    assert not engine.authorized and not engine.containers
+
+
+def test_managed_commands_roundtrip_only_the_selected_runtime(local, short_data_root):
+    from aisc.cli.commands import runtime as cli
+
+    workspace, _, engine = local
+    config = workspace / ".aisc"
+    config.mkdir()
+    (config / "config.json").write_text('{"schema_version":1,"defaults":{"mount_docker_sock":false}}')
+    revoked = []
+    owner = runtime.HostRuntimeAuthority(
+        lambda identity: engine.authorized.append(identity) is None,
+        lambda identity: revoked.append(identity) is None,
+    )
+    args = dict(workspace=str(workspace), runtime_id=RID_A, executor=engine)
+    managed = dict(**args, _host_authority=owner)
+    result = cli.cmd_runtime_start(**managed, image="test:local", network="host_proxy")
+    assert result["ready"] and result["config"]["network"] == "host_proxy"
+    snapshot = cli.cmd_runtime_inspect(**args)
+    assert snapshot["config"]["network"] == "host_proxy"
+    assert snapshot["container_id"] == result["container_id"] == engine.authorized[0]["container_id"]
+    with pytest.raises(runtime.CliError):
+        cli.cmd_runtime_stop(**args)
+    assert cli.cmd_runtime_stop(**managed)["state"] == "stopped"
+    assert revoked == engine.authorized
+    with pytest.raises(runtime.CliError):
+        cli.cmd_runtime_restart(**args)
+    fresh = cli.cmd_runtime_restart(**managed)
+    assert fresh["state"] == "running" and fresh["config"]["network"] == "host_proxy"
+    assert fresh["container_id"] != result["container_id"]
+    assert cli.cmd_runtime_remove(**managed, force=True)["state"] == "not_found"
+    assert revoked[-1] == engine.authorized[1] and not engine.containers
+
+
+def test_host_reuse_revalidates_same_container_before_reporting_ready(local):
+    workspace, registry, engine = local
+    owner = runtime.HostRuntimeAuthority(
+        lambda identity: engine.authorized.append(identity) is None, lambda _: True,
+    )
+    first = start(local, owner)
+    again = start(local, owner)
+    assert again.ready and again.reused and again.container_id == first.container_id
+    assert len(engine.authorized) == 2 and engine.authorized[0] == engine.authorized[1]
+    denied = runtime.HostRuntimeAuthority(lambda _: False, lambda _: True)
+    with pytest.raises(runtime.CliError):
+        start(local, denied)
+    assert not engine.removed
+
+
+def test_reconcile_does_not_recycle_an_associated_host_without_revocation(local, short_data_root):
+    from aisc.application.workspace_reconcile import reconcile_workspace
+
+    workspace, registry, engine = local
+    owner = runtime.HostRuntimeAuthority(
+        lambda identity: engine.authorized.append(identity) is None, lambda _: True,
+    )
+    first = start(local, owner)
+    outcome = reconcile_workspace(str(workspace), "test", engine, registry)
+    assert not outcome["can_proceed"] and not outcome["cleanup"]["attempted"]
+    assert first.container_name in engine.containers
+
+
+def test_host_readback_does_not_trust_a_replaced_runtime(local):
+    _, registry, engine = local
+    owner = runtime.HostRuntimeAuthority(
+        lambda identity: engine.authorized.append(identity) is None, lambda _: True,
+    )
+    first = start(local, owner)
+    engine.containers[first.container_name]["container_id"] = "c" * 64
+    observation = runtime.inspect_runtime(RID_A, engine, registry)
+    assert observation.stale and observation.state == "unknown"
+    assert observation.network == "host_proxy"
