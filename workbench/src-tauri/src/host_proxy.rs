@@ -37,6 +37,8 @@ struct State {
 
 struct Outbound {
     http: SocketAddrV4,
+    #[cfg(test)]
+    direct_target: Option<SocketAddrV4>,
 }
 
 #[derive(Default)]
@@ -63,7 +65,11 @@ impl HostProxy {
     /// control address, executable or raw core configuration.
     pub(crate) fn new(selected_http: Option<SocketAddrV4>) -> Self {
         Self(Arc::new(Manager {
-            outbound: selected_http.map(|http| Outbound { http }),
+            outbound: selected_http.map(|http| Outbound {
+                http,
+                #[cfg(test)]
+                direct_target: None,
+            }),
             ..Default::default()
         }))
     }
@@ -74,6 +80,14 @@ impl HostProxy {
         let mut proxy = Self::new(Some(upstream));
         Arc::get_mut(&mut proxy.0).unwrap().bundle = Some(bundle);
         proxy
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn with_direct_target(mut self, target: SocketAddrV4) -> Self {
+        assert!(target.ip().is_loopback() && target.port() != 0);
+        let outbound = Arc::get_mut(&mut self.0).unwrap().outbound.as_mut().unwrap();
+        outbound.direct_target = Some(target);
+        self
     }
 
     fn launch(&self) -> Result<Core, String> {
@@ -185,6 +199,24 @@ impl HostOutlet {
 
     pub fn apply(&self, builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder, String> {
         Ok(builder.no_proxy().proxy(self.core()?.proxy()?).retry(reqwest::retry::never()))
+    }
+
+    /// Keep each hop on this generation. Subscription URLs and signed
+    /// download links must not be sent to a redirect target as a Referer.
+    pub(crate) fn apply_with_redirects(
+        &self,
+        builder: reqwest::ClientBuilder,
+        limit: usize,
+    ) -> Result<reqwest::ClientBuilder, String> {
+        let outlet = self.clone();
+        let policy = reqwest::redirect::Policy::custom(move |attempt| {
+            if outlet.check().is_err() {
+                attempt.error(BLOCKED)
+            } else {
+                reqwest::redirect::Policy::limited(limit).redirect(attempt)
+            }
+        });
+        Ok(self.apply(builder)?.referer(false).redirect(policy))
     }
 }
 
