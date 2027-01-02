@@ -7,6 +7,37 @@ from aisc.cli.commands.network import cmd_proxy_nodes
 from aisc.domain.models import CliError, ProcessResult
 
 
+@pytest.mark.parametrize("mode", ["direct", "host_proxy", "proxy"])
+def test_nodes_require_a_matching_container_proxy_before_exec(tmp_path, mode):
+    from aisc.adapters.container_registry import register
+    from aisc.application.runtime import container_name_for
+    from tests.test_runtime_lifecycle import RuntimeFakeExecutor, RID_A
+
+    args = SimpleNamespace(workspace=tmp_path, runtime_id=RID_A, action="list", group="", node="", value="")
+    name = container_name_for(RID_A)
+    registry = tmp_path / "registry"
+    register(registry, name, {
+        "workspace": str(tmp_path.resolve()), "runtime_id": RID_A, "network": mode,
+        "container_id": "cid-original",
+    }, set_default=False)
+    ex = RuntimeFakeExecutor()
+    ex.containers[name] = {
+        "container_id": "cid-original", "state": "running", "runtime_id": RID_A,
+        "owner": "workbench", "workspace_key": "key",
+    }
+    with patch("aisc.adapters.docker_.RealDockerExecutor", return_value=ex), \
+         patch("aisc.application.data_root.workspace_state_dir", return_value=registry), \
+         patch.object(ex, "run_captured", return_value=ProcessResult(exit_code=0, stdout='{"groups":{}}')) as run:
+        if mode == "proxy":
+            assert cmd_proxy_nodes(args) == {"groups": {}}
+            assert run.call_args.args[0][:2] == ["exec", "cid-original"]
+            run.reset_mock()
+            ex.containers[name]["container_id"] = "cid-replacement"
+        with pytest.raises(CliError):
+            cmd_proxy_nodes(args)
+        run.assert_not_called()
+
+
 @pytest.mark.parametrize(("probe_exit", "expected"), [
     (10, "AISC_ERR_PROXY_IMAGE"),
     (11, "AISC_ERR_PROXY_CONFIG"),

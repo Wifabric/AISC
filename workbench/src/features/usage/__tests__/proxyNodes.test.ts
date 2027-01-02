@@ -54,6 +54,11 @@ async function mountLoaded() {
   const runtime = useRuntimeStore();
   runtime.workspace = "/ws";
   runtime.runtimeId = "rid";
+  runtime.launch.network = "proxy";
+  runtime.runtimeSnapshot = {
+    runtime_id: "rid", state: "running", stale: false,
+    config: { workspace: "/ws", network: "proxy" },
+  } as never;
   const tab = mount(ProxyNodes, { global: { plugins: [i18n] } });
   // b27 (D-16): the panel auto-loads on mount; flush so the groups populate.
   await flushPromises();
@@ -98,6 +103,23 @@ describe("ProxyNodes (b21 clash-verge panel)", () => {
       if (action === "tun") return { tun: value ? value === "true" : true };
       return { delay: 123 };
     });
+  });
+
+  it("does not query container nodes for a direct, host or unverified workspace", async () => {
+    setActivePinia(createPinia());
+    const runtime = useRuntimeStore();
+    runtime.workspace = "/ws";
+    runtime.runtimeId = "rid";
+    const tab = mount(ProxyNodes, { global: { plugins: [i18n] } });
+    await flushPromises();
+    runtime.launch.network = "host_proxy";
+    runtime.runtimeId = "host";
+    await flushPromises();
+    runtime.launch.network = "proxy";
+    runtime.runtimeId = "unverified";
+    await flushPromises();
+    expect(mockIpc.proxyNodes).not.toHaveBeenCalled();
+    tab.unmount();
   });
 
   it("keeps the first list error visible and lets the user retry", async () => {

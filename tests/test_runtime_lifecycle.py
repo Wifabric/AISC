@@ -763,6 +763,22 @@ class TestStopRestartRemove(unittest.TestCase):
             cmd_runtime_restart(RID_A, ws, ex)
             self.assertEqual(check(), "reuse")
 
+    def test_host_proxy_restart_needs_new_authorization_for_both_socket_settings(self):
+        ws, ex = _make_workspace(), RuntimeFakeExecutor()
+        self._start(ws, ex)
+        reg = ws / ".aisc"
+        stop_runtime(RID_A, ex, reg)
+        name = container_name_for(RID_A)
+        meta = dict(list_containers_readonly(reg)[name], network="host_proxy")
+        register(reg, name, meta, set_default=False)
+        for enabled in (True, False):
+            with patch("aisc.application.config_service.effective_defaults",
+                       return_value={"mount_docker_sock": enabled}):
+                with self.assertRaises(CliError) as raised:
+                    restart_runtime(RID_A, ex, reg, ready_timeout=2.0)
+                self.assertIn("authorization", raised.exception.message)
+                self.assertEqual(inspect_runtime(RID_A, ex, reg).state, "stopped")
+
     def test_restart(self):
         ws = _make_workspace()
         ex = RuntimeFakeExecutor()

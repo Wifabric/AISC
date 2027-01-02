@@ -38,6 +38,7 @@ const mockIpc = vi.hoisted(() => ({
   listRuntimes: vi.fn().mockResolvedValue({ runtimes: [] }),
   runtimeReconcile: vi.fn(),
   runtimePreflight: vi.fn(),
+  startRuntime: vi.fn(),
 }));
 
 vi.mock("../../lib/ipc", () => mockIpc);
@@ -64,6 +65,38 @@ beforeEach(() => {
 });
 
 describe("reconcile-first preflight (Stage 3)", () => {
+  it("rejects a host selection without recycling a previous workspace or accepting a direct report", async () => {
+    const launcher = useWorkspacesStore().launcher;
+    launcher.workspace.value = "C:/ws";
+    launcher.launch.value.network = "host_proxy";
+    mockIpc.runtimePreflight.mockResolvedValue({
+      ...PASSING_PREFLIGHT, spec: { network: "direct" }, checks: [{ id: "network", status: "pass" }],
+    });
+    await launcher.runPreflight();
+    expect(mockIpc.runtimeReconcile).not.toHaveBeenCalled();
+    expect(launcher.startEnabled.value).toBe(false);
+    expect(launcher.launch.value.network).toBe("host_proxy");
+  });
+
+  it("rechecks host reuse through start and never marks a refused or mismatched runtime ready", async () => {
+    const launcher = useWorkspacesStore().launcher;
+    launcher.workspace.value = "C:/ws";
+    launcher.launch.value.network = "host_proxy";
+    mockIpc.runtimePreflight.mockResolvedValue({
+      ...PASSING_PREFLIGHT, spec: { network: "host_proxy" }, checks: [{ id: "network", status: "pass" }],
+      recommended_action: "reuse", matching_runtime_id: "existing", can_start: false,
+    });
+    mockIpc.startRuntime.mockResolvedValue({
+      runtime_id: "existing", state: "running", ready: true, config: { network: "direct" },
+    });
+    await launcher.runPreflight();
+    await launcher.startFromSummary();
+    expect(mockIpc.startRuntime).toHaveBeenCalledWith("C:/ws", "existing",
+      launcher.launch.value.image, "host_proxy", "project");
+    expect(launcher.runtimeReady.value).toBe(false);
+    expect(launcher.status.value).toBe("error");
+  });
+
   it("clean reconcile → preflight runs with a FRESH runtime id, no listRuntimes discovery", async () => {
     const ws = useWorkspacesStore();
     ws.launcher.workspace.value = "C:/ws";

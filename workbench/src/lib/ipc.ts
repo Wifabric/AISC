@@ -26,6 +26,7 @@ import type {
   RuntimeListResult,
   RuntimeServicesResult,
   RuntimeSnapshot,
+  RuntimeConfig,
   RuntimeStartResult,
   LeaseClaimResult,
   ReconcilePayload,
@@ -335,7 +336,7 @@ export const startRuntime = (
   workspace: string,
   runtimeId: string,
   image: string | null = null,
-  network: string | null = null,
+  network: RuntimeConfig["network"] | null = null,
   scope: string | null = null
 ) => invoke<RuntimeStartResult>("start_runtime", { workspace, runtimeId, image, network, scope });
 
@@ -348,7 +349,7 @@ export const runtimePreflight = (
   workspace: string,
   runtimeId: string,
   image: string | null = null,
-  network: string | null = null,
+  network: RuntimeConfig["network"] | null = null,
   scope: string | null = null
 ) =>
   invoke<PreflightReport>("runtime_preflight", {

@@ -114,6 +114,7 @@ const dockerElapsedSec = computed(() =>
         <select v-model="store.launch.network" @change="onConfigChanged">
           <option value="direct">{{ t("summary.network.direct") }}</option>
           <option value="proxy">{{ t("summary.network.proxy") }}</option>
+          <option value="host_proxy" :disabled="settings.target?.kind === 'remote'">{{ t("onboarding.net.hostProxy") }}</option>
         </select>
       </div>
       <div class="row">
@@ -123,6 +124,7 @@ const dockerElapsedSec = computed(() =>
           <option value="temporary">{{ t("summary.scope.temporary") }}</option>
         </select>
       </div>
+      <p v-if="settings.target?.kind === 'remote'" class="gate-msg config">{{ t("summary.network.localOnly") }}</p>
       <!-- IDEA-2 (2d): proxy without a subscription = TUN caps with nothing
            mounted (mihomo silently skipped). Non-blocking hint + jump. -->
       <p v-if="proxyNoSub" class="gate-msg config sub-hint" role="status">
@@ -133,6 +135,9 @@ const dockerElapsedSec = computed(() =>
       </p>
     </div>
 
+    <p v-if="store.launch.network === 'host_proxy' && store.error" class="gate-msg hard" role="alert">
+      {{ store.error.message }}
+    </p>
     <p v-if="imageNotFound" class="gate-msg config">{{ t("summary.imageMissing") }}</p>
     <!-- KI-1 UX: boot progress banner (spinner + elapsed) while the wake-up
          loop probes quietly; the red gate message only returns once it ends
