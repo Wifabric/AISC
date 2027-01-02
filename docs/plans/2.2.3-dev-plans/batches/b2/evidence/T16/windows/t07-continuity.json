@@ -1,0 +1,137 @@
+{
+  "scope": "targeted",
+  "status": "PASS",
+  "scenarios": [
+    {
+      "engine": "both",
+      "version": "claude 2.1.346, codex 0.177.4",
+      "mode": "direct",
+      "case": "continuity",
+      "base": false,
+      "login": "logged-in",
+      "expected": "18+4 turns",
+      "actual": "18+4 turns",
+      "requests": [
+        [
+          "claude",
+          "a",
+          "11"
+        ],
+        [
+          "codex",
+          "a",
+          "21"
+        ],
+        [
+          "claude",
+          "a",
+          "31"
+        ],
+        [
+          "claude",
+          "a",
+          "41"
+        ],
+        [
+          "codex",
+          "a",
+          "29"
+        ],
+        [
+          "codex",
+          "a",
+          "22"
+        ],
+        [
+          "claude",
+          "a",
+          "19"
+        ],
+        [
+          "claude",
+          "a",
+          "12"
+        ],
+        [
+          "claude",
+          "official",
+          "13"
+        ],
+        [
+          "claude",
+          "official",
+          "32"
+        ],
+        [
+          "claude",
+          "b",
+          "14"
+        ],
+        [
+          "claude",
+          "b",
+          "33"
+        ],
+        [
+          "claude",
+          "a",
+          "15"
+        ],
+        [
+          "codex",
+          "official",
+          "23"
+        ],
+        [
+          "codex",
+          "b",
+          "24"
+        ],
+        [
+          "codex",
+          "a",
+          "25"
+        ],
+        [
+          "codex",
+          "a",
+          "26"
+        ],
+        [
+          "claude",
+          "a",
+          "16"
+        ],
+        [
+          "claude",
+          "a",
+          "51"
+        ],
+        [
+          "codex",
+          "a",
+          "61"
+        ],
+        [
+          "claude",
+          "a",
+          "52"
+        ],
+        [
+          "codex",
+          "a",
+          "62"
+        ]
+      ],
+      "count": 22,
+      "turn": "complete",
+      "control": "-",
+      "official": "-",
+      "auth": "-",
+      "session": "-",
+      "ms": 101406,
+      "status": "PASS",
+      "error": "-"
+    }
+  ]
+}

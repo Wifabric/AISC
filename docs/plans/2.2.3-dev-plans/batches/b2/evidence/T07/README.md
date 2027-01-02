@@ -54,3 +54,7 @@ Claude Code 2.1.346、Codex 0.177.4、cc-switch 5.13.0。每条路径独立容�
 - 合入 `fd5c51d8` 得 `bd349ab3`，仅新增 T16 的四个测试文件和证据。无冲突，调度和同名保护 27 项复测通过。另用完整模式的相同调用和判定单跑 [T16](../T16/README.md) 的 `node src/features/terminal/__tests__/nativeContinuity.mjs`，未替换产品代码。实跑 78.484 秒，报告 [FAIL / continuity-timeout](continuity.json)，定向判定返回 1。未取得最终实收数组，计数 0 表示未收到可验证的完整数组，不代表上游实际未收到任何请求。该项仍阻断完整放行。U-115 由主开发另裁。
 
 未操作日常容器、个人凭据、虚拟机、安装版或发布引用。完整自动矩阵与其余发布检查待发布前执行。双语安装版验证与主开发手测归 Preview V06、V12。
+
+## 2027-01-02 Windows 补验
+
+U-115 修复后在 `e2eafc46` 上运行 [T16 原入口及两项对照](../T16/README.md#2027-01-02-windows-复验)。同一输出用原判据[复算通过](../T16/windows/t07-continuity.json)，18 + 4 回合完整，无重复请求。上文首测 FAIL 保留，发布前仍须运行完整矩阵。

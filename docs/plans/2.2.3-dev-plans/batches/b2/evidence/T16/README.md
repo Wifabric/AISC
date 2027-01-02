@@ -1,5 +1,7 @@
 # T16 · 供应商重连和终端连续性
 
+[Windows 复验通过](#2027-01-02-windows-复验) · [D-205 验收范围](../../acceptance.md)。下文按时间保留原始失败与定位对照。
+
 2026-12-28 · [#192](../../owners/wangyuncepu/tickets/T16.md) · [SPEC A、C](../../SPEC.md) · D-38、39、93、166、195。分支 `2.2.3-b2-t16`，基点 `33c907defe56e525ed5909be6b233d68f86fcc29`，版本文件 Workbench 2.2.2、CLI 0.3.2。仅测试和本记录。
 
 Windows x64，Node 22.24.0、Python 3.12.7、Docker Desktop Linux 29.10.1。两个独立的 `super-claude:latest`（ef2baa4dbfbf）断网一次性容器，各有独立工作区、运行时、历史、cc-switch 5.13.0、Claude Code 2.1.346、Codex 0.177.4。只读挂载 Linux 工具、适配器和测试材料。身份、消息和上游均为合成数据。未使用虚拟机、日常容器或真实凭据。
@@ -45,7 +47,7 @@ node src/features/terminal/__tests__/recovery.mjs --pty
 
 原基线重跑 T15 的 recovery.mjs --pty，通过 DOM 和 WebGL 两组 Linux PTY 对照。两组中文 1 至 40000 逐行匹配，固定末标 END=42，实际正常退出 0、指定退出 7、中断退出 130。对照与本次双引擎的交互中断、正常退出分列。真实引擎测试只覆盖 DOM。未执行引擎异常断开、安装版、物理按键、真实 Tauri IPC 或主开发手测。Preview V06、V11、V12 负责双语、渲染器完整轮次与安装版，P01 交互体验另见 V14。保留 [Batch 1 T01](../../../b1/owners/wangyuncepu/tickets/T01.md) 和 U-112 的未签收状态。
 
-## 交付状态
+## 修复前交付状态
 
 U-115 待裁，产品未改。原分支重连后新输出不可见，验收仍为 FAIL。临时测试入口均已清除。
 
@@ -112,3 +114,18 @@ node src/features/terminal/__tests__/nativeContinuity.mjs
 - 隔离与容器核验：仅使用脚本固定的 `--pull never --network none --rm` 断网一次性容器与合成上游/身份，只读挂载，未碰真实凭据；运行前后 `docker ps` 对比既有容器无变化，`super-claude:latest` 无残留测试容器。临时 bundle 用后已清理，两份日志保留在上述 `/tmp/opencode/` 路径。
 - 同一集成提交的非 scoped 全量门禁（`bash scripts/local-gates.sh`，日志 `/tmp/opencode/u115-integration-gates.log`，SHA-256 `3e639feee47ebd7fcf75cfbcfffd73f78fd1a913c9c8fb2a8d6c3083fa026d24`）以 `LOCAL GATES: PASS` 结束：Python 2,679 通过/147 跳过/316 子测试通过，Cargo 426 通过/5 忽略，Vitest 118 文件通过 2 跳过（1,154 项通过、4 项跳过），`vue-tsc`、616 项 vendor 校验与 `check-plan-consistency` 均通过；保留既有 Canvas/i18n 非阻断提示。门禁日志生成早于本次文档追加。
 - 边界：以上为 Linux 无头 Chromium + mock Tauri IPC 加断网合成容器结果，不代表 Windows、WebView2、安装版或真实 Tauri IPC 链路通过；未执行 `--isolation`、`--exchange-keys` 及发布前完整矩阵，未运行也未声称远端 CI 通过。历史首测 FAIL、`4d883afa` 退出 1 记录和 T07 `continuity.json` FAIL 原样保留，本节不构成正式签收。
+
+## 2027-01-02 Windows 复验
+
+集成提交 `e2eafc46fa6678f56ad10977f80c39747aa744b5` 含 `6c11e5dc` 的 [PaneTree 叶子修复](../../../../../../../workbench/src/features/terminal/PaneTree.vue#L155)。工作树干净，无 Vite 替换。沿用页首命令的环境和原始两个入口，后两组分别给 `nativeContinuity.mjs` 加一个参数。Windows x64、Node 22.24.0、Playwright 1.66.0 默认 Chromium 1259、Docker 29.10.1，随包 Linux x64 Claude 2.1.346、Codex 0.177.4、cc-switch 5.13.0。
+
+| 入口与脱敏结果 | 退出码 | 耗时 | 判据与实测 |
+|---|---|---|---|
+| [resumeView](windows/resumeView.json) | 0 | 6.375 s | 原 1,500 ms 内换 SID 后出现 NEW-A，无旧输出。另一侧 DOM 节点及 SID 保持，继续显示 PEER-B。 |
+| [nativeContinuity](windows/continuity.json) | 0 | 101.406 s | 主工作区 18 次、另一工作区 4 次逐条匹配，接收方和顺序正确，无重发。两引擎均完成中断、重连、热切、原进程显示恢复及退出 0。Bash 计数 2 → 579，SID 和 PID 未变。 |
+| [--exchange-keys](windows/exchange-keys.json) | 0 | 32.844 s | 两个工作区的两种引擎共 4 个合成身份错配全部检出。 |
+| [--isolation](windows/isolation.json) | 0 | 55.187 s | 暂停期间键入与粘贴均无新增 PTY 字节或上游请求，复核恢复后两工作区全程实收 8 + 4。 |
+
+原始连续性输出 SHA-256 为 `98604f211caa8c766b9e43eef9f30c87aa7e88304b4a0c985f5de6623005e1cd`。将同一输出交给 `scripts/provider-regression.py` 的 `continuity` 与 `write_report` 复算，[T07 单项报告](windows/t07-continuity.json) 为 targeted PASS，22 个回合。此复算不重复计入派发次数。[原失败](../T07/continuity.json)另存，未覆盖。
+
+[联验](windows/continuity-containers.json)、[身份对照](windows/exchange-keys-containers.json)、[隔离对照](windows/isolation-containers.json)各使用两个断网一次性容器。逐个核对镜像、当前源码、6 个只读挂载和 3 个回环域名，结束后均已清理。使用真实引擎进程和 PTY、无头 Chromium 的 DOM 终端、模拟 Tauri IPC 与合成上游。未用真实凭据或验收虚拟机。T07 发布前完整矩阵、WebView2 安装版和主开发手测未执行。

@@ -1,0 +1,48 @@
+{
+  "case": "isolation",
+  "inspected_utc": "2027-01-02T05:12:10.407966+00:00",
+  "containers": [
+    {
+      "workspace": "other",
+      "credential_fixture": "other",
+      "network": "none",
+      "auto_remove": true,
+      "readonly_mounts": [
+        "/bundle",
+        "/product",
+        "/tests",
+        "/usr/local/bin/aisc-cc-provider",
+        "/usr/local/bin/lib",
+        "/versions.env"
+      ],
+      "loopback_hosts": [
+        "api.anthropic.com:127.0.0.1",
+        "api.openai.com:127.0.0.1",
+        "chatgpt.com:127.0.0.1"
+      ],
+      "image": "sha256:ef2baa4dbfbf528bf9a3a47d5e4c24b8d780db709287e871685ef1fbaa3ac03e",
+      "source_tree_verified": true
+    },
+    {
+      "workspace": "main",
+      "credential_fixture": "main",
+      "network": "none",
+      "auto_remove": true,
+      "readonly_mounts": [
+        "/bundle",
+        "/product",
+        "/tests",
+        "/usr/local/bin/aisc-cc-provider",
+        "/usr/local/bin/lib",
+        "/versions.env"
+      ],
+      "loopback_hosts": [
+        "api.anthropic.com:127.0.0.1",
+        "api.openai.com:127.0.0.1",
+        "chatgpt.com:127.0.0.1"
+      ],
+      "image": "sha256:ef2baa4dbfbf528bf9a3a47d5e4c24b8d780db709287e871685ef1fbaa3ac03e",
+      "source_tree_verified": true
+    }
+  ]
+}

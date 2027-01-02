@@ -1,0 +1,27 @@
+{
+  "started_utc": "2027-01-02T05:11:26.345699+00:00",
+  "ended_utc": "2027-01-02T05:11:59.194367+00:00",
+  "sha": "e2eafc46fa6678f56ad10977f80c39747aa744b5",
+  "case": "exchange-keys",
+  "cmd": [
+    "node",
+    "src/features/terminal/__tests__/nativeContinuity.mjs",
+    "--exchange-keys"
+  ],
+  "ms": 32844,
+  "exit_code": 0,
+  "input_sha256": "78d5d3f5bcfe9e24df398378a9eda803f0f6272428fce597e0ccd94d4d694dae",
+  "stdout_sha256": "53e2f64be662aaadc975ce9e6934f835db76954a0849571e30b38909541d9113",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "status": "PASS",
+  "expected": "4 rejected identities",
+  "actual": "4 rejected identities",
+  "turn": "complete",
+  "error": "-",
+  "milestones": [],
+  "observations": [
+    "main swapped identities detected [ 'claude', 'codex' ]",
+    "other swapped identities detected [ 'claude', 'codex' ]",
+    "exchange-keys PASS"
+  ]
+}

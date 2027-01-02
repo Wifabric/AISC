@@ -4,6 +4,8 @@
 
 ## b2 · 已正式签收（D-205，暂缓 PR 合并）
 
+2027-01-02 · [Windows 复验](batches/b2/evidence/T16/README.md#2027-01-02-windows-复验)与[逐项验收索引](batches/b2/acceptance.md)已补齐。批次校验按 [steps.txt](batches/b2/steps.txt) 核对至 acceptance，下一步 merge 按 D-205 暂缓。尚未执行合入及其后的 /retro。
+
 [U-115](DECISION.md#d-204--u-115-修复裁定与-linux-复验) 原导致 T16 联验失败与 [T07 专项](batches/b2/evidence/T07/README.md) continuity-timeout FAIL，历史 FAIL 和诊断对照全部保留。按 D-204 修复后，2026-12-31 本地已快进 6c11e5dc：Linux 全量门禁 PASS，T16 两原入口集成复验 PASS（18+4），U-115 本地技术阻断解除，见 [source.md](batches/b2/source.md) 与 [T16 README](batches/b2/evidence/T16/README.md)；远端 a1be4869 的 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/52930195870) 与 [Documentation](https://github.com/Wifabric/AISC/actions/runs/52930195855) 经 gh 核对 4 jobs 全部 success。用户／验收负责人已按 [D-205](DECISION.md#d-205--batch-2-正式签收) 正式签收 Batch 2（非 wangyuncepu 本人签字或 GitHub 审批），暂缓 PR 合并（未合入 develop）。T07 完整矩阵未跑，Preview 与发布前矩阵边界不变；B1 延期（D-189、U-112）不变。其余[双线审查发现](batches/b2/review.md)已完成三轮修正复核。Batch 3 仅开批准备、未开批，见[开批准备清单](batches/b3/INTAKE.md)。见[实施交接](batches/b2/HANDOFF.md)。
 
 ## b1 · incomplete · 已跳过剩余验收

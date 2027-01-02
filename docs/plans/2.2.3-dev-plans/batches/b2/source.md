@@ -63,3 +63,26 @@ Linux 非 scoped 全量门禁执行 `bash scripts/local-gates.sh`，完整日志
 同一提交另跑 T16 原始两个入口（`workbench/` 下未加专项 flag，产品源码零替换）：`node src/features/terminal/__tests__/resumeView.mjs` 退出码 0，输出 `New PTY first output visible, split peer intact`；`node src/features/terminal/__tests__/nativeContinuity.mjs` 退出码 0，输出 `native continuity PASS`。程序解析日志确认实收 `arrivals` 为 **18 + 4**（主工作区第 6 位含 `codex a 22`），Bash 计数 `Bash 1 to 494` 且首尾同 SID/PID，`codex` 与 `claude` 均 `exit 0` 自动关页。两份完整日志分别为 `/tmp/opencode/u115-integrated-resume.log`（SHA-256 `911a570bc150cc85d73b2f3784d8561c85c9727e04f0dc93b30c6a606d501053`）和 `/tmp/opencode/u115-integrated-native.log`（SHA-256 `edb5e21050f4ccfabf448f540d35bae9da82bb52dd80176b0940883417d18f33`），隔离及环境替代细节见 [T16 证据](evidence/T16/README.md) 同名日期复核段。
 
 环境限制：本段为 Linux 无头 Chromium 加 mock Tauri IPC 与断网一次性合成容器结果；浏览器用缓存 `1255` 替代 `1259`，临时 bundle 取自本地不同镜像 ID 的同版本二进制（用后已删），全量门禁日志在文档追加前生成。未跑 `--isolation`、`--exchange-keys` 与发布前完整矩阵；未覆盖 Windows、WebView2、安装版和真实 Tauri IPC；未跑远端 CI。本节不构成主开发正式签收、安装版验收或发布通过结论。
+
+## 2027-01-02 Windows 集成验证
+
+从 `2f61a7cf` 快进至 `e2eafc46fa6678f56ad10977f80c39747aa744b5`，与 U-115 修复提交 `6c11e5dc` 相比只有文档差异。检查起止工作树均干净。PowerShell 在仓库根执行以下命令，Python 导入指向本树 `src/aisc/__init__.py`，命令均退出 0。
+
+```powershell
+. ./scripts/agent-env.ps1
+python -c "import aisc; print(aisc.__file__)"
+python -m aisc --help
+$env:VITEST_MAX_WORKERS = "3"
+pwsh -NoProfile -File scripts/agent-gates.ps1
+```
+
+非 scoped 全量门禁 `835f65bfb42e` PASS，北京时间 13:08:14 至 13:18:26，612.31 秒。Windows x64，Python 3.12.7、Node 22.24.0、Cargo 1.100.1、Docker 29.10.1。
+
+| 检查 | 结果 |
+|---|---|
+| Python | 2,752 项及 310 个子测试通过，76 跳过，2 预期失败，52 条警告 |
+| Rust | 448 通过，6 忽略，22 条警告 |
+| Vitest | 118 个文件共 1,154 项通过，2 个文件共 4 项跳过 |
+| 类型、依赖与文档 | vue-tsc 通过，依赖 616/616，892 份 Markdown、2,987 个本地链接、678 个片段通过。保留已有 i18n 孤立键与 jsdom Canvas 提示 |
+
+本地 `.tools/gates/835f65bfb42e/gate.log` SHA-256 为 `add02b9fd5c902c5f9b8921002712e154698b2f985b88d6e6d0f8a8fcf6224c9`。门禁与 [T16 单独实跑的四组入口](evidence/T16/README.md#2027-01-02-windows-复验)输入摘要均为 `78d5d3f5bcfe9e24df398378a9eda803f0f6272428fce597e0ccd94d4d694dae`。同一提交的 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/52935306217) 三项和 [Documentation](https://github.com/Wifabric/AISC/actions/runs/52935306215) 一项均成功。此记录对应补写文档前的源码，完整安装版和发布前完整矩阵未执行。
