@@ -1,0 +1,48 @@
+intake|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|b2 plan 04a 04b 04c 05a 05b 05c 06a 06b
+fix|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|04a U-10 Claude 首次刷新
+diagnosing-bugs|docs/plans/2.2.3-dev-plans/batches/b2/04a.md|04a 临时数据库、空标记、适配器单次刷新
+reproduced|docs/plans/2.2.3-dev-plans/batches/b2/04a.md|04a Claude default 两轮未调用清理且标记仍在
+cause|docs/plans/2.2.3-dev-plans/batches/b2/04a.md|04a 固定行与当前官方行不符，单改映射后清理一次
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|04a 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|04a D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+fix|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|04b 第三方认证受官方登录影响
+diagnosing-bugs|docs/plans/2.2.3-dev-plans/batches/b2/diagnosis.md|04b 断网容器内两种模式仅改变合成认证可见内容
+reproduced|docs/plans/2.2.3-dev-plans/batches/b2/diagnosis.md|04b 两种模式均触发官方账号查询，超时另见开题实测
+cause|docs/plans/2.2.3-dev-plans/batches/b2/diagnosis.md|04b 会话共享官方目录，仅第三方凭据时查询从一次降为零，恢复后再次出现
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|04b 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|04b D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+feature|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|04c 供应商切换与会话续接
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|04c 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|04c D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+fix|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|05a 原始输入丢失及类型降级
+diagnosing-bugs|docs/plans/2.2.3-dev-plans/batches/b2/diagnosis.md|05a 临时 JSONL 同文异构与命令条目重建对照
+reproduced|docs/plans/2.2.3-dev-plans/batches/b2/diagnosis.md|05a 用户事件为空、命令标签进入标题、重建类型降级
+cause|docs/plans/2.2.3-dev-plans/batches/b2/diagnosis.md|05a 标题与预览提取分离、事件类型过滤及重建丢失命令语义
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|05a 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|05a D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+feature|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|05b 工作记录全文和技能折叠
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|05b 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|05b D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+feature|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|05c Markdown 往返兼容
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|05c 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|05c D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+feature|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|06a 滚动复验与方法核验
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|06a 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|06a D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+feature|docs/plans/2.2.3-dev-plans/batches/b2/INTAKE.md|06b 终端故障恢复与标签联验
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|06b 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|06b D-191 沿用原方案纳入 b2，D-192 本项跳过澄清调用
+start-batch|docs/plans/2.2.3-dev-plans/DECISION.md|b2 plan 04a 04b 04c 05a 05b 05c 06a 06b
+decision|docs/plans/2.2.3-dev-plans/DECISION.md|matt
+to-spec|docs/plans/2.2.3-dev-plans/batches/b2/SPEC.md|b2 主开发显式调用，D-195 已确认入口，八项规格草案待确认
+confirm-spec|docs/plans/2.2.3-dev-plans/DECISION.md|b2 D-196 已确认规格及测试入口，父规格 #176
+to-tickets|docs/plans/2.2.3-dev-plans/batches/b2/TICKETS.md|b2 主开发显式调用，16 张工单、15 条直接依赖待确认
+confirm-tickets|docs/plans/2.2.3-dev-plans/DECISION.md|b2 D-197 确认 T01 至 T16、15 条依赖及验收安排
+implement-spec|docs/plans/2.2.3-dev-plans/batches/b2/HANDOFF.md|b2 D-199 路径 B，T01 至 T16 代码及测试已集成，U-115 已按 D-204 修复
+# 以下两项为修复前实测与审查原判，保留供追溯。
+# source-test|docs/plans/2.2.3-dev-plans/batches/b2/source.md|FAIL 7c99d587 默认全量 771f1c8b52fe 通过，T16 实际联验失败
+# code-review|docs/plans/2.2.3-dev-plans/batches/b2/review.md|FAIL 三轮修正复核，U-115 未裁
+source-test|docs/plans/2.2.3-dev-plans/batches/b2/source.md|PASS 6c11e5dc Linux 全量门禁 PASS，T16 两原入口集成复验 PASS（18+4）；远端 a1be4869 Workbench CI 与 Documentation 4 jobs success，Windows e2eafc46 全量 835f65bfb42e、T16 两入口与两对照 PASS
+code-review|docs/plans/2.2.3-dev-plans/batches/b2/review.md|PASS U-115 R6 与 S01 双线复核通过，历史 FAIL 保留
+HANDOFF|docs/plans/2.2.3-dev-plans/batches/b2/HANDOFF.md|PASS D-205 用户／验收负责人正式签收 Batch 2（非 wangyuncepu 本人签字或 GitHub 审批），暂缓合并，B3 仅准备未开批
+acceptance|docs/plans/2.2.3-dev-plans/batches/b2/acceptance.md|PASS D-205 开发侧 T01 至 T16 已签收，完整安装版与主开发手测留 Preview

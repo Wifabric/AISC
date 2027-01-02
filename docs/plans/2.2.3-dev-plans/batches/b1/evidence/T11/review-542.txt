@@ -1,0 +1,59 @@
+Evidence review only. No signoff. Source 66e02ff0a243dd76bd2087adae189ffb73f33bac Python 3.12.7
+Run 52095072310-1  Installer SHA256 3a748638976766b60dd56c7d71167b02f2c49e8de947e5a7ee3c176b7c8a5a94
+Historical index only: Registry only: original reports not supplied fresh: NOT RUN (waived by D-58) recovery: FAIL (waived by D-59) preview7.md ACCEPTED
+Synthetic legacy five reports: PENDING New version overwrite-only: BLOCKED
+complete-without-signoff 0 preview1.md PENDING
+remove-build 1 ValueError: incomplete or unknown migration check
+build FAIL 0 preview1.md BLOCKED
+build NOT RUN 0 preview1.md BLOCKED
+remove-fresh 1 ValueError: incomplete or unknown migration check
+fresh FAIL 0 preview1.md BLOCKED
+fresh NOT RUN 0 preview1.md BLOCKED
+remove-reject_overwrite 1 ValueError: incomplete or unknown migration check
+reject_overwrite FAIL 0 preview1.md BLOCKED
+reject_overwrite NOT RUN 0 preview1.md BLOCKED
+remove-cancel_unchanged 1 ValueError: incomplete or unknown migration check
+cancel_unchanged FAIL 0 preview1.md BLOCKED
+cancel_unchanged NOT RUN 0 preview1.md BLOCKED
+remove-confirm_uninstall 1 ValueError: incomplete or unknown migration check
+confirm_uninstall FAIL 0 preview1.md BLOCKED
+confirm_uninstall NOT RUN 0 preview1.md BLOCKED
+remove-separate_install 1 ValueError: incomplete or unknown migration check
+separate_install FAIL 0 preview1.md BLOCKED
+separate_install NOT RUN 0 preview1.md BLOCKED
+remove-data_restore 1 ValueError: incomplete or unknown migration check
+data_restore FAIL 0 preview1.md BLOCKED
+data_restore NOT RUN 0 preview1.md BLOCKED
+remove-file_conflict 1 ValueError: incomplete or unknown migration check
+file_conflict FAIL 0 preview1.md BLOCKED
+file_conflict NOT RUN 0 preview1.md BLOCKED
+remove-rollback 1 ValueError: incomplete or unknown migration check
+rollback FAIL 0 preview1.md BLOCKED
+rollback NOT RUN 0 preview1.md BLOCKED
+other-installer 1 ValueError: migration candidate identity mismatch
+removed-all-migration 0 preview1.md BLOCKED
+retest-after-failure-none 0 preview1.md BLOCKED
+retest-after-failure-files 0 preview1.md BLOCKED
+retest-after-failure-config 0 preview1.md BLOCKED
+retest-after-failure-dependency 0 preview1.md BLOCKED
+34 CLI replay cases PASS; synthetic only
+Candidate check. Originals read-only, variations in temp only.
+original 0 PASS
+other-installer 1 ValueError: migration candidate identity mismatch
+missing-build 1 ValueError: incomplete or unknown migration check
+missing-fresh 1 ValueError: incomplete or unknown migration check
+missing-reject_overwrite 1 ValueError: incomplete or unknown migration check
+missing-cancel_unchanged 1 ValueError: incomplete or unknown migration check
+missing-confirm_uninstall 1 ValueError: incomplete or unknown migration check
+missing-separate_install 1 ValueError: incomplete or unknown migration check
+missing-data_restore 1 ValueError: incomplete or unknown migration check
+missing-file_conflict 1 ValueError: incomplete or unknown migration check
+missing-rollback 1 ValueError: incomplete or unknown migration check
+rollback-FAIL 1 BLOCKED
+rollback-NOT RUN 1 BLOCKED
+intervened 1 ValueError: expected original migration result
+attempt 1 ValueError: migration run or CLI identity mismatch
+commit 1 ValueError: migration candidate identity mismatch
+digest 1 ValueError: migration candidate identity mismatch
+17/17 match original P11 contrast. Unchanged input digests 4/4.
+Review complete. Compare the outcomes manually. No manual.json or acceptance decision created.

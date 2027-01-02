@@ -1,0 +1,498 @@
+{
+  "scope": "quick",
+  "status": "PASS",
+  "scenarios": [
+    {
+      "engine": "claude",
+      "version": "2.1.346",
+      "mode": "direct",
+      "case": "healthy",
+      "base": true,
+      "login": "logged-in",
+      "expected": "b",
+      "actual": "b:200",
+      "requests": [
+        [
+          1,
+          "aux",
+          "b",
+          200
+        ],
+        [
+          1,
+          "main",
+          "b",
+          200
+        ],
+        [
+          1,
+          "aux",
+          "b",
+          200
+        ]
+      ],
+      "count": 3,
+      "turn": "complete",
+      "control": "ok",
+      "official": "none",
+      "auth": true,
+      "session": true,
+      "ms": 6458,
+      "status": "PASS",
+      "error": "-"
+    },
+    {
+      "engine": "claude",
+      "version": "2.1.346",
+      "mode": "direct",
+      "case": "timeout",
+      "base": true,
+      "login": "unreachable",
+      "expected": "b",
+      "actual": "b:200",
+      "requests": [
+        [
+          2,
+          "aux",
+          "b",
+          200
+        ],
+        [
+          2,
+          "main",
+          "b",
+          200
+        ],
+        [
+          2,
+          "aux",
+          "b",
+          200
+        ]
+      ],
+      "count": 3,
+      "turn": "complete",
+      "control": "timeout",
+      "official": "none",
+      "auth": true,
+      "session": true,
+      "ms": 6986,
+      "status": "PASS",
+      "error": "-"
+    },
+    {
+      "engine": "claude",
+      "version": "2.1.346",
+      "mode": "direct",
+      "case": "recovered",
+      "base": false,
+      "login": "logged-in",
+      "expected": "b",
+      "actual": "b:200,b:200",
+      "requests": [
+        [
+          3,
+          "aux",
+          "b",
+          200
+        ],
+        [
+          3,
+          "main",
+          "b",
+          200
+        ],
+        [
+          3,
+          "aux",
+          "b",
+          200
+        ],
+        [
+          4,
+          "aux",
+          "b",
+          200
+        ],
+        [
+          4,
+          "main",
+          "b",
+          200
+        ],
+        [
+          4,
+          "aux",
+          "b",
+          200
+        ]
+      ],
+      "count": 6,
+      "turn": "complete",
+      "control": "ok",
+      "official": "none",
+      "auth": true,
+      "session": true,
+      "ms": 13041,
+      "status": "PASS",
+      "error": "-"
+    },
+    {
+      "engine": "claude",
+      "version": "2.1.346",
+      "mode": "route",
+      "case": "healthy",
+      "base": true,
+      "login": "logged-in",
+      "expected": "b",
+      "actual": "b:200",
+      "requests": [
+        [
+          1,
+          "aux",
+          "b",
+          200
+        ],
+        [
+          1,
+          "main",
+          "b",
+          200
+        ],
+        [
+          1,
+          "aux",
+          "b",
+          200
+        ]
+      ],
+      "count": 3,
+      "turn": "complete",
+      "control": "ok",
+      "official": "none",
+      "auth": true,
+      "session": true,
+      "ms": 6682,
+      "status": "PASS",
+      "error": "-"
+    },
+    {
+      "engine": "claude",
+      "version": "2.1.346",
+      "mode": "route",
+      "case": "timeout",
+      "base": true,
+      "login": "unreachable",
+      "expected": "b",
+      "actual": "b:200",
+      "requests": [
+        [
+          2,
+          "aux",
+          "b",
+          200
+        ],
+        [
+          2,
+          "main",
+          "b",
+          200
+        ],
+        [
+          2,
+          "aux",
+          "b",
+          200
+        ]
+      ],
+      "count": 3,
+      "turn": "complete",
+      "control": "timeout",
+      "official": "none",
+      "auth": true,
+      "session": true,
+      "ms": 6985,
+      "status": "PASS",
+      "error": "-"
+    },
+    {
+      "engine": "claude",
+      "version": "2.1.346",
+      "mode": "route",
+      "case": "recovered",
+      "base": false,
+      "login": "logged-in",
+      "expected": "b",
+      "actual": "b:200,b:200",
+      "requests": [
+        [
+          3,
+          "aux",
+          "b",
+          200
+        ],
+        [
+          3,
+          "main",
+          "b",
+          200
+        ],
+        [
+          3,
+          "aux",
+          "b",
+          200
+        ],
+        [
+          4,
+          "aux",
+          "b",
+          200
+        ],
+        [
+          4,
+          "main",
+          "b",
+          200
+        ],
+        [
+          4,
+          "aux",
+          "b",
+          200
+        ]
+      ],
+      "count": 6,
+      "turn": "complete",
+      "control": "ok",
+      "official": "none",
+      "auth": true,
+      "session": true,
+      "ms": 12968,
+      "status": "PASS",
+      "error": "-"
+    },
+    {
+      "engine": "codex",
+      "version": "0.177.4",
+      "mode": "direct",
+      "case": "healthy",
+      "base": true,
+      "login": "logged-in",
+      "expected": "b",
+      "actual": "b:200",
+      "requests": [
+        [
+          1,
+          "main",
+          "b",
+          200
+        ],
+        [
+          1,
+          "aux",
+          "b",
+          200
+        ]
+      ],
+      "count": 2,
+      "turn": "complete",
+      "control": "ok",
+      "official": "none",
+      "auth": true,
+      "session": true,
+      "ms": 6359,
+      "status": "PASS",
+      "error": "-"
+    },
+    {
+      "engine": "codex",
+      "version": "0.177.4",
+      "mode": "direct",
+      "case": "timeout",
+      "base": true,
+      "login": "unreachable",
+      "expected": "b",
+      "actual": "b:200",
+      "requests": [
+        [
+          2,
+          "main",
+          "b",
+          200
+        ],
+        [
+          2,
+          "aux",
+          "b",
+          200
+        ]
+      ],
+      "count": 2,
+      "turn": "complete",
+      "control": "timeout",
+      "official": "none",
+      "auth": true,
+      "session": true,
+      "ms": 6799,
+      "status": "PASS",
+      "error": "-"
+    },
+    {
+      "engine": "codex",
+      "version": "0.177.4",
+      "mode": "direct",
+      "case": "recovered",
+      "base": false,
+      "login": "logged-in",
+      "expected": "b",
+      "actual": "b:200,b:200",
+      "requests": [
+        [
+          3,
+          "main",
+          "b",
+          200
+        ],
+        [
+          3,
+          "aux",
+          "b",
+          200
+        ],
+        [
+          4,
+          "main",
+          "b",
+          200
+        ],
+        [
+          4,
+          "aux",
+          "b",
+          200
+        ]
+      ],
+      "count": 4,
+      "turn": "complete",
+      "control": "ok",
+      "official": "none",
+      "auth": true,
+      "session": true,
+      "ms": 12674,
+      "status": "PASS",
+      "error": "-"
+    },
+    {
+      "engine": "codex",
+      "version": "0.177.4",
+      "mode": "route",
+      "case": "healthy",
+      "base": true,
+      "login": "logged-in",
+      "expected": "b",
+      "actual": "b:200",
+      "requests": [
+        [
+          1,
+          "main",
+          "b",
+          200
+        ],
+        [
+          1,
+          "aux",
+          "b",
+          200
+        ]
+      ],
+      "count": 2,
+      "turn": "complete",
+      "control": "ok",
+      "official": "none",
+      "auth": true,
+      "session": true,
+      "ms": 6344,
+      "status": "PASS",
+      "error": "-"
+    },
+    {
+      "engine": "codex",
+      "version": "0.177.4",
+      "mode": "route",
+      "case": "timeout",
+      "base": true,
+      "login": "unreachable",
+      "expected": "b",
+      "actual": "b:200",
+      "requests": [
+        [
+          2,
+          "main",
+          "b",
+          200
+        ],
+        [
+          2,
+          "aux",
+          "b",
+          200
+        ]
+      ],
+      "count": 2,
+      "turn": "complete",
+      "control": "timeout",
+      "official": "none",
+      "auth": true,
+      "session": true,
+      "ms": 6808,
+      "status": "PASS",
+      "error": "-"
+    },
+    {
+      "engine": "codex",
+      "version": "0.177.4",
+      "mode": "route",
+      "case": "recovered",
+      "base": false,
+      "login": "logged-in",
+      "expected": "b",
+      "actual": "b:200,b:200",
+      "requests": [
+        [
+          3,
+          "main",
+          "b",
+          200
+        ],
+        [
+          3,
+          "aux",
+          "b",
+          200
+        ],
+        [
+          4,
+          "main",
+          "b",
+          200
+        ],
+        [
+          4,
+          "aux",
+          "b",
+          200
+        ]
+      ],
+      "count": 4,
+      "turn": "complete",
+      "control": "ok",
+      "official": "none",
+      "auth": true,
+      "session": true,
+      "ms": 12732,
+      "status": "PASS",
+      "error": "-"
+    }
+  ]
+}

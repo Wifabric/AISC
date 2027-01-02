@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -42,11 +42,114 @@ pub struct ReadyBanner {
     /// v1.3: the remote home directory — anchors the remote browser (F2-B).
     #[serde(default)]
     pub home: Option<String>,
+    #[serde(default)]
+    pub capabilities: serde_json::Value,
 }
 
 impl Default for ReadyBanner {
     fn default() -> Self {
-        ReadyBanner { serve_protocol: 0, cli_version: String::new(), home: None }
+        ReadyBanner { serve_protocol: 0, cli_version: String::new(), home: None, capabilities: serde_json::Value::Null }
+    }
+}
+
+// Existing protocol-4 operations only. Unknown keys are additive. An absent
+// or unrecognised value never authorises a protected operation.
+const SWITCH: (&str, &str) = ("providerSwitch", "aisc.provider-switch/v1");
+const ISOLATION: (&str, &str) = ("providerIsolation", "aisc.provider-isolation/v1");
+const PROVIDER: (&str, &str) = ("providerConfig", "aisc.provider-config/v1");
+const NETWORK: (&str, &str) = ("networkConfig", "aisc.network-config/v1");
+const SESSION: (&str, &str) = ("session", crate::cli::EXPECTED_SESSION);
+const RESUME: (&str, &str) = ("sessionResume", "aisc.session-resume/v1");
+const MACHINE: (&str, &str) = ("workspaceMachine", "aisc.workspace-machine/v1");
+
+impl ReadyBanner {
+    pub fn restricted(&self) -> Vec<&'static str> {
+        [PROVIDER, ISOLATION, SWITCH, NETWORK, RESUME, MACHINE, SESSION].into_iter()
+            .filter_map(|(key, value)| (self.capabilities[key] != value).then_some(key))
+            .collect()
+    }
+
+    /// Check the actual peer for every request, including dedicated PTY
+    /// sessions. Never infer support from the local pin or version number.
+    pub fn check_operation(&self, op: &str, args: &serde_json::Value) -> Result<(), WorkbenchError> {
+        let mut missing = Vec::new();
+        let mut require = |(name, expected)| {
+            if self.capabilities.get(name).and_then(|v| v.as_str()) != Some(expected) {
+                missing.push(name);
+            }
+        };
+        if op == "session.open" {
+            require(SESSION);
+            if args["agent"] != "bash" {
+                require(PROVIDER);
+                require(ISOLATION);
+            }
+            if !args["resume_conversation_id"].is_null() || args["fork_session"] == true {
+                require(RESUME);
+                require(SWITCH);
+            }
+        } else if op == "cli" {
+            let argv = args["argv"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let word = |i: usize| argv.get(i).and_then(|v| v.as_str()).unwrap_or("");
+            let flag = |key: &str| argv.iter().filter_map(|v| v.as_str())
+                .any(|v| v.split('=').next() == Some(key));
+            if flag("--machine") {
+                require(MACHINE);
+            }
+            match (word(0), word(1), word(2)) {
+                ("cc-switch", "list" | "templates", _) if !flag("--reveal-id") => {}
+                ("session", "open", _) => {
+                    require(SESSION);
+                    if flag("--resume-id") || flag("--fork-session") {
+                        require(RESUME);
+                        require(SWITCH);
+                    }
+                    if !argv.iter().enumerate().any(|(i, _)| word(i) == "--agent=bash"
+                        || (word(i) == "--agent" && word(i + 1) == "bash")) {
+                        require(PROVIDER);
+                        require(ISOLATION);
+                    }
+                }
+                ("session", _, _) => require(SESSION),
+                ("cc-switch", "switch" | "routing" | "new-thread", _) => {
+                    require(PROVIDER);
+                    require(ISOLATION);
+                    let request = args["stdin"].as_str()
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+                    if word(1) != "routing" || !request.as_ref().is_some_and(|body| body["action"] == "get") {
+                        require(SWITCH);
+                    }
+                    if word(1) == "routing" && request.is_some_and(|body| body["action"] == "switch-check") {
+                        require(SESSION);
+                        require(RESUME);
+                    }
+                }
+                ("work-record", "delete", _) | ("conversation", "import" | "delete" | "rename" | "read", _)
+                    if word(1) != "read" || flag("--markdown-cursor") || flag("--markdown") => {
+                    require(("conversationInput", "aisc.conversation-input/v1"));
+                    require(("conversationPaging", "aisc.conversation-paging/v1"));
+                }
+                ("provider", "current", _) => {}
+                ("provider" | "cc-switch", _, _) => {
+                    require(PROVIDER);
+                    require(ISOLATION);
+                }
+                ("network", "nodes", "list") | ("network", "subscription", "show") => {}
+                ("network", _, _) => require(NETWORK),
+                // Startup restores selected routes before the first tab opens.
+                ("runtime", "start" | "restart", _) => {
+                    require(NETWORK);
+                    require(ISOLATION);
+                }
+                _ => {}
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let mut err = WorkbenchError::capability_unsupported();
+        err.message = format!("目标 CLI 缺少 {}，请升级目标 CLI 或切换兼容版本", missing.join("、"));
+        Err(err)
     }
 }
 
@@ -63,6 +166,8 @@ pub enum ServeFrame {
         cli_version: String,
         #[serde(default)]
         home: Option<String>,
+        #[serde(default)]
+        capabilities: serde_json::Value,
     },
     #[serde(rename = "result")]
     Result {
@@ -180,6 +285,7 @@ async fn write_frame<W: AsyncWrite + Unpin>(
 // The session.
 
 pub struct ServeSession {
+    pub(crate) cli_report: std::sync::OnceLock<crate::cli::CapabilityReport>,
     child: Arc<tokio::sync::Mutex<Child>>,
     stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
     banner: ReadyBanner,
@@ -244,7 +350,8 @@ impl ServeSession {
 
     /// Shared spawn path (also used by pty.rs's `spawn_serve_pty_session`).
     pub(crate) async fn start_for(target: &CliTarget) -> Result<Self, WorkbenchError> {
-        let mut child = spawn(&target, &["serve".into(), "--stdio".into()])
+        let mut child = spawn(target, &["serve".into(), "--stdio".into()])
+            .kill_on_drop(true)
             .spawn()
             .map_err(|e| WorkbenchError::cli_protocol().with_detail(format!("serve spawn: {e}")))?;
         let stdin = child
@@ -266,7 +373,8 @@ impl ServeSession {
 
         // Handshake BEFORE the resident reader owns the stream.
         let mut reader = BufReader::new(stdout);
-        let banner = Self::handshake(&mut reader).await?;
+        let banner = tokio::time::timeout(Duration::from_secs(30), Self::handshake(&mut reader))
+            .await.map_err(|_| WorkbenchError::cli_timeout())??;
 
         // Resident reader: fan every frame out until EOF.
         let reader_pending = Arc::clone(&pending);
@@ -334,9 +442,10 @@ impl ServeSession {
                             }
                         }
                     }
-                    ServeFrame::Log { .. } | ServeFrame::Ready { .. } => {
-                        // diagnostics / mid-session re-banner: noise
-                    }
+                    ServeFrame::Log { .. } => {}
+                    // A CLI upgraded in place can exec a different peer. Its
+                    // next request must use a new, independently checked banner.
+                    ServeFrame::Ready { .. } => break,
                 }
             }
             // Session gone: fail every pending request and close every route.
@@ -351,6 +460,7 @@ impl ServeSession {
         });
 
         Ok(ServeSession {
+            cli_report: Default::default(),
             child: Arc::new(tokio::sync::Mutex::new(child)),
             stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
             banner,
@@ -363,19 +473,19 @@ impl ServeSession {
     }
 
     /// Read the ready banner and gate on `serve_protocol`.
-    async fn handshake(reader: &mut BufReader<ChildStdout>) -> Result<ReadyBanner, WorkbenchError> {
+    async fn handshake<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) -> Result<ReadyBanner, WorkbenchError> {
         let frame = read_frame(reader)
             .await?
             .ok_or_else(|| WorkbenchError::cli_protocol().with_detail("serve closed before ready"))?;
         match frame {
-            ServeFrame::Ready { serve_protocol, cli_version, home } => {
+            ServeFrame::Ready { serve_protocol, cli_version, home, capabilities } => {
                 if serve_protocol != SERVE_PROTOCOL {
                     return Err(WorkbenchError::cli_protocol().with_detail(format!(
                         "serve protocol mismatch: client {SERVE_PROTOCOL}, remote \
                          {serve_protocol} — upgrade the aisc CLI on the target machine"
                     )));
                 }
-                Ok(ReadyBanner { serve_protocol, cli_version, home })
+                Ok(ReadyBanner { serve_protocol, cli_version, home, capabilities })
             }
             _ => Err(WorkbenchError::cli_protocol().with_detail(
                 "serve first frame was not ready",
@@ -391,6 +501,19 @@ impl ServeSession {
         format!("wb{}", self.seq.fetch_add(1, Ordering::Relaxed) + 1)
     }
 
+    pub(crate) fn check_operation(&self, op: &str, args: &serde_json::Value) -> Result<(), WorkbenchError> {
+        self.banner.check_operation(op, args)?;
+        // Never let a ready banner override an incompatible version response.
+        if (op == "session.open" || (op == "cli" && args["argv"][0] == "session"))
+            && self.cli_report.get().is_some_and(|report| !report.session)
+        {
+            let mut err = WorkbenchError::capability_unsupported();
+            err.message = "目标 CLI 缺少 session，请升级目标 CLI 或切换兼容版本".into();
+            return Err(err);
+        }
+        Ok(())
+    }
+
     /// Round-trip one op. Concurrent with PTY streams — the resident reader
     /// routes frames, so a long-lived stream never starves a request.
     pub async fn request(
@@ -400,6 +523,10 @@ impl ServeSession {
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<Envelope, WorkbenchError> {
+        if self._reader.is_finished() {
+            return Err(WorkbenchError::cli_protocol().with_detail("serve session closed"));
+        }
+        self.check_operation(op, args)?;
         let id = self.next_id();
         let (tx, rx) = oneshot::channel();
         if let Ok(mut m) = self.pending.lock() {
@@ -407,7 +534,8 @@ impl ServeSession {
         }
         {
             let mut stdin = self.stdin.lock().await;
-            if let Err(e) = write_frame(&mut *stdin, &ClientFrame::Request { id: &id, op, args }).await {
+            let wire = crate::conversation::conversation_request(&self.banner, op, args);
+            if let Err(e) = write_frame(&mut *stdin, &ClientFrame::Request { id: &id, op, args: &wire }).await {
                 if let Ok(mut m) = self.pending.lock() {
                     m.remove(&id);
                 }
@@ -432,7 +560,12 @@ impl ServeSession {
             }
         };
         match outcome {
-            ServeOutcome::Ok(env) => Ok(env),
+            ServeOutcome::Ok(mut env) => {
+                if let Some(data) = env.data.as_mut() {
+                    crate::conversation::adapt_conversation_result(&self.banner, op, args, data);
+                }
+                Ok(env)
+            }
             ServeOutcome::Failed(msg) => {
                 Err(WorkbenchError::cli_protocol().with_detail(msg))
             }
@@ -551,7 +684,7 @@ pub fn global_pool() -> &'static ServePool {
 }
 
 fn target_key(t: &SshTarget) -> String {
-    format!("{}:{}:{:?}", t.host, t.port.unwrap_or(22), t.key_path)
+    format!("ssh:{:?}", (&t.host, t.port, &t.key_path, &t.extra_args))
 }
 
 /// Fetch (or establish) the pooled serve session for one ssh target. A broken
@@ -565,7 +698,9 @@ pub async fn pooled_session(
     {
         let guard = pool.0.lock().await;
         if let Some(entry) = guard.get(&key) {
-            return Ok(Arc::clone(&entry.session));
+            if !entry.session._reader.is_finished() {
+                return Ok(Arc::clone(&entry.session));
+            }
         }
     }
     let session = Arc::new(ServeSession::spawn_ssh(t).await?);
@@ -616,7 +751,7 @@ async fn evict_local(pool: &ServePool, aisc: &Path) {
 /// step2 version-pair guard: the cached session is reused only while the
 /// exe's mtime is unchanged — a rebuilt sidecar (dev rebuild or
 /// `build-cli.ps1`) evicts + respawns from the fresh binary automatically.
-async fn pooled_local_session(
+pub(crate) async fn pooled_local_session(
     pool: &ServePool,
     aisc: &Path,
 ) -> Result<Arc<ServeSession>, WorkbenchError> {
@@ -625,8 +760,7 @@ async fn pooled_local_session(
     {
         let mut guard = pool.0.lock().await;
         if let Some(entry) = guard.get(&key) {
-            if entry.spawned_exe_mtime.is_none()
-                || entry.spawned_exe_mtime == now_mtime
+            if !entry.session._reader.is_finished() && entry.spawned_exe_mtime == now_mtime
             {
                 return Ok(Arc::clone(&entry.session));
             }
@@ -646,6 +780,56 @@ async fn pooled_local_session(
     Ok(session)
 }
 
+/// A provider transcript can contain a single very large JSON line. Lease
+/// an idle reader exclusively so cancellation can terminate that serve
+/// process without losing any other request, mutation or PTY.
+async fn history_read(
+    pool: &ServePool,
+    target: &CliTarget,
+    args: &serde_json::Value,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<Envelope, WorkbenchError> {
+    let (key, mtime) = match target {
+        CliTarget::Local(path) => (
+            local_target_key(path), std::fs::metadata(path).and_then(|m| m.modified()).ok(),
+        ),
+        CliTarget::Remote(ssh) => (target_key(ssh), None),
+    };
+    let key = format!("history:{key}");
+    let mut idle = pool.0.lock().await.remove(&key).filter(|entry| {
+        entry.spawned_exe_mtime == mtime && !entry.session._reader.is_finished()
+    });
+    for attempt in 0..2 {
+        let session = match idle.take() {
+            Some(entry) => entry.session,
+            None => tokio::select! {
+                _ = cancel.cancelled() => return Err(WorkbenchError::cli_cancelled()),
+                reader = ServeSession::start_for(target) => Arc::new(reader?),
+            },
+        };
+        let result = session.request("cli", args, timeout, cancel).await;
+        match &result {
+            Err(err) if matches!(err.code.as_str(), "WB_ERR_CLI_CANCELLED" | "WB_ERR_CLI_TIMEOUT") => {
+                let child = Arc::clone(&session.child);
+                // A Windows launcher may own the actual Python worker.
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::cli::sigint_or_kill(&mut child.blocking_lock());
+                }).await;
+                let _ = session.child.lock().await.kill().await;
+            }
+            Err(err) if attempt == 0 && err.code != "WB_ERR_CAPABILITY_UNSUPPORTED" => continue,
+            _ => {
+                pool.0.lock().await.entry(key).or_insert(PooledSession {
+                    session, spawned_exe_mtime: mtime,
+                });
+            }
+        }
+        return result;
+    }
+    unreachable!()
+}
+
 /// Unified `cli` op dispatch over the pooled serve transport (2.1.11 r6):
 /// Remote rides ssh exactly as before; LOCAL now rides a pooled resident
 /// `serve --stdio` instead of a per-op process spawn. Same request shape,
@@ -663,6 +847,9 @@ pub async fn cli_op_target(
     if let Some(s) = input {
         args["stdin"] = serde_json::json!(s);
     }
+    if matches!(argv, [cmd, op, ..] if cmd == "conversation" && op == "read") {
+        return history_read(pool, target, &args, timeout, cancel).await;
+    }
     let (key, first) = match target {
         CliTarget::Remote(t) => {
             let s = pooled_session(pool, t).await;
@@ -673,19 +860,17 @@ pub async fn cli_op_target(
             (local_target_key(p), s)
         }
     };
-    let first = match first {
-        Ok(s) => s.request("cli", &args, timeout, cancel).await,
-        Err(e) => Err(e),
-    };
+    let first = first?.request("cli", &args, timeout, cancel).await;
     match first {
         Ok(env) => Ok(env),
-        Err(e) if !matches!(e.code.as_str(), "WB_ERR_CLI_TIMEOUT" | "WB_ERR_CLI_CANCELLED") => {
+        Err(e) if !matches!(e.code.as_str(), "WB_ERR_CLI_TIMEOUT" | "WB_ERR_CLI_CANCELLED" | "WB_ERR_CAPABILITY_UNSUPPORTED") => {
             // Transport-grade failure: the cached session is suspect —
             // evict, re-spawn, retry once.
             pool.0.lock().await.remove(&key);
-            // Codex owns the new ID. A lost reply can follow a successful create,
-            // so replaying this request could create a second conversation.
-            if matches!(argv, [cmd, op, ..] if cmd == "cc-switch" && op == "new-thread") {
+            // A lost reply can follow a completed mutation. Never replay protected actions.
+            if matches!(argv, [cmd, ..] if matches!(cmd.as_str(), "cc-switch" | "network" | "provider"))
+                || matches!(argv, [cmd, op, ..] if cmd == "runtime" && matches!(op.as_str(), "start" | "restart"))
+            {
                 return Err(e);
             }
             let session = match target {
@@ -791,6 +976,7 @@ pub struct RemoteCliInfo {
     pub local_version: String,
     /// "behind" | "equal" | "ahead" | "unknown"
     pub verdict: String,
+    pub restricted: Vec<&'static str>,
     pub serve_protocol: u64,
 }
 
@@ -804,14 +990,17 @@ pub async fn remote_cli_info(
     machine: String,
 ) -> Result<RemoteCliInfo, WorkbenchError> {
     let rm = crate::target::machine_by_name(&app, &machine)?;
-    let target = rm.to_ssh_target();
-    let session = pooled_session(global_pool(), &target).await?;
+    let exe = crate::session::resolve_cli(&app).await?;
+    probe_remote(machine, &rm.to_ssh_target(), &exe).await
+}
+
+async fn probe_remote(machine: String, target: &SshTarget, exe: &Path) -> Result<RemoteCliInfo, WorkbenchError> {
+    let session = pooled_session(global_pool(), target).await?;
     let banner = session.banner();
     let remote_version = banner.cli_version.clone();
     let serve_protocol = banner.serve_protocol;
     let cancel = CancellationToken::new();
-    let exe = crate::session::resolve_cli(&app).await?;
-    let report = crate::cli::negotiate(&exe, cancel).await;
+    let report = crate::cli::negotiate(exe, cancel).await;
     let local_version = report
         .version_info
         .and_then(|v| v.cli_version)
@@ -827,6 +1016,7 @@ pub async fn remote_cli_info(
         remote_version,
         local_version,
         verdict: verdict.to_string(),
+        restricted: banner.restricted(),
         serve_protocol,
     })
 }
@@ -837,6 +1027,105 @@ mod tests {
     #[test]
     fn serve_protocol_is_four_after_fork_and_pty_stream_fixes() {
         assert_eq!(SERVE_PROTOCOL, 4);
+    }
+
+    #[test]
+    fn protocol_four_checks_the_actual_peer_before_dispatch() {
+        let local: ReadyBanner = serde_json::from_value(serde_json::json!({
+            "serve_protocol":4, "cli_version":"0.3.2",
+            "capabilities":{"networkConfig":"aisc.network-config/v1", "future":true}
+        })).unwrap();
+        let remote: ReadyBanner = serde_json::from_value(serde_json::json!({
+            "serve_protocol":4, "cli_version":"99.0"
+        })).unwrap();
+        let change = serde_json::json!({"argv":["network","nodes","select"]});
+        local.check_operation("cli", &change).unwrap();
+        remote.check_operation("cli", &serde_json::json!({"argv":["version"]})).unwrap();
+        remote.check_operation("cli", &serde_json::json!({"argv":["network","nodes","list"]})).unwrap();
+        for (args, missing) in [
+            (change, "networkConfig"),
+            (serde_json::json!({"argv":["cc-switch","switch"]}), "providerConfig"),
+            (serde_json::json!({"argv":["runtime","start","--network","proxy"]}), "networkConfig"),
+            (serde_json::json!({"argv":["workspace","resolve","--machine","nas"]}), "workspaceMachine"),
+        ] {
+            let e = remote.check_operation("cli", &args).unwrap_err();
+            assert_eq!(e.code, "WB_ERR_CAPABILITY_UNSUPPORTED");
+            assert_eq!(e.action, crate::error::Action::UpgradeCli);
+            assert!(e.message.contains(missing));
+        }
+        let blocked = remote.check_operation("session.open", &serde_json::json!({"agent":"bash"})).unwrap_err();
+        assert!(blocked.message.contains("session"));
+        assert!(remote.check_operation("cli", &serde_json::json!({"argv":["session","terminate"]})).is_err());
+        let resume = serde_json::json!({"agent":"claude","resume_conversation_id":"id"});
+        let e = remote.check_operation("session.open", &resume).unwrap_err();
+        assert!(e.message.contains("sessionResume") && e.message.contains("providerConfig"));
+    }
+
+    #[test]
+    fn protocol_four_checks_provider_isolation_on_launch_and_mutation() {
+        let mut peer: ReadyBanner = serde_json::from_value(json!({
+            "serve_protocol":4, "cli_version":"99",
+            "capabilities":{"providerConfig": PROVIDER.1, "session": SESSION.1,
+                            "networkConfig": NETWORK.1, "providerSwitch": SWITCH.1}
+        })).unwrap();
+        peer.check_operation("cli", &json!({"argv":["cc-switch","list"]})).unwrap();
+        peer.check_operation("session.open", &json!({"agent":"bash"})).unwrap();
+        for (op, args) in [
+            ("cli", json!({"argv":["cc-switch","switch"]})),
+            ("cli", json!({"argv":["cc-switch","routing"]})),
+            ("cli", json!({"argv":["runtime","start"]})),
+            ("cli", json!({"argv":["session","open","--agent=codex"]})),
+            ("session.open", json!({"agent":"codex"})),
+            ("session.open", json!({"agent":"claude"})),
+        ] {
+            for missing in [json!(null), json!("aisc.provider-isolation/v2")] {
+                peer.capabilities["providerIsolation"] = missing;
+                let err = peer.check_operation(op, &args).unwrap_err();
+                assert!(err.message.contains("providerIsolation"));
+            }
+            peer.capabilities["providerIsolation"] = json!("aisc.provider-isolation/v1");
+            peer.check_operation(op, &args).unwrap();
+        }
+    }
+
+    #[test]
+    fn protocol_four_checks_safe_switch_before_mutating_or_resuming() {
+        let mut peer: ReadyBanner = serde_json::from_value(json!({
+            "serve_protocol":4, "cli_version":"99",
+            "capabilities":{"providerConfig": PROVIDER.1, "session": SESSION.1,
+                            "providerIsolation": ISOLATION.1, "sessionResume": RESUME.1}
+        })).unwrap();
+        for missing in [json!(null), json!("aisc.provider-switch/v2")] {
+            peer.capabilities["providerSwitch"] = missing;
+            peer.check_operation("cli", &json!({"argv":["cc-switch","routing"], "stdin":r#"{"action":"get"}"#})).unwrap();
+            peer.check_operation("cli", &json!({"argv":["cc-switch","list"]})).unwrap();
+            peer.check_operation("session.open", &json!({"agent":"bash"})).unwrap();
+            for (op, args) in [
+                ("cli", json!({"argv":["cc-switch","switch"]})),
+                ("cli", json!({"argv":["cc-switch","routing"], "stdin":r#"{"action":"switch-check"}"#})),
+                ("cli", json!({"argv":["cc-switch","new-thread"]})),
+                ("cli", json!({"argv":["session","open","--agent=claude","--resume-id=abc"]})),
+                ("session.open", json!({"agent":"codex","resume_conversation_id":"id"})),
+            ] {
+                let err = peer.check_operation(op, &args).unwrap_err();
+                assert!(err.message.contains("providerSwitch"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn protocol_four_rejects_wrong_protocol_and_unknown_capability_revisions() {
+        let mut old = BufReader::new(&br#"{"type":"ready","serve_protocol":3,"cli_version":"99"}
+"#[..]);
+        assert_eq!(ServeSession::handshake(&mut old).await.unwrap_err().code, "WB_ERR_CLI_PROTOCOL");
+        let mut next = BufReader::new(&br#"{"type":"ready","serve_protocol":4,"cli_version":"99","capabilities":{"providerConfig":"aisc.provider-config/v2","sessionResume":"aisc.session-resume/v1","new":true}}
+"#[..]);
+        let peer = ServeSession::handshake(&mut next).await.unwrap();
+        assert_eq!(peer.restricted(), ["providerConfig", "providerIsolation", "providerSwitch", "networkConfig", "workspaceMachine", "session"]);
+        peer.check_operation("cli", &json!({"argv":["cc-switch","list"]})).unwrap();
+        assert!(peer.check_operation("cli", &json!({"argv":["cc-switch","list","--reveal-id=x"]})).is_err());
+        let e = peer.check_operation("session.open", &json!({"agent":"codex","resume_conversation_id":"id"})).unwrap_err();
+        assert!(e.message.contains("providerConfig") && !e.message.contains("sessionResume"));
     }
 
     #[test]
@@ -855,6 +1144,39 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tokio::io::duplex;
+
+    #[tokio::test]
+    #[ignore = "run with scripts/acceptance/peer_probe.py"]
+    async fn ssh_peer_uses_remote_capabilities_at_equal_versions() {
+        let dir = PathBuf::from(std::env::var_os("AISC_TEST_SSH").unwrap());
+        let target = SshTarget {
+            host: "aisc-test@127.0.0.1".into(),
+            port: Some(std::env::var("AISC_TEST_PORT").unwrap().parse().unwrap()),
+            key_path: None,
+            extra_args: vec![
+                "-F".into(), dir.join("config").display().to_string(),
+                "-o".into(), "IdentityAgent=none".into(),
+                "-o".into(), "PreferredAuthentications=none".into(),
+                "-o".into(), "StrictHostKeyChecking=yes".into(),
+                "-o".into(), format!("UserKnownHostsFile=\"{}\"", dir.join("known_hosts").display()),
+            ],
+        };
+        let exe = PathBuf::from(std::env::var_os("AISC_TEST_CLI").unwrap());
+        let info = probe_remote("loopback".into(), &target, &exe).await.unwrap();
+        assert_eq!(info.verdict, "equal");
+        assert_eq!(info.serve_protocol, 4);
+        assert_eq!(info.restricted, ["session"]);
+        let token = CancellationToken::new();
+        let timeout = Duration::from_secs(15);
+        let version = cli_op(&target, &["version".into(), "--format".into(), "json".into()],
+                             None, timeout, &token, "read").await.unwrap();
+        assert_eq!(version.meta.exit_code, 0);
+        let err = cli_op(&target, &["session".into(), "list".into()],
+                         None, timeout, &token, "blocked").await.unwrap_err();
+        assert_eq!(err.code, "WB_ERR_CAPABILITY_UNSUPPORTED");
+        assert!(err.message.contains("session"));
+        drain_pool().await;
+    }
 
     fn mock_serve() -> (tokio::io::DuplexStream, tokio::io::DuplexStream) {
         duplex(64 * 1024)
@@ -991,6 +1313,67 @@ mod tests {
     async fn base64_roundtrip_helpers() {
         let bytes = b"\x1b[2Jraw \xe4\xb8\xad";
         assert_eq!(base64_decode(&base64_encode(bytes)).unwrap(), bytes);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires AISC_TEST_CLI and an empty isolated AISC_DATA_ROOT"]
+    async fn real_cancel_history() {
+        let target = CliTarget::Local(PathBuf::from(std::env::var_os("AISC_TEST_CLI").unwrap()));
+        let root = PathBuf::from(std::env::var_os("AISC_DATA_ROOT").unwrap());
+        assert!(root.read_dir().unwrap().next().is_none());
+        let ws = tempfile::tempdir().unwrap();
+        let dir = crate::data_root::resolve_data_root(ws.path()).unwrap().workspace_dir()
+            .join("claude").join("projects");
+        std::fs::create_dir_all(&dir).unwrap();
+        let small = "c8931e67-2321-492d-8557-4158e3ef2ee7";
+        let large = "c8931e67-2321-492d-8557-4158e3ef2ee8";
+        for (id, count) in [(small, 3), (large, 64 * 1024 * 1024)] {
+            let row = format!(r#"{{"type":"user","message":{{"content":"{}"}}}}"#, "x".repeat(count));
+            std::fs::write(dir.join(format!("{id}.jsonl")), row).unwrap();
+        }
+        let argv = |id: &str| [
+            "conversation", "read", "--workspace", ws.path().to_str().unwrap(),
+            "--conversation-id", id, "--agent", "claude", "--tail", "1",
+            "--format", "json", "--cursor", "latest",
+        ].map(String::from);
+        let timeout = Duration::from_secs(15);
+        let steady = CancellationToken::new();
+        let fast = argv(small);
+        let slow = argv(large);
+        let mut times = Vec::new();
+        for _ in 0..20 {
+            let ready = cli_op_target(&target, &fast, None, timeout, &steady, "warm").await.unwrap();
+            assert_eq!(ready.data.unwrap()["messages"][0]["text"], "xxx");
+            let cancel = CancellationToken::new();
+            let pending = cli_op_target(&target, &slow, None, timeout, &cancel, "old");
+            tokio::pin!(pending);
+            tokio::select! {
+                _ = &mut pending => panic!("long read not in flight"),
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+            let start = std::time::Instant::now();
+            cancel.cancel();
+            // The reader starts B immediately after signalling cancellation.
+            // Time A through actual process termination and B through its reply.
+            let (stopped, (next, elapsed)) = tokio::join!(async {
+                assert_eq!(pending.await.unwrap_err().code, "WB_ERR_CLI_CANCELLED");
+                start.elapsed()
+            }, async {
+                let next = cli_op_target(&target, &fast, None, timeout, &steady, "new").await.unwrap();
+                (next, start.elapsed())
+            });
+            assert_eq!(next.data.unwrap()["messages"][0]["text"], "xxx");
+            eprintln!("cancel={stopped:?} next={elapsed:?}");
+            assert!(elapsed < Duration::from_secs(1));
+            times.push((stopped, elapsed));
+        }
+        drain_pool().await;
+        times.sort();
+        let cancel = times[18].0;
+        times.sort_by_key(|v| v.1);
+        eprintln!("P95 cancelled={cancel:?} next response={:?}", times[18].1);
+        assert!(cancel <= Duration::from_millis(300));
+        assert!(times[18].1 <= Duration::from_millis(500));
     }
 
     /// A4's real-process leg: runs ONLY when AISC_TEST_CLI points at a real

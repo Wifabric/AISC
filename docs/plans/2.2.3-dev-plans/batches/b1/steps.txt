@@ -1,0 +1,38 @@
+intake|docs/plans/2.2.3-dev-plans/batches/b1/INTAKE.md|b1 plan 01a 01b 01c 02a 02b 02c 03a 03b
+fix|docs/plans/2.2.3-dev-plans/batches/b1/INTAKE.md|01a 协议输入争读
+diagnosing-bugs|docs/plans/2.2.3-dev-plans/batches/b1/INTAKE.md|01a 隔离容器与源码协议循环
+reproduced|docs/plans/2.2.3-dev-plans/batches/b1/INTAKE.md|01a 两轮缺 ID 2
+cause|docs/plans/2.2.3-dev-plans/batches/b1/INTAKE.md|01a 子进程继承协议管道，独立输入对照两轮完整
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|01a 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|01a D-101 纳入 b1
+feature|docs/plans/2.2.3-dev-plans/batches/b1/INTAKE.md|01b 协议与能力协商
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|01b 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|01b D-102 纳入 b1
+feature|docs/plans/2.2.3-dev-plans/batches/b1/INTAKE.md|01c 外部 CLI 来源及随包关系
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|01c 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|01c D-103 纳入 b1
+feature|docs/plans/2.2.3-dev-plans/batches/b1/INTAKE.md|02a 安装检测与卸载确认
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|02a 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|02a D-104 纳入 b1
+feature|docs/plans/2.2.3-dev-plans/batches/b1/INTAKE.md|02b 卸载保留、Docker 清理与重装恢复
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|02b 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|02b D-105 纳入 b1
+feature|docs/plans/2.2.3-dev-plans/batches/b1/INTAKE.md|02c 旧版卸载器兼容和分阶段回滚
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|02c 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|02c D-106 纳入 b1
+feature|docs/plans/2.2.3-dev-plans/batches/b1/INTAKE.md|03a 无标签候选构建及同提交校验
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|03a 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|03a D-107 纳入 b1
+feature|docs/plans/2.2.3-dev-plans/batches/b1/INTAKE.md|03b 新旧验收报告兼容与发布门禁
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|03b 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|03b D-108 纳入 b1
+start-batch|docs/plans/2.2.3-dev-plans/DECISION.md|b1 plan 01a 01b 01c 02a 02b 02c 03a 03b
+decision|docs/plans/2.2.3-dev-plans/DECISION.md|matt
+to-spec|docs/plans/2.2.3-dev-plans/batches/b1/SPEC.md|b1 主开发显式调用，本地规格已生成
+confirm-spec|docs/plans/2.2.3-dev-plans/DECISION.md|b1 D-111 确认规格及测试入口，父规格 #162
+to-tickets|docs/plans/2.2.3-dev-plans/batches/b1/TICKETS.md|b1 主开发显式调用，十二张工单已拆分
+confirm-tickets|docs/plans/2.2.3-dev-plans/DECISION.md|b1 D-112 确认 T01 至 T12、依赖及 P01 至 P12
+implement-spec|docs/plans/2.2.3-dev-plans/batches/b1/HANDOFF.md|b1 D-113 路径 B，基线 3f0e5981，T01 至 T12 已集成
+source-test|docs/plans/2.2.3-dev-plans/batches/b1/source.md|PASS 77c20a60 门禁 397a7a5c9d44，Workbench 与文档 CI 通过
+code-review|docs/plans/2.2.3-dev-plans/batches/b1/review.md|PASS 双线审查修正 55e8614e，复核与候选复测分列
+HANDOFF|docs/plans/2.2.3-dev-plans/batches/b1/HANDOFF.md|PASS 实现交接 77c20a60，验收缺项见 U-95

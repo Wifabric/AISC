@@ -282,7 +282,7 @@ BUNDLE_REQUIRED = ["VERSION", "README.md", "LICENSE", ".dockerignore", "config/v
 LINKED_DOCKERFILE_ARGS = (
     "CLAUDE_CODE_VERSION", "CODEX_VERSION", "CC_SWITCH_VERSION",
     "MIHOMO_VERSION", "GEODATA_VERSION", "GEODATA_COMMIT",
-    "YAZI_VERSION", "ZSH_VERSION", "ZSH_SRC_SHA256", "ZSH_SRC_BYTES",
+    "YAZI_VERSION",
 )
 _DOCKERFILE_ARG = re.compile(r"(?m)^ARG[ \t]+([A-Z0-9_]+)=(.*)$")
 BUNDLE_FORBIDDEN_TOP = ["tools", "scripts", "packaging", "tests", "docs", ".git", "aisc-bundle"]

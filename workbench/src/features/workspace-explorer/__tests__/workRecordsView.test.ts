@@ -9,7 +9,9 @@ import { i18n } from "../../../i18n";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import {
   conversationDelete,
+  conversationRename,
   conversationList,
+  conversationImport,
   conversationPreflight,
   workRecordAddMember,
   workRecordCreate,
@@ -29,6 +31,7 @@ import type { WorkRecordListResult } from "../../../types";
 vi.mock("../../../lib/ipc", () => ({
   conversationList: vi.fn(async () => ({ schema_version: 1, conversations: [] })),
   conversationPreflight: vi.fn(),
+  conversationImport: vi.fn(),
   conversationDelete: vi.fn(),
   conversationRename: vi.fn(),
   workspaceList: vi.fn(),
@@ -150,6 +153,64 @@ async function mountView() {
 }
 
 describe("WorkRecordsView", () => {
+  it("hides resume and fork in the read-only copy menu", async () => {
+    const { wrapper, explorer } = await mountView();
+    explorer.conversations = [{ ...provider, resumable: false }];
+    await flushPromises();
+    await wrapper.get('[data-record-key="' + member.member_key + '"]').trigger("contextmenu");
+    await flushPromises();
+    const menu = document.querySelector('[data-testid="work-record-context-menu"]')!;
+    expect(menu.textContent).toContain(i18n.global.t("workRecords.preview"));
+    expect(menu.textContent).not.toContain(i18n.global.t("workRecords.resume"));
+    expect(menu.textContent).not.toContain(i18n.global.t("workRecords.forkSession"));
+    wrapper.unmount();
+  });
+
+  it.each(["input_degraded", "paging_degraded"])("prevents history writes on %s reconnect", async flag => {
+    const { wrapper, explorer } = await mountView();
+    vi.mocked(conversationList).mockResolvedValueOnce({
+      schema_version: 1, conversations: [provider], [flag]: true,
+    });
+    await explorer.loadConversations(true);
+    expect(wrapper.get('[data-testid="import-markdown"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-testid="delete-active-1"]').attributes("disabled")).toBeDefined();
+    await explorer.deleteConversation(provider);
+    await explorer.renameConversation(provider, "attempt");
+    expect(conversationDelete).not.toHaveBeenCalled();
+    expect(conversationRename).not.toHaveBeenCalled();
+    await explorer.loadConversations(true);
+    expect(wrapper.get('[data-testid="import-markdown"]').attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("lets the user choose an import engine and reports damaged markers", async () => {
+    const { wrapper } = await mountView();
+    vi.mocked(conversationImport).mockResolvedValueOnce(null).mockRejectedValueOnce({ code: "AISC_ERR_USAGE" });
+    const button = wrapper.get('[data-testid="import-markdown"]');
+    await button.trigger("click");
+    await flushPromises();
+    expect(conversationImport).toHaveBeenCalledWith("/ws", "claude", "");
+    await wrapper.get('[data-testid="import-engine"]').setValue("codex");
+    await button.trigger("click");
+    await flushPromises();
+    expect(conversationImport).toHaveBeenCalledWith("/ws", "codex", "");
+    expect(wrapper.get('[role="alert"]').text()).toContain("Markdown");
+    wrapper.unmount();
+  });
+
+  it("keeps old titles readable and clears the warning after a compatible list refresh", async () => {
+    const { wrapper, explorer } = await mountView();
+    vi.mocked(conversationList).mockResolvedValueOnce({
+      schema_version: 1, conversations: [provider], input_degraded: true,
+    });
+    await explorer.loadConversations(true);
+    expect(wrapper.text()).toContain("Provider");
+    expect(wrapper.text()).toContain(i18n.global.t("history.viewer.legacy"));
+    await explorer.loadConversations(true);
+    expect(wrapper.text()).not.toContain(i18n.global.t("history.viewer.legacy"));
+    wrapper.unmount();
+  });
+
   it("auto-refreshes on a real-time session push for its workspace (U-1)", async () => {
     const { wrapper } = await mountView();
     const records = useWorkRecordsStore();
@@ -873,13 +934,16 @@ describe("WorkRecordsView", () => {
   });
 
   it("cascades delete to same-titled hidden conversations", async () => {
-    const twin = { ...provider, conversation_id: "hidden-twin-1" };
+    const full = { ...provider, title: "同".repeat(256), title_cursor: "first", title_key: "a" };
+    const twin = { ...full, conversation_id: "hidden-twin-1" };
+    const prefix = { ...full, title_key: "b", conversation_id: "prefix-only" };
+    const unknown = { ...full, title_key: undefined, conversation_id: "unknown" };
     const explorer = useWorkspaceExplorerStore();
     explorer.workspace = "/ws";
-    explorer.conversations = [provider, twin];
+    explorer.conversations = [full, twin, prefix, unknown];
     vi.mocked(conversationList).mockResolvedValue({
       schema_version: 1,
-      conversations: [provider, twin],
+      conversations: [full, twin, prefix, unknown],
     });
     vi.mocked(workRecordList).mockResolvedValue({
       ...listResult(),

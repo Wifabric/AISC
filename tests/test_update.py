@@ -170,6 +170,17 @@ class PerformUpdate(unittest.TestCase):
     def _form(self):
         return detect_install_form(frozen=True, executable=str(self.exe))
 
+    def test_workbench_sidecar_requires_installer_even_offline(self):
+        (self.td / "workbench.exe").touch()
+        form = self._form()
+        plan = build_check_report(cli_version=CUR, form=form, fetcher=fake_fetcher_with(build_update_zip("1.2.0"), "1.2.0"))
+        self.assertIn("Workbench", plan["action"])
+        with self.assertRaisesRegex(UpdateError, "Workbench"):
+            perform_update(cli_version=CUR, form=form, fetcher=BundleFetcher(),
+                           version="1.2.0", from_file=self.td / "absent.zip")
+        self.assertEqual(self.exe.read_bytes(), b"OLD-EXE")
+        self.assertEqual((self.td / "aisc-bundle" / "VERSION").read_text(), CUR + "\n")
+
     def test_from_file_replaces_exe_and_bundle_with_rollback_copy(self):
         data = build_update_zip("1.2.0")
         arch = self.td / f"AISC-1.2.0-{_PLAT_TAG}-{ARCH_TAG}.zip"

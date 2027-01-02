@@ -399,14 +399,10 @@ fn cli_version_from_envelope(stdout: &[u8]) -> Option<String> {
     Some(version).filter(|version| !version.is_empty())
 }
 
-fn local_cli_version(app: &AppHandle) -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let name = if cfg!(windows) { "aisc.exe" } else { "aisc" };
-    let sidecar = dir.join(name);
-    if !sidecar.is_file() {
-        return None;
-    }
+fn local_cli_version() -> Option<String> {
+    // The installer updates its own sidecar only. Never run an unchecked
+    // image, nor compare a saved external installation against its release.
+    let sidecar = crate::cli::CliSelection::installed_executable()?;
     let mut command = std::process::Command::new(&sidecar);
     command.args(["version", "--format", "json"]);
     #[cfg(windows)]
@@ -450,7 +446,7 @@ async fn bundled_cli_version(latest_tag: &str) -> Result<String, WorkbenchError>
 #[tauri::command]
 pub async fn app_check_update(app: AppHandle) -> Result<UpdateInfo, WorkbenchError> {
     let current = current_version(&app);
-    let cli_current = local_cli_version(&app);
+    let cli_current = local_cli_version();
 
     // GitHub's unauthenticated API has a 60/hour limit and field users have
     // already hit HTTP 403. The Atom feed is public, current, and not subject

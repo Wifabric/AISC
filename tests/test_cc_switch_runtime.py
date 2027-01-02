@@ -151,7 +151,8 @@ class CcSwitchRuntimeTests(unittest.TestCase):
 
         self.assertIn('export HOME="/tmp/aisc-home"', wrapper)
         self.assertIn('export HOME="/root/app"', wrapper)
-        self.assertIn('exec cc-switch-real "$@"', wrapper)
+        self.assertIn('command=(cc-switch-real)', wrapper)
+        self.assertIn('exec "${command[@]}" "$@"', wrapper)
         self.assertIn(
             "COPY container/cc-switch-wrapper /usr/local/bin/cc-switch", dockerfile
         )
@@ -1309,6 +1310,19 @@ class CcSwitchProviderTransportTests(unittest.TestCase):
             )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.splitlines(), ["routing", "--agent", "claude"])
+
+    def test_stale_container_cannot_apply_provider_switch(self):
+        from aisc.application import cc_switch_provider as app
+        from aisc.domain.models import CliError
+
+        executor = self._fake_executor(stderr="usage: aisc-cc-provider\n"
+            "aisc-cc-provider: error: unrecognized arguments: --require-provider-isolation", exit_code=2)
+        with patch.object(app, "resolve_running_container", return_value="ctr"):
+            with self.assertRaises(CliError) as raised:
+                app._exec_adapter(self.RUNTIME, ROOT, executor, "switch", "codex", "relay", None)
+        self.assertEqual(raised.exception.error_code, "AISC_ERR_CC_SWITCH_ADAPTER_UNSUPPORTED")
+        self.assertEqual(len(executor.calls), 1)
+        self.assertIn("--require-provider-isolation", executor.calls[0][0])
 
     def test_stale_container_adapter_raises_actionable_upgrade_error(self):
         from aisc.application import cc_switch_provider as app

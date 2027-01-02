@@ -138,6 +138,11 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
         row.model === target.model && row.api_key_mask === target.api_key_mask);
   }
 
+  async function checkConnection(ws: string, rt: string, a: CcSwitchAgent, target?: string) {
+    return ipc.ccSwitchRouting<{provider_id: string; official: boolean; unified: boolean}>(
+      ws, rt, a, { action: "switch-check", target });
+  }
+
   function activate(ws: string, rt: string, providerId: string, current?: () => boolean): Promise<boolean> {
     return _run(`switch:${providerId}`, () =>
       ipc.ccSwitchSwitch(ws, rt, agent.value, providerId), current);
@@ -380,6 +385,6 @@ export const useCcSwitchUiStore = defineStore("ccSwitchUi", () => {
     agent, providers, loading, busy, busyOp, error, errorDetail, fetchedModels,
     templatesSource,
     templates, loadTemplates,
-    list, switchAgent, add, edit, activate, verifyLegacyDestination, remove, fetchModels, revealKey,
+    list, switchAgent, add, edit, activate, checkConnection, verifyLegacyDestination, remove, fetchModels, revealKey,
   };
 });

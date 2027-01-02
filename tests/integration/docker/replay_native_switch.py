@@ -32,6 +32,7 @@ cli = root / "bin"
 runtime = str(uuid.uuid4())
 helper = "/product/aisc-session-wrapper"
 hits = []
+primary = []
 codex_inputs = []
 auth_errors = []
 claude_token = "fixture-claude-account"
@@ -77,8 +78,13 @@ def install():
         dest.chmod(0o755)
         if name != "cc-switch":
             (cli / name).symlink_to(f"/product/{name}-wrapper")
-        print(run(dest, "--version"))
+        version = run(dest, "--version")
+        pin = {"cc-switch": "CC_SWITCH_VERSION", "claude": "CLAUDE_CODE_VERSION", "codex": "CODEX_VERSION"}[name]
+        if pins[pin].removeprefix("v") not in re.findall(r"\d+\.\d+\.\d+", version):
+            raise ValueError("unexpected bundle version")
+        print(version)
     os.chdir(workspace)
+    run("python3", "/product/lib/model_routes.py")
     context = Path("/run/aisc/runtime-context.json")
     context.parent.mkdir(exist_ok=True, parents=True)
     context.write_text(json.dumps(dict(runtime_id=runtime, claude_config_dir=str(home / ".claude"),
@@ -101,7 +107,7 @@ def tls_context():
     return ctx
 
 
-def listen(node, port, models, tls=None):
+def listen(node, port, models, tls=None, *, account_probe=None, check_auth=None, respond=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
@@ -115,6 +121,8 @@ def listen(node, port, models, tls=None):
 
         def do_GET(self):
             if "/wham/accounts/check" in self.path:
+                if account_probe and not account_probe(self):
+                    return
                 account = dict(id="fixture", plan_type="plus", workspace_backend_origin="https://chatgpt.com",
                                account_routing_override="NO_CONSTRAINT")
                 body = json.dumps(dict(accounts=[account], default_account_id="fixture")).encode()
@@ -125,6 +133,8 @@ def listen(node, port, models, tls=None):
             self.send_body(body)
 
         def do_POST(self):
+            if account_probe and "/messages" in self.path and not account_probe(self):
+                return
             if "/messages" in self.path:
                 agent = "claude"
             elif self.path.endswith(("/responses", "/chat/completions")):
@@ -139,8 +149,10 @@ def listen(node, port, models, tls=None):
                 raw = buf.raw[:n]
             body = json.loads(raw)
             if agent == "codex":
-                codex_inputs.append(json.dumps(body.get("input", [])))
+                codex_inputs.append(json.dumps(body.get("input", body.get("messages", []))))
             bearer = self.headers.get("Authorization")
+            if check_auth and not check_auth(self.headers):
+                auth_errors.append((agent, node))
             expected = claude_token if agent == "claude" else codex_token
             is_account = bearer == "Bearer " + expected
             if (node == "official") != is_account or (
@@ -149,6 +161,10 @@ def listen(node, port, models, tls=None):
                 auth_errors.append((agent, node))
             prior = [n for n in ("official", "B") if f"Answer {n}" in str(body)]
             hits.append((agent, node, prior))
+            if body.get("tools"):
+                primary.append((agent, node))
+            if respond:
+                return respond(self, node, body)
             self.send_body(stream(agent, self.path, body["model"], f"Answer {node}"), "text/event-stream")
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -170,8 +186,12 @@ def providers(agent):
     def cc(*args):
         run("cc-switch", "-a", agent, *args)
     url = "http://127.0.0.1:17702" + ("/v1" if agent == "codex" else "")
-    cc("provider", "add", "--id", "pB", "--name", "B", "--model", "demo-model",
-       "--base-url", url, "--api-key", "fixture-third-party")
+    def add(pid, name, base, key):
+        # cc-switch --api-key alone creates an ambiguous auth-only Codex row.
+        request = dict(id=pid, name=name, mode="custom", base_url=base, api_key=key, model="demo-model")
+        subprocess.run(["python3", "/product/aisc-cc-provider", "add", "--agent", agent],
+                       input=json.dumps(request), text=True, capture_output=True, check=True, timeout=30)
+    add("pb", "B", url, "fixture-third-party")
     with sqlite3.connect(home / ".cc-switch/cc-switch.db") as db:
         exists = db.execute("SELECT 1 FROM providers WHERE app_type=? AND id=?",
                             (agent, agent + "-official")).fetchone()
@@ -180,10 +200,9 @@ def providers(agent):
         template.write_text(json.dumps({"env": {}} if agent == "claude" else {"auth": {}, "config": 'model="gpt-5.2"\n'}))
         cc("provider", "add", "--id", agent + "-official", "--name", "Official", "--config-file", str(template))
     # Exercise an actual activation (the first added provider can already be current).
-    cc("provider", "add", "--id", "pA", "--name", "A", "--model", "demo-model",
-       "--base-url", url.replace("17702", "17701"), "--api-key", "fixture-other")
-    cc("provider", "switch", "pA")
-    switch(agent, "pB")
+    add("pa", "A", url.replace("17702", "17701"), "fixture-other")
+    cc("provider", "switch", "pa")
+    switch(agent, "pb")
 
 
 def fixture_login(agent):
@@ -200,12 +219,16 @@ def fixture_login(agent):
             last_refresh=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))))
 
 
-def turn(agent, node, conversation=None, previous=None, managed=True, prompt="Hello from the original tab"):
+def turn(agent, node, conversation=None, previous=None, managed=True, prompt="Hello from the original tab",
+         verify_process=None, launch=None):
     sid = str(uuid.uuid4())
     args = ["python3", helper, "open", "--runtime-id", runtime, "--session-id", sid, "--agent", agent]
     if conversation:
         args += ["--resume-id", conversation]
+    if launch:
+        args = launch(sid, args)
     start = len(hits)
+    first_primary = len(primary)
     child, fd = pty.fork()
     if child == 0:
         fcntl.ioctl(1, termios.TIOCSWINSZ, struct.pack("HHHH", 42, 150, 0, 0))
@@ -237,12 +260,17 @@ def turn(agent, node, conversation=None, previous=None, managed=True, prompt="He
             events = hits[start:]
             if not (sent and events and record.get("native_idle")):
                 continue
+            if verify_process:
+                verify_process(record)
             assert not auth_errors, auth_errors
             assert all(e[:2] == (agent, node) for e in events), events
             assert not previous or any(previous in e[2] for e in events), events
             assert agent != "codex" or record.get("managed_codex") == managed, record
             actual = record["conversation_id"]
+            assert actual
             assert conversation is None or actual == conversation, (actual, conversation)
+            if not verify_process:
+                print("TURN", agent, node.lower(), len(primary) - first_primary)
             print(f"PASS {agent} {node} conversation={actual} requests={len(events)} prior={previous}")
             return actual
         raise AssertionError(("turn did not complete", agent, node, hits[start:],
@@ -288,7 +316,7 @@ if __name__ == "__main__":
     switch("claude", "claude-official")
     fixture_login("claude")
     turn("claude", "official", sid, "B")
-    switch("claude", "pB")
+    switch("claude", "pb")
     turn("claude", "B", sid, "official")
 
     providers("codex")
@@ -303,7 +331,7 @@ if __name__ == "__main__":
     turn("codex", "official", legacy, "official", managed=False)
     turn("codex", "official", previous_custom, "B")
     sid = turn("codex", "official")
-    switch("codex", "pB")
+    switch("codex", "pb")
     refuse_legacy(legacy)
     before = hashlib.sha256(legacy_path.read_bytes()).digest()
     fresh = []
@@ -311,7 +339,7 @@ if __name__ == "__main__":
         start = len(hits)
         first_input = len(codex_inputs)
         result = subprocess.run(["python3", "/product/aisc-cc-provider", "new-thread", "--agent", "codex"],
-                                input=json.dumps({"provider": "pB", "context": text}), text=True,
+                                input=json.dumps({"provider": "pb", "context": text}), text=True,
                                 capture_output=True, timeout=30)
         envelope = json.loads(result.stdout)
         assert envelope["ok"], envelope.get("error")

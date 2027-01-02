@@ -137,79 +137,11 @@ pub fn config_dir(app: &AppHandle) -> Result<PathBuf, WorkbenchError> {
     Ok(crate::data_root::app_state_dir(legacy.as_deref()))
 }
 
-pub fn resolve_pin(app: &AppHandle) -> Result<PathBuf, WorkbenchError> {
-    let dir = config_dir(app)?;
-    let settings = Settings::load(&dir).map_err(|e| WorkbenchError::settings_error().with_detail(e.to_string()))?;
-    pinned_cli(&settings).ok_or_else(WorkbenchError::cli_not_found)
-}
-
-/// The saved pin, but only while its file actually exists. KI-3 round 3
-/// (2026-08-18): uninstalling the installed Workbench deletes its sidecar
-/// `aisc.exe` while settings survive in the shared data root — a pin pointing
-/// at the deleted exe then poisons every CLI call (negotiate + commands all
-/// spawn a nonexistent binary). A pin whose file is gone is treated as no pin
-/// at all, so callers fall through to auto-discovery which re-pins a live
-/// candidate. Existence-only check (`is_file`): cheap, no subprocess; a
-/// present-but-broken pin still surfaces through the normal validate path.
-pub(crate) fn pinned_cli(settings: &Settings) -> Option<PathBuf> {
-    settings
-        .aisc_cli_path()
-        .map(PathBuf::from)
-        .filter(|p| p.is_file())
-}
-
-/// Resolve the CLI for a command invocation. KI-3 round 2 (2026-08-18): the
-/// pin may not exist yet — negotiate is DEFERRED during the onboarding
-/// wizard, and the wizard env probe / post-wizard preflight resolved through
-/// `resolve_pin`, failed with a bare cli_not_found (recovers once negotiate
-/// writes the pin). This wrapper auto-selects and PERSISTS a candidate when
-/// the pin is absent (same selection negotiate makes), so no CLI consumer can
-/// lose that race. Round 3: `resolve_pin` now also fails on a STALE pin
-/// (pinned file deleted by uninstall/upgrade), so the same fallback re-heals
-/// it. Use from async commands.
-fn resolve_cli_choice(
-    explicit: Option<PathBuf>,
-    pin: Result<PathBuf, WorkbenchError>,
-) -> Option<PathBuf> {
-    explicit.or_else(|| pin.ok())
-}
-
 pub async fn resolve_cli(app: &AppHandle) -> Result<PathBuf, WorkbenchError> {
-    let choice = resolve_cli_choice(
-        crate::cli::explicit_cli_path(app, None),
-        resolve_pin(app),
-    );
-    match choice {
-        Some(path) => Ok(path),
-        None => {
-            // lifecycle-logging: pre-spawn resolution failure — without this
-            // line a "无法沟通 aisc CLI" state (stale pin + zero valid
-            // candidates) would leave the timeline completely silent, since
-            // the op logging lives inside run_control which is never reached.
-            let outcome = crate::cli::auto_select_and_pin(app).await;
-            match &outcome {
-                Err(e) => {
-                    crate::logging::append_event(
-                        "error", "app", "cli_resolve_failed", None,
-                        serde_json::json!({
-                            "error_code": e.code,
-                            "detail": e.technical_detail.as_deref().unwrap_or(""),
-                        }),
-                    );
-                }
-                Ok(path) => {
-                    // The KI-3 self-heal fired: a stale/deleted pin was
-                    // re-resolved. Say so on the timeline — the settings file
-                    // silently changing back is otherwise indistinguishable
-                    // from "nothing happened".
-                    crate::logging::append_event(
-                        "info", "app", "cli_pin_healed", None,
-                        serde_json::json!({ "pin": path.display().to_string() }),
-                    );
-                }
-            }
-            outcome
-        }
+    let choice = crate::cli::selected_cli(app, None)?;
+    match choice.probe().await.error {
+        Some(error) => Err(error),
+        None => Ok(choice.path),
     }
 }
 
@@ -450,6 +382,16 @@ pub async fn open_session(
         return Err(session_failed("shutdown in progress: new sessions rejected"));
     }
 
+    let target = crate::target::resolve_target_for_workspace(&app, &window, &ws).await?;
+    // Local PTYs keep their dedicated interactive pipe. Verify the same
+    // executable before reserving a session or passing it a resume ID.
+    if let crate::cli::CliTarget::Local(pin) = &target {
+        let peer = crate::serve::pooled_local_session(crate::serve::global_pool(), pin).await?;
+        peer.check_operation("session.open", &serde_json::json!({
+            "agent": agent, "resume_conversation_id": resume_conversation_id, "fork_session": fork_session
+        }))?;
+    }
+
     // Reserve BEFORE spawn (03 §2.3.1): duplicate session_id fails pre-spawn.
     let generation = {
         let mut g = reg.lock()?;
@@ -476,7 +418,6 @@ pub async fn open_session(
         gen
     };
 
-    let target = crate::target::resolve_target_for_workspace(&app, &window, &ws).await?;
     crate::logging::append_event(
         "info", "app", "target_route", None, serde_json::json!({
             "command": "session.open",
@@ -1335,37 +1276,6 @@ mod tests {
     use super::*;
     use crate::pty::REASON_PROCESS_EXIT;
     use tempfile::tempdir;
-
-    #[test]
-    fn explicit_cli_path_outranks_saved_pin() {
-        let explicit = PathBuf::from("/explicit/aisc.exe");
-        let saved = PathBuf::from("/saved/aisc.exe");
-        assert_eq!(
-            resolve_cli_choice(Some(explicit.clone()), Ok(saved.clone())),
-            Some(explicit)
-        );
-    }
-
-    #[test]
-    fn pinned_cli_requires_existing_file() {
-        // KI-3 round 3: a pin is only a pin while its file exists — uninstall
-        // deletes the exe but the shared-data-root settings survive.
-        let dir = tempdir().unwrap();
-        let live = dir.path().join("aisc.exe");
-        std::fs::write(&live, b"").unwrap();
-
-        let mut present = Settings::default();
-        present.set_aisc_cli_path(Some(live.to_str().unwrap()));
-        assert_eq!(pinned_cli(&present), Some(live));
-
-        let mut stale = Settings::default();
-        stale.set_aisc_cli_path(Some(
-            dir.path().join("uninstalled-gone.exe").to_str().unwrap(),
-        ));
-        assert_eq!(pinned_cli(&stale), None);
-
-        assert_eq!(pinned_cli(&Settings::default()), None); // never pinned
-    }
 
     #[test]
     fn uuid_v4_validation() {

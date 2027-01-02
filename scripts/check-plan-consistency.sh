@@ -23,7 +23,7 @@ if [ -z "$readme" ]; then
   if [[ ! "$tauri_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
      find docs/plans -maxdepth 2 -name HANDTEST.md -print -quit | grep -q . ||
      ! grep -qF "](../archive/$tauri_ver-dev-plans/README.md)" docs/plans/README.md ||
-     ! grep -qE '^\*\*状态：阶段 6( |\*)' "$archive/README.md" ||
+     ! python3 scripts/plan-phase.py "$archive/README.md" --expect archive ||
      [[ ! -s "$archive/WRITEBACK.md" || ! -s "$archive/HANDTEST.md" || ! -s "$archive/final.md" ]]; then
     echo 'check-plan-consistency: 缺活动计划或当前正式版的完整结项记录'
     exit 1
@@ -47,14 +47,8 @@ if ! python3 scripts/acceptance/status.py "$plan_dir"; then
   bad=$((bad + 1))
 fi
 
-# 1.5. plan README 必须有「状态：阶段 N」行（version-cycle 续跑固定点）
-if ! grep -qE '^\*\*状态：阶段 [1-6]' "$readme"; then
-  echo "MISSING status: $readme 缺「**状态：阶段 N（…）**」行"
-  bad=$((bad + 1))
-fi
-
 # 1.6. 修复批次必须有「批次流程裁定」（retro 落实：漏选流程直接实现被主开发抓出）
-if grep -qE '^\*\*状态：阶段 [1-6].*修复批次' "$readme"; then
+if grep -qE '^\*\*状态：阶段 .*修复批次' "$readme"; then
   if [ -z "$dec" ] || ! grep -qF '批次流程裁定' "$dec"; then
     echo "MISSING flow-ruling: 状态行含「修复批次」但裁定文件缺「批次流程裁定」"
     bad=$((bad + 1))

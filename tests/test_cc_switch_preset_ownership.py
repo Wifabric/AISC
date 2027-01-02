@@ -655,6 +655,21 @@ class ReconcileTests(unittest.TestCase):
              ["cc-switch", "proxy", "-a", "codex", "disable"]])
         self.assertTrue(any("default" in a for a in actions))
 
+    def test_restart_repairs_only_the_active_codex_transport_copy_once(self):
+        original = {"auth": {"OPENAI_API_KEY": "fixture-wrong", "extra": "stay"},
+                    "config": 'model = "demo"\n[model_providers.one]\n'
+                              'base_url = "https://one.invalid"\napi_key = "fixture-owned"\n',
+                    "preferences": ["keep"]}
+        self._seed("one", "codex", original, current=True)
+        self._seed("other", "codex", original)
+        self._reconcile()
+        rows = self._rows("codex")
+        self.assertEqual(rows["one"][1], {**original, "auth": {
+            "OPENAI_API_KEY": "fixture-owned", "extra": "stay"}})
+        self.assertEqual(rows["other"][1], original)
+        self._reconcile()
+        self.assertEqual(self._rows("codex"), rows)
+
     def test_real_current_provider_enables_route(self):
         self._seed("claude-official", "claude", {"env": {}}, current=True)
         self._seed("deepseek", "claude", {
@@ -664,7 +679,7 @@ class ReconcileTests(unittest.TestCase):
         self._seed("deepseek", "codex", {
             "auth": {}, "config": 'model_provider = "deepseek"\n'
                                   "[model_providers.deepseek]\n"
-                                  'base_url = "https://api.deepseek.com"\n'},
+                                  'base_url = "https://api.deepseek.com"\napi_key = "fixture"\n'},
             current=True)
         self._reconcile()
         self.assertEqual(
@@ -690,12 +705,13 @@ class ReconcileTests(unittest.TestCase):
 
     def test_missing_official_rows_are_created(self):
         self._seed("deepseek", "claude", {
-            "env": {"ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic"}},
+            "env": {"ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
+                    "ANTHROPIC_AUTH_TOKEN": "fixture"}},
             current=True)
         self._seed("deepseek", "codex", {
             "auth": {}, "config": 'model_provider = "d"\n'
                                   "[model_providers.d]\n"
-                                  'base_url = "https://x"\n'},
+                                  'base_url = "https://x"\napi_key = "fixture"\n'},
             current=True)
         self._reconcile()
         rows = self._rows("claude")
@@ -745,7 +761,7 @@ class ReconcileTests(unittest.TestCase):
         self._seed("deepseek", "codex", {
             "auth": {}, "config": 'model_provider = "d"\n'
                                   "[model_providers.d]\n"
-                                  'base_url = "https://x"\n'},
+                                  'base_url = "https://x"\napi_key = "fixture"\n'},
             current=True)
 
         listener: list = []

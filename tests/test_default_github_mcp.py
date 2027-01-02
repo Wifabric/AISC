@@ -134,6 +134,16 @@ class DefaultGithubMcpTests(unittest.TestCase):
     def test_both_launchers_repair_historical_cc_switch_output_before_exec(self):
         with tempfile.TemporaryDirectory() as temp:
             config, project, codex = self._layout(Path(temp))
+            # Both launchers verify the selected provider before repairing MCP.
+            with contextlib.closing(sqlite3.connect(config / "cc-switch.db")) as db:
+                db.executescript("""
+                    CREATE TABLE providers (
+                        id TEXT, app_type TEXT, settings_config TEXT,
+                        is_current INTEGER, in_failover_queue INTEGER
+                    );
+                    CREATE TABLE proxy_config (app_type TEXT PRIMARY KEY, auto_failover_enabled INTEGER);
+                    INSERT INTO providers VALUES ('codex-official', 'codex', '{}', 1, 0);
+                """)
             self._sync(config, project, codex)
             wrapper = (ROOT / "container/codex-wrapper").read_text().replace(
                 "/usr/local/bin/lib", str(MODULE_PATH.parent))

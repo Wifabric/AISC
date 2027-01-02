@@ -83,10 +83,10 @@ class AtomicWriteTests(unittest.TestCase):
     def test_json_round_trip_both_scopes(self) -> None:
         with tempfile.TemporaryDirectory() as ws_tmp, tempfile.TemporaryDirectory() as root_tmp:
             store, root, ws = _store(ws_tmp, root_tmp)
-            store.write_json(SCOPE_SHARED, "config/settings.json", {"v": 1})
+            store.write_json(SCOPE_SHARED, "config/probe.json", {"v": 1})
             store.write_json(SCOPE_WORKSPACE, "runtime/probe.json", {"ok": True})
             self.assertEqual(
-                json.loads((root / "config" / "settings.json").read_text("utf-8")), {"v": 1}
+                json.loads((root / "config" / "probe.json").read_text("utf-8")), {"v": 1}
             )
             resolved = DataRootResolver(env={"AISC_DATA_ROOT": root_tmp}).resolve(ws)
             self.assertEqual(

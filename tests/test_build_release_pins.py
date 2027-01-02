@@ -96,11 +96,13 @@ def test_repo_dockerfile_pins_match_versions_env():
 def test_dockerfile_enforces_embedded_docker_cli_and_pins():
     """T4/T5: docker CLI is installed and CLI versions are asserted at build."""
     text = (REPO_ROOT / "container" / "Dockerfile").read_text(encoding="utf-8")
-    assert re.search(r"apt-get[^#]*install[^#]*docker\.io", text)
+    assert re.search(r"sh /usr/local/bin/lib/build-apt\.sh install[^;#]*\bdocker\.io\b", text)
+    helper = (REPO_ROOT / "container/lib/build-apt.sh").read_text(encoding="utf-8")
+    assert 'apt-get "$@"' in helper
     assert "docker --version" in text
     assert 'claude --version | grep -F "${CLAUDE_CODE_VERSION}"' in text
     assert 'codex --version | grep -F "${CODEX_VERSION}"' in text
-    assert '/usr/local/bin/zsh --version | grep -F "${ZSH_VERSION}"' in text
+    assert "zsh --version" in text
 
 
 @pytest.mark.parametrize("value", [DIGEST, DIGEST.removeprefix("sha256:")])
@@ -136,9 +138,10 @@ def test_all_non_npm_factory_pins_reach_build_argv(tmp_path):
     root = build_root(tmp_path, extra)
     argv = plan_build(root, data_root=tmp_path / "user").docker_argv
     for value in ("MIHOMO_VERSION=v1.19.34", "GEODATA_VERSION=20261028", "GEODATA_COMMIT=" + "c" * 40,
-                  "YAZI_VERSION=26.9.2", "ZSH_VERSION=5.9",
-                  "ZSH_SRC_SHA256=" + "a" * 64, "ZSH_SRC_BYTES=1"):
+                  "YAZI_VERSION=26.9.2"):
         assert value in argv
+    # Older versions.env files may still contain the retired source pins.
+    assert not any(arg.startswith("ZSH_") for arg in argv)
 
 
 def test_model_and_missing_env_defaults_agree(tmp_path):
@@ -146,8 +149,8 @@ def test_model_and_missing_env_defaults_agree(tmp_path):
     planned = plan_build(root, data_root=tmp_path / "user")
     default = BuildPlan()
     assert default.build_arg_node_image == "node:26.13.0-bookworm-slim"
-    for prefix in ("MIHOMO_VERSION=", "GEODATA_VERSION=", "GEODATA_COMMIT=", "YAZI_VERSION=",
-                   "ZSH_VERSION=", "ZSH_SRC_SHA256=", "ZSH_SRC_BYTES="):
+    assert not any(arg.startswith("ZSH_") for arg in planned.docker_argv)
+    for prefix in ("MIHOMO_VERSION=", "GEODATA_VERSION=", "GEODATA_COMMIT=", "YAZI_VERSION="):
         expected = next(arg for arg in default.docker_argv if arg.startswith(prefix))
         assert expected in planned.docker_argv
 

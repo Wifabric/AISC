@@ -177,6 +177,7 @@ def _kill_child(proc: subprocess.Popen) -> None:
         try:
             subprocess.run(
                 ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True, timeout=5,
             )
         except Exception:
@@ -250,6 +251,7 @@ class RealDockerExecutor:
         try:
             proc = subprocess.run(
                 [docker_path, "info"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True, text=True,
                 encoding="utf-8", errors="replace",
                 timeout=self._PREFLIGHT_TIMEOUT,
@@ -305,6 +307,7 @@ class RealDockerExecutor:
         try:
             proc = subprocess.run(
                 [docker_path, "image", "inspect", image_name],
+                stdin=subprocess.DEVNULL,
                 capture_output=True, text=True,
                 timeout=self._INSPECT_TIMEOUT,
                 encoding="utf-8", errors="replace",
@@ -406,15 +409,22 @@ class RealDockerExecutor:
         try:
             proc = subprocess.run(
                 [dp] + list(docker_argv),
-                capture_output=True, text=True,
+                capture_output=True,
                 timeout=timeout,
-                encoding="utf-8", errors="replace",
                 env=self._subprocess_env(),
-                input=input_text,
+                # serve owns fd 0. Give docker exec -i EOF or a private
+                # binary pipe (text mode rewrites LF to CRLF on Windows).
+                stdin=subprocess.DEVNULL if input_text is None else None,
+                input=input_text.encode("utf-8") if input_text is not None else None,
             )
+
+            def decode(output: bytes) -> str:
+                # Preserve subprocess text mode's universal newlines on output.
+                return output.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
             return ProcessResult(
-                stdout=proc.stdout or "",
-                stderr=proc.stderr or "",
+                stdout=decode(proc.stdout),
+                stderr=decode(proc.stderr),
                 exit_code=proc.returncode,
             )
         except FileNotFoundError:
@@ -615,11 +625,22 @@ class RealDockerExecutor:
             except OSError:
                 pass
 
+        pipe_end = threading.Event()
+
         def drain() -> None:
             """Socket -> stdout (raw bytes, no processing)."""
             try:
                 while True:
-                    chunk = read_sock(65536)
+                    try:
+                        chunk = read_sock(65536)
+                    except Exception as exc:
+                        # pywintypes.error isn't an OSError. Windows named pipes
+                        # report EOF as ERROR_BROKEN_PIPE on the read side.
+                        if (getattr(exc, "winerror", None) == 109
+                                and getattr(exc, "funcname", None) == "ReadFile"):
+                            pipe_end.set()
+                            break
+                        raise
                     if not chunk:
                         break
                     os.write(sys.stdout.fileno(), chunk)
@@ -669,8 +690,16 @@ class RealDockerExecutor:
         # bare traceback (only APIError was caught), killing a HEALTHY session.
         # Tolerate a few consecutive failures before giving up orderly.
         inspect_failures = 0
+        pipe_end_polls = 0
         try:
             while True:
+                # A pipe can close just before Docker records the exit. Allow
+                # five more polls, including failed requests, never an
+                # unbounded wait on a disconnected but still running exec.
+                if pipe_end.is_set():
+                    pipe_end_polls += 1
+                    if pipe_end_polls > 5:
+                        raise OSError("ReadFile(109) before confirmed exec exit")
                 try:
                     info = client.api.exec_inspect(exec_id)
                     inspect_failures = 0
@@ -680,11 +709,20 @@ class RealDockerExecutor:
                         raise
                     time.sleep(0.5)
                     continue
-                if not info.get("Running"):
-                    exit_code = int(info.get("ExitCode", 0))
+                if not isinstance(info, dict) or type(info.get("Running")) is not bool:
+                    raise OSError("exec status unavailable")
+                if not info["Running"]:
+                    if type(info.get("ExitCode")) is not int or info["ExitCode"] < 0:
+                        raise OSError("exec exit code unavailable")
+                    exit_code = info["ExitCode"]
                     break
                 time.sleep(0.2)
-        except (docker.errors.APIError, requests.RequestException, OSError) as exc:
+        except (docker.errors.DockerException, requests.RequestException, OSError) as exc:
+            errors.append(exc)
+        except Exception as exc:
+            # A pywintypes error on the inspect channel is always a failure.
+            if not hasattr(exc, "winerror"):
+                raise
             errors.append(exc)
         finally:
             stop.set()
@@ -756,6 +794,7 @@ class RealDockerExecutor:
         try:
             proc = subprocess.Popen(
                 [dp] + list(docker_argv),
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 start_new_session=True,  # own process group -> cancel can kill tree
                 env=self._subprocess_env(),

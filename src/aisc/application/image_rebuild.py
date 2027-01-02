@@ -29,6 +29,28 @@ def _inspect(executor, ref: str, template: str = '{{.Id}}') -> str:
     _fail(f'Cannot inspect image {ref}: {detail[:300]}', 'AISC_ERR_DOCKER_UNAVAILABLE')
 
 
+def _build_failed(executor, tag: str, old_id: str, reason: str, *, preparation: Optional[CliError] = None):
+    # Other Docker clients can change this tag while the temporary build runs.
+    try:
+        current = _inspect(executor, tag)
+    except CliError:
+        current = None
+    if current != old_id:
+        status, detail = 'unknown', 'Refresh the image list to check the selected tag.'
+    elif old_id:
+        status, detail = 'preserved', 'The original image was preserved.'
+    else:
+        status, detail = 'absent', 'There was no previous image for this tag.'
+    data = dict(preparation.data or {}) if preparation else {}
+    data['previous_image_status'] = status
+    if preparation:
+        data['failure_stage'] = 'prepare'
+        raise CliError(message=f'{reason} {detail}', exit_code=preparation.exit_code,
+                       error_code=preparation.error_code, hint=preparation.hint, data=data) from preparation
+    raise CliError(message=f'{reason}. {detail} See the build log.', exit_code=6,
+                   error_code='AISC_ERR_BUILD_FAILED', data=data)
+
+
 def _references(executor, identity: str) -> list[tuple[str, bool]]:
     if not identity:
         return []
@@ -118,25 +140,38 @@ def guarded_rebuild(executor, *, root: str, tag: str, expected_image_id: str,
                                         'log_path': str(log_path) if log_path else None})
             for warning in warnings:
                 emitter.emit('build.warning', {'message': warning})
-        def chunk(stream, text):
+        def append_log(text):
             if log_path:
                 try:
                     with open(log_path, 'a', encoding='utf-8', errors='replace') as log:
                         log.write(text)
                 except OSError:
                     pass
+
+        def chunk(stream, text):
+            append_log(text)
             if emitter:
                 emitter.emit('build.output', {'stream': stream, 'chunk': text})
                 for progress in parser.feed(text):
                     emitter.emit('build.progress', asdict(progress))
         try:
-            argv = prepare_build_argv(plan, executor, emitter=emitter)
+            try:
+                argv = prepare_build_argv(plan, executor, emitter=emitter)
+            except CliError as exc:
+                if exc.error_code != 'AISC_ERR_BUILD_FAILED':
+                    raise
+                # No docker build stream exists yet. Keep the actionable failure
+                # in the full log as well as the terminal event.
+                for source in (exc.data or {}).get('base_image_candidates', []):
+                    append_log(f'Base image attempted: {source}\n')
+                append_log(exc.message + '\n')
+                _build_failed(executor, tag, old_id, exc.message, preparation=exc)
             result = executor.run_streaming_captured(argv, chunk, timeout=1800.0)
             if result.exit_code != 0 or result.timed_out or result.command_not_found:
-                _fail('Build failed; original image preserved. See the build log.')
+                _build_failed(executor, tag, old_id, 'Build failed')
             new_id = _inspect(executor, temporary)
             if not new_id:
-                _fail('Build produced no image; original image preserved')
+                _build_failed(executor, tag, old_id, 'Build produced no image')
             # Catch tag changes or newly started containers before publication.
             current = rebuild_check(executor, tag=tag, expected_image_id=old_id, data_root=lock_root)
             _require_stopped(current)

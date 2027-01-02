@@ -125,7 +125,7 @@ class TestSessionFork(unittest.TestCase):
         exec_ = FakeDockerExecutor()
         proc = open_session(RT, SID, "claude", exec_, REG)
         expected = [WRAP, "open",
-                    "--session-id", SID, "--runtime-id", RT, "--agent", "claude"]
+                    "--session-id", SID, "--runtime-id", RT, "--require-provider-isolation", "--agent", "claude"]
         # v2.1.7 S6: (container, argv, env) — a non-bash agent carries NO env.
         assert exec_.interactive_calls[0][:2] == (CONTAINER, expected)
         assert exec_.interactive_calls[0][2] == {}
@@ -139,6 +139,7 @@ class TestSessionFork(unittest.TestCase):
             exec_ = FakeDockerExecutor()
             open_session(RT, SID, agent, exec_, REG)
             argv = exec_.interactive_calls[-1][1]
+            assert ("--require-provider-isolation" in argv) == (agent != "bash")
             assert argv[-2] == "--agent"
             assert argv[-1] == agent
 

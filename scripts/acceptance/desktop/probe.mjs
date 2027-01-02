@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 const { chromium } = createRequire(new URL("../../../workbench/package.json", import.meta.url))("playwright");
-import { observe } from "./screen.mjs";
+import { observe, autoSelection } from "./screen.mjs";
 const [root, out, renderer, mode] = process.argv.slice(2);
 let session, readyMs, faultHits;
 const now = () => Math.floor(performance.now());
@@ -51,6 +51,9 @@ async function panel() {
 }
 async function terminal(item, agent, shell) {
   const plain = agent === "bash";
+  const verifyAuto = plain && mode === "--auto-recovery";
+  const timeline = () => readFileSync(join(root,"data","logs","aisc.log"),"utf8");
+  const before = verifyAuto ? timeline() : "";
   item.readyMs = readyMs;
   if (!shell || agent !== "codex") {
     await button("选择要新建的标签类型");
@@ -69,6 +72,13 @@ async function terminal(item, agent, shell) {
   const screen = async () => {
     const view = await read();
     item.renderer = view.renderer;
+    if (verifyAuto && !item.auto) {
+      await until(() => {
+        const events = timeline();
+        item.auto = events.startsWith(before) ? autoSelection(view.renderer,events.slice(before.length)) : null;
+        return item.auto;
+      }, 3);
+    }
     if (view.renderer !== renderer) throw Error("renderer mismatch");
     return view;
   };

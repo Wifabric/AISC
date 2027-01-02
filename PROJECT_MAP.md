@@ -1,6 +1,6 @@
 # AISC 项目地图
 
-> 当前基线为 Workbench 2.2.2，尚无活动版本。[日常验证](docs/agents/dev-test.md) · [架构](docs/ARCHITECTURE.md) · [协作职责](docs/workflows/development-roles.md) · [发布与结项](docs/agents/release-close.md)
+> 当前发布基线为 Workbench 2.2.2，活动计划为 [Workbench 2.2.3 · 宿主代理与运行可靠性](docs/plans/2.2.3-dev-plans/README.md)。[日常验证](docs/agents/dev-test.md) · [架构](docs/ARCHITECTURE.md) · [协作职责](docs/workflows/development-roles.md) · [发布与结项](docs/agents/release-close.md)
 >
 > [跨版待办](docs/TODO.md) · [开发时间线](docs/DEVLOG.md) · [计划](docs/plans/README.md) · [历史证据](docs/archive/README.md)
 

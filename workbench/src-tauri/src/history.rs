@@ -324,7 +324,7 @@ pub fn load(dir: &Path) -> Result<(WorkbenchHistory, bool), HistoryError> {
 /// v1 -> v2: every flat tab becomes a single-leaf tree whose pane shares the
 /// tab's UUID; the tab's `agent` is already the flat fallback (03 §6.3). Keeps
 /// tab IDs, order and the active tab untouched (A-G17-3).
-fn migrate_v1_to_v2(h: &mut WorkbenchHistory) {
+pub(crate) fn migrate_v1_to_v2(h: &mut WorkbenchHistory) {
     h.schema_version = SCHEMA_VERSION;
     for ws in &mut h.workspaces {
         if let Some(layout) = &mut ws.layout {
@@ -395,7 +395,7 @@ pub fn load_migrated(dir: &Path) -> Result<WorkbenchHistory, HistoryError> {
 
 /// Acquire the cross-process exclusive lock with a bounded wait (fail-closed on
 /// timeout: no lockless write, 02 §九).
-fn acquire_lock(dir: &Path) -> Result<fs::File, HistoryError> {
+pub(crate) fn acquire_lock(dir: &Path) -> Result<fs::File, HistoryError> {
     let lock_path = dir.join(LOCK_FILE);
     let lock_file = fs::OpenOptions::new()
         .create(true)

@@ -1,0 +1,266 @@
+{
+  "started_utc": "2027-01-02T05:09:28.573353+00:00",
+  "ended_utc": "2027-01-02T05:11:09.977505+00:00",
+  "sha": "e2eafc46fa6678f56ad10977f80c39747aa744b5",
+  "case": "continuity",
+  "cmd": [
+    "node",
+    "src/features/terminal/__tests__/nativeContinuity.mjs"
+  ],
+  "ms": 101406,
+  "exit_code": 0,
+  "input_sha256": "78d5d3f5bcfe9e24df398378a9eda803f0f6272428fce597e0ccd94d4d694dae",
+  "stdout_sha256": "98604f211caa8c766b9e43eef9f30c87aa7e88304b4a0c985f5de6623005e1cd",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "status": "PASS",
+  "expected": "18+4 turns",
+  "actual": "18+4 turns",
+  "count": 22,
+  "requests": [
+    [
+      "claude",
+      "a",
+      11
+    ],
+    [
+      "codex",
+      "a",
+      21
+    ],
+    [
+      "claude",
+      "a",
+      31
+    ],
+    [
+      "claude",
+      "a",
+      41
+    ],
+    [
+      "codex",
+      "a",
+      29
+    ],
+    [
+      "codex",
+      "a",
+      22
+    ],
+    [
+      "claude",
+      "a",
+      19
+    ],
+    [
+      "claude",
+      "a",
+      12
+    ],
+    [
+      "claude",
+      "official",
+      13
+    ],
+    [
+      "claude",
+      "official",
+      32
+    ],
+    [
+      "claude",
+      "b",
+      14
+    ],
+    [
+      "claude",
+      "b",
+      33
+    ],
+    [
+      "claude",
+      "a",
+      15
+    ],
+    [
+      "codex",
+      "official",
+      23
+    ],
+    [
+      "codex",
+      "b",
+      24
+    ],
+    [
+      "codex",
+      "a",
+      25
+    ],
+    [
+      "codex",
+      "a",
+      26
+    ],
+    [
+      "claude",
+      "a",
+      16
+    ],
+    [
+      "claude",
+      "a",
+      51
+    ],
+    [
+      "codex",
+      "a",
+      61
+    ],
+    [
+      "claude",
+      "a",
+      52
+    ],
+    [
+      "codex",
+      "a",
+      62
+    ]
+  ],
+  "turn": "complete",
+  "error": "-",
+  "targeted_report_exit": 0,
+  "targeted_report_sha256": "975ad7e6d504c1454cf2af38d0e0728584a6bfceb128234e31948d9893bb5641",
+  "milestones": [],
+  "observations": [
+    "codex interrupted",
+    "claude interrupted",
+    "provider Claude Official reconnecting 3",
+    "provider b reconnecting 2",
+    "provider a reconnecting 0",
+    "provider b reconnecting 1",
+    "provider a reconnecting 0",
+    "codex display recovered, same process",
+    "claude display recovered, same process",
+    "Bash 2 to 579",
+    "codex exit 0",
+    "claude exit 0",
+    "native continuity PASS"
+  ],
+  "complete_arrivals": true,
+  "main": [
+    [
+      "claude",
+      "a",
+      11
+    ],
+    [
+      "codex",
+      "a",
+      21
+    ],
+    [
+      "claude",
+      "a",
+      31
+    ],
+    [
+      "claude",
+      "a",
+      41
+    ],
+    [
+      "codex",
+      "a",
+      29
+    ],
+    [
+      "codex",
+      "a",
+      22
+    ],
+    [
+      "claude",
+      "a",
+      19
+    ],
+    [
+      "claude",
+      "a",
+      12
+    ],
+    [
+      "claude",
+      "official",
+      13
+    ],
+    [
+      "claude",
+      "official",
+      32
+    ],
+    [
+      "claude",
+      "b",
+      14
+    ],
+    [
+      "claude",
+      "b",
+      33
+    ],
+    [
+      "claude",
+      "a",
+      15
+    ],
+    [
+      "codex",
+      "official",
+      23
+    ],
+    [
+      "codex",
+      "b",
+      24
+    ],
+    [
+      "codex",
+      "a",
+      25
+    ],
+    [
+      "codex",
+      "a",
+      26
+    ],
+    [
+      "claude",
+      "a",
+      16
+    ]
+  ],
+  "other": [
+    [
+      "claude",
+      "a",
+      51
+    ],
+    [
+      "codex",
+      "a",
+      61
+    ],
+    [
+      "claude",
+      "a",
+      52
+    ],
+    [
+      "codex",
+      "a",
+      62
+    ]
+  ]
+}

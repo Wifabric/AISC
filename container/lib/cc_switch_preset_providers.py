@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -27,6 +28,9 @@ import tomllib
 from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from provider_credentials import claude_key, sync_codex
 
 FIXTURE_PATH = Path(__file__).parent / "deepseek-official-facts.json"
 FIXTURE_SCHEMA = "aisc.deepseek-official-facts/v1"
@@ -817,6 +821,20 @@ def _tcp_listening(port: int, attempts: int = 3, delay: float = 0.4) -> bool:
     return False
 
 
+def _has_custom_local_route() -> bool:
+    root = os.environ.get("CODEX_CONFIG_DIR")
+    if not root:
+        return False
+    try:
+        with (Path(root) / "config.toml").open("rb") as file:
+            config = tomllib.load(file)
+        entry = config["model_providers"]["custom"]
+        return (config.get("model_provider") == "custom"
+                and urlsplit(entry["base_url"]).hostname == "127.0.0.1")
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def reconcile_runtime_state(
     config_dir: Path, log: TextIO, runner=subprocess.run, *, defer_routes=False
 ) -> list[str]:
@@ -965,6 +983,8 @@ def reconcile_runtime_state(
     finally:
         conn.close()
 
+    # Even "proxy -a claude disable" can regenerate both live profiles.
+    restore_custom = defer_routes and _has_custom_local_route()
     real_check = {"claude": _claude_row_real, "codex": _codex_row_real}
     for agent in SUPPORTED_AGENTS:
         if (config_dir / "aisc-model-routes.db").is_file():
@@ -982,6 +1002,20 @@ def reconcile_runtime_state(
                 continue
         row = current.get(agent)
         real = row is not None and real_check[agent](row[1])
+        if real and agent == "codex":
+            try:
+                sync_codex(db_path, row[0], row[1])
+                # On cold start, enabling the proxy alone changes the existing
+                # "custom" history identity to the row ID. Reapply the same
+                # native selection first, as in the direct switch path.
+                if restore_custom:
+                    runner(["cc-switch", "-a", agent, "provider", "switch", row[0]],
+                           capture_output=True, text=True, timeout=30, check=True)
+            except (ValueError, sqlite3.Error, OSError, subprocess.SubprocessError):
+                print(f"{agent} provider needs an API key or could not be verified", file=log)
+                real = False
+        if real and agent == "claude":
+            real = bool(claude_key(row[1]["env"]))
         verb = "enable" if real else "disable"
         try:
             completed = runner(

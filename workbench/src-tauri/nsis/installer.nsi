@@ -1,3 +1,45 @@
+!ifdef AISC_LAUNCHER
+; The native NSIS uninstaller detaches its temporary copy before un.onInit.
+; Reject silent requests here so the original caller receives the exit code.
+Unicode true
+RequestExecutionLevel user
+Name "AISC Workbench"
+OutFile "${AISC_LAUNCHER}"
+SilentInstall normal
+!include FileFunc.nsh
+Function .onInit
+  IfSilent refused
+  ${GetOptions} $CMDLINE "/P" $0
+  IfErrors +2
+    Goto refused
+  ${GetOptions} $CMDLINE "/UPDATE" $0
+  IfErrors +2
+    Goto refused
+  SetRegView 64
+  ReadRegStr $0 HKCU "Software\aisc\AISC Workbench" ""
+  StrCmp $0 "$EXEDIR" 0 invalid
+  System::Call 'kernel32::GetFileAttributesW(w "$EXEDIR\uninstall-ui.exe")i.r0'
+  IntOp $0 $0 & 0x410 ; directory, reparse point, or INVALID_FILE_ATTRIBUTES
+  StrCmp $0 0 0 invalid
+  StrCpy $1 ""
+  ${GetOptions} $CMDLINE "/KEEPDOCKER" $0
+  IfErrors +2
+    StrCpy $1 "/KEEPDOCKER"
+  ClearErrors
+  Exec '"$EXEDIR\uninstall-ui.exe" $1'
+  IfErrors invalid
+  Quit
+  invalid:
+    MessageBox MB_ICONSTOP "AISC Workbench uninstall files or registration invalid. Restore the original installation. / 请恢复原安装目录与注册信息。"
+    SetErrorLevel 2
+    Quit
+  refused:
+    SetErrorLevel 50
+    Quit
+FunctionEnd
+Section
+SectionEnd
+!else
 Unicode true
 ManifestDPIAware true
 ; Add in `dpiAwareness` `PerMonitorV2` to manifest for Windows 10 1607+ (note this should not affect lower versions since they should be able to ignore this and pick up `dpiAware` `true` set by `ManifestDPIAware true`)
@@ -29,7 +71,6 @@ ManifestDPIAwareness PerMonitorV2
 !include "Win\Propkey.nsh"
 !include "StrFunc.nsh"
 ${StrCase}
-${StrLoc}
 
 {{#if installer_hooks}}
 !include "{{installer_hooks}}"
@@ -56,7 +97,6 @@ ${StrLoc}
 !define OUTFILE "{{out_file}}"
 !define ARCH "{{arch}}"
 !define ADDITIONALPLUGINSPATH "{{additional_plugins_path}}"
-!define ALLOWDOWNGRADES "{{allow_downgrades}}"
 !define DISPLAYLANGUAGESELECTOR "{{display_language_selector}}"
 !define INSTALLWEBVIEW2MODE "{{install_webview2_mode}}"
 !define WEBVIEW2INSTALLERARGS "{{webview2_installer_args}}"
@@ -81,7 +121,6 @@ Var PathAction
 Var PassiveMode
 Var UpdateMode
 Var NoShortcutMode
-Var WixMode
 Var OldMainBinaryName
 
 ; Docker Desktop host integration (see Section Docker + RunFinishApp):
@@ -197,218 +236,266 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !insertmacro MULTIUSER_PAGE_INSTALLMODE
 !endif
 
-; 4. Custom page to ask user if he wants to reinstall/uninstall
-;    only if a previous installation was detected
-Var ReinstallPageCheck
-Page custom PageReinstall PageLeaveReinstall
-Function PageReinstall
-  ; Uninstall previous WiX installation if exists.
-  ;
-  ; A WiX installer stores the installation info in registry
-  ; using a UUID and so we have to loop through all keys under
-  ; `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`
-  ; and check if `DisplayName` and `Publisher` keys match ${PRODUCTNAME} and ${MANUFACTURER}
-  ;
-  ; This has a potential issue that there maybe another installation that matches
-  ; our ${PRODUCTNAME} and ${MANUFACTURER} but wasn't installed by our WiX installer,
-  ; however, this should be fine since the user will have to confirm the uninstallation
-  ; and they can chose to abort it if doesn't make sense.
+Var DetectedDir
+Var DetectedVersion
+Var InstallState
+Var UninstallChoice
+
+; Current-user NSIS keeps its product key when users retain their data.
+; Only a matching uninstall record AND both files identify a live install.
+Function DetectInstallation
+  StrCpy $InstallState "conflict"
+  ; Do not treat an existing machine-wide MSI as a fresh user install.
   StrCpy $0 0
-  wix_loop:
+  machine_loop:
     EnumRegKey $1 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" $0
-    StrCmp $1 "" wix_loop_done ; Exit loop if there is no more keys to loop on
+    StrCmp $1 "" machine_done
     IntOp $0 $0 + 1
-    ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "DisplayName"
-    ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "Publisher"
-    StrCmp "$R0$R1" "${PRODUCTNAME}${MANUFACTURER}" 0 wix_loop
-    ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "UninstallString"
-    ${StrCase} $R1 $R0 "L"
-    ${StrLoc} $R0 $R1 "msiexec" ">"
-    StrCmp $R0 0 0 wix_loop_done
-    StrCpy $WixMode 1
-    StrCpy $R6 "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1"
-    Goto compare_version
-  wix_loop_done:
-
-  ; Check if there is an existing installation, if not, abort the reinstall page
-  ReadRegStr $R0 SHCTX "${UNINSTKEY}" ""
-  ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
-  ${IfThen} "$R0$R1" == "" ${|} Abort ${|}
-
-  ; Compare this installar version with the existing installation
-  ; and modify the messages presented to the user accordingly
-  compare_version:
-  StrCpy $R4 "$(older)"
-  ${If} $WixMode = 1
-    ReadRegStr $R0 HKLM "$R6" "DisplayVersion"
-  ${Else}
-    ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
-  ${EndIf}
-  ${IfThen} $R0 == "" ${|} StrCpy $R4 "$(unknown)" ${|}
-
-  nsis_tauri_utils::SemverCompare "${VERSION}" $R0
-  Pop $R0
-  ; NSIS upgrades must never invoke the old uninstaller before preflight.
-  ; Keep explicit same-version uninstall and the legacy MSI migration separate.
-  ${If} $WixMode != 1
-  ${AndIf} $R0 = 1
-    Abort
-  ${EndIf}
-  ${If} $WixMode != 1
-  ${AndIf} $PassiveMode = 1
-  ${AndIf} $R0 = 0
-    Abort
-  ${EndIf}
-  ; Reinstalling the same version
-  ${If} $R0 = 0
-    StrCpy $R1 "$(alreadyInstalledLong)"
-    StrCpy $R2 "$(addOrReinstall)"
-    StrCpy $R3 "$(uninstallApp)"
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseMaintenanceOption)"
-  ; Upgrading
-  ${ElseIf} $R0 = 1
-    StrCpy $R1 "$(olderOrUnknownVersionInstalled)"
-    StrCpy $R2 "$(uninstallBeforeInstalling)"
-    StrCpy $R3 "$(dontUninstall)"
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
-  ; Downgrading
-  ${ElseIf} $R0 = -1
-    StrCpy $R1 "$(newerVersionInstalled)"
-    StrCpy $R2 "$(uninstallBeforeInstalling)"
-    !if "${ALLOWDOWNGRADES}" == "true"
-      StrCpy $R3 "$(dontUninstall)"
-    !else
-      StrCpy $R3 "$(dontUninstallDowngrade)"
-    !endif
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
-  ${Else}
-    Abort
-  ${EndIf}
-
-  ; Skip showing the page if passive
-  ;
-  ; Note that we don't call this earlier at the begining
-  ; of this function because we need to populate some variables
-  ; related to current installed version if detected and whether
-  ; we are downgrading or not.
-  ${If} $PassiveMode = 1
-    Call PageLeaveReinstall
-  ${Else}
-    nsDialogs::Create 1018
-    Pop $R4
-    ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
-
-    ${NSD_CreateLabel} 0 0 100% 24u $R1
-    Pop $R1
-
-    ${NSD_CreateRadioButton} 30u 50u -30u 8u $R2
-    Pop $R2
-    ${NSD_OnClick} $R2 PageReinstallUpdateSelection
-
-    ${NSD_CreateRadioButton} 30u 70u -30u 8u $R3
-    Pop $R3
-    ; Disable this radio button if downgrading and downgrades are disabled
-    !if "${ALLOWDOWNGRADES}" == "false"
-      ${IfThen} $R0 = -1 ${|} EnableWindow $R3 0 ${|}
-    !endif
-    ${NSD_OnClick} $R3 PageReinstallUpdateSelection
-
-    ; Check the first radio button if this the first time
-    ; we enter this page or if the second button wasn't
-    ; selected the last time we were on this page
-    ${If} $ReinstallPageCheck <> 2
-      SendMessage $R2 ${BM_SETCHECK} ${BST_CHECKED} 0
-    ${Else}
-      SendMessage $R3 ${BM_SETCHECK} ${BST_CHECKED} 0
+    ReadRegStr $2 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "DisplayName"
+    StrCmp $2 "${PRODUCTNAME}" 0 machine_loop
+    ReadRegStr $2 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "Publisher"
+    StrCmp $2 "${MANUFACTURER}" done machine_loop
+  machine_done:
+  ReadRegStr $DetectedDir SHCTX "${MANUPRODUCTKEY}" ""
+  ReadRegStr $DetectedVersion SHCTX "${UNINSTKEY}" "DisplayVersion"
+  ReadRegStr $0 SHCTX "${UNINSTKEY}" "InstallLocation"
+  ReadRegStr $1 SHCTX "${UNINSTKEY}" "UninstallString"
+  ReadRegStr $2 SHCTX "${MANUPRODUCTKEY}" "InstalledVersion"
+  ReadRegStr $3 SHCTX "${UNINSTKEY}" "MainBinaryName"
+  ; Only ERROR_FILE_NOT_FOUND means absent. Empty and unreadable keys
+  ; are conflicts. Match native HKCU used by the x64 sidecar.
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${UNINSTKEY}", i 0, i 0x101, *p .r5)i.r4'
+  ${If} $4 = 0
+    System::Call 'advapi32::RegCloseKey(p r5)'
+  ${ElseIf} $4 = 2
+    ; Look for orphaned binaries even with /D= or an edited directory.
+    ${If} $DetectedDir != ""
+      IfFileExists "$DetectedDir\${MAINBINARYNAME}.exe" done
+      IfFileExists "$DetectedDir\uninstall.exe" done
+      IfFileExists "$DetectedDir\uninstall-ui.exe" done
     ${EndIf}
-
-    ${NSD_SetFocus} $R2
-    nsDialogs::Show
+    IfFileExists "$LOCALAPPDATA\${PRODUCTNAME}\${MAINBINARYNAME}.exe" done
+    IfFileExists "$LOCALAPPDATA\${PRODUCTNAME}\uninstall.exe" done
+    IfFileExists "$LOCALAPPDATA\${PRODUCTNAME}\uninstall-ui.exe" done
+    IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" done
+    IfFileExists "$INSTDIR\uninstall.exe" done
+    IfFileExists "$INSTDIR\uninstall-ui.exe" done
+    StrCpy $InstallState "fresh"
+    Return
+  ${Else}
+    Return
   ${EndIf}
+  ${If} $DetectedDir == ""
+  ${OrIf} $DetectedVersion == ""
+  ${OrIf} $DetectedVersion != $2
+  ${OrIf} $3 != "${MAINBINARYNAME}.exe"
+  ${OrIf} $0 != '"$DetectedDir"'
+  ${OrIf} $1 != '"$DetectedDir\uninstall.exe"'
+    Return
+  ${EndIf}
+  GetFullPathName $4 "$DetectedDir\."
+  StrCmp $4 "$DetectedDir" 0 done
+  IfFileExists "$DetectedDir\${MAINBINARYNAME}.exe" 0 done
+  IfFileExists "$DetectedDir\uninstall.exe" 0 done
+  ReadRegDWORD $4 SHCTX "${MANUPRODUCTKEY}" "InteractiveUninstaller"
+  ${If} $4 = 1
+    IfFileExists "$DetectedDir\uninstall-ui.exe" 0 done
+  ${EndIf}
+  StrCpy $InstallState "installed"
+  done:
 FunctionEnd
-Function PageReinstallUpdateSelection
-  ${NSD_GetState} $R2 $R1
-  ${If} $R1 == ${BST_CHECKED}
-    StrCpy $ReinstallPageCheck 1
+
+Function RefuseInstall
+  ${If} $InstallState == "installed"
+    StrCpy $0 "$(INTERACTIVE_REQUIRED)"
+  ${ElseIf} $InstallState == "busy"
+    StrCpy $0 "$(SETUP_BUSY)"
   ${Else}
-    StrCpy $ReinstallPageCheck 2
+    StrCpy $0 "$(INSTALL_CONFLICT)"
   ${EndIf}
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    System::Call 'kernel32::AttachConsole(i -1)'
+    System::Call 'kernel32::GetStdHandle(i -12)p.r1'
+    StrLen $2 $0
+    System::Call 'kernel32::WriteConsoleW(p r1, w r0, i r2, *i .r3, p 0)'
+  ${Else}
+    MessageBox MB_ICONSTOP "$0"
+  ${EndIf}
+  SetErrorLevel 49
+  Quit
 FunctionEnd
-Function PageLeaveReinstall
-  ${NSD_GetState} $R2 $R1
 
-  ; If migrating from Wix, always uninstall
-  ${If} $WixMode = 1
-    Goto reinst_uninstall
+Page custom PageInstalled LeaveInstalled
+Function PageInstalled
+  ${If} $InstallState == "fresh"
+    Abort
   ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(INTERACTIVE_REQUIRED)"
+  nsDialogs::Create 1018
+  Pop $0
+  StrCmp $0 error 0 +2
+    Quit
+  ${NSD_CreateLabel} 0 0 100% 72u "$(INSTALL_DETAILS)"
+  Pop $0
+  ${NSD_CreateRadioButton} 0 78u 100% 16u "$(UNINSTALL_ONLY)"
+  Pop $UninstallChoice
+  ${NSD_Check} $UninstallChoice
+  nsDialogs::Show
+FunctionEnd
 
-  ; In update mode, always proceeds without uninstalling
-  ${If} $UpdateMode = 1
-    Goto reinst_done
+Function LeaveInstalled
+  MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "$(CONFIRM_UNINSTALL)" IDYES confirmed
+  Quit
+  confirmed:
+  ; Share the fresh-install lock until the worker and its checks finish.
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\${BUNDLEID}.setup")p.r0 ?e'
+  Pop $1
+  ${If} $0 = 0
+  ${OrIf} $1 = 183
+    StrCpy $InstallState "busy"
+    Call RefuseInstall
   ${EndIf}
-
-  ; $R0 holds whether same(0)/upgrading(1)/downgrading(-1) version
-  ; $R1 holds the radio buttons state:
-  ;   1 => first choice was selected
-  ;   0 => second choice was selected
-  ${If} $R0 = 0 ; Same version, proceed
-    ${If} $R1 = 1              ; User chose to add/reinstall
-      Goto reinst_done
-    ${Else}                    ; User chose to uninstall
-      Goto reinst_uninstall
-    ${EndIf}
-  ${ElseIf} $R0 = 1 ; Upgrading
-    ${If} $R1 = 1              ; User chose to uninstall
-      Goto reinst_uninstall
-    ${Else}
-      Goto reinst_done         ; User chose NOT to uninstall
-    ${EndIf}
-  ${ElseIf} $R0 = -1 ; Downgrading
-    ${If} $R1 = 1              ; User chose to uninstall
-      Goto reinst_uninstall
-    ${Else}
-      Goto reinst_done         ; User chose NOT to uninstall
-    ${EndIf}
+  Push $DetectedDir
+  Push $DetectedVersion
+  Call DetectInstallation
+  Pop $0
+  Pop $1
+  ${If} $InstallState != "installed"
+  ${OrIf} $DetectedVersion != $0
+  ${OrIf} $DetectedDir != $1
+    StrCpy $InstallState "conflict"
+    Call RefuseInstall
   ${EndIf}
+  Call UninstallDetected
+  ; Never continue into the install sections, even after successful removal.
+  Quit
+FunctionEnd
 
-  reinst_uninstall:
-    HideWindow
+!macro RequireRemoved path
+  System::Call 'kernel32::GetFileAttributesW(w "${path}")i.r0 ?e'
+  Pop $1
+  StrCmp $0 -1 0 failed
+  ; Accept only FILE_NOT_FOUND or PATH_NOT_FOUND, never access denied.
+  StrCmp $1 2 +2
+  StrCmp $1 3 0 failed
+!macroend
+
+Function UninstallDetected
+  ; Only audited single-file releases and the explicit interactive
+  ; worker contract can be launched by setup.
+  ReadRegStr $0 SHCTX "${MANUPRODUCTKEY}" "InstallerSource"
+  StrCmp $0 "nsis" 0 manual
+  ; DetectInstallation may have encountered unrelated keys without DisplayName.
+  ; IfErrors must reflect only the marker read immediately below.
+  ClearErrors
+  ReadRegDWORD $0 SHCTX "${MANUPRODUCTKEY}" "InteractiveUninstaller"
+  IfErrors legacy
+  StrCmp $0 1 0 manual
+  StrCmp $DetectedVersion "2.2.3" interactive
+  StrCmp $DetectedVersion "${VERSION}" 0 manual
+  interactive:
+    StrCpy $1 "$DetectedDir\uninstall-ui.exe"
+    Goto prepare
+  legacy:
+    ; Do not interpret an unreadable or malformed marker as a legacy install.
+    System::Call 'advapi32::RegGetValueW(p 0x80000001, w "${MANUPRODUCTKEY}", w "InteractiveUninstaller", i 0x1ffff, p 0, p 0, p 0)i.r0'
+    StrCmp $0 2 0 manual
+    IfFileExists "$DetectedDir\uninstall-ui.exe" manual
+    StrCmp $DetectedVersion "2.1.19" audited
+    StrCmp $DetectedVersion "2.2.2" 0 manual
+  audited:
+    StrCpy $1 "$DetectedDir\uninstall.exe"
+  prepare:
+    ; The existing detection already checks the canonical path. Require
+    ; a non-root local directory and walk ancestors to exclude junctions.
+    StrLen $2 $DetectedDir
+    IntCmp $2 3 manual manual
+    ; Leave headroom under MAX_PATH for the worker and sidecar names.
+    IntCmp $2 230 manual 0 manual
+    StrCpy $2 $DetectedDir 2 1
+    StrCmp $2 ":\" 0 manual
+    StrCpy $2 $DetectedDir 3
+    System::Call 'kernel32::GetDriveTypeW(w r2)i.r3'
+    StrCmp $3 3 0 manual
+    StrCpy $2 $DetectedDir
+  ancestor:
+    System::Call 'kernel32::GetFileAttributesW(w r2)i.r3'
+    IntOp $3 $3 & 0x400
+    StrCmp $3 0 0 manual
+    ${GetParent} "$2" $2
+    StrLen $3 $2
+    IntCmp $3 2 files manual ancestor
+  files:
+    !macro RequireRegularFile file
+      StrCpy $2 "$DetectedDir\${file}"
+      System::Call 'kernel32::GetFileAttributesW(w r2)i.r3'
+      IntOp $3 $3 & 0x410
+      StrCmp $3 0 0 manual
+    !macroend
+    !insertmacro RequireRegularFile "${MAINBINARYNAME}.exe"
+    !insertmacro RequireRegularFile "aisc.exe"
+    !insertmacro RequireRegularFile "uninstall.exe"
+    System::Call 'kernel32::GetFileAttributesW(w r1)i.r3'
+    IntOp $3 $3 & 0x410
+    StrCmp $3 0 0 manual
+    ; Run the copy synchronously. NSIS requires _?= last and unquoted.
+    ; Running the original in place would lock the file it needs to remove.
+    InitPluginsDir
+    StrCpy $2 "$PLUGINSDIR\remove.exe"
+    System::Call 'kernel32::CopyFileW(w r1, w r2, i 1)i.r3'
+    StrCmp $3 0 failed
+    ; Match the actual copied PE's English/Unicode version resource to the
+    ; audited NSIS product and registry version, not just the filename.
+    System::Call 'version::GetFileVersionInfoSizeW(w r2, p 0)i.r3'
+    StrCmp $3 0 manual
+    System::Alloc $3
+    Pop $4
+    StrCmp $4 0 failed
+    System::Call 'version::GetFileVersionInfoW(w r2, i 0, i r3, p r4)i.r5'
+    StrCmp $5 0 mismatch
+    System::Call 'version::VerQueryValueW(p r4, w "\StringFileInfo\040904b0\ProductName", *p .r6, *i .r7)i.r5'
+    StrCmp $5 0 mismatch
+    System::Call '*$6(&w${NSIS_MAX_STRLEN} .r8)'
+    StrCmp $8 "${PRODUCTNAME}" 0 mismatch
+    System::Call 'version::VerQueryValueW(p r4, w "\StringFileInfo\040904b0\FileVersion", *p .r6, *i .r7)i.r5'
+    StrCmp $5 0 mismatch
+    System::Call '*$6(&w${NSIS_MAX_STRLEN} .r8)'
+    StrCmp $8 "$DetectedVersion" 0 mismatch
+    System::Free $4
     ClearErrors
-
-    ${If} $WixMode = 1
-      ReadRegStr $R1 HKLM "$R6" "UninstallString"
-      ExecWait '$R1' $0
+    ${If} $1 == "$DetectedDir\uninstall.exe"
+      ExecWait '"$PLUGINSDIR\remove.exe" /KEEPDOCKER _?=$DetectedDir' $0
     ${Else}
-      ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-      ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
-      ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
-      ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
-      StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
-      ExecWait '$R1' $0
+      ; New UI defaults to retention and allows explicit Docker cleanup.
+      ExecWait '"$PLUGINSDIR\remove.exe" _?=$DetectedDir' $0
     ${EndIf}
-
-    BringToFront
-
-    ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|} ; ExecWait failed, set fake exit code
-
-    ${If} $0 <> 0
-    ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
-      ; User cancelled wix uninstaller? return to select un/reinstall page
-      ${If} $WixMode = 1
-      ${AndIf} $0 = 1602
-        Abort
-      ${EndIf}
-
-      ; User cancelled NSIS uninstaller? return to select un/reinstall page
-      ${If} $0 = 1
-        Abort
-      ${EndIf}
-
-      ; Other erros? show generic error message and return to select un/reinstall page
-      MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
-      Abort
+    IfErrors failed
+    StrCmp $0 0 0 failed
+    !insertmacro RequireRemoved "$DetectedDir\${MAINBINARYNAME}.exe"
+    !insertmacro RequireRemoved "$DetectedDir\aisc.exe"
+    !insertmacro RequireRemoved "$DetectedDir\uninstall.exe"
+    !insertmacro RequireRemoved "$DetectedDir\uninstall-ui.exe"
+    ; Retained settings may include the original product key. The native
+    ; Add/Remove Programs record, however, must actually be absent.
+    System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${UNINSTKEY}", i 0, i 0x101, *p .r1)i.r0'
+    ${If} $0 = 0
+      System::Call 'advapi32::RegCloseKey(p r1)'
+      Goto failed
     ${EndIf}
-  reinst_done:
+    StrCmp $0 2 0 failed
+    MessageBox MB_ICONINFORMATION "$(REMOVAL_VERIFIED)"
+    Return
+  mismatch:
+    System::Free $4
+  manual:
+    MessageBox MB_ICONINFORMATION "$(MANUAL_UNINSTALL)"
+    SetErrorLevel 49
+    Return
+  failed:
+    MessageBox MB_ICONSTOP "$(REMOVAL_INCOMPLETE)"
+    SetErrorLevel 49
 FunctionEnd
 
 ; 5. Choose install directory page
@@ -534,15 +621,10 @@ Var DeleteAppDataCheckboxState
 Var DeleteDockerCheckbox
 Var DeleteDockerCheckboxState
 Var DockerExe
-Var DockerCleanupSkipped
 ; docker-resource-lifecycle C1: installer-side lifecycle plumbing.
 Var KeepDockerMode          ; /KEEPDOCKER skips Docker cleanup even if checked
-Var AiscCliExe              ; bundled sidecar (found by pattern, never hardcoded)
 Var ToolchainCheckbox       ; third uninstall option: persistent toolchains
 Var ToolchainCheckboxState
-Var OldImageId              ; captured pre-overwrite; rebuild handoff
-Var RebuildPending          ; upgrade rebuild failed/unavailable -> note
-Var HadPreviousInstall      ; manual reinstall-over counts as an upgrade too
 !define /ifndef WS_EX_LAYOUTRTL         0x00400000
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
 Function un.ConfirmShow ; Add add a `Delete app data` check box
@@ -592,11 +674,12 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
   System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(TOOLCHAIN_CLEANUP_CHECKBOX)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
   Pop $ToolchainCheckbox
   SendMessage $ToolchainCheckbox ${WM_SETFONT} $8 1
-  ; docker-resource C1: README uninstall contract — Docker resources are
-  ; cleaned BY DEFAULT (opt-out: uncheck or /KEEPDOCKER); toolchain and
-  ; app-data remain opt-in. 2026-08-26 R3 smoke finding: with no BM_SETCHECK
-  ; every checkbox shipped unchecked, contradicting the documented default.
-  ${NSD_Check} $DeleteDockerCheckbox
+  ${NSD_Uncheck} $DeleteAppDataCheckbox
+  ${NSD_Uncheck} $DeleteDockerCheckbox
+  ${NSD_Uncheck} $ToolchainCheckbox
+  ${If} $KeepDockerMode = 1
+    EnableWindow $DeleteDockerCheckbox 0
+  ${EndIf}
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 Function un.ConfirmLeave
@@ -604,7 +687,6 @@ Function un.ConfirmLeave
   SendMessage $DeleteDockerCheckbox ${BM_GETCHECK} 0 0 $DeleteDockerCheckboxState
   SendMessage $ToolchainCheckbox ${BM_GETCHECK} 0 0 $ToolchainCheckboxState
 FunctionEnd
-!define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
 !insertmacro MUI_UNPAGE_CONFIRM
 
 ; 2. Uninstalling Page
@@ -630,26 +712,31 @@ LangString DOCKER_MISSING_LAUNCH ${LANG_SIMPCHINESE} "AISC Workbench 需要 Dock
 ; KI-4 (2026-08-18): uninstall-time Docker companion cleanup. NOTE: literal
 ; double braces are FORBIDDEN in this file (it is a handlebars template), so
 ; docker CLI calls never use --format.
-LangString DOCKER_CLEANUP_CHECKBOX ${LANG_ENGLISH} "Also delete AISC Docker containers and image (about 2 GB+, needs Docker running)"
-LangString DOCKER_CLEANUP_CHECKBOX ${LANG_SIMPCHINESE} "同时删除 AISC 的 Docker 容器与镜像（约 2GB+，需 Docker 正在运行）"
+LangString DOCKER_CLEANUP_CHECKBOX ${LANG_ENGLISH} "Also remove AISC Docker containers and unshared images"
+LangString DOCKER_CLEANUP_CHECKBOX ${LANG_SIMPCHINESE} "同时删除 AISC 的 Docker 容器和未共享的镜像"
+LangString UNSAFE_CLEANUP ${LANG_ENGLISH} "Cleanup could not finish safely. Check for links, unrecognized data or locked files. Retry without optional cleanup to keep remaining data."
+LangString UNSAFE_CLEANUP ${LANG_SIMPCHINESE} "无法安全完成清理。请检查目录链接、未知数据或占用文件。可取消勾选清理项后重试，保留剩余数据。"
 LangString TOOLCHAIN_CLEANUP_CHECKBOX ${LANG_ENGLISH} "Also delete persistent project toolchains (user-level npm/pip/cargo tools installed by agents)"
 LangString TOOLCHAIN_CLEANUP_CHECKBOX ${LANG_SIMPCHINESE} "同时删除各工作区的持久工具链（Agent 安装的 npm/pip/cargo 用户级工具）"
-LangString DOCKER_CLEAN_START ${LANG_ENGLISH} "Cleaning AISC Docker resources..."
-LangString DOCKER_CLEAN_START ${LANG_SIMPCHINESE} "正在清理 AISC 的 Docker 资源…"
-LangString DOCKER_CLEAN_UNREACHABLE ${LANG_ENGLISH} "Docker engine not reachable"
-LangString DOCKER_CLEAN_UNREACHABLE ${LANG_SIMPCHINESE} "Docker 引擎不可达"
-LangString DOCKER_CLEAN_DONE ${LANG_ENGLISH} "AISC Docker resources cleaned."
-LangString DOCKER_CLEAN_DONE ${LANG_SIMPCHINESE} "AISC Docker 资源已清理。"
-LangString DOCKER_CLEANUP_SKIPPED ${LANG_ENGLISH} "Docker was not reachable, so the AISC containers and image were kept. To clean them up later: reinstall AISC and uninstall with the cleanup box checked, or run 'docker ps -a --filter label=io.aisc.managed=true' and 'docker rm -f <id>' for each container, then 'docker rmi -f super-claude:latest'."
-LangString DOCKER_CLEANUP_SKIPPED ${LANG_SIMPCHINESE} "Docker 引擎不可达，AISC 容器与镜像已保留。稍后清理：重新安装 AISC 并勾选清理后卸载，或执行 docker ps -a --filter label=io.aisc.managed=true 查看容器，逐个执行 docker rm -f <容器ID>，再执行 docker rmi -f super-claude:latest。"
-LangString UPGRADE_CLEAN_START ${LANG_ENGLISH} "Stopping AISC containers before update..."
-LangString UPGRADE_CLEAN_START ${LANG_SIMPCHINESE} "更新前停止 AISC 容器…"
-LangString UPGRADE_REBUILD_START ${LANG_ENGLISH} "Rebuilding the workstation image without cache (this can take several minutes)..."
-LangString UPGRADE_REBUILD_START ${LANG_SIMPCHINESE} "正在无缓存重建工作站镜像（可能需要几分钟）…"
-LangString REBUILD_PENDING ${LANG_ENGLISH} "Workbench installed successfully. The Docker image rebuild did not finish. Start Docker and reopen Workbench to retry."
-LangString REBUILD_PENDING ${LANG_SIMPCHINESE} "Workbench 安装成功。Docker 镜像重建未完成。请启动 Docker，再打开 Workbench 重试。"
-LangString REBUILD_COMPLETE ${LANG_ENGLISH} "Workbench installed successfully. Docker image rebuilt."
-LangString REBUILD_COMPLETE ${LANG_SIMPCHINESE} "Workbench 安装成功。Docker 镜像已重建。"
+
+LangString INTERACTIVE_REQUIRED ${LANG_ENGLISH} "AISC is installed. Run setup interactively to uninstall first, then run setup again."
+LangString INTERACTIVE_REQUIRED ${LANG_SIMPCHINESE} "已安装 AISC。请交互运行安装包，先卸载，再重新运行安装包。"
+LangString INSTALL_CONFLICT ${LANG_ENGLISH} "AISC files and registration disagree. Restore the original folder and registration from backup or contact support. Do not overwrite the files."
+LangString INSTALL_CONFLICT ${LANG_SIMPCHINESE} "AISC 文件与注册信息不一致。请从备份恢复原安装目录和注册信息，或联系支持。请勿覆盖文件。"
+LangString SETUP_BUSY ${LANG_ENGLISH} "Unable to start setup exclusively. Close other installers and try again."
+LangString SETUP_BUSY ${LANG_SIMPCHINESE} "无法独占安装。请关闭其他安装包后重试。"
+LangString INSTALL_DETAILS ${LANG_ENGLISH} "Installed version $DetectedVersion$\r$\n$DetectedDir$\r$\n$\r$\nTo keep your data, toolchains and Docker resources, leave all cleanup options unchecked. Old versions may remove Docker resources by default."
+LangString INSTALL_DETAILS ${LANG_SIMPCHINESE} "已安装版本 $DetectedVersion$\r$\n$DetectedDir$\r$\n$\r$\n如需保留个人数据、工具链和 Docker 资源，请取消所有清理勾选。旧版可能默认清理 Docker。"
+LangString UNINSTALL_ONLY ${LANG_ENGLISH} "Uninstall AISC Workbench"
+LangString UNINSTALL_ONLY ${LANG_SIMPCHINESE} "卸载 AISC Workbench"
+LangString CONFIRM_UNINSTALL ${LANG_ENGLISH} "Continue to uninstall AISC Workbench $DetectedVersion from $DetectedDir? This will not install another version."
+LangString CONFIRM_UNINSTALL ${LANG_SIMPCHINESE} "确认进入卸载流程？$\r$\nAISC Workbench $DetectedVersion$\r$\n$DetectedDir$\r$\n本次不会安装其他版本。"
+LangString MANUAL_UNINSTALL ${LANG_ENGLISH} "Could not verify the uninstaller for $DetectedVersion at $DetectedDir. Use Windows Settings > Apps to uninstall AISC manually. Old versions can remove Docker resources by default. Uncheck all cleanup options to keep personal data, toolchains and Docker resources."
+LangString MANUAL_UNINSTALL ${LANG_SIMPCHINESE} "无法核实 $DetectedDir 中 $DetectedVersion 的卸载器。请在 Windows 设置 → 应用中手动卸载 AISC。旧版可能默认清理 Docker，请取消所有清理勾选以保留个人数据、工具链和 Docker 资源。"
+LangString REMOVAL_VERIFIED ${LANG_ENGLISH} "AISC Workbench $DetectedVersion was removed. Run setup again to install."
+LangString REMOVAL_VERIFIED ${LANG_SIMPCHINESE} "AISC Workbench $DetectedVersion 已卸载。如需安装，请另行运行安装包。"
+LangString REMOVAL_INCOMPLETE ${LANG_ENGLISH} "Removal was canceled, failed or could not be verified. No new version was installed. Close AISC, check $DetectedDir and Windows Settings > Apps, then retry uninstalling."
+LangString REMOVAL_INCOMPLETE ${LANG_SIMPCHINESE} "卸载已取消、失败或未能核实结果。未安装新版。请关闭 AISC，检查 $DetectedDir 和 Windows 设置 → 应用中的卸载项，再重试卸载。"
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -666,10 +753,6 @@ Function .onInit
   ${IfNot} ${Errors}
     StrCpy $UpdateMode 1
   ${EndIf}
-
-  !if "${DISPLAYLANGUAGESELECTOR}" == "true"
-    !insertmacro MUI_LANGDLL_DISPLAY
-  !endif
 
   !insertmacro SetContext
 
@@ -698,25 +781,39 @@ Function .onInit
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_INIT
   !endif
-FunctionEnd
-
-
-Section EarlyChecks
-  ; Abort silent installer if downgrades is disabled
-  !if "${ALLOWDOWNGRADES}" == "false"
-  ${If} ${Silent}
-    ; If downgrading
-    ${If} $R0 = -1
-      System::Call 'kernel32::AttachConsole(i -1)i.r0'
-      ${If} $0 <> 0
-        System::Call 'kernel32::GetStdHandle(i -11)i.r0'
-        System::call 'kernel32::SetConsoleTextAttribute(i r0, i 0x0004)' ; set red color
-        FileWrite $0 "$(silentDowngrades)"
-      ${EndIf}
-      Abort
+  Call DetectInstallation
+  ${If} $InstallState != "fresh"
+    ${If} ${Silent}
+    ${OrIf} $PassiveMode = 1
+    ${OrIf} $UpdateMode = 1
+      Call RefuseInstall
     ${EndIf}
   ${EndIf}
+  !if "${DISPLAYLANGUAGESELECTOR}" == "true"
+    ${If} $PassiveMode != 1
+      !insertmacro MUI_LANGDLL_DISPLAY
+    ${EndIf}
   !endif
+  ${If} $InstallState == "conflict"
+    Call RefuseInstall
+  ${EndIf}
+FunctionEnd
+
+Section EarlyChecks
+  ; Keep this handle until process exit. Concurrent fresh installers must
+  ; not both pass detection while the first is preparing dependencies.
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\${BUNDLEID}.setup")p.r0 ?e'
+  Pop $1
+  ${If} $0 = 0
+  ${OrIf} $1 = 183
+    StrCpy $InstallState "busy"
+    Call RefuseInstall
+  ${EndIf}
+  ; Recheck after directory selection and before any dependency or app writes.
+  Call DetectInstallation
+  ${If} $InstallState != "fresh"
+    Call RefuseInstall
+  ${EndIf}
 
   ; The directory page and /D have resolved INSTDIR. Use the incoming
   ; sidecar and catalog only, before touching the old install or WebView2.
@@ -856,23 +953,10 @@ SectionEnd
 ; WM_SETTINGCHANGE("Environment") after every write so new terminals pick it up.
 LangString PATH_CONFLICT ${LANG_ENGLISH} "PATH already contains another aisc executable ($PathHit). To keep the existing environment intact, AISC Workbench was not added to PATH. The Workbench keeps using its bundled CLI internally."
 LangString PATH_CONFLICT ${LANG_SIMPCHINESE} "PATH 中已存在其他 aisc 可执行文件（$PathHit）。为避免破坏现有环境，未将 AISC Workbench 加入 PATH。Workbench 内部仍使用自带 CLI。"
-; KI-5 (2026-08-19): same-origin takeover ask. The user decision: an older
-; aisc of OUR product family (aisc.cli/v1 envelope + older semver) may be
-; offered to be shadowed BY the Workbench install dir (prepended to the user
-; PATH; the old entry and files are left untouched — reversible). Everything
-; else keeps the never-shadow behavior (05 §5.2.5).
-LangString PATH_TAKEOVER_ASK ${LANG_ENGLISH} "An older AISC CLI (v$PathVer) was found on PATH:$\r$\n$PathHit$\r$\n$\r$\nLet AISC Workbench take over PATH? Its bundled CLI will then answer the aisc command first; the old installation is left untouched."
-LangString PATH_TAKEOVER_ASK ${LANG_SIMPCHINESE} "检测到旧版 AISC CLI（v$PathVer）：$\r$\n$PathHit$\r$\n$\r$\n是否让 AISC Workbench 接管 PATH？之后 aisc 命令将优先使用 Workbench 自带的新版 CLI，旧安装保持原样不动。"
-LangString PATH_TAKEOVER_DONE ${LANG_ENGLISH} "AISC Workbench took over PATH (prepended; the old entry is untouched)."
-LangString PATH_TAKEOVER_DONE ${LANG_SIMPCHINESE} "AISC Workbench 已接管 PATH（条目前置；旧条目未改动）。"
-LangString PATH_TAKEOVER_SYSTEM ${LANG_ENGLISH} "An older AISC CLI is shadowing this install from the SYSTEM PATH:$\r$\n$PathHit$\r$\n$\r$\nA per-user install cannot override the system PATH. Remove or reorder that entry manually if you want the Workbench CLI to answer the aisc command. The Workbench itself keeps using its bundled CLI."
-LangString PATH_TAKEOVER_SYSTEM ${LANG_SIMPCHINESE} "系统 PATH 中存在旧版 AISC CLI 遮挡本安装：$\r$\n$PathHit$\r$\n$\r$\n当前为按用户安装，无法覆盖系统 PATH。如需 aisc 命令使用 Workbench 自带 CLI，请手动删除或调整该系统条目。Workbench 内部不受影响。"
-
 Var PathType
 Var PathRaw
 Var PathNorm
 Var PathHit
-Var PathVer
 Var PathOk
 
 ; $0 in/out: normalize a directory entry - trim spaces, strip one matching
@@ -956,8 +1040,10 @@ Function ${UN}PathRead
     System::Call 'advapi32::RegQueryValueExW(p r1, w "Path", i 0, *i .r3, p 0, p 0) i .r5'
     ${If} $5 = 0
       StrCpy $PathType $3
-      StrCpy $PathOk 1
+      ClearErrors
       ReadRegStr $PathRaw HKCU "Environment" "Path"
+      IfErrors +2
+      StrCpy $PathOk 1
     ${ElseIf} $5 = 2
       ; b10fix (caught by the b1 fresh-PATH smoke): ERROR_FILE_NOT_FOUND means
       ; the VALUE is absent - a genuinely fresh user PATH. Treat as
@@ -990,20 +1076,44 @@ Function ${UN}PathWrite
   System::Call 'user32::SendMessageTimeout(i 0xFFFF, i 0x1A, i 0, w "Environment", i 0x2, i 5000, *i .r0)'
 FunctionEnd
 
-; Remove every PATH entry whose normalized form equals $1 (caller passes the
-; normalized directory). Rewrites the value and broadcasts.
+; Remove at most one literal entry as written by the registration
+; transaction. Preserve quotes, empty entries and trailing separators.
 Function ${UN}RemovePathEntryExact
   Call ${UN}PathRead
-  ; Never rewrite after a failed read: an empty $PathRaw here would WIPE
-  ; the whole user PATH (2026-08-26 R4 smoke - see PathRead).
   ${If} $PathOk <> 1
     Return
   ${EndIf}
-  Call ${UN}ExcludePathEntry
+  StrCpy $0 ""
+  StrCpy $2 $PathRaw
+  ${Do}
+    StrCpy $3 ""
+    ${Do}
+      StrCpy $4 $2 1
+      ${If} $4 == ""
+      ${OrIf} $4 == ";"
+        ${Break}
+      ${EndIf}
+      StrCpy $3 "$3$4"
+      StrCpy $2 $2 "" 1
+    ${Loop}
+    StrCmpS $3 $1 found_owned
+    ${If} $4 == ""
+      Return
+    ${EndIf}
+    StrCpy $0 "$0$3;"
+    StrCpy $2 $2 "" 1
+  ${Loop}
+  found_owned:
+  ${If} $4 == ";"
+    StrCpy $2 $2 "" 1
+  ${Else}
+    StrCpy $0 $0 -1
+  ${EndIf}
+  StrCpy $PathRaw "$0$2"
   Call ${UN}PathWrite
 FunctionEnd
 
-; Filter the probe copy only, using the same exact normalization as uninstall.
+; Filter the install probe copy only.
 Function ${UN}ExcludePathEntry
   StrCpy $2 $PathRaw
   StrCpy $3 ""
@@ -1104,47 +1214,8 @@ Function ${UN}AddInstDirToPath
     Return
   ${EndIf}
 
-  ; KI-5 (2026-08-19): effective-resolution conflict probe. $INSTDIR is not on
-  ; the user PATH — check whether ANY aisc.exe resolves first (system PATH,
-  ; then user PATH, exactly how a fresh terminal resolves). Installer scope
-  ; ONLY (un.AddInstDirToPath is never called; it merely has to compile), and
-  ; deliberately RAW NSIS (StrCmp/IntCmp/relative jumps): LogicLib's generated
-  ; labels do not survive this macro's !if stripping (unresolved
-  ; _LogicLib_ElseLabel in the 2026-08-19 build).
 !if "${UN}" == ""
   Call WhereAiscProbe
-  StrCmp $PathHit "" ki5_append 0
-  Call PathConflictOlderSameOrigin
-  IntCmp $R0 1 ki5_maybe_ask 0 0
-  Goto ki5_legacy
-ki5_maybe_ask:
-  Call UserPathContainsHitDir
-  IntCmp $R0 1 ki5_user_ask ki5_system ki5_system
-ki5_user_ask:
-  ; Older same-origin CLI shadowing from the USER PATH: offer takeover.
-  ; Takeover = PREPEND $INSTDIR (old entry and files untouched — reversible);
-  ; a per-user prepend does win over later user entries.
-  StrCmp $PassiveMode 1 ki5_ask_quiet
-  IfSilent ki5_ask_quiet
-  MessageBox MB_ICONQUESTION|MB_YESNO "$(PATH_TAKEOVER_ASK)" IDNO ki5_declined
-  StrCpy $PathAction "prepend"
-  Return
-ki5_ask_quiet:
-  DetailPrint "PATH conflict: older same-origin aisc at $PathHit; not added (passive/silent)"
-  Return
-ki5_declined:
-  DetailPrint "PATH takeover declined; $INSTDIR not added"
-  Return
-ki5_system:
-  ; System-PATH shadow: a per-user prepend cannot override it.
-  StrCmp $PassiveMode 1 ki5_system_quiet
-  IfSilent ki5_system_quiet
-  MessageBox MB_OK|MB_ICONINFORMATION "$(PATH_TAKEOVER_SYSTEM)"
-  Return
-ki5_system_quiet:
-  DetailPrint "PATH conflict: older same-origin aisc at $PathHit (system PATH); not added"
-  Return
-ki5_legacy:
 !endif
     ; Any other aisc shadows us: never overwrite, reorder or append (05 §5.2.5).
     ${If} $PathHit != ""
@@ -1156,7 +1227,6 @@ ki5_legacy:
       ${EndIf}
       Return
     ${EndIf}
-ki5_append:
 
   StrCpy $PathAction "append"
 FunctionEnd
@@ -1180,6 +1250,7 @@ Function ${UN}RemoveInstDirFromPath
   ${If} $1 != $0
     Return
   ${EndIf}
+  StrCpy $1 $INSTDIR
   Call ${UN}RemovePathEntryExact
   DeleteRegValue HKCU "${MANUPRODUCTKEY}" "PathEntryOwned"
   DeleteRegValue HKCU "${MANUPRODUCTKEY}" "PathEntry"
@@ -1192,9 +1263,6 @@ FunctionEnd
 ; uninstaller-scope helpers (called from Section Uninstall; NSIS
 ; requires un. functions in the uninstall section)
 !insertmacro G18_PATH_FUNCS "un."
-
-; --- KI-5 (2026-08-19): same-origin takeover ask (user decision) ---
-; Three installer-scope probes backing AddInstDirToPath's KI-5 branch.
 
 ; Effective-resolution conflict probe (pure registry scan, no subprocess):
 ; walks the SYSTEM PATH entries then the USER PATH entries — the exact order
@@ -1250,166 +1318,23 @@ Function WhereAiscProbe
   ${Loop}
 FunctionEnd
 
-; Is $PathHit an OLDER release of our own CLI? Two probes: (1) the envelope —
-; `version --format json` must exit 0, carry the aisc.cli/v1 marker and a
-; parseable cli_version; (2) fallback for pre-envelope builds — `--version`
-; prose like "aisc 2.1.4" / "aisc, version 2.1.4". Either way the version
-; must rank strictly below this installer (SemverCompare). Sets $R0=1 when
-; the takeover ask is warranted; $PathVer carries the parsed version for the
-; prompt. NOTE the envelope parser is separator-AGNOSTIC (skips to the
-; value's opening quote): the 2026-08-19 VM repro failed because a hardcoded
-; +15 offset assumed `":"` while json.dumps emits `": "` — the parsed
-; "version" was a single space and the ask silently degraded to never-shadow.
-; No --format braces here — double braces are handlebars in this file.
-Function PathConflictOlderSameOrigin
-  StrCpy $R0 0
-  StrCpy $PathVer ""
-  nsExec::ExecToStack '"$PathHit" version --format json'
-  Pop $0
-  Pop $1
-  ${If} $0 = 0
-    ${StrLoc} $2 $1 "aisc.cli/v1" ">"
-    ${If} $2 != ""
-      ${StrLoc} $2 $1 '"cli_version"' ">"
-      ${If} $2 != ""
-        IntOp $2 $2 + 13
-        StrCpy $3 $1 "" $2
-        ; skip to the value's opening quote; ,/}/end mean null or a number
-        ${Do}
-          StrCpy $4 $3 1
-          ${If} $4 == '"'
-            ${Break}
-          ${EndIf}
-          ${If} $4 == ","
-          ${OrIf} $4 == "}"
-          ${OrIf} $4 == ""
-            StrCpy $3 ""
-            ${Break}
-          ${EndIf}
-          StrCpy $3 $3 "" 1
-        ${Loop}
-        ${If} $3 != ""
-          StrCpy $3 $3 "" 1
-          ${Do}
-            StrCpy $4 $3 1
-            ${If} $4 == '"'
-            ${OrIf} $4 == ""
-              ${Break}
-            ${EndIf}
-            StrCpy $PathVer "$PathVer$4"
-            StrCpy $3 $3 "" 1
-          ${Loop}
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-  ${If} $PathVer == ""
-    ; pre-envelope fallback: `--version` prose, first digit onward
-    nsExec::ExecToStack '"$PathHit" --version'
-    Pop $0
-    Pop $1
-    ${If} $0 = 0
-      ${StrCase} $1 $1 "L"
-      ${StrLoc} $2 $1 "aisc" ">"
-      ${If} $2 != ""
-        IntOp $2 $2 + 4
-        StrCpy $3 $1 "" $2
-      ki5v_scan:
-        StrCpy $4 $3 1
-        ${If} $4 == ""
-          Goto ki5v_done
-        ${EndIf}
-        ${If} $4 == "0"
-        ${OrIf} $4 == "1"
-        ${OrIf} $4 == "2"
-        ${OrIf} $4 == "3"
-        ${OrIf} $4 == "4"
-        ${OrIf} $4 == "5"
-        ${OrIf} $4 == "6"
-        ${OrIf} $4 == "7"
-        ${OrIf} $4 == "8"
-        ${OrIf} $4 == "9"
-          Goto ki5v_digit
-        ${EndIf}
-        StrCpy $3 $3 "" 1
-        Goto ki5v_scan
-      ki5v_digit:
-        ${Do}
-          StrCpy $4 $3 1
-          ${If} $4 == " "
-          ${OrIf} $4 == "\r"
-          ${OrIf} $4 == "\n"
-          ${OrIf} $4 == ""
-            ${Break}
-          ${EndIf}
-          StrCpy $PathVer "$PathVer$4"
-          StrCpy $3 $3 "" 1
-        ${Loop}
-      ki5v_done:
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-  ${If} $PathVer == ""
-    Return
-  ${EndIf}
-  nsis_tauri_utils::SemverCompare "${VERSION}" $PathVer
-  Pop $2
-  ${IfThen} $2 = 1 ${|} StrCpy $R0 1 ${|}
-FunctionEnd
-
-; Does the DIRECTORY of $PathHit appear as an entry in the user PATH
-; ($PathRaw)? If not, the shadow lives in the system PATH and a per-user
-; prepend can never override it. Sets $R0=1 when user-scoped. Entries are
-; compared normalized; %VAR% forms are expanded for the compare too.
-Function UserPathContainsHitDir
-  StrCpy $R0 0
-  StrCpy $0 $PathHit
-  Call PathNormalizeDir
-  StrCpy $5 $0
-  StrCpy $6 "\aisc.exe"
-  StrLen $7 $6
-  StrLen $8 $5
-  ${If} $8 < $7
-    Return
-  ${EndIf}
-  IntOp $8 $8 - $7
-  StrCpy $5 $5 $8              ; normalized dir of the hit
-  StrCpy $1 $PathRaw
-  ${Do}
-    ${If} $1 == ""
-      ${Break}
-    ${EndIf}
-    StrCpy $3 ""
-    ${Do}
-      StrCpy $2 $1 1
-      ${If} $2 == ";"
-      ${OrIf} $2 == ""
-        ${Break}
-      ${EndIf}
-      StrCpy $3 "$3$2"
-      StrCpy $1 $1 "" 1
-    ${Loop}
-    StrCpy $2 $1 1
-    ${IfThen} $2 == ";" ${|} StrCpy $1 $1 "" 1 ${|}
-    ${If} $3 != ""
-      StrCpy $0 $3
-      Call PathNormalizeDir
-      ${If} $0 == $5
-        StrCpy $R0 1
-        ${Break}
-      ${EndIf}
-      ExpandEnvStrings $4 $3
-      ${If} $4 != $3
-        StrCpy $0 $4
-        Call PathNormalizeDir
-        ${If} $0 == $5
-          StrCpy $R0 1
-          ${Break}
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
-  ${Loop}
-FunctionEnd
+Var FailedStep
+LangString STEP_STAGE ${LANG_ENGLISH} "staging or preflight"
+LangString STEP_STAGE ${LANG_SIMPCHINESE} "安装包准备或预检"
+LangString STEP_FILES ${LANG_ENGLISH} "file replacement"
+LangString STEP_FILES ${LANG_SIMPCHINESE} "写入安装文件"
+LangString STEP_VERIFY ${LANG_ENGLISH} "file verification"
+LangString STEP_VERIFY ${LANG_SIMPCHINESE} "核验安装文件"
+LangString STEP_REGISTRY ${LANG_ENGLISH} "program registration"
+LangString STEP_REGISTRY ${LANG_SIMPCHINESE} "程序注册"
+LangString STEP_PATH ${LANG_ENGLISH} "PATH update"
+LangString STEP_PATH ${LANG_SIMPCHINESE} "更新 PATH"
+LangString INSTALL_RESTORED ${LANG_ENGLISH} "Failed during $FailedStep ($0). This attempt left no changes to program files, registration or PATH. Close apps using these files, check permissions and free space, then rerun this installer."
+LangString INSTALL_RESTORED ${LANG_SIMPCHINESE} "$FailedStep 失败（$0）。本次安装对程序文件、注册信息和 PATH 的变更已撤销。请关闭占用程序，检查权限和磁盘空间，再重新运行安装包。"
+LangString RESTORE_BLOCKED ${LANG_ENGLISH} "Failed during $FailedStep ($0). Rollback could not be verified. Keep $INSTDIR\.aisc-rollback-* and its failure.json log if present. Close apps using these files and contact support to verify recovery before rerunning this installer."
+LangString RESTORE_BLOCKED ${LANG_SIMPCHINESE} "$FailedStep 失败（$0），回滚受阻或无法核验。请保留 $INSTDIR\.aisc-rollback-* 备份及其中的 failure.json 脱敏日志（若有）。关闭占用程序，联系支持确认恢复后重新运行安装包。"
+LangString INSTALL_UNKNOWN ${LANG_ENGLISH} "Installer interrupted. Recovery status unknown. Keep any .aisc-rollback-* backups and contact support before retrying."
+LangString INSTALL_UNKNOWN ${LANG_SIMPCHINESE} "安装意外中断，恢复状态未知。请保留 .aisc-rollback-* 备份，联系支持确认恢复后再重试。"
 
 Section Install
 
@@ -1418,13 +1343,6 @@ Section Install
   !endif
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
-
-  ; docker-resource C1: capture the current default-image ID BEFORE any
-  ; File overwrites the previous sidecar — the post-install rebuild hands
-  ; it off (01 §3 upgrade ordering). No-op on a fresh install (no
-  ; aisc-*.exe on disk yet) and when the old CLI predates the
-  ; maintenance commands (scan fails -> empty id -> rebuild skips handoff).
-  Call CaptureOldImageId
 
   ; NSIS owns this private stage and cleans it on both exit paths.
   ClearErrors
@@ -1446,17 +1364,23 @@ Section Install
     File /a "/oname={{this}}" "{{no-escape @key}}"
   {{/each}}
 
-  WriteUninstaller "$PLUGINSDIR\s\uninstall.exe"
+  !tempfile launcher
+  !system '"${NSISDIR}\makensis.exe" /V2 /INPUTCHARSET UTF8 "/DAISC_LAUNCHER=${launcher}" "${__FILE__}"' = 0
+  File "/oname=uninstall.exe" "${launcher}"
+  !delfile "${launcher}"
+  WriteUninstaller "$PLUGINSDIR\s\uninstall-ui.exe"
   IfErrors stage_failed
   SetOutPath "$PLUGINSDIR"
   ; Current-user registration is part of the sidecar transaction.
   ; Read the previous name before publishing, for shortcut matching only.
   ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
   Call AddInstDirToPath
-  nsExec::ExecToLog '"$PLUGINSDIR\aisc.exe" maintenance upgrade-install --install-dir "$INSTDIR" --stage "$PLUGINSDIR\s" --register "${VERSION}" $PathAction ${ESTIMATEDSIZE}'
+  nsExec::ExecToStack '"$PLUGINSDIR\aisc.exe" maintenance upgrade-install --install-dir "$INSTDIR" --stage "$PLUGINSDIR\s" --register "${VERSION}" $PathAction ${ESTIMATEDSIZE} --fresh'
   Pop $0
+  Pop $1
   Goto check_install
   stage_failed:
+    StrCpy $1 "stage"
     StrCpy $0 ${STAGE_FAILED}
   check_install:
   ${If} $0 == ${CLEANUP_PENDING}
@@ -1465,24 +1389,38 @@ Section Install
     StrCpy $0 0
   ${EndIf}
   ${If} $0 != "0"
-    ${If} $0 == ${ROLLBACK_BLOCKED}
-      MessageBox MB_ICONSTOP "恢复安装文件或注册信息受阻，请保留安装目录下的 .aisc-rollback-* 备份并联系支持。" /SD IDOK
+    ; Only show allowlisted stages. A crashed helper cannot certify recovery.
+    ${If} $1 == "stage"
+      StrCpy $FailedStep "$(STEP_STAGE)"
+    ${ElseIf} $1 == "files"
+      StrCpy $FailedStep "$(STEP_FILES)"
+    ${ElseIf} $1 == "verification"
+      StrCpy $FailedStep "$(STEP_VERIFY)"
+    ${ElseIf} $1 == "registration"
+      StrCpy $FailedStep "$(STEP_REGISTRY)"
+    ${ElseIf} $1 == "path"
+      StrCpy $FailedStep "$(STEP_PATH)"
     ${Else}
-      MessageBox MB_ICONSTOP "安装失败 ($0)。请关闭占用文件的程序，检查磁盘空间、注册表写入权限和安装包后重试。" /SD IDOK
-      ${If} $0 != ${STAGE_FAILED}
-      ${AndIf} $0 != ${REPLACEMENT_FAILED}
-      ${AndIf} $0 != ${VERIFICATION_FAILED}
-        StrCpy $0 47
-      ${EndIf}
+      StrCpy $FailedStep ""
+    ${EndIf}
+    ${If} $0 == ${ROLLBACK_BLOCKED}
+      MessageBox MB_ICONSTOP "$(RESTORE_BLOCKED)" /SD IDOK
+    ${ElseIf} $FailedStep == ""
+      StrCpy $0 47
+      MessageBox MB_ICONSTOP "$(INSTALL_UNKNOWN)" /SD IDOK
+    ${ElseIf} $0 == ${STAGE_FAILED}
+    ${OrIf} $0 == ${REPLACEMENT_FAILED}
+    ${OrIf} $0 == ${VERIFICATION_FAILED}
+      MessageBox MB_ICONSTOP "$(INSTALL_RESTORED)" /SD IDOK
+    ${Else}
+      StrCpy $0 47
+      MessageBox MB_ICONSTOP "$(INSTALL_UNKNOWN)" /SD IDOK
     ${EndIf}
     SetErrorLevel $0
     Abort
   ${EndIf}
   ${If} $PathAction != "skip"
     System::Call 'user32::SendMessageTimeout(i 0xFFFF, i 0x1A, i 0, w "Environment", i 0x2, i 5000, *i .r0)'
-  ${EndIf}
-  ${If} $PathAction == "prepend"
-    DetailPrint "$(PATH_TAKEOVER_DONE)"
   ${EndIf}
   SetOutPath "$INSTDIR"
 
@@ -1517,12 +1455,6 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
-  ; docker-resource C1: upgrade lifecycle — stop AISC containers (the
-  ; tagged image survives until the rebuild succeeds), then no-cache
-  ; rebuild with the captured old-ID handoff. Fresh installs never build
-  ; (01 §2.2.7); best-effort — failures only set the pending note.
-  Call UpgradeDockerLifecycle
-
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true
@@ -1551,140 +1483,7 @@ Section Docker
 docker_done:
 SectionEnd
 
-; docker-resource C1: locate the bundled sidecar by pattern (the rendered
-; externalBin name carries an arch suffix — never hardcode it).
-Function FindAiscCli
-  StrCpy $AiscCliExe ""
-  ClearErrors
-  FindFirst $0 $1 "$INSTDIR\aisc*.exe"
-  ${DoUntil} ${Errors}
-    ${If} $1 != ""
-    ${AndIf} $AiscCliExe == ""
-      StrCpy $AiscCliExe "$INSTDIR\$1"
-    ${EndIf}
-    FindNext $0 $1
-  ${Loop}
-  FindClose $0
-FunctionEnd
-
-Function CaptureOldImageId
-  StrCpy $OldImageId ""
-  StrCpy $HadPreviousInstall 0
-  Call FindAiscCli
-  ${If} $AiscCliExe == ""
-    Return
-  ${EndIf}
-  StrCpy $HadPreviousInstall 1
-  ; Text-mode scan: stable "kind ownership id name" lines (JSON is not
-  ; parseable in NSIS). Any failure leaves the id empty.
-  nsExec::ExecToStack /TIMEOUT=60000 '"$AiscCliExe" maintenance docker-scan --context upgrade --format text'
-  Pop $0
-  Pop $1
-  ${If} $0 != 0
-    Return
-  ${EndIf}
-  Push $1
-  Call ExtractDefaultImageId
-  Pop $OldImageId
-  ${If} $OldImageId != ""
-    DetailPrint "old image: $OldImageId"
-  ${EndIf}
-FunctionEnd
-
-; Stack: scan text -> default-image id ("" when absent). Line shape:
-; "image owned <id> super-claude:latest" / "image legacy_owned <id> ...".
-Function ExtractDefaultImageId
-  Pop $R0            ; remaining text
-  StrCpy $R1 ""      ; result
-  ${Do}
-    ${If} $R0 == ""
-      ${Break}
-    ${EndIf}
-    StrCpy $R2 ""    ; current line
-    ${Do}
-      StrCpy $R3 $R0 1
-      ${If} $R3 == "$\r"
-      ${OrIf} $R3 == "$\n"
-      ${OrIf} $R3 == ""
-        ${Break}
-      ${EndIf}
-      StrCpy $R2 "$R2$R3"
-      StrCpy $R0 $R0 "" 1
-    ${Loop}
-    StrCpy $R3 $R0 1
-    ${IfThen} $R3 == "$\r" ${|} StrCpy $R0 $R0 "" 1 ${|}
-    StrCpy $R3 $R0 1
-    ${IfThen} $R3 == "$\n" ${|} StrCpy $R0 $R0 "" 1 ${|}
-    ; prefix: "image owned " (12) or "image legacy_owned " (19)
-    StrCpy $R4 0
-    StrCpy $R5 $R2 12
-    ${If} $R5 == "image owned "
-      StrCpy $R4 12
-    ${Else}
-      StrCpy $R5 $R2 19
-      ${If} $R5 == "image legacy_owned "
-        StrCpy $R4 19
-      ${EndIf}
-    ${EndIf}
-    ${If} $R4 <> 0
-      StrLen $R6 $R2
-      IntOp $R7 $R6 - 20          ; start of the 20-char suffix
-      ${If} $R7 > $R4
-        StrCpy $R5 $R2 "" $R7     ; last 20 chars
-        ${If} $R5 == " super-claude:latest"
-          IntOp $R6 $R7 - $R4     ; id length
-          StrCpy $R1 $R2 $R6 $R4
-          ${Break}
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
-  ${Loop}
-  Push $R1
-FunctionEnd
-
-Function UpgradeDockerLifecycle
-  StrCpy $RebuildPending 0
-  ; Upgrade = /UPDATE (Tauri self-update) OR a manual reinstall over an
-  ; existing install (2026-08-26 smoke finding: the maintenance page's
-  ; reinstall path never sets UpdateMode). Fresh installs skip entirely.
-  ${If} $UpdateMode <> 1
-  ${AndIf} $HadPreviousInstall <> 1
-    Return
-  ${EndIf}
-  ; Persist before invoking the sidecar, including silent upgrades and timeouts.
-  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "DockerHint" "rebuild_pending"
-  StrCpy $RebuildPending 1
-  Call FindAiscCli
-  ${If} $AiscCliExe == ""
-    Return
-  ${EndIf}
-  DetailPrint "$(UPGRADE_CLEAN_START)"
-  nsExec::ExecToLog /TIMEOUT=180000 '"$AiscCliExe" maintenance docker-cleanup --context upgrade --format json'
-  Pop $0
-  ${If} $0 != 0
-    Return
-  ${EndIf}
-  ; Build under a temporary tag. Even an empty ID is a guard: only publish
-  ; if the tag is still missing. A failed scan cannot replace an existing tag.
-  DetailPrint "$(UPGRADE_REBUILD_START)"
-  nsExec::ExecToLog /TIMEOUT=1800000 '"$AiscCliExe" maintenance docker-rebuild --root "$INSTDIR\aisc-bundle" --tag super-claude:latest --guarded --expected-image-id "$OldImageId"'
-  Pop $0
-  ${If} $0 == 0
-    StrCpy $RebuildPending 0
-    WriteRegStr SHCTX "${MANUPRODUCTKEY}" "DockerHint" "rebuild_complete"
-    DetailPrint "$(REBUILD_COMPLETE)"
-  ${EndIf}
-FunctionEnd
-
 Function .onInstSuccess
-  ; docker-resource C1: upgrade rebuild did not complete (Docker down or
-  ; build failed) — interactive finish note.
-  ${If} $RebuildPending = 1
-  ${AndIfNot} ${Silent}
-  ${AndIf} $PassiveMode <> 1
-    MessageBox MB_ICONINFORMATION "$(REBUILD_PENDING)"
-  ${EndIf}
-
   ; Check for `/R` flag only in silent and passive installers because
   ; GUI installer has a toggle for the user to (re)start the app
   ${If} $PassiveMode = 1
@@ -1710,17 +1509,27 @@ Function un.onInit
     !insertmacro MULTIUSER_UNINIT
   !endif
 
+  ${GetOptions} $CMDLINE "/P" $0
+  ${IfNot} ${Errors}
+    Goto refused
+  ${EndIf}
+  ${GetOptions} $CMDLINE "/UPDATE" $0
+  ${IfNot} ${Errors}
+  ${OrIf} ${Silent}
+    refused:
+    SetErrorLevel 50
+    Quit
+  ${EndIf}
+
+  ; Never accept a redirected _?= path as the target of removal.
+  ReadRegStr $0 SHCTX "${MANUPRODUCTKEY}" ""
+  GetFullPathName $1 "$INSTDIR\."
+  ${If} $0 == ""
+  ${OrIf} $0 != $1
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
   !insertmacro MUI_UNGETLANGUAGE
-
-  ${GetOptions} $CMDLINE "/P" $PassiveMode
-  ${IfNot} ${Errors}
-    StrCpy $PassiveMode 1
-  ${EndIf}
-
-  ${GetOptions} $CMDLINE "/UPDATE" $UpdateMode
-  ${IfNot} ${Errors}
-    StrCpy $UpdateMode 1
-  ${EndIf}
 
   ; docker-resource C1: explicit Docker-resource keep for scripted
   ; uninstalls (same force level as unchecking the box).
@@ -1731,6 +1540,29 @@ Function un.onInit
   ${EndIf}
 FunctionEnd
 
+; Validate all parents before touching any packaged file. A directory
+; junction in the bundle must never redirect a manifest deletion.
+Function un.CheckOwnedPath
+  Exch $0
+  ${Do}
+    System::Call 'kernel32::GetFileAttributesW(w r0)i.r1'
+    ${If} $1 != -1
+      IntOp $1 $1 & 0x400
+      ${If} $1 != 0
+        MessageBox MB_ICONSTOP "$(UNSAFE_CLEANUP)"
+        Abort
+      ${EndIf}
+    ${EndIf}
+    StrCpy $1 $0
+    ${GetParent} "$1" $0
+    ${If} $0 == ""
+    ${OrIf} $0 == $1
+      ${Break}
+    ${EndIf}
+  ${Loop}
+  Pop $0
+FunctionEnd
+
 Section Uninstall
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
     !insertmacro NSIS_HOOK_PREUNINSTALL
@@ -1738,36 +1570,47 @@ Section Uninstall
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
-  ; docker-resource C1: the lifecycle cleanup runs BEFORE any file deletion
-  ; — the bundled sidecar performs it and must still exist (02 §3/C1).
-  ; /KEEPDOCKER and /UPDATE skip; best-effort, never blocks the uninstall.
-  StrCpy $DockerCleanupSkipped 0
+  Push "$INSTDIR\aisc.exe"
+  Call un.CheckOwnedPath
+  {{#each resources_dirs}}
+    Push "$INSTDIR\\{{this}}"
+    Call un.CheckOwnedPath
+  {{/each}}
+
+  ; The bundled CLI confirms data paths and running workspaces before
+  ; stopping containers or deleting files. Docker errors are reported
+  ; interactively and do not fail program removal.
+  StrCpy $0 ""
+  ${If} $DeleteAppDataCheckboxState = 1
+    StrCpy $0 "--personal"
+  ${EndIf}
+  ${If} $ToolchainCheckboxState = 1
+    StrCpy $0 "$0 --toolchains"
+  ${EndIf}
   ${If} $DeleteDockerCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
   ${AndIf} $KeepDockerMode <> 1
-    Call un.CleanDockerResources
+    StrCpy $0 "$0 --docker"
+  ${EndIf}
+  ${If} $0 != ""
+    nsExec::ExecToLog '"$INSTDIR\aisc.exe" maintenance uninstall-data $0'
+    Pop $0
+    ${If} $0 != "0"
+      ${If} $0 != "2"
+        MessageBox MB_ICONSTOP "$(UNSAFE_CLEANUP)"
+      ${EndIf}
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
   ${EndIf}
 
-  ; Third option (independent of Docker cleanup AND of app data): delete
-  ; the persistent per-workspace toolchains (host_bind backend = plain
-  ; dirs under the data root). Default unchecked (02 §3.1).
-  ${If} $ToolchainCheckboxState = 1
-  ${AndIf} $UpdateMode <> 1
-    Call un.DeleteToolchains
-  ${EndIf}
-
-  ; Delete the app directory and its content from disk
-  ; Copy main executable
+  ; Only files enumerated by this installer belong to the application.
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
 
   ; Delete resources
   {{#each resources}}
     Delete "$INSTDIR\\{{this.[1]}}"
   {{/each}}
-
-  ; Directory resources (e.g. aisc-bundle) are not removed by `Delete`, which
-  ; only unlinks files. Recursively remove them so `RMDir "$INSTDIR"` succeeds.
-  RMDir /r "$INSTDIR\aisc-bundle"
 
   ; Delete external binaries
   {{#each binaries}}
@@ -1791,6 +1634,7 @@ Section Uninstall
 
 
   ; Delete uninstaller
+  Delete "$INSTDIR\uninstall-ui.exe"
   Delete "$INSTDIR\uninstall.exe"
 
   {{#each resources_ancestors}}
@@ -1850,31 +1694,16 @@ Section Uninstall
     Call un.RemoveInstDirFromPath
   ${EndIf}
 
-  ; Delete app data if the checkbox is selected
-  ; and if not updating
-  ${If} $DeleteAppDataCheckboxState = 1
-  ${AndIf} $UpdateMode <> 1
-    ; Clear the install location $INSTDIR from registry
-    DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
-    DeleteRegKey /ifempty SHCTX "${MANUKEY}"
-
-    ; Clear the install language from registry
-    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
-    DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
-    DeleteRegKey /ifempty HKCU "${MANUKEY}"
-
-    SetShellVarContext current
-    RmDir /r "$APPDATA\${BUNDLEID}"
-    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
-    ; KI-4 (2026-08-18): the REAL data root (Stage 7 layout): settings,
-    ; workbench history, onboarding state and per-workspace agent state live
-    ; under %LOCALAPPDATA%\AISC — the two Tauri paths above only cover the
-    ; pre-Stage-7 layout, which is how a "fully cleaned" uninstall used to
-    ; leave the product dir (and a stale CLI pin) behind.
-    ${If} "$LOCALAPPDATA" != ""
-      RmDir /r "$LOCALAPPDATA\AISC"
-    ${EndIf}
-  ${EndIf}
+  ; Program registration is independent of user preferences.
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" ""
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "InstallerSource"
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "InstalledVersion"
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "InteractiveUninstaller"
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "FirstRun"
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "DockerHint"
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "Installer Language"
+  DeleteRegKey /ifempty SHCTX "${MANUPRODUCTKEY}"
+  DeleteRegKey /ifempty SHCTX "${MANUKEY}"
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL
     !insertmacro NSIS_HOOK_POSTUNINSTALL
@@ -1886,82 +1715,6 @@ Section Uninstall
     SetAutoClose true
   ${EndIf}
 SectionEnd
-
-; docker-resource C1: locate the bundled sidecar WITHOUT hardcoding the
-; rendered externalBin name (the arch suffix varies) — pattern search only.
-; Writes the absolute path to $AiscCliExe, "" if none.
-Function un.FindAiscCli
-  StrCpy $AiscCliExe ""
-  ClearErrors
-  FindFirst $0 $1 "$INSTDIR\aisc*.exe"
-  ${DoUntil} ${Errors}
-    ${If} $1 != ""
-    ${AndIf} $AiscCliExe == ""
-      StrCpy $AiscCliExe "$INSTDIR\$1"
-    ${EndIf}
-    FindNext $0 $1
-  ${Loop}
-  FindClose $0
-FunctionEnd
-
-; docker-resource C1 (02 §3): the centralized lifecycle service does the
-; classification + removal (three-tier ownership, containers before images,
-; ID dedup) — this installer never reimplements the filter rules, and the
-; duplicated KI-4 docker-CLI discovery/ps/rm/rmi chain is deleted. Exit
-; codes (frozen): 0 ok · 3 Docker unavailable · 1 partial (logged by the
-; CLI). Best-effort: the uninstall never fails here.
-Function un.CleanDockerResources
-  Call un.FindAiscCli
-  ${If} $AiscCliExe == ""
-    DetailPrint "$(DOCKER_CLEAN_UNREACHABLE): aisc CLI not found"
-    StrCpy $DockerCleanupSkipped 1
-    Return
-  ${EndIf}
-
-  DetailPrint "$(DOCKER_CLEAN_START)"
-  nsExec::ExecToLog '"$AiscCliExe" maintenance docker-cleanup --context uninstall --format json'
-  Pop $0
-  Pop $1
-  ${If} $0 == 3
-    DetailPrint "$(DOCKER_CLEAN_UNREACHABLE)"
-    StrCpy $DockerCleanupSkipped 1
-  ${Else}
-    ; 0 = clean, 1 = partial failures (already logged by the CLI) — the
-    ; shared note only fires for the fully-unreachable case.
-    DetailPrint "$(DOCKER_CLEAN_DONE)"
-  ${EndIf}
-FunctionEnd
-
-; docker-resource C1: third uninstall option — persistent project
-; toolchains (host_bind backend = plain directories under the data root).
-; Independent of the container/image cleanup; workspace files, agent
-; configs and everything else under the data root are untouched.
-Function un.DeleteToolchains
-  ${If} "$LOCALAPPDATA" == ""
-    Return
-  ${EndIf}
-  ClearErrors
-  FindFirst $0 $1 "$LOCALAPPDATA\AISC\data\workspaces\*"
-  ${DoUntil} ${Errors}
-    ${If} $1 != ""
-    ${AndIf} ${FileExists} "$LOCALAPPDATA\AISC\data\workspaces\$1\toolchain\*"
-      DetailPrint "toolchain: $1"
-      RmDir /r "$LOCALAPPDATA\AISC\data\workspaces\$1\toolchain"
-    ${EndIf}
-    FindNext $0 $1
-  ${Loop}
-  FindClose $0
-FunctionEnd
-
-; KI-4: finish note when Docker cleanup was requested but the engine was not
-; reachable — names the kept resources and the manual commands. No popup in
-; passive/silent runs (there is no UI to show it on).
-Function un.onUnInstSuccess
-  ${If} $DockerCleanupSkipped = 1
-  ${AndIf} $PassiveMode <> 1
-    MessageBox MB_ICONINFORMATION "$(DOCKER_CLEANUP_SKIPPED)"
-  ${EndIf}
-FunctionEnd
 
 Function RestorePreviousInstallLocation
   ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
@@ -1976,10 +1729,6 @@ FunctionEnd
 Function SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
 FunctionEnd
-Function un.SkipIfPassive
-  ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
-FunctionEnd
-
 Function CreateOrUpdateStartMenuShortcut
   ; We used to use product name as MAINBINARYNAME
   ; migrate old shortcuts to target the new MAINBINARYNAME
@@ -2003,13 +1752,9 @@ Function CreateOrUpdateStartMenuShortcut
     Return
   ${EndIf}
 
-  ; Skip creating shortcut if in update mode or no shortcut mode
-  ; but always create if migrating from wix
-  ${If} $WixMode = 0
-    ${If} $UpdateMode = 1
-    ${OrIf} $NoShortcutMode = 1
-      Return
-    ${EndIf}
+  ${If} $UpdateMode = 1
+  ${OrIf} $NoShortcutMode = 1
+    Return
   ${EndIf}
 
   !if "${STARTMENUFOLDER}" != ""
@@ -2032,15 +1777,13 @@ Function CreateOrUpdateDesktopShortcut
     Return
   ${EndIf}
 
-  ; Skip creating shortcut if in update mode or no shortcut mode
-  ; but always create if migrating from wix
-  ${If} $WixMode = 0
-    ${If} $UpdateMode = 1
-    ${OrIf} $NoShortcutMode = 1
-      Return
-    ${EndIf}
+  ${If} $UpdateMode = 1
+  ${OrIf} $NoShortcutMode = 1
+    Return
   ${EndIf}
 
   CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
   !insertmacro SetLnkAppUserModelId "$DESKTOP\${PRODUCTNAME}.lnk"
 FunctionEnd
+
+!endif

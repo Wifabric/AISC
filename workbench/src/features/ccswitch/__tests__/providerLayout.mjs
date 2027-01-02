@@ -97,6 +97,20 @@ try {
     }
   }
   assert.equal(cases.size, 24);
+  for (const locale of ["zh-CN", "en-US"]) {
+    await page.goto(fixture + "?legacy&agent=codex&mode=direct&locale=" + locale);
+    await page.locator(".card:not(.current) button.start").first().click();
+    const picker = page.locator(".context-picker");
+    await picker.locator('input[value="excerpt"]').check();
+    await picker.locator("textarea").fill("long-text-".repeat(30));
+    for (const width of [240, 320, 600]) {
+      await page.locator("#app").evaluate((el, px) => { el.style.width = px + "px"; }, width);
+      await page.waitForFunction(px => document.querySelector(".ccswitch-tab").offsetWidth === px, width);
+      assert(await page.locator(".ccswitch-tab").evaluate(el => el.scrollWidth <= el.clientWidth),
+        `legacy Codex picker overflows at ${width}px in ${locale}`);
+      await picker.locator("button.primary").click({ trial: true });
+    }
+  }
 } finally {
   await browser?.close();
   await server.close();

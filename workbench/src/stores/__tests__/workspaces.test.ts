@@ -6,7 +6,7 @@
  * gate. Workspaces are born through the REAL path (initTabs → onReady →
  * materialize), never by poking store internals.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { useWorkspacesStore, MAX_WORKSPACES } from "../workspaces";
 import { useRuntimeStore } from "../runtime";
@@ -83,11 +83,19 @@ async function launchWorkspace(ws: ReturnType<typeof useWorkspacesStore>, path: 
   await ws.launcher.initTabs([]);
 }
 
+// Every launch can arm a 300 ms history save. Keep even the non-history
+// cases on a per-test clock so an older store cannot flush into a later mock.
 beforeEach(() => {
+  vi.useFakeTimers();
   setActivePinia(createPinia());
   vi.clearAllMocks();
   mockIpc.stopRuntime.mockResolvedValue({ state: "stopped" });
   mockIpc.loadHistory.mockResolvedValue({ schema_version: 1, revision: 0, workspaces: [] });
+});
+
+afterEach(() => {
+  vi.clearAllTimers();
+  vi.useRealTimers();
 });
 
 describe("launcher materialization (3c)", () => {
@@ -236,7 +244,6 @@ describe("workspace-layer sentinel close (b48)", () => {
 
 describe("merged history save (3c)", () => {
   it("two dirty workspaces coalesce into ONE saveHistory call with both records", async () => {
-    vi.useFakeTimers();
     const ws = useWorkspacesStore();
     await launchWorkspace(ws, "C:/a");
     await launchWorkspace(ws, "C:/b");
@@ -253,11 +260,9 @@ describe("merged history save (3c)", () => {
     expect(mockIpc.saveHistory).toHaveBeenCalledTimes(1);
     const [, patch] = mockIpc.saveHistory.mock.calls[0] as [number, HistoryPatch];
     expect(patch.workspaces).toHaveLength(2);
-    vi.useRealTimers();
   });
 
   it("a launch that dies before materialization leaves NO history record (R4 field #9)", async () => {
-    vi.useFakeTimers();
     const ws = useWorkspacesStore();
     // Preflight never passes — the launcher still carries the typed path and
     // arms dirtiness (a tab action during the failed flow). No flush may
@@ -277,7 +282,6 @@ describe("merged history save (3c)", () => {
     expect(mockIpc.saveHistory).toHaveBeenCalledTimes(1);
     const [, patch] = mockIpc.saveHistory.mock.calls[0] as [number, HistoryPatch];
     expect(patch.workspaces.map((w) => w.path)).toEqual(["C:\\typo-path"]);
-    vi.useRealTimers();
   });
 });
 

@@ -10,6 +10,20 @@ SZ, EXPAND_SZ, DWORD = 1, 2, 4
 class UserRegistry:
     """Use the same native HKCU view and unexpanded values as the installer."""
 
+    def exists(self, key):
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key):
+                return True
+        except FileNotFoundError:
+            return False
+
+    def remove_empty(self, key):
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as handle:
+            if winreg.QueryInfoKey(handle)[:2] == (0, 0):
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+
     def read(self, key, name):
         import winreg
         try:
@@ -46,6 +60,8 @@ class Registration:
         self.baseline = {}
         self.changes = {}
         self.applied = []
+        self.new_keys = set()
+        self.step = "registration"
 
     def _read(self, key, name):
         if (key, name) not in self.baseline:
@@ -96,9 +112,12 @@ class Registration:
         self._set(PRODUCT, "", str(target))
         self._set(PRODUCT, "InstallerSource", "nsis")
         self._set(PRODUCT, "InstalledVersion", self.version)
+        self._set(PRODUCT, "InteractiveUninstaller", 1, DWORD)
         self._set(PRODUCT, "FirstRun", 1, DWORD)
         self._set(PRODUCT, "DockerHint", "installer_checked")
+        self.step = "path"
         self._plan_path(str(target))
+        self.step = "registration"
         self._set(UNINSTALL, "MainBinaryName", "workbench.exe")
         self._set(UNINSTALL, "DisplayName", "AISC Workbench")
         self._set(UNINSTALL, "DisplayIcon", f'"{target / "workbench.exe"}"')
@@ -108,30 +127,52 @@ class Registration:
         self._set(UNINSTALL, "UninstallString", f'"{target / "uninstall.exe"}"')
         self._set(UNINSTALL, "NoModify", 1, DWORD)
         self._set(UNINSTALL, "NoRepair", 1, DWORD)
-        self._set(UNINSTALL, "EstimatedSize", self.size + (stage / "uninstall.exe").stat().st_size // 1024, DWORD)
+        uninstall_size = sum((stage / name).stat().st_size
+                             for name in ("uninstall.exe", "uninstall-ui.exe"))
+        self._set(UNINSTALL, "EstimatedSize", self.size + uninstall_size // 1024, DWORD)
+
+    def _check(self, key, expected):
+        self.step = "path" if key[0] == "Environment" else "registration"
+        if self.registry.read(*key) != expected:
+            raise ValueError("registration changed during installation")
 
     def publish(self):
-        if any(self.registry.read(*key) != value for key, value in self.baseline.items()):
-            raise ValueError("registration changed during installation")
+        for key, value in self.baseline.items():
+            self._check(key, value)
         for key, (previous, value) in self.changes.items():
-            if self.registry.read(*key) != previous:
-                raise ValueError("registration changed during installation")
-            self.registry.write(*key, value)
+            self._check(key, previous)
+            if not self.registry.exists(key[0]):
+                self.new_keys.add(key[0])
+            # A failed write may still have created a key or changed its value.
             self.applied.append(key)
-            if self.registry.read(*key) != value:
-                raise ValueError("registration verification failed")
+            self.registry.write(*key, value)
+            self._check(key, value)
 
     def rollback(self):
-        restored = True
+        blocked = set()
         for key in reversed(self.applied):
+            step = "path" if key[0] == "Environment" else "registration"
             previous, value = self.changes[key]
             try:
-                if self.registry.read(*key) != value:
-                    restored = False
+                current = self.registry.read(*key)
+                if current == previous:
+                    continue
+                if current != value:
+                    blocked.add(step)
                     continue
                 self.registry.write(*key, previous)
                 if self.registry.read(*key) != previous:
-                    restored = False
+                    blocked.add(step)
             except OSError:
-                restored = False
-        return restored
+                blocked.add(step)
+        # Even an empty uninstall key blocks a subsequent fresh install.
+        for key in self.new_keys:
+            step = "path" if key == "Environment" else "registration"
+            try:
+                if self.registry.exists(key):
+                    self.registry.remove_empty(key)
+                    if self.registry.exists(key):
+                        blocked.add(step)
+            except OSError:
+                blocked.add(step)
+        return blocked

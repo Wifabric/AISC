@@ -5,8 +5,12 @@
  * - tabLayout converts persisted (snake_case) <-> in-memory trees and restores
  *   a split_layout record into a tab with per-leaf pane state.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+import TabBar from "../../features/workspace/TabBar.vue";
+import { i18n } from "../../i18n";
+import type { Agent, PtyEvent, SessionSnapshot, SplitLayout } from "../../types";
 import { useRuntimeStore } from "../runtime";
 import {
   internalToPersisted,
@@ -66,6 +70,108 @@ beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
   channels.length = 0;
+});
+
+describe("initial session labels in TabBar (U-101)", () => {
+  let view: ReturnType<typeof mount>;
+  const output: PtyEvent = { type: "output", bytes: "eA==", offset: 0, seq: 0 };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    view?.unmount();
+    vi.useRealTimers();
+  });
+
+  function pendingOpen() {
+    let resolve!: () => void;
+    let reject!: (error: Error) => void;
+    const result = new Promise<void>((ok, fail) => {
+      resolve = ok;
+      reject = fail;
+    });
+    mockIpc.openSession.mockImplementationOnce(async (runtime_id: string, session_id: string, agent: Agent,
+      _workspace: string, channel: typeof channels[number]): Promise<SessionSnapshot> => {
+      channels.push(channel);
+      await result;
+      return { runtime_id, session_id, agent, state: "running", generation: 1 };
+    });
+    return { resolve, reject };
+  }
+
+  async function start(split_layout?: SplitLayout) {
+    const s = useRuntimeStore();
+    s.runtimeState = "running";
+    s.runtimeId = "rid";
+    s.workspace = "/ws";
+    await s.initTabs([{ tab_id: "first", agent: "bash", title: "Bash", position: 0, split_layout }]);
+    view = mount(TabBar, { global: { plugins: [i18n], stubs: { SessionLaunchMenu: true } } });
+    await vi.advanceTimersByTimeAsync(149);
+    expect(view.get(".tab-main").text()).toBe("T1");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(view.get(".tab-main").text()).toBe("T1启动中");
+  }
+
+  it.each(["open reply", "PTY output"])("clears the startup label immediately with %s first", async (first) => {
+    const opening = pendingOpen();
+    await start();
+    const emit = () => lastChannel().onmessage?.(output);
+    const [early, late] = first === "open reply" ? [opening.resolve, emit] : [emit, opening.resolve];
+    early();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.get(".tab-main").text()).toBe("T1");
+    late();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(view.get(".tab-main").text()).toBe("T1");
+  });
+
+  it("replaces the startup label with a retryable failure when open is rejected", async () => {
+    const opening = pendingOpen();
+    await start();
+    opening.reject(new Error("Unable to open session"));
+    await vi.advanceTimersByTimeAsync(150);
+    expect(view.get(".tab-main").text()).toBe("T1失败");
+    expect(view.find(".reopen").exists()).toBe(true);
+  });
+
+  it("follows only the active pane when restoring a split tab", async () => {
+    const left = pendingOpen();
+    const right = pendingOpen();
+    const tree = splitLeaf(singleLeaf("left", "bash"), "left", "right", "horizontal", "bash", 0.5)!;
+    await start({ version: 1, active_pane_id: "right", root: internalToPersisted(tree) });
+    left.reject(new Error("Left pane unavailable"));
+    await vi.advanceTimersByTimeAsync(150);
+    expect(view.get(".tab-main").text()).toBe("T1启动中");
+    right.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.get(".tab-main").text()).toBe("T1");
+    const s = useRuntimeStore();
+    s.setActivePane(s.tabs[0].tabId, "left");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(view.get(".tab-main").text()).toBe("T1失败");
+  });
+
+  it("ignores the old session's reply and events after a retry", async () => {
+    const original = pendingOpen();
+    await start();
+    const oldChannel = lastChannel();
+    oldChannel.onmessage?.({ type: "error", code: "PTY_ERROR", message: "Session failed" });
+    await vi.advanceTimersByTimeAsync(150);
+    const retry = pendingOpen();
+    await view.get(".reopen").trigger("click");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(view.get(".tab-main").text()).toBe("T1启动中");
+    original.resolve();
+    oldChannel.onmessage?.(output);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.get(".tab-main").text()).toBe("T1启动中");
+    retry.resolve();
+    oldChannel.onmessage?.({ type: "exit", reason: "process_exit", exitCode: 1 });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(view.get(".tab-main").text()).toBe("T1");
+  });
 });
 
 describe("store session ops route through the active pane (A-G17-5)", () => {

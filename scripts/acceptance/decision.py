@@ -13,9 +13,18 @@ def decision_file(plan):
 
 
 def require_decision(plan, ref, kind, version, scope=None):
-    if kind not in ("batch", "publish", "upgrade", "accept", "close", "waive"):
+    if kind not in ("batch", "publish", "upgrade", "accept", "close", "waive", "guest", "p01", "p02", "downgrade"):
         raise ValueError("unknown decision type")
-    if not re.fullmatch(r"\d+\.\d+\.\d+(-preview\.[1-9]\d*)?", version):
+    if kind in ("p01", "p02"):
+        guid = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+        if not re.fullmatch(r"\d+\.\d+\.\d+-internal\.[1-9]\d*", version) or not re.fullmatch(
+                rf"{kind.upper()}:{guid}:{guid}:install[0-9]+-[0-9]{{14}}(?::[a-f0-9]{{64}}){{4}}:[a-f0-9]{{40}}(?::[a-f0-9]{{64}}){{2}}", scope or ""):
+            raise ValueError(f"invalid {kind.upper()} binding")
+    elif kind == "guest":
+        if not re.fullmatch(r"\d+\.\d+\.\d+-internal\.[1-9]\d*", version) or not re.fullmatch(
+                r"(Fresh|ImageRetry|LowSpace):[A-Z]:/AISC Workbench", scope or ""):
+            raise ValueError("invalid internal guest scenario or target")
+    elif not re.fullmatch(r"\d+\.\d+\.\d+(-preview\.[1-9]\d*)?", version):
         raise ValueError("invalid full version")
     if not scope or not scope.strip():
         raise ValueError("explicit scope required")
@@ -24,6 +33,9 @@ def require_decision(plan, ref, kind, version, scope=None):
         raise ValueError("invalid single-item preview waiver")
     if kind == "accept" and not re.fullmatch("[0-9a-f]{64}", scope):
         raise ValueError("invalid artifact digest")
+    if kind == "downgrade" and ("-preview." not in version or not re.fullmatch(
+            "[0-9a-f]{64}:(?:[0-9a-f]{64}|no-pair)", scope)):
+        raise ValueError("invalid Preview downgrade binding")
     if not re.fullmatch(r"D-[1-9]\d*", ref or ""):
         raise ValueError("invalid decision ID")
     text = decision_file(plan).read_text(encoding="utf8")

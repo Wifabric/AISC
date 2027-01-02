@@ -10,6 +10,8 @@ pub mod cli;
 pub mod conversation;
 pub mod topic;
 pub mod data_root;
+#[cfg(windows)]
+mod recovery;
 pub mod docker_admin;
 pub mod docker_api;
 pub mod docker_ownership;
@@ -64,7 +66,7 @@ use artifact::{artifact_inspect, artifact_list, artifact_refresh};
 use cache::{cache_cleanup, cache_inspect, cache_usage, container_action, image_rm, image_tag};
 use cli::{cli_clear_pin, cli_discover, cli_pin, negotiate_capabilities, CliArg};
 use conversation::{
-    conversation_delete, conversation_export_markdown, conversation_import, conversation_list,
+    conversation_cancel, conversation_delete, conversation_export_markdown, conversation_import, conversation_list,
     conversation_preflight, conversation_read, conversation_rename,
 };
 use docker_admin::{docker_cleanup, docker_rebuild, docker_scan};
@@ -128,6 +130,10 @@ pub fn run(cli_arg: Option<String>) {
     // for every sidecar spawn — env is set before any thread that might
     // race a child spawn, and it is inherited by all aisc.exe children.
     ensure_sidecar_utf8();
+    #[cfg(windows)]
+    if !recovery::initialize() {
+        return;
+    }
 
     let cli_arg_state = CliArg(std::sync::Arc::new(std::sync::Mutex::new(cli_arg)));
     tauri::Builder::default()
@@ -158,6 +164,7 @@ pub fn run(cli_arg: Option<String>) {
             conversation_preflight,
             conversation_delete,
             conversation_rename,
+            conversation_cancel,
             conversation_read,
             conversation_export_markdown,
             conversation_import,

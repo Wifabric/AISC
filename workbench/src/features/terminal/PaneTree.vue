@@ -152,7 +152,7 @@ defineExpose({ focusActivePane });
       @pointerdown.stop
       @click.stop="store.closePane(tabId, pane.paneId)"
     >×</button>
-    <Terminal v-if="showTerminal" :ref="setTerm(pane.paneId)" :tab-id="tabId" :pane-id="pane.paneId" />
+    <Terminal v-if="showTerminal" :key="paneRuntime?.sessionId ?? undefined" :ref="setTerm(pane.paneId)" :tab-id="tabId" :pane-id="pane.paneId" />
     <GuidePane
       v-else-if="paneRuntime?.sessionState === 'guide'"
       :tab-id="tabId"

@@ -45,7 +45,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from aisc.application.cc_switch_provider import _OPS as _CC_SWITCH_PROVIDER_OPS
 from aisc.cli.output import build_envelope
-from aisc.domain.models import CliError
+from aisc.domain.models import CliError, WORKBENCH_CAPABILITIES
 
 #: Wire protocol version. Human labels v1.1 (PTY) / v1.2 (fs.*) were additive
 #: while the field stayed 1; v1.4 (PTY stream timeout/EINTR fix + session fork semantics)
@@ -306,6 +306,9 @@ def _op_cli(args: argparse.Namespace, payload: Dict[str, Any],
         argv = [*argv, "--format", "json"]
 
     stdin_text = payload.get("stdin")
+    # CLI commands may read either text or stdin.buffer. Both views must
+    # contain only this frame's payload, with original line endings intact.
+    body = stdin_text.encode("utf-8") if isinstance(stdin_text, str) else b""
     run_id = payload.get("run_id")
     prev_run_id = os.environ.get("AISC_RUN_ID")
     if isinstance(run_id, str) and run_id:
@@ -314,7 +317,7 @@ def _op_cli(args: argparse.Namespace, payload: Dict[str, Any],
     buf = io.StringIO()
     code = 0
     prev_stdin = sys.stdin
-    sys.stdin = io.StringIO(stdin_text if isinstance(stdin_text, str) else "")
+    sys.stdin = io.TextIOWrapper(io.BytesIO(body), encoding="utf-8", newline="")
     try:
         with contextlib.redirect_stdout(buf):
             try:
@@ -599,6 +602,7 @@ def _serve_loop(stdin: Any, stdout: Any) -> int:
     runtime._emit({
         "type": "ready",
         "serve_protocol": SERVE_PROTOCOL,
+        "capabilities": WORKBENCH_CAPABILITIES,
         "cli_version": __version__,
         "home": os.path.expanduser("~"),
     })

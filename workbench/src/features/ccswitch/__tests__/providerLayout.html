@@ -13,18 +13,20 @@ import CcSwitchUiTab from "../CcSwitchUiTab.vue";
 
 const query = new URLSearchParams(location.search);
 const agent = query.get("agent");
+const legacy = query.has("legacy");
+const conversation = crypto.randomUUID();
 const mode = query.get("mode");
 const locale = query.get("locale");
 const names = locale === "zh-CN" ? ["星河", "星光", "星辰"] : ["Aster", "Atlas", "Amber"];
 names.push(names[0].repeat(18) + "-east", names[0].repeat(18) + "-west");
 const providers = names.map((name, index) => ({
   id: String(index), name, app_type: agent, base_url: "https://long-example.test/api/v1",
-  is_current: index === 0, enabled: index % 2 === 0, model: "example", models: ["example"],
+  is_current: !legacy && index === 0, enabled: index % 2 === 0, model: "example", models: ["example"],
   has_api_key: true, api_key_mask: "", official: false,
 }));
 providers.push({
   id: agent + "-official", name: agent === "codex" ? "Codex" : "Claude", app_type: agent,
-  base_url: "", is_current: false, enabled: false, model: "", models: [],
+  base_url: "", is_current: legacy, enabled: false, model: "", models: [],
   has_api_key: false, api_key_mask: "", official: true,
 });
 const faults = mode === "routing" ? [
@@ -34,7 +36,11 @@ const faults = mode === "routing" ? [
   { sync_state: "rollback_failed", retries_left: 0, sync_detail: "cc-switch: Cannot verify " + agent + " failover queue order" },
 ] : [];
 mockIPC((cmd, args) => {
+  if (cmd === "live_session_conversations") return { sessions: [{ agent, session_id: "s", state: "running",
+    conversation_id: conversation, native_idle: true, managed_codex: false, legacy_openai: true }] };
+  if (cmd === "conversation_preflight") return { agent, conversation_id: conversation };
   if (cmd === "cc_switch_routing") {
+    if (args.request.action === "switch-check") return { provider_id: "codex-official", official: true, unified: true };
     if (args.request.action === "retry") faults.shift();
     return { mode, providers, active: true, sync_pending: faults.length > 0, ...faults[0] };
   }
@@ -46,6 +52,11 @@ const app = createApp(CcSwitchUiTab, { visible: true });
 app.use(createPinia()).use(i18n);
 i18n.global.locale.value = locale;
 Object.assign(useRuntimeStore(), { status: "ready", workspace: "/fixture", runtimeId: "layout" });
+if (legacy) useRuntimeStore().tabs = [{
+  tabId: "t", title: "Codex", agent, sessionId: "s", sessionState: "running", activePaneId: "t",
+  tree: { kind: "pane", paneId: "t", sessionType: agent },
+  panes: { t: { sessionId: "s", sessionState: "running", exit: null } },
+}];
 useCcSwitchUiStore().agent = agent;
 app.mount("#app");
 </script>

@@ -55,6 +55,7 @@ export type WorkbenchAction =
   | "none";
 
 export interface WorkbenchError {
+  cleanup_tag?: string;
   code: string;
   message: string;
   technical_detail: string | null;
@@ -80,6 +81,11 @@ export interface Capabilities {
 }
 
 export interface CapabilityReport {
+  path?: string;
+  source?: CandidateSource;
+  serve_protocol?: number | null;
+  resources?: "matched" | "mismatch" | "unchecked";
+  capabilities?: Record<string, unknown> | null;
   required_ok: boolean;
   runtime: boolean;
   session: boolean;
@@ -89,11 +95,12 @@ export interface CapabilityReport {
   runtime_services: boolean;
   missing_required: string[];
   missing_optional: string[];
+  restricted?: string[];
   version_info: VersionInfo | null;
   error: WorkbenchError | null;
 }
 
-export type CandidateSource = "explicit" | "saved" | "path" | "platform" | "sidecar";
+export type CandidateSource = "explicit" | "saved" | "sidecar";
 
 export interface Candidate {
   path: string;
@@ -101,6 +108,8 @@ export interface Candidate {
   valid: boolean;
   version_info: VersionInfo | null;
   capabilities: Capabilities | null;
+  serve_protocol: number | null;
+  resources: "matched" | "mismatch" | "unchecked";
   error: string | null;
 }
 
@@ -128,6 +137,10 @@ export type AckResult = "acknowledged" | "already_acknowledged";
 /** One agent history conversation (thin read over provider JSONL; the CLI
  *  owns the schema — workspaces/<hash>/{claude,codex}). */
 export interface ConversationSummary {
+  revision?: string;
+  scan_cursor?: string;
+  title_cursor?: string;
+  title_key?: string;
   conversation_id: string;
   agent: "claude" | "codex";
   title: string;
@@ -143,6 +156,8 @@ export interface ConversationSummary {
 }
 
 export interface ConversationListResult {
+  paging_degraded?: boolean;
+  input_degraded?: boolean;
   schema_version: number;
   conversations: ConversationSummary[];
 }
@@ -167,11 +182,24 @@ export interface ConversationRenameResult {
 
 // --- 批 2 聊天式 UI: read-only conversation rendering (aisc.conversation-read/v1) ---
 
+/** Additional, read-only input metadata. Old CLIs only supply message.text. */
+export interface ConversationInput {
+  originalText: string | null;
+  command: string | null;
+  arguments: string | null;
+  skills: { name: string; ordinal: number }[];
+  source: string;
+  reconstruction: "original" | "reconstructed" | "missing";
+  parts?: ({ text: string } | { attachment: number })[];
+}
+
 /** One normalized chat entry. kind=message renders a bubble; kind=reasoning
  *  and kind=tool_use render collapsed single-line rows (expandable). Tool
  *  results arrive merged into their tool_use call as `result`; unpaired
  *  results render standalone (role=tool). */
 export interface ConversationReadMessage {
+  next_segment?: string;
+  input?: ConversationInput;
   ordinal: number;
   role: "user" | "assistant" | "tool";
   kind: "message" | "reasoning" | "tool_use" | "tool_result" | "skill" | "command" | "compact" | "prompt";
@@ -193,6 +221,12 @@ export interface ConversationAttachment {
 }
 
 export interface ConversationReadResult {
+  revision?: string;
+  earlier?: string;
+  stale?: boolean;
+  summary?: ConversationSummary | null;
+  paging_degraded?: boolean;
+  input_degraded?: boolean;
   schema: string;
   conversation_id: string;
   agent: "claude" | "codex";
@@ -923,6 +957,11 @@ export interface LaunchConfig {
 }
 
 // --- S2.1.b: build events (05 §4.1) ---
+
+export interface BuildFailure {
+  status: "absent" | "preserved" | "unknown";
+  preparation: boolean;
+}
 
 export interface BuildEvent {
   protocol?: string;

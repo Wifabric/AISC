@@ -40,7 +40,7 @@ onMounted(() => panel.value?.focus());
           </div>
         </template>
         <template v-else>
-          <BuildProgress :model="rebuild" :back-label="t('common.close')" :retry-label="t('imageRebuild.recheck')" />
+          <BuildProgress :model="rebuild" :failure="rebuild.buildFailure" :back-label="t('common.close')" :retry-label="t('imageRebuild.recheck')" />
           <p v-if="rebuild.result">{{ t("imageRebuild.result", { id: rebuild.result.new_image_id }) }}
             {{ t(`imageRebuild.old.${rebuild.result.old_image_action}`) }}</p>
         </template>

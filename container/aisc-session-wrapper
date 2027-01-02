@@ -254,6 +254,31 @@ def _codex_resume_overrides(home=None) -> list:
     return argv
 
 
+_CODEX_RELAY = "http://127.0.0.1:15702/v1"
+_CODEX_RETRIES = ("request_max_retries=0", "stream_max_retries=0")
+
+
+def _codex_retry_overrides(home) -> list:
+    """Do not replay a turn already exhausted by the local cc-switch proxy."""
+    if not home:
+        return []
+    import tomllib
+    try:
+        with open(os.path.join(home, "config.toml"), "rb") as f:
+            cfg = tomllib.load(f)
+        if cfg.get("profile"):
+            cfg.update(cfg["profiles"][cfg["profile"]])
+        provider = cfg["model_provider"]
+        relay = cfg["model_providers"][provider]
+        if (relay.get("base_url") == _CODEX_RELAY
+                and re.fullmatch(r"[a-zA-Z0-9_-]+", provider)):
+            return [arg for option in _CODEX_RETRIES
+                    for arg in ("-c", f"model_providers.{provider}.{option}")]
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return []
+
+
 def _agent_argv(agent: str, resume_id: Optional[str], fork_session: bool = False, codex_home=None) -> Tuple[str, list]:
     """Resolve (binary, argv) for an ``open`` request.
 
@@ -271,7 +296,9 @@ def _agent_argv(agent: str, resume_id: Optional[str], fork_session: bool = False
         if agent == "codex":
             if fork_session:
                 raise ValueError("agent does not support --fork-session: codex")
-            return "codex", ["codex", "--no-daemon", "--no-alt-screen", "resume", resume_id] + _codex_resume_overrides(codex_home)
+            return "codex", (["codex", "--no-daemon", "--no-alt-screen"]
+                             + _codex_retry_overrides(codex_home) + ["resume", resume_id]
+                             + _codex_resume_overrides(codex_home))
         raise ValueError(f"agent does not support --resume-id: {agent}")
     if agent == "bash":
         # v2.1.8 T2/D-4: the interactive shell is zsh (ghost text via
@@ -292,7 +319,7 @@ def _agent_argv(agent: str, resume_id: Optional[str], fork_session: bool = False
         # new and resumed sessions; do not change the user's global config.
         # Each Workbench pane owns its transport and rollout. A shared
         # background server can keep the previous route after the PTY exits.
-        return binary, [binary, "--no-daemon", "--no-alt-screen"]
+        return binary, [binary, "--no-daemon", "--no-alt-screen"] + _codex_retry_overrides(codex_home)
     return binary, [binary]
 
 
@@ -403,6 +430,20 @@ def _cmd_open(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTTIN, signal.SIG_IGN)
 
     if args.agent == "codex":
+        if env["CODEX_HOME"] and env["CC_SWITCH_CONFIG_DIR"]:
+            import runpy
+            # Adapter reads the runtime scope, even when docker exec has none.
+            for key in ("CODEX_HOME", "CODEX_CONFIG_DIR", "CC_SWITCH_CONFIG_DIR"):
+                os.environ[key] = env[key]
+            adapter = runpy.run_path(os.path.join(os.path.dirname(__file__), "aisc-cc-provider"))
+            if not args.resume_id:
+                adapter["remember_codex_launch"](args.runtime_id, args.session_id)
+            elif adapter["custom_resume_allowed"](args.runtime_id, args.resume_id):
+                argv += ["-c", "model_provider=custom", "-c",
+                         'model_providers.custom={name="custom",'
+                         f'base_url="{_CODEX_RELAY}",wire_api="responses",'
+                         'experimental_bearer_token="PROXY_MANAGED",'
+                         + ",".join(_CODEX_RETRIES) + "}"]
         # A user-installed older Codex can predate the background server.
         # Such versions already run in the foreground and reject --no-daemon.
         try:
@@ -526,6 +567,31 @@ def _observe_codex_session(record, live, settings_dir):
                         record["legacy_openai"] = True
     except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError):
         return
+
+
+def live_custom_rollouts(context):
+    """Do not claim a resumed or pre-existing conversation for a new provider."""
+    import uuid
+    if not os.path.isdir(SESSIONS_DIR):
+        return
+    for name in os.listdir(SESSIONS_DIR):
+        if not name.endswith(".json") or not _is_uuid_v4(name[:-5]):
+            continue
+        record = _read_record(name[:-5])
+        if (not record or record.get("runtime_id") != context["runtime_id"]
+                or record.get("agent") != "codex" or record.get("state") != "running"
+                or record.get("conversation_id")):
+            continue
+        live = _codex_rollout_in_group(record, os.path.join(context["codex_config_dir"], "sessions"))
+        if not live:
+            continue
+        _observe_codex_session(record, live, context["cc_switch_config_dir"])
+        # The bundled Codex mints UUIDv7 IDs with millisecond timestamps.
+        identifier = uuid.UUID(live[0])
+        started = datetime.datetime.fromisoformat(record["started_at"]).timestamp()
+        if (record.get("managed_codex") and record.get("native_idle") and identifier.version == 7
+                and (identifier.int >> 80) >= started * 1000):
+            yield name[:-5], *live
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
@@ -713,6 +779,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_open = sub.add_parser("open")
     p_open.add_argument("--session-id", required=True)
     p_open.add_argument("--runtime-id", required=True)
+    p_open.add_argument("--require-provider-isolation", action="store_true", help=argparse.SUPPRESS)
     p_open.add_argument("--agent", required=True)
     # v2.1.8 T4: optional provider conversation id → provider-native resume
     # argv (claude --resume <id> / codex resume <id>); see _agent_argv.

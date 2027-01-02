@@ -63,9 +63,13 @@ ARG GEODATA_COMMIT=10f120b9f0cd1bcae8b8ff88b3f999237b919702
 # ==========================================
 # 1. 网络环境优化：按 USE_CN_MIRROR 决定 apt 源
 # ==========================================
+COPY container/lib/build-apt.sh /usr/local/bin/lib/build-apt.sh
 RUN if [ "$USE_CN_MIRROR" = "1" ]; then \
-        sed -i 's/deb.debian.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || \
-        sed -i 's/deb.debian.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apt/sources.list 2>/dev/null || true ; \
+        for file in /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list; do \
+            if [ -f "$file" ]; then \
+                sed -i 's|://deb\.debian\.org/debian|://mirrors.tuna.tsinghua.edu.cn/debian|g' "$file" || exit 1; \
+            fi; \
+        done; \
         echo "apt: 清华镜像" ; \
     else echo "apt: 官方源" ; fi
 
@@ -74,8 +78,7 @@ RUN if [ "$USE_CN_MIRROR" = "1" ]; then \
 #   iptables/iproute2  — Mihomo TUN auto-route 操纵 iptables 与路由表所必需
 #   ca-certificates    — mihomo/geodata 经 https 下载所需
 #   neovim/ripgrep    — v2.1.8 T2 Bash 体验增强（编辑器/快速搜索）
-#   zsh 插件           — 幽灵文本 + 语法高亮（2.1.8 D-4）；zsh 本体见下方
-#                        release 二进制段（D-16/b13，不在 apt 安装）
+#   zsh 和两个插件    — 幽灵文本 + 语法高亮（2.1.8 D-4），统一由 Debian apt 维护
 #   file               — yazi mime 探测硬依赖（缺失时所有预览永远 "Loading..."，
 #                        2026-08-30 PTY 装置实证；Debian slim 默认不带）
 #   procps             — ps/pgrep/pkill：容器内排障必需（entrypoint 进程判活
@@ -83,26 +86,13 @@ RUN if [ "$USE_CN_MIRROR" = "1" ]; then \
 #   docker.io          — D-22：工作区容器内置 docker CLI；运行时由宿主经
 #                        -v /var/run/docker.sock 透传 daemon（开关
 #                        defaults.mount_docker_sock，默认开）。
-# T8d (2.1.9 D-9): apt 无重试 → 外层 3 次重试包住（瞬时抖动兜底；镜像源
-#   本身已由 USE_CN_MIRROR 选清华）。if 条件语境天然豁免 set -e。
+# 每个源最多尝试三次，回退官方源后后续层沿用该源。
 RUN set -eux; \
-    apt_ok=0; \
-    for apt_try in 1 2 3; do \
-        if apt-get update && apt-get install -y git curl tmux iptables iproute2 ca-certificates \
-                neovim ripgrep unzip procps file gh docker.io; then \
-            apt_ok=1; break; \
-        fi; \
-        echo "⚠️  apt 第 ${apt_try} 次失败，重试..."; sleep 3; \
-    done; \
-    [ "$apt_ok" = "1" ] || { echo "❌ apt 安装失败（连续 3 次；可检查网络，或 --build-arg USE_CN_MIRROR=0 切官方源重试）"; exit 1; }; \
+    sh /usr/local/bin/lib/build-apt.sh install -y git curl tmux iptables iproute2 ca-certificates \
+        neovim ripgrep unzip procps file gh docker.io \
+        zsh zsh-autosuggestions zsh-syntax-highlighting; \
     docker --version; \
-    # D-16 (b13): zsh 本体改走 release 二进制（见下方 zsh 段）。这里只取两个
-    # zsh 插件的文件；apt-get download 不解析依赖，故不会拉入未 pin 的
-    # Debian zsh。dpkg -x 只解包，不执行安装脚本。
-    mkdir -p /tmp/zsh-plugins; cd /tmp/zsh-plugins; \
-    apt-get download zsh-autosuggestions zsh-syntax-highlighting; \
-    for deb in *.deb; do dpkg -x "$deb" /; done; \
-    cd /; rm -rf /tmp/zsh-plugins; \
+    zsh --version; \
     rm -rf /var/lib/apt/lists/*
 
 # ==========================================
@@ -496,15 +486,8 @@ RUN sed -i 's/\r$//' \
 #   Debian 12 PEP 668 限制系统 pip install → 建默认 venv并挂 PATH 头。
 # ==========================================
 RUN set -eux; \
-    apt_ok=0; \
-    for apt_try in 1 2 3; do \
-        if apt-get update && apt-get install -y --no-install-recommends \
-                python3 python3-pip python3-venv python-is-python3; then \
-            apt_ok=1; break; \
-        fi; \
-        echo "⚠️  apt(python) 第 ${apt_try} 次失败，重试..."; sleep 3; \
-    done; \
-    [ "$apt_ok" = "1" ] || { echo "❌ apt(python) 安装失败（连续 3 次）"; exit 1; }; \
+    sh /usr/local/bin/lib/build-apt.sh install -y --no-install-recommends \
+        python3 python3-pip python3-venv python-is-python3; \
     rm -rf /var/lib/apt/lists/*
 
 # svc-1 可执行性冒烟：web gateway/注册三件套/共享注册库在此 py_compile
@@ -617,51 +600,6 @@ RUN set -eux; \
     chmod +x /usr/local/bin/cc-switch-real; \
     rm -f /tmp/ccs.tar.gz; \
     /usr/local/bin/cc-switch-real --version
-
-# ==========================================
-# b17: zsh 官方源码编译（官方只发布源码 tarball，无预编译 release）
-#   ZSH_VERSION 对应 zsh.org/sourceforge 的 zsh-<ver>.tar.xz；校验 size+sha256
-#   后 ./configure && make && make install 到 /usr/local，`zsh --version` 即 pin
-#   版本。源码 tarball 与架构无关，单一 checksum/size 覆盖 amd64/arm64。
-#   编译期临时装 build deps，装完 purge；仅保留运行时 libncursesw6/libtinfo6。
-#   支持 container/downloads/ 预置（COPY 到 /tmp/dl/ 后离线构建）。
-# ==========================================
-ARG ZSH_VERSION=5.9.2
-ARG ZSH_SRC_SHA256=36fa734374b44783582cec09bcd67822e2f992c779ec1624ab5596df078d2f81
-ARG ZSH_SRC_BYTES=3439480
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends build-essential libncurses-dev xz-utils \
-        libncursesw6 libtinfo6; \
-    zsh_src="zsh-${ZSH_VERSION}.tar.xz"; \
-    zsh_preset="/tmp/dl/${zsh_src}"; \
-    if [ -f "$zsh_preset" ]; then \
-        echo "📦 使用本地预置 zsh 源码: ${zsh_src}"; \
-        cp "$zsh_preset" /tmp/zsh.tar.xz; \
-        rm -f "$zsh_preset"; \
-    else \
-        zsh_urls="https://www.zsh.org/pub/${zsh_src} https://downloads.sourceforge.net/project/zsh/zsh/${ZSH_VERSION}/${zsh_src}"; \
-        ok=0; \
-        for u in $zsh_urls; do \
-            echo "⬇️  zsh try: $u"; \
-            if curl -fSL --http1.1 --retry 2 --retry-delay 1 --retry-all-errors \
-                    --connect-timeout 8 --max-time 300 "$u" -o /tmp/zsh.tar.xz; then ok=1; break; fi; \
-        done; \
-        [ "$ok" = "1" ] || { echo "❌ zsh 源码下载失败（可预置 ${zsh_src} 到 container/downloads/ 后重建）"; exit 1; }; \
-    fi; \
-    actual_bytes="$(stat -c%s /tmp/zsh.tar.xz)"; \
-    [ "$actual_bytes" = "$ZSH_SRC_BYTES" ] || { echo "❌ zsh source size mismatch: expected ${ZSH_SRC_BYTES}, got ${actual_bytes}"; exit 1; }; \
-    echo "${ZSH_SRC_SHA256}  /tmp/zsh.tar.xz" | sha256sum -c -; \
-    rm -rf /tmp/zsh-build; mkdir -p /tmp/zsh-build; \
-    tar -xJf /tmp/zsh.tar.xz -C /tmp/zsh-build --strip-components=1; \
-    cd /tmp/zsh-build; \
-    ./configure --prefix=/usr/local; \
-    make -j"$(nproc)"; \
-    make install; \
-    cd /; rm -rf /tmp/zsh.tar.xz /tmp/zsh-build; \
-    apt-get purge -y --auto-remove build-essential libncurses-dev; \
-    rm -rf /var/lib/apt/lists/*; \
-    /usr/local/bin/zsh --version | grep -F "${ZSH_VERSION}"
 
 # ==========================================
 # v2.1.8 T2: yazi 文件管理器（静态二进制，GitHub release，CN mirror fallback）

@@ -6,6 +6,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -13,6 +17,147 @@ HERE = Path(__file__).resolve().parents[1] / "scripts/acceptance"
 spec = importlib.util.spec_from_file_location("preview_acceptance", HERE / "collect_evidence.py")
 acceptance = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(acceptance)
+
+
+@pytest.fixture
+def replay(monkeypatch):
+    monkeypatch.syspath_prepend(str(HERE.parents[1] / "tests/integration/docker"))
+    from native_sse import NativeReplay
+    return NativeReplay("claude")
+
+
+def post(replay, prompt="orange42", node="A", model="model-A", output=None, **kwargs):
+    raw = json.dumps(dict(prompt=prompt, model=model)).encode()
+    request = Mock(server=SimpleNamespace(node=node), path="/v1/messages",
+                   headers={"Content-Length": len(raw), "Authorization": "Bearer fixture-" + node},
+                   rfile=BytesIO(raw), wfile=output or BytesIO())
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(replay.handle, request, **kwargs).result()
+
+
+def test_accepted_connection_must_finish_before_verification(replay):
+    replay.accept()
+    post(replay, accepted=True)
+    assert replay.report()["active"] == 1
+    with pytest.raises(AssertionError):
+        replay.verify("42")
+    replay.finish()
+    replay.verify("42")
+    replay.accept()
+    replay.server_error()
+    replay.finish()
+    assert replay.report()["active"] == 0
+    assert replay.report()["http"]["handler_errors"] == replay.report()["http"]["count"] == 1
+    with pytest.raises(AssertionError):
+        replay.verify("42")
+
+
+def test_replay_surfaces_thread_timeout_without_another_request(replay):
+    replay.release = Mock()
+    replay.release.wait.return_value = False
+    post(replay)
+    replay.release.wait.assert_called_once_with(20)
+    assert replay.first_event.is_set()
+    with pytest.raises(AssertionError):
+        replay.verify("42")
+    assert replay.report()["42"] == dict(count=1, completed=0, timeouts=1, write_errors=0,
+                                        handler_errors=0, upstream_match=True, model_match=True)
+
+
+def test_unmarked_request_cannot_unlock_sse_or_hide_write_failure(replay):
+    post(replay, prompt="hello")
+    assert not replay.first_event.is_set()
+    output = Mock()
+    output.flush.side_effect = [None, BrokenPipeError("sensitive")]
+    post(replay, output=output)
+    assert replay.first_event.is_set()
+    with pytest.raises(AssertionError) as error:
+        replay.verify("42")
+    assert "sensitive" not in str(error.value)
+    assert replay.report()["42"]["write_errors"] == 1
+    assert replay.report()["42"]["count"] == 1
+
+
+def test_timeout_with_retry_retains_exact_attribution_during_write(replay):
+    replay.release = Mock()
+    replay.release.wait.side_effect = [False, True]
+    post(replay)
+    output = Mock()
+    pending = []
+    output.write.side_effect = lambda _: pending.append(replay.report())
+    post(replay, node="B", model="sensitive", output=output)
+    assert pending[-1]["42"]["count"] == 2 and pending[-1]["active"] == 1
+    with pytest.raises(AssertionError):
+        replay.verify("42")
+    assert replay.report()["42"] == dict(count=2, completed=1, timeouts=1, write_errors=0,
+                                        handler_errors=0, upstream_match=False, model_match=False)
+    assert "sensitive" not in json.dumps(replay.report())
+
+
+def native_receipts(replay):
+    codex = replay.agent == "codex"
+    default = "gpt-6.2-astra" if codex else "claude-opus-5"
+    sequence = [["A", "model-A"], ["B", "model-B"], ["C", default]]
+    http = [dict(requested=default, received=sequence[:1], status=200),
+            dict(requested=default, received=sequence, status=503)]
+    return dict(cli_turns=replay.turns, http=http, menus=dict(ABC="model-A", BAC="model-B"),
+                selected="model-X (current)" if codex else "model-B ✔",
+                after_reorder="model-X (current)" if codex else "model-A ✔", empty_queue_hits=0)
+
+
+def native_case(tmp_path, monkeypatch, replay, *, status=None, extra="", rc=0, observed=None):
+    observed = observed or native_receipts(replay)
+    observed["unsafe"] = "sensitive"
+    stdout = ("NATIVE_STATUS=" + json.dumps(status or replay.report()) + "\n" + extra
+              + "EVIDENCE=" + json.dumps(observed) + f"\nnative route PASS {replay.agent}\n")
+    monkeypatch.setattr(acceptance.subprocess, "run", lambda cmd, **kwargs:
+                        subprocess.CompletedProcess(cmd, rc, stdout, "sensitive"))
+    return acceptance.run_case("native/" + replay.agent, tmp_path, "img", tmp_path)
+
+
+@pytest.mark.parametrize("issue", ["wrong_label", "missing_menu", "wrong_selection", "missing_after",
+                                    "queue", "false_zero", "empty_http", "empty_leg", "count", "missing_http"])
+def test_native_rejects_incomplete_menu_queue_or_http_proof(tmp_path, monkeypatch, replay, issue):
+    post(replay)
+    post(replay, "orange43", "C", "claude-haiku-4-5")
+    for _ in range(3 if issue == "count" else 4):
+        post(replay, "hello")
+    observed = native_receipts(replay)
+    if issue == "wrong_label":
+        observed["menus"]["ABC"] = "sensitive"
+    elif issue == "missing_menu":
+        del observed["menus"]
+    elif issue == "wrong_selection":
+        observed["selected"] = "sensitive"
+    elif issue == "missing_after":
+        del observed["after_reorder"]
+    elif issue in ("queue", "false_zero"):
+        observed["empty_queue_hits"] = 1 if issue == "queue" else False
+    elif issue == "empty_http":
+        observed["http"].clear()
+    elif issue == "empty_leg":
+        observed["http"][0]["received"].clear()
+    elif issue == "missing_http":
+        del observed["http"]
+    result = native_case(tmp_path, monkeypatch, replay, observed=observed)
+    assert result["status"] == "FAIL"
+    assert "sensitive" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("node,model,upstream_match,model_match", [
+    ("sensitive", "model-A", False, True),
+    ("A", "sensitive", True, False),
+])
+def test_native_mismatch_attribution(tmp_path, monkeypatch, replay, node, model, upstream_match, model_match):
+    for _ in range(4):
+        post(replay, "hello")
+    post(replay, node=node, model=model)
+    post(replay, "orange43", "C", "claude-haiku-4-5")
+    result = native_case(tmp_path, monkeypatch, replay)
+    assert result["status"] == "FAIL"
+    assert "sensitive" not in json.dumps(result)
+    assert result["native_status"]["42"]["upstream_match"] is upstream_match
+    assert result["native_status"]["42"]["model_match"] is model_match
 
 
 def test_checksum_binds_installer_name_and_bytes(tmp_path):
@@ -106,14 +251,71 @@ def test_replay_uses_only_installed_bundle_and_sibling_fixtures(tmp_path, monkey
     assert {p.name for p in staged.iterdir()} == {"replay_native_route.py", "native_sse.py"}
     assert not (tmp_path / "container").exists()
     assert not (tmp_path / "tests/fixtures").exists()
+    import runpy
+    native = runpy.run_path(str(staged / "native_sse.py"))
     for agent in ("claude", "codex"):
+        replay = native["NativeReplay"](agent)
+        for _ in range(4):
+            post(replay, "hello")
+        post(replay)
+        post(replay, "orange43", "C", "model-X" if agent == "codex" else "claude-haiku-4-5")
+        replay.verify("42")
+        replay.verify("43")
+
         def run(cmd, **kwargs):
             assert f"{tmp_path / 'bundle/container'}:/qa/container:ro" in cmd
             assert cmd[-2:] == ["tests/integration/docker/replay_native_route.py", agent]
-            turns = 'EVIDENCE={"cli_turns":[["42","A","model-A"],["43","C","model-X"]]}'
-            return subprocess.CompletedProcess(cmd, 0, f"{turns}\nnative route PASS {agent}\n", "")
+            turns = "EVIDENCE=" + json.dumps(native_receipts(replay))
+            status = "NATIVE_STATUS=" + json.dumps(replay.report())
+            return subprocess.CompletedProcess(cmd, 0, f"{status}\n{turns}\nnative route PASS {agent}\n", "")
         monkeypatch.setattr(acceptance.subprocess, "run", run)
-        assert acceptance.run_case("native/" + agent, tmp_path / "bundle", "img", tmp_path)["status"] == "PASS"
+        result = acceptance.run_case("native/" + agent, tmp_path / "bundle", "img", tmp_path)
+        assert result["status"] == "PASS"
+        assert result["observed"]["http"][1]["status"] == 503
+
+
+@pytest.mark.parametrize("fault", ["timeout", "retry", "duplicate", "write", "duplicate_status",
+                                   "duplicate_key", "malformed", "unknown", "active", "wrong_turns"])
+def test_native_rejects_incomplete_or_conflicting_receipts(tmp_path, monkeypatch, replay, fault):
+    for _ in range(4):
+        post(replay, "hello")
+    if fault in ("timeout", "retry"):
+        replay.release = Mock()
+        replay.release.wait.side_effect = [False, True]
+    output = Mock()
+    if fault == "write":
+        output.flush.side_effect = [None, BrokenPipeError("sensitive")]
+    post(replay, output=output)
+    if fault in ("retry", "duplicate"):
+        post(replay)
+    post(replay, "orange43", "C", "claude-haiku-4-5")
+    status = replay.report()
+    extra = ""
+    if fault == "duplicate_status":
+        extra = "NATIVE_STATUS=" + json.dumps(status) + "\n"
+    elif fault == "duplicate_key":
+        stdout = 'NATIVE_STATUS={"active":1,' + json.dumps(status)[1:] + '\n'
+        stdout += "EVIDENCE=" + json.dumps(native_receipts(replay)) + "\nnative route PASS claude\n"
+        monkeypatch.setattr(acceptance.subprocess, "run", lambda cmd, **kwargs:
+                            subprocess.CompletedProcess(cmd, 0, stdout, "sensitive"))
+        assert acceptance.run_case("native/claude", tmp_path, "img", tmp_path)["status"] == "FAIL"
+        return
+    elif fault == "malformed":
+        status["42"]["count"] = True
+    elif fault == "unknown":
+        status["42"]["detail"] = "sensitive"
+    elif fault == "active":
+        status["active"] = 1
+    elif fault == "wrong_turns":
+        replay.turns[-1] = replay.turns[0]
+    result = native_case(tmp_path, monkeypatch, replay, status=status, extra=extra)
+    assert result["status"] == "FAIL"
+    assert "sensitive" not in json.dumps(result)
+    if fault in ("timeout", "retry", "duplicate", "write"):
+        assert result["native_status"] == status
+        assert status["42"]["count"] == (2 if fault in ("retry", "duplicate") else 1)
+        assert status["42"]["timeouts"] == int(fault in ("timeout", "retry"))
+        assert status["42"]["write_errors"] == int(fault == "write")
 
 
 def test_cold_boot_reuses_only_private_volume_with_default_entrypoint(tmp_path, monkeypatch):
@@ -192,6 +394,13 @@ def test_preview_summary_and_index(tmp_path):
     (tmp_path / "preview5.md").write_text("<!-- acceptance\n" + json.dumps(record) + "\n-->", encoding="utf8")
     index = tmp_path / "README.md"
     index.write_text("**状态：阶段 4 · blocked**\n**最新验收** [preview.5 · BLOCKED](preview5.md)", encoding="utf8")
+    status["check"](tmp_path)
+    current = MARKER + index.read_text(encoding="utf8")
+    for number in (2, 4, 5):
+        index.write_text(current.replace("阶段 4", f"阶段 {number}"), encoding="utf8")
+        with pytest.raises(ValueError, match="preview"):
+            status["check"](tmp_path)
+    index.write_text(current.replace("阶段 4", "阶段 3"), encoding="utf8")
     status["check"](tmp_path)
     index.write_text(index.read_text(encoding="utf8").replace("BLOCKED", "ACCEPTED"), encoding="utf8")
     with pytest.raises(ValueError, match="drift"):
@@ -281,7 +490,35 @@ def test_desktop_matrix_needs_two_visible_runs_and_actual_interaction():
             merge(record, full, dom, gl)
 
 
-def test_signoff_requires_the_actual_matching_decision(tmp_path):
+MARKER = "<!-- version-cycle:phases=1-5 -->\n"
+
+
+@pytest.mark.parametrize("prefix, phases", [
+    ("", "opening planning batch preview final archive"),
+    (MARKER, "opening batch preview final archive"),
+])
+def test_plan_phase(prefix, phases):
+    import runpy
+    parse = runpy.run_path(str(HERE / "status.py"))["plan_phase"]
+    for number, expected in enumerate(phases.split(), 1):
+        assert parse(f"{prefix}**状态：阶段 {number}（说明）**") == expected
+
+
+@pytest.mark.parametrize("index", [
+    "", MARKER, MARKER + "**状态：阶段 6**", "**状态：阶段 40**",
+    MARKER * 2 + "**状态：阶段 3**", MARKER.replace("1-5", "1-6") + "**状态：阶段 3**",
+    MARKER + "\n**状态：阶段 3**", "**状态：阶段 3**\n**状态：阶段 4**",
+    MARKER + "**状态：阶段 4**", "**状态：阶段 5**",
+])
+def test_invalid_plan_without_preview(tmp_path, index):
+    import runpy
+    (tmp_path / "README.md").write_text(index, encoding="utf8")
+    with pytest.raises(ValueError, match="plan|missing preview"):
+        runpy.run_path(str(HERE / "status.py"))["check"](tmp_path)
+
+
+@pytest.mark.parametrize("marker, preview, final", [("", 4, 5), (MARKER, 3, 4)])
+def test_signoff_requires_the_actual_matching_decision(tmp_path, marker, preview, final):
     import runpy
     status = runpy.run_path(str(HERE / "status.py"))
     plan = tmp_path / "2.2.2-dev-plans"
@@ -292,7 +529,7 @@ def test_signoff_requires_the_actual_matching_decision(tmp_path):
     record.update(preview=6, version=version, release_decision="D-1", upgrade_decision="D-2", upgrade_target="X:/test", sha256=digest, image_id="sha256:"+"e"*64,
                   commit="f"*40, decision="ACCEPTED", decision_id="D-3", intervention="none")
     (plan/"preview6.md").write_text("<!-- acceptance\n"+json.dumps(record)+"\n-->", encoding="utf8")
-    (plan/"README.md").write_text("**状态：阶段 4**\n**最新验收** [preview.6 · ACCEPTED](preview6.md)",encoding="utf8")
+    (plan/"README.md").write_text(f"{marker}**状态：阶段 {preview}**\n**最新验收** [preview.6 · ACCEPTED](preview6.md)",encoding="utf8")
     prefix = (f"### D-1 · 发布\n主开发「发布」\ndecision|D-1|publish|{version}|主开发|develop|发布\n"
               f"### D-2 · 升级\n主开发「升级」\ndecision|D-2|upgrade|{version}|主开发|X:/test|升级\n")
     ok = f"### D-3 · 确认\n主开发「签收」\ndecision|D-3|accept|{version}|主开发|{digest}|签收\n"
@@ -305,7 +542,7 @@ def test_signoff_requires_the_actual_matching_decision(tmp_path):
     status["check"](plan)
 
     index = plan / "README.md"
-    index.write_text(index.read_text(encoding="utf8").replace("阶段 4", "阶段 5"), encoding="utf8")
+    index.write_text(index.read_text(encoding="utf8").replace(f"阶段 {preview}", f"阶段 {final}"), encoding="utf8")
     with pytest.raises(ValueError, match="decision ID"):
         status["check"](plan)
     record.update(close_decision="D-4", fresh="NOT RUN", waivers={"fresh": "D-5"},
@@ -387,7 +624,8 @@ def test_waivers_are_individual_and_never_replace_signoff(tmp_path):
             summarize(record, tmp_path)
 
 
-def test_close_and_batch_index(tmp_path):
+@pytest.mark.parametrize("marker, archive", [("", 6), (MARKER, 5)])
+def test_close_and_batch_index(tmp_path, marker, archive):
     import runpy
     check = runpy.run_path(str(HERE/"status.py"))["check"]
     plan = tmp_path/"1.2.3-dev-plans"
@@ -407,7 +645,7 @@ def test_close_and_batch_index(tmp_path):
     files = {
         "DECISION.md": decisions,
         "preview1.md": "<!-- acceptance\n"+json.dumps(record)+"\n-->",
-        "README.md": "**状态：阶段 6**\n**最新验收** [preview.1 · ACCEPTED](preview1.md)\n| 1 | [图](batch-1-tickets.md) |",
+        "README.md": f"{marker}**状态：阶段 {archive}**\n**最新验收** [preview.1 · ACCEPTED](preview1.md)\n| 1 | [图](batch-1-tickets.md) |",
         "batch-1-tickets.md": "# Batch",
         "final.md": f"[正式发布裁定](DECISION.md#D-5) [tag](https://github.com/Wifabric/AISC/releases/tag/v1.2.3) "
                     f"`v1.2.3` 指向 `{sha}` [sha](https://github.com/Wifabric/AISC/commit/{sha})",

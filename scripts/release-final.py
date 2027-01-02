@@ -53,9 +53,10 @@ def preflight(args, plan):
     require(args.evidence, "Need clean release gate evidence")
     release.check_evidence(args.evidence, args.commit)
     require(args.reports, "Need original preview reports")
-    require(acceptance["check"](plan, args.reports) == "ACCEPTED", "Unsigned preview")
-    require(re.search(r"^\*\*状态：阶段 5\b", (plan/"README.md").read_text(encoding="utf8"), re.M),
-            "Expected stage 5")
+    require(acceptance["check"](plan, args.reports, manifest=args.manifest,
+                                manifest_sha256=args.manifest_sha256) == "ACCEPTED", "Unsigned preview")
+    require(acceptance["plan_phase"]((plan/"README.md").read_text(encoding="utf8")) == "final",
+            "Expected final release phase")
     require(remote("v"+args.version) == (args.commit, None), "Branch or tag changed")
 
 
@@ -85,6 +86,8 @@ def main(argv=None):
     parser.add_argument("--publish", action="store_true")
     parser.add_argument("--evidence", type=Path)
     parser.add_argument("--reports", nargs="+", type=Path)
+    parser.add_argument("--manifest", type=Path, help="original preview candidate.json")
+    parser.add_argument("--manifest-sha256", help="independent Actions digest of the preview manifest")
     args = parser.parse_args(argv)
     require(re.fullmatch(r"\d+\.\d+\.\d+", args.version) and re.fullmatch("[a-f0-9]{40}", args.commit),
             "Expected final version and full SHA")

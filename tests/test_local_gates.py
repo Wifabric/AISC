@@ -19,7 +19,7 @@ def repo(tmp_path):
     for directory in ("scripts", "tools", "src", "tests", "container", "workbench/src-tauri",
                       "docs/plans/1.2.3-dev-plans", "bin", ".venv/bin"):
         (tmp_path / directory).mkdir(parents=True)
-    for script in ("local-gates.sh", "setup-subagent-worktree.sh", "gate-scope.sh"):
+    for script in ("local-gates.sh", "setup-subagent-worktree.sh", "gate-scope.sh", "plan-phase.py"):
         shutil.copy(ROOT / "scripts" / script, tmp_path / "scripts")
     for script in ("scripts/check-plan-consistency.sh", "scripts/check-release-deps.sh",
                    "tools/vendor-verify.sh", "bin/npx", ".venv/bin/python"):
@@ -37,7 +37,7 @@ def repo(tmp_path):
 
 def run(root, *args, script="local-gates.sh"):
     for command in ("bash", "dirname", "basename", "git", "sed", "grep", "mktemp",
-                    "rm", "tail", "cat", "sort", "tr", "uname"):
+                    "rm", "tail", "cat", "sort", "tr", "uname", "python3"):
         dest = root / "bin" / command
         if not dest.exists():
             dest.symlink_to(shutil.which(command))
@@ -81,6 +81,12 @@ def test_scope_no_change_and_missing_baseline(repo, tmp_path):
 
 def test_setup_checks_tip_before_linking(repo, tmp_path):
     script = "setup-subagent-worktree.sh"
+    assert run(tmp_path, "--check-only", script=script).returncode == 0
+    plan = tmp_path / "docs/plans/1.2.3-dev-plans/README.md"
+    marker = "<!-- version-cycle:phases=1-5 -->\n"
+    plan.write_text(marker + "**状态：阶段 6**\n", encoding="utf8")
+    assert run(tmp_path, "--check-only", script=script).returncode != 0
+    plan.write_text(marker + "**状态：阶段 2**\n", encoding="utf8")
     assert run(tmp_path, "--check-only", script=script).returncode == 0
     repo("tag", "1.2.3-tag-integration")
     assert run(tmp_path, "--check-only", "1.2.3-tag-integration", script=script).returncode != 0

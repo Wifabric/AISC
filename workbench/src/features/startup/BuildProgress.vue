@@ -7,13 +7,15 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRuntimeStore } from "../../stores/runtime";
+import type { BuildFailure } from "../../types";
 
 const { t } = useI18n();
 const props = defineProps<{ model?: Pick<ReturnType<typeof useRuntimeStore>,
   "buildStatus" | "buildTag" | "buildLog" | "buildLogPath" | "buildProgress" |
   "buildStartedAt" | "buildDurationMs" | "buildWarnings" | "buildError" |
   "dockerStarting" | "startBuild" | "cancelBuild" | "backToSummaryFromBuild" |
-  "revealBuildLog" | "startDockerAndRepreflight">; backLabel?: string; retryLabel?: string }>();
+  "revealBuildLog" | "startDockerAndRepreflight">; backLabel?: string; retryLabel?: string;
+  failure?: BuildFailure | null }>();
 const store = props.model ?? useRuntimeStore();
 const logEl = ref<HTMLPreElement | null>(null);
 const elapsedMs = ref(0);
@@ -129,10 +131,21 @@ watch(
     <!-- S8b: degraded-but-continuing notices (e.g. offline unpinned build). -->
     <p v-for="w in new Set(store.buildWarnings)" :key="w" class="warn" role="status">{{ w }}</p>
 
-    <p v-if="store.buildError" class="err">{{ store.buildError.message }}</p>
+    <p v-if="store.buildStatus === 'failed'" role="alert">
+      {{ failure ? t(`build.failure.${failure.status}`) : t("build.programKept") }}
+    </p>
+    <p v-if="store.buildError && !failure" class="err">{{ store.buildError.message }}</p>
+    <p v-if="failure?.preparation" class="err">{{ t("build.failure.prepare") }}</p>
+    <p v-if="failure && store.buildError?.cleanup_tag" class="err" role="alert">
+      {{ t("build.failure.cleanup", { tag: store.buildError.cleanup_tag }) }}
+    </p>
     <!-- S8b: the failure's real diagnosis (backend detail, e.g. the cc-switch
          network guidance) — never only the generic headline. -->
-    <p v-if="store.buildError?.technical_detail" class="err detail">{{ store.buildError.technical_detail }}</p>
+    <details v-if="failure && store.buildError?.technical_detail">
+      <summary>{{ t("build.failure.details") }}</summary>
+      <p class="err detail">{{ store.buildError.technical_detail }}</p>
+    </details>
+    <p v-else-if="!failure && store.buildError?.technical_detail" class="err detail">{{ store.buildError.technical_detail }}</p>
     <p v-if="dockerError" class="err">{{ t("build.dockerError") }}</p>
 
     <div class="actions">

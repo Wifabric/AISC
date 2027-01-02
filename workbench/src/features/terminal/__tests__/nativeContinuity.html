@@ -1,0 +1,108 @@
+<!doctype html>
+<meta charset="UTF-8">
+<div id="app" style="width:1300px;height:960px"></div>
+<script type="module">
+import { createApp, h } from "vue";
+import { createPinia } from "pinia";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { i18n } from "../../../i18n";
+import { useSettingsStore } from "../../../stores/settings";
+import { useRuntimeStore } from "../../../stores/runtime";
+import { useWorkspacesStore } from "../../../stores/workspaces";
+import "../../../styles.css";
+import TabBar from "../../workspace/TabBar.vue";
+import PaneTree from "../PaneTree.vue";
+import CcSwitchUiTab from "../../ccswitch/CcSwitchUiTab.vue";
+
+const channels = new Map();
+window.dialogs = [];
+window.opens = [];
+window.writes = [];
+window.pastes = 0;
+window.deliver = ({sid, event}) => channels.get(sid).onmessage(event);
+mockWindows("main");
+mockIPC(async (cmd, args) => {
+  if (cmd === "plugin:clipboard-manager|read_text") {
+    window.pastes++;
+    return "tangerine88";
+  }
+  if (cmd === "load_history") return {schema_version:1, revision:0, workspaces:[]};
+  if (cmd === "get_provider_status") return {auth_status:"configured"};
+  if (cmd === "conversation_list") return {conversations:[]};
+  if (cmd === "plugin:dialog|message") {
+    window.dialogs.push(args.message);
+    return "Ok";
+  }
+  if (cmd === "cc_switch_switch") window.writes.push([args.agent,args.providerId]);
+  if (cmd === "open_session") {
+    window.opens.push(args.sessionId);
+    if (window.failOnce && args.resumeConversationId === window.failOnce) {
+      window.failOnce = null;
+      throw new Error("fixture resume refused");
+    }
+    if (window.exitOnce && args.resumeConversationId === window.exitOnce) {
+      window.exitOnce = null;
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+      args.onEvent.onmessage({type:"output", bytes:btoa("FIXTURE EXIT\r\n")});
+      args.onEvent.onmessage({type:"exit", reason:"process_exit", exitCode:7});
+      return;
+    }
+    channels.set(args.sessionId, args.onEvent);
+    const {onEvent, ...payload} = args;
+    return window.request(cmd, payload);
+  }
+  if (["write_session", "resize_session", "live_session_conversations", "cc_switch_providers",
+       "cc_switch_switch", "close_session", "conversation_preflight", "cc_switch_routing"].includes(cmd))
+    return window.request(cmd, args);
+});
+const app = createApp({
+  render: () => [
+    h(TabBar),
+    ...runtime.tabs.map(tab => h("div", {
+      key:tab.tabId, "data-tab":tab.tabId,
+      style:{height:"490px", display:tab.tabId === runtime.activeTabId ? "block" : "none"},
+    }, [h(PaneTree, { tabId:tab.tabId, tree:tab.tree })])),
+    h("div", {style:{height:"410px"}}, [h(CcSwitchUiTab)]),
+  ],
+});
+app.use(createPinia()).use(i18n);
+i18n.global.locale.value = "en-US";
+const ws = useWorkspacesStore();
+const runtime = useRuntimeStore();
+useSettingsStore().doc = { ui:{default_tab_agent:"bash"}, terminal: {
+  renderer:"default", scrollback:1000, font_size:14, font_family:"monospace",
+  line_height:1, letter_spacing:0, smooth_scroll_duration:0,
+} };
+async function launch(name) {
+  const instance = ws.launcher;
+  instance.workspace.value = "/" + name;
+  instance.runtimeId.value = await window.request("runtime",{workspace:instance.workspace.value});
+  await instance.initTabs([]);
+  instance.runtimeState.value = "running";
+  return instance;
+}
+const other = await launch("other");
+const ids = window.ids = {};
+function add(name, agent) {
+  const tabId = runtime.createTab(agent);
+  ids[name] = {tabId, paneId:tabId};
+}
+add("peerClaude","claude");
+add("peerCodex","codex");
+const main = await launch("main");
+add("claude","claude");
+await runtime.waitForTabSession(ids.claude.tabId);
+ids.bash = {tabId:ids.claude.tabId, paneId:runtime.splitTabPane(ids.claude.tabId, "horizontal", "bash")};
+add("codex","codex");
+add("second","claude");
+add("retained","claude");
+runtime.activateTab(ids.claude.tabId);
+window.activate = name => ws.activate(name === "main" ? main.id : other.id);
+window.pane = name => {
+  const {tabId,paneId} = ids[name];
+  const owner = name.startsWith("peer") ? other : main;
+  return owner.tabs.value.find(t => t.tabId === tabId)?.panes[paneId];
+};
+window.reconnect = () => runtime.switchAgentConnection("claude", async () => true);
+app.mount("#app");
+</script>

@@ -87,3 +87,26 @@ class ApplogTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_nsis_preflight_never_creates_or_changes_default_user_log(tmp_path):
+    import subprocess
+    import sys
+
+    env = dict(os.environ, LOCALAPPDATA=str(tmp_path), XDG_DATA_HOME=str(tmp_path))
+    env.pop("AISC_DATA_ROOT", None)
+    log = log_file_path(env=env)
+    assert log.is_relative_to(tmp_path)
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text('{"candidate":{"codex.tgz":"abc"},"history":{}}')
+    install = tmp_path / "install"
+    install.mkdir()
+    argv = [sys.executable, "-m", "aisc", "maintenance", "upgrade-preflight",
+            "--manifest", manifest, "--report", tmp_path / "report.json", "--install-dir", install]
+    subprocess.run(argv, env=env, check=True)
+    assert not log.parent.parent.exists()
+    log.parent.mkdir(parents=True)
+    log.write_bytes(b"original")
+    (install / "aisc.exe").touch()
+    assert subprocess.run(argv, env=env).returncode == 1
+    assert log.read_bytes() == b"original"

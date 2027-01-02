@@ -16,10 +16,10 @@ Detection (all paths in-container, resolved from /run/aisc/runtime-context.json)
   - Claude: route from the live settings.json env ANTHROPIC_BASE_URL (cc-switch
     rewrites it to its localhost proxy when the proxy is enabled); auth from a
     real API key in the DB provider's settings_config.env or settings.json env
-    (the "PROXY_MANAGED" placeholder is NOT a key) or a .credentials.json file.
+    (a relay requires a single unambiguous row key), or native credentials for official.
   - Codex: route from the DB provider's settings_config.config TOML
     [model_providers.*].base_url (absent => official-direct); auth from a TOML
-    api_key, an auth.json file (codex login), or OPENAI_API_KEY in the env.
+    api_key on that same provider. Only official uses auth.json or OPENAI_API_KEY.
 
 Never emits key/token/cookie values -- only booleans and metadata.
 """
@@ -32,9 +32,12 @@ import json
 import os
 import sqlite3
 import sys
-import tomllib
+from pathlib import Path
 from urllib.parse import urlparse
 from typing import Any, Dict, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from provider_credentials import claude_key, codex_fields, official_codex_row
 
 CONTEXT_PATH = "/run/aisc/runtime-context.json"
 
@@ -113,16 +116,6 @@ def _parse_json_settings(sc_str: str) -> Dict[str, Any]:
         return {}
 
 
-def _parse_toml(text: str) -> Dict[str, Any]:
-    if not text:
-        return {}
-    try:
-        data = tomllib.loads(text)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
 def _real_token(value: Optional[str]) -> bool:
     return bool(value) and value not in PLACEHOLDER_TOKENS
 
@@ -147,7 +140,7 @@ def _inspect_claude(ctx: Dict[str, Any], cc_dir: str) -> Dict[str, Any]:
     sc = _parse_json_settings(row["settings_config"]) if row else {}
     db_env = sc.get("env")
     db_env = db_env if isinstance(db_env, dict) else {}
-    db_key = db_env.get("ANTHROPIC_API_KEY") or db_env.get("ANTHROPIC_AUTH_TOKEN")
+    db_key = claude_key(db_env)
 
     claude_dir = ctx.get("claude_config_dir", "")
     live_env = _read_json_file(os.path.join(claude_dir, "settings.json")).get("env")
@@ -161,7 +154,9 @@ def _inspect_claude(ctx: Dict[str, Any], cc_dir: str) -> Dict[str, Any]:
     route = _route_from_host(host)
 
     real_key = _real_token(db_key) or _real_token(live_key)
-    if real_key or oauth:
+    if route != "official-direct" and row and db_env.get("ANTHROPIC_BASE_URL"):
+        auth = "configured" if db_key else "not_configured"
+    elif real_key or oauth:
         auth = "configured"
     elif route == "official-direct":
         auth = "login_required"
@@ -182,57 +177,31 @@ def _inspect_claude(ctx: Dict[str, Any], cc_dir: str) -> Dict[str, Any]:
 
 def _inspect_codex(ctx: Dict[str, Any], cc_dir: str) -> Dict[str, Any]:
     row = _current_provider(os.path.join(cc_dir, "cc-switch.db"), AGENT_CODEX)
-    sc = _parse_json_settings(row["settings_config"]) if row else {}
-    toml = _parse_toml(sc.get("config", ""))
-
-    db_base = ""
-    toml_api_key = ""
-    mps = toml.get("model_providers")
-    mps = mps if isinstance(mps, dict) else {}
-    active = toml.get("model_provider")  # the active provider id
-    active_mp = mps.get(active) if active else None
-    if isinstance(active_mp, dict):
-        db_base = active_mp.get("base_url", "")
-        if active_mp.get("api_key"):
-            toml_api_key = active_mp["api_key"]
-    else:
-        # No model_provider selector (or mismatched): fall back to scanning.
-        for _mp in mps.values():
-            if isinstance(_mp, dict):
-                db_base = db_base or _mp.get("base_url", "")
-                if _mp.get("api_key"):
-                    toml_api_key = _mp["api_key"]
+    try:
+        settings = json.loads(row["settings_config"]) if row else {}
+    except (TypeError, ValueError):
+        settings = None
+    sc = settings if isinstance(settings, dict) else {}
+    fields = codex_fields(sc, row["id"] if row else "")
+    db_base = fields["base_url"]
+    toml_api_key = fields["api_key"]
 
     codex_dir = ctx.get("codex_config_dir", "")
-    # A genuine ChatGPT login rides auth.tokens (a bare OPENAI_API_KEY is
-    # API-key auth — under a third-party route that's the provider's key and
-    # counts; under official-direct it is a leftover from a provider row /
-    # our placeholder and must NOT silence the guide, or codex skips the
-    # 未配置/登录 guide and opens into a broken official session (user
-    # report 2026-08-21: claude 被拦截而 codex 不拦截).
-    live_auth = _read_json_file(os.path.join(codex_dir, "auth.json"))
-    oauth_login = bool(isinstance(live_auth.get("tokens"), dict)
-                      and live_auth["tokens"])
-    live_key = _real_token(str(live_auth.get("OPENAI_API_KEY") or ""))
-    openai_env = bool(os.environ.get("OPENAI_API_KEY"))
-    sc_auth = sc.get("auth")
-    sc_auth = sc_auth if isinstance(sc_auth, dict) else {}
-    sc_oauth = bool(isinstance(sc_auth.get("tokens"), dict)
-                    and sc_auth["tokens"])
-    sc_key = _real_token(str(sc_auth.get("OPENAI_API_KEY") or ""))
-
     route = _route_from_host(_host(db_base))
-
+    if row and not db_base and not official_codex_row({
+        "id": row["id"], "settings": sc, "invalid_settings": not isinstance(settings, dict),
+    }):
+        route = "cc-switch-proxy"  # unresolved relay, never infer the native account
     if route == "official-direct":
-        # Only a real ChatGPT login (or an explicitly user-set env key)
-        # authenticates against api.openai.com; anything else → the guide.
-        configured = oauth_login or sc_oauth or openai_env
+        # Only the official view consults the native login and inherited key.
+        live_auth = _read_json_file(os.path.join(codex_dir, "auth.json"))
+        oauth_login = bool(isinstance(live_auth.get("tokens"), dict) and live_auth["tokens"])
+        configured = oauth_login or os.environ.get("OPENAI_API_KEY")
         auth = "configured" if configured else "login_required"
-    elif (toml_api_key and _real_token(toml_api_key)) or live_key \
-            or oauth_login or openai_env or sc_key or sc_oauth:
-        auth = "configured"
     else:
-        auth = "not_configured"
+        # A native login or a key copied into live auth by an earlier version
+        # cannot establish ownership of this provider's credential.
+        auth = "configured" if isinstance(toml_api_key, str) and _real_token(toml_api_key) else "not_configured"
 
     return {
         "provider_id": row["id"] if row else "codex-official",

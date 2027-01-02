@@ -80,6 +80,90 @@ def cold_case(node, image, cmd, name):
     return result
 
 
+def _unique_fields(items):
+    data = dict(items)
+    if len(data) != len(items):
+        raise ValueError("duplicate field")
+    return data
+
+
+def _native_record(stdout, prefix):
+    lines = [line[len(prefix):] for line in stdout.splitlines() if line.startswith(prefix)]
+    if len(lines) == 1:
+        try:
+            data = json.loads(lines[0], object_pairs_hook=_unique_fields)
+            if type(data) is dict:
+                return data
+        except (ValueError, RecursionError):
+            pass
+    return None
+
+
+def _native_status(stdout):
+    status = _native_record(stdout, "NATIVE_STATUS=")
+    counts = {"count", "completed", "timeouts", "write_errors", "handler_errors"}
+    if not status or set(status) != {"42", "43", "http", "active"}:
+        return None
+    if type(status["active"]) is not int or status["active"] < 0:
+        return None
+    outstanding = 0
+    for marker in ("42", "43", "http"):
+        row = status[marker]
+        flags = set() if marker == "http" else {"upstream_match", "model_match"}
+        if (type(row) is not dict or set(row) != counts | flags
+                or any(type(row[k]) is not int or row[k] < 0 for k in counts)
+                or any(type(row[k]) is not bool for k in flags)):
+            return None
+        pending = row["count"] - sum(row[k] for k in counts - {"count"})
+        if pending < 0:
+            return None
+        outstanding += pending
+    return status if outstanding <= status["active"] else None
+
+
+def _native_evidence(agent, stdout, result):
+    status = _native_status(stdout)
+    if not status:
+        return False
+    result["native_status"] = status
+    if status["active"] or status["http"]["count"] != status["http"]["completed"]:
+        return False
+    for marker in ("42", "43"):
+        row = status[marker]
+        if not (row["count"] == row["completed"] == 1 and row["upstream_match"] and row["model_match"]):
+            return False
+    data = _native_record(stdout, "EVIDENCE=")
+    codex = agent == "codex"
+    turns = [["42", "A", "model-A"], ["43", "C", "model-X" if codex else "claude-haiku-4-5"]]
+    if not data or data.get("cli_turns") != turns:
+        return False
+    # Only the fixture's known menu labels and HTTP tuples may enter a report.
+    observed = dict(cli_turns=turns, menus={"ABC": "model-A", "BAC": "model-B"},
+                    selected="model-X (current)" if codex else "model-B ✔",
+                    after_reorder="model-X (current)" if codex else "model-A ✔", empty_queue_hits=0)
+    if type(data.get("empty_queue_hits")) is not int or any(data.get(k) != v for k, v in observed.items()):
+        return False
+    default = "gpt-6.2-astra" if codex else "claude-opus-5"
+    http = data.get("http")
+    if not isinstance(http, list) or not http:
+        return False
+    chain = [["A", "model-A"], ["B", "model-B"], ["C", default]]
+    for item in http:
+        if (type(item) is not dict or set(item) != {"requested", "received", "status"}
+                or item["requested"] not in (default, "model-A")
+                or type(item["status"]) is not int or item["status"] not in (200, 503)
+                or item["received"] not in (chain[:1], chain[1:2], chain[2:], chain[:2], chain)
+                or (item["status"] == 503 and item["received"] != chain)):
+            return False
+    # Other CLI probes can add unmarked traffic; every receipt must still
+    # have at least one corresponding completion per upstream it reached.
+    if sum(len(item["received"]) for item in http) > status["http"]["completed"]:
+        return False
+    observed["http"] = http
+    result["observed"] = observed
+    return True
+
+
 def run_case(node, bundle, image, directory):
     name = "preview-qa-" + uuid.uuid4().hex
     cmd = ["docker", "run", "--rm", "--network", "none", "--pull=never", "--name", name,
@@ -104,16 +188,17 @@ def run_case(node, bundle, image, directory):
         proc = subprocess.run(cmd, capture_output=True, timeout=690, text=True, encoding="utf-8", errors="replace")
         passed = proc.returncode == 0 and re.search(success, proc.stdout, re.M)
         result = {"case": node, "status": "PASS" if passed else "FAIL"}
-        duration = re.search(r"([0-9.]+)s call\s+", proc.stdout)
+        duration = None if node.startswith("native/") else re.search(r"([0-9.]+)s call\s+", proc.stdout)
         if duration:
             result["call_seconds"] = float(duration[1])
-        for line in proc.stdout.splitlines():
-            if line.startswith("EVIDENCE="):
-                result["observed"] = json.loads(line.split("=", 1)[1])
-        if node.startswith("native/") and len(result.get("observed", {}).get("cli_turns", [])) != 2:
-            passed = False
-            result["status"] = "FAIL"
+        if node.startswith("native/"):
+            passed = _native_evidence(agent, proc.stdout, result) and passed
+        else:
+            for line in proc.stdout.splitlines():
+                if line.startswith("EVIDENCE="):
+                    result["observed"] = json.loads(line.split("=", 1)[1])
         if not passed:
+            result["status"] = "FAIL"
             result["exit_code"] = proc.returncode
             result["error"] = "missing evidence, missing success marker or nonzero exit"
     except subprocess.TimeoutExpired:
@@ -123,11 +208,26 @@ def run_case(node, bundle, image, directory):
     return result
 
 
+def internal_identity(installer, manifest):
+    version = manifest.get("workbench_version", "")
+    if not re.fullmatch(r"\d+\.\d+\.\d+-internal\.[1-9]\d*", version):
+        return None
+    with installer.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if (installer.name != manifest["installer"] or digest != manifest["installer_sha256"]
+            or not re.fullmatch("[a-f0-9]{40}", manifest["commit"])):
+        raise ValueError("invalid internal installer")
+    return {"version": version, "sha256": digest}
+
+
 def candidate_commit(installer, identity):
     path = installer.parent / "candidate.json"
     if not path.exists():
         return None
     manifest = json.loads(path.read_text(encoding="utf8"))
+    internal = internal_identity(installer, manifest)
+    if internal and all(identity[k] == v for k, v in internal.items()):
+        return manifest["commit"]
     if (not re.fullmatch("[a-f0-9]{40}", manifest["commit"])
             or any(manifest.get(k) != identity[k] for k in ("version", "sha256"))):
         raise ValueError("wrong candidate manifest")
@@ -137,6 +237,11 @@ def candidate_commit(installer, identity):
 
 
 def installer_info(installer):
+    manifest = installer.parent / "candidate.json"
+    if manifest.exists():
+        internal = internal_identity(installer, json.loads(manifest.read_bytes()))
+        if internal:
+            return internal
     match = re.fullmatch(r"AISC-Workbench-(\d+\.\d+\.\d+(?:-[\w.-]+)?)-setup\.exe", installer.name)
     if not match:
         raise ValueError("unexpected installer name")

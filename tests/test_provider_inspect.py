@@ -90,6 +90,15 @@ class TestClaude(unittest.TestCase):
         assert out["auth_status"] == "configured"
         assert "sk-real-secret" not in json.dumps(out)  # secret never emitted
 
+    def test_official_login_does_not_authorize_an_ambiguous_claude_relay(self):
+        _make_db(self.lay.cc, [("legacy", "claude", "Legacy", True, {"env": {
+            "ANTHROPIC_BASE_URL": "https://third.invalid",
+            "ANTHROPIC_AUTH_TOKEN": "fixture-first", "ANTHROPIC_API_KEY": "fixture-other",
+        }})])
+        _write_json(os.path.join(self.lay.claude, ".credentials.json"),
+                    {"claudeAiOauth": {"accessToken": "fixture-native"}})
+        assert inspector.inspect("claude", self.lay.ctx())["auth_status"] == "not_configured"
+
     def test_official_no_auth_is_login_required(self):
         _make_db(self.lay.cc, [("claude-official", "claude", "Claude Official", True, {"env": {}})])
         _write_json(os.path.join(self.lay.claude, "settings.json"),
@@ -146,6 +155,20 @@ class TestCodex(unittest.TestCase):
         'base_url = "https://api.deepseek.com/v1"\n'
     )
 
+    def test_invalid_default_cannot_inherit_codex_login(self):
+        _make_db(self.lay.cc, [("default", "codex", "default", True, "broken")])
+        _write_json(os.path.join(self.lay.codex, "auth.json"), {"tokens": {"id_token": "fixture"}})
+        for raw in ('{', '', '{"config":false}', '{"config":null}', '{"config":[]}', '{"auth":false}'):
+            with self.subTest(raw=raw):
+                with sqlite3.connect(os.path.join(self.lay.cc, "cc-switch.db")) as db:
+                    db.execute("UPDATE providers SET settings_config=?", (raw,))
+                assert inspector.inspect("codex", self.lay.ctx())["auth_status"] == "not_configured"
+
+    def test_codex_refresh_ignores_stale_database_tokens(self):
+        _make_db(self.lay.cc, [("codex-official", "codex", "OpenAI Official", True,
+                               {"auth": {"tokens": {"id_token": "fixture"}}, "config": ""})])
+        assert inspector.inspect("codex", self.lay.ctx())["auth_status"] == "login_required"
+
     def test_fresh_official_no_auth_is_login_required(self):
         _make_db(self.lay.cc, [("codex-official", "codex", "OpenAI Official", True,
                                 {"auth": {}, "config": ""})])
@@ -198,9 +221,15 @@ class TestCodex(unittest.TestCase):
         out = inspector.inspect("codex", self.lay.ctx())
         assert out["auth_status"] == "login_required"
 
-    def test_proxy_route_with_live_auth_key_is_configured(self):
-        # Under a third-party route the bare key IS the provider's key —
-        # configured stays true (regression guard for the report fix).
+    def test_official_login_does_not_authorize_a_keyless_proxy(self):
+        _make_db(self.lay.cc, [
+            ("relay", "codex", "Relay", True, {"config": self._DEEPSEEK_TOML}),
+        ])
+        _write_json(os.path.join(self.lay.codex, "auth.json"),
+                    {"tokens": {"access_token": "fixture-official"}})
+        assert inspector.inspect("codex", self.lay.ctx())["auth_status"] == "not_configured"
+
+    def test_proxy_cannot_borrow_an_unattributed_native_key(self):
         _make_db(self.lay.cc, [
             ("codex-official", "codex", "OpenAI Official", False,
              {"auth": {}, "config": ""}),
@@ -210,7 +239,7 @@ class TestCodex(unittest.TestCase):
                     {"OPENAI_API_KEY": "sk-provider-key-9988"})
         out = inspector.inspect("codex", self.lay.ctx())
         assert out["route_mode"] == "cc-switch-proxy"
-        assert out["auth_status"] == "configured"
+        assert out["auth_status"] == "not_configured"
 
     def test_no_current_row_falls_back_to_codex_official(self):
         _make_db(self.lay.cc, [("deepseek", "codex", "DeepSeek", False,
