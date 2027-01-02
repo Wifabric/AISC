@@ -204,3 +204,13 @@ mod tests {
 
 #[cfg(all(windows, test))]
 mod managed;
+
+#[cfg(all(windows, test))]
+pub(crate) async fn observe_scope_image(proxy: &HostProxy, blocked: bool) {
+    let image = read_image(proxy, "http://images.example/image.gif").await;
+    if blocked {
+        assert_eq!(image.unwrap_err(), BLOCKED);
+    } else {
+        assert_eq!(image.unwrap(), "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==");
+    }
+}

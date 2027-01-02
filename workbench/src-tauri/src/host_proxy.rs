@@ -493,3 +493,6 @@ pub(crate) mod recovery;
 
 #[cfg(windows)]
 pub(crate) mod private;
+
+#[cfg(all(windows, test))]
+mod scope;

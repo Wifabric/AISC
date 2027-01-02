@@ -1981,3 +1981,25 @@ mod tests {
         assert!(version_gt("2.1.13-preview.1", "2.1.12"));
     }
 }
+
+#[cfg(all(windows, test))]
+pub(crate) async fn observe_scope_update(proxy: &HostProxy, root: &str, blocked: bool) {
+    let update = check_update(proxy, "1.0.0".into(), None, UpdateEndpoints {
+        atom: &format!("{root}/atom"),
+        api: &format!("{root}/api"),
+        raw: root,
+    }).await;
+    let download = fetch_update(proxy, &format!("{root}/setup"), &format!("{root}/sha")).await;
+    if blocked {
+        assert!(update.is_err() && download.is_err());
+    } else {
+        let info = update.unwrap();
+        assert_eq!(info.latest.as_deref(), Some("2.0.0"));
+        assert_eq!(info.cli_latest.as_deref(), Some("0.4.0"));
+        let (response, expected) = download.unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("fixture.bin");
+        stage_update_response(response, &dest, &expected, None, |_| {}).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"package");
+    }
+}
