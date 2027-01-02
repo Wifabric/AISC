@@ -42,7 +42,22 @@ pwsh -NoProfile -File scripts/agent-gates.ps1 -Scoped -Base 30d9d2e3
 
 ~~~powershell
 $env:AISC_TEST_OFFLINE_GUEST='b3-proxy-001'
-./t13.exe --ignored --exact host_proxy::recovery::guest::guest_restart --nocapture
+./t13b.exe --ignored --exact host_proxy::recovery::guest::guest_restart --nocapture
 ~~~
 
 预期未确认时原通道正常，确认关闭后再启动保持禁用，手动启用后重新授权，完全退出再启动按偏好重新授权。三轮 TCP、UDP、DNS、IPv6 各实收一次，额外为零。两次中断均验证原 shell 存活、受控业务和直连绕行失败、端口释放。同一容器内两次更换合成密钥，最后核对测试容器、目录和核心清理。启动测试在同一测试进程内重新构造应用管理器。
+
+## 来宾实测和范围门禁
+
+主实施者使用上表 t13b.exe 和传输包 SHA256 aa206f63650165c00e934a6f50341dfaaafd4f070730c015d9f4ed74a2ce7520，核对构建上下文一致后复用 T12 镜像 SHA256 13f8ad6388534e24da57dbd7edd367882a31eaaaabfbf3dea19ca77fc67d4c12。首次运行 **PASS**，99.91 秒，退出 0。
+
+| 观察点 | 结果 |
+|---|---|
+| 影响列表与取消 | 一个关联项，未确认时原授权保持，四类请求各送达 1 次 |
+| 主动关闭与关闭偏好重启 | 业务和直连绕行均失败，原 shell 可用，重启保持禁用。手动启用后原容器换密钥，四类请求各送达 1 次 |
+| 完全退出与启用偏好重启 | 中断期间业务和直连绕行均失败，原 shell 可用。重启后复核同一容器并换密钥，四类请求各送达 1 次 |
+| 交付与清理 | 私有交付通过，重新授权合计 2 次，额外送达 0 次。原 shell 一致，TCP、UDP 端口释放，夹具已清理，容器和核心进程均为 0 |
+
+实现提交 73d3b618。以 30d9d2e3 为基点，固定快照范围门禁 629737522421 **PASS**，用时 439.03 秒。Python 2794 项及 310 个子测试通过、76 跳过、2 预期失败。Rust 466 通过、22 忽略。Vitest 1170 通过、4 跳过。vue-tsc、计划与本地链接检查通过，保留已有 i18n 孤立键提示。
+
+本轮核实了受管出口句柄的恢复与失效。没有对 Workbench 实际外部请求、其他独立应用及可见标签作安装版判定。取消动作由设置页测试核对，来宾从宿主管理器核查未确认时原通道送达。
