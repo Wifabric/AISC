@@ -1,8 +1,8 @@
-# b3 · 开批核对完成
+# b3 · S3 工单草案待确认
 
 2027-01-02 · [U-116](DECISION.md#u-116--batch-3-开批指令与单项记录) 记录主开发开批指令。按 [07、08 清单](batches/b3/INTAKE.md)和[独立步骤](batches/b3/steps.txt)核对逐项答复。首次检查停在 07。D-209 两项豁免及纳入已逐条核对，U-116 解决。D-210 的 `b3 plan 07 08` 裁定校验通过，D-211 已选 Matt。尚未授权实施。
 
-[D-212](DECISION.md#d-212--batch-3-测试入口和验收分层) 两组测试入口已确认。[SPEC 草案](batches/b3/SPEC.md)待主开发确认，尚未发布或拆单。[U-117](DECISION.md#u-117--宿主转发能力及网络选择契约) 为 08 共享契约待裁项。开发侧代理 P01–P06 与 Preview V07 均未执行。
+[D-212](DECISION.md#d-212--batch-3-测试入口和验收分层) 确认两组测试入口。[D-213](DECISION.md#d-213--batch-3-规格和宿主转发共享契约) 已确认 [SPEC](batches/b3/SPEC.md) 和 U-117。已发布并回读[父规格 #194](https://github.com/Wifabric/AISC/issues/194)。当前等待核对[16 张子工单草案](batches/b3/TICKETS.md)、20 条直接依赖与验收安排。无前置工单为 T01、T02，未发布子工单，未派工。开发侧代理 P01–P06 与 Preview V07 均未执行。
 
 ## b2 · 已结批
 

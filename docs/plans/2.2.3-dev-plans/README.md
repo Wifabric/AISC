@@ -1,9 +1,9 @@
 # Workbench 2.2.3 · 宿主代理与运行可靠性
 
 <!-- version-cycle:phases=1-5 -->
-**状态：阶段 2（Batch 2 已按 D-205 签收，[复盘](batches/b2/retro.md)及[整改合入核验](batches/b2/merge.md)完成，已结批。[Batch 3 宿主代理与通道](batches/b3/INTAKE.md#开批清单) 已按 D-210 正式开批，D-211 选择 Matt 标准流程，S2 [SPEC 草案](batches/b3/SPEC.md)待确认。Batch 1 incomplete，D-189、U-112 延期未签收）**
+**状态：阶段 2（Batch 2 已按 D-205 签收，[复盘](batches/b2/retro.md)及[整改合入核验](batches/b2/merge.md)完成，已结批。[Batch 3 宿主代理与通道](batches/b3/INTAKE.md#开批清单) 已按 D-210 正式开批，D-211 选择 Matt 标准流程，D-213 确认 [SPEC](batches/b3/SPEC.md) 和 U-117，[父规格 #194](https://github.com/Wifabric/AISC/issues/194) 已发布，S3 [16 张工单及依赖](batches/b3/TICKETS.md)待确认。Batch 1 incomplete，D-189、U-112 延期未签收）**
 
-[Batch 3 范围和依赖](batches/b3/INTAKE.md) · [步骤记录](batches/b3/steps.txt) · [测试入口与分层](DECISION.md#d-212--batch-3-测试入口和验收分层) · [共享契约建议 U-117](DECISION.md#u-117--宿主转发能力及网络选择契约) · [Preview V07 手测草案](HANDTEST.md#batch-3-宿主代理与通道手测草案)。完整安装版与主开发手测集中到 Preview。
+[Batch 3 范围和依赖](batches/b3/INTAKE.md) · [步骤记录](batches/b3/steps.txt) · [测试入口与分层](DECISION.md#d-212--batch-3-测试入口和验收分层) · [共享契约 U-117 已确认](DECISION.md#d-213--batch-3-规格和宿主转发共享契约) · [Preview V07 手测草案](HANDTEST.md#batch-3-宿主代理与通道手测草案)。完整安装版与主开发手测集中到 Preview。
 
 [Batch 2 范围与依赖](batches/b2/INTAKE.md) · [04a 诊断](batches/b2/04a.md) · [04b、05a 诊断](batches/b2/diagnosis.md) · [开批清单](batches/b2/INTAKE.md#开批清单) · [正式开批](DECISION.md#L680) · [确认规格](batches/b2/SPEC.md) · [GitHub #176](https://github.com/Wifabric/AISC/issues/176) · [工单与依赖](batches/b2/TICKETS.md) · [Preview 手测草案](HANDTEST.md#batch-2-运行可靠性手测草案) · [独立步骤](batches/b2/steps.txt)。按 [D-190](DECISION.md#L631) 将完整安装版矩阵与主开发手测集中到 Preview，保留必要的开发侧实测。
 

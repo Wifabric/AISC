@@ -8,3 +8,5 @@ approve|docs/plans/2.2.3-dev-plans/DECISION.md|08 D-209 沿用原方案纳入
 start-batch|docs/plans/2.2.3-dev-plans/DECISION.md|b3 plan 07 08
 decision|docs/plans/2.2.3-dev-plans/DECISION.md|matt
 to-spec|docs/plans/2.2.3-dev-plans/batches/b3/SPEC.md|07、08 草案，D-212 确认测试入口和分层
+confirm-spec|docs/plans/2.2.3-dev-plans/DECISION.md|D-213 确认 07、08 SPEC 和 U-117，授权发布父规格
+to-tickets|docs/plans/2.2.3-dev-plans/batches/b3/TICKETS.md|父规格 #194，wangyuncepu 切片 16 张工单草案和 20 条直接依赖
