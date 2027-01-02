@@ -27,6 +27,12 @@ cargo test --offline --manifest-path workbench/src-tauri/Cargo.toml --lib host_p
 pwsh -NoProfile -File scripts/agent-gates.ps1 -Scoped -Base c9e5546a
 ```
 
+## 待验版门禁
+
+实现提交 `5aa74ae4`。定向 pytest 101 项及 6 个子测试通过。另在 [T02](../T02/README.md) 同一 amd64 镜像中禁用网络、去除全部额外能力，仅核对 Python 3.11.2、iptables 与 ip6tables 程序存在、入口语法，容器清理完成。未启用 TUN。
+
+以 `c9e5546a` 为基点的冻结范围门禁 `ca07de3f32ef` 为 PASS。Python 2778 通过、76 跳过、2 预期失败、310 个子测试通过，Rust 461 通过、15 忽略，Vitest 1167 通过、4 跳过。vue-tsc、618 项容器摘要和计划检查通过，保留既有 i18n 孤立键提示。该次编译出的 Rust 测试程序 SHA256 为 `a55271247dddccf4ee18211586efe16f7dba34b63a2c12b603ed0da61b310d55`。单独执行上述双入口端口用例通过。离线来宾实际送达与独立无凭据对照均为 **NOT RUN**。
+
 ## 离线来宾复验
 
 仅在 D-218 指定来宾执行。使用独立本地 AISC 基础镜像。将本目录 [Dockerfile](Dockerfile)、按仓内路径放置的 container/entrypoint.sh 和 container/aisc-workspace-forward，以及 T02 暂存的 mihomo-linux-amd64-v1.19.36.gz 放在独立上下文。使用 docker build --network none --pull=false --build-arg BASE=<本地镜像> -t aisc-b3:t09 <上下文>。核验开发 ELF 与 T02 记录一致。来宾使用临时工作区，未加载个人资料。
