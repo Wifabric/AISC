@@ -1,9 +1,10 @@
 """T09 controlled child of the Rust guest test. No public CLI capability."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import sys
-import tempfile
+import shutil
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
@@ -128,8 +129,28 @@ with socket.create_connection(('192.0.2.2', 8080), timeout=8) as conn:
         report("container_removed=true")
 
 
+@contextmanager
+def fixture_root(prefix):
+    if not prefix.isascii() or not prefix.rstrip("-").isalnum():
+        raise ValueError("invalid fixture prefix")
+    # Docker Desktop must be able to traverse the mount source. Use a fresh
+    # child of the isolated guest test root and inherit its normal permissions.
+    base = Path(os.environ["AISC_TEST_ROOT"]).resolve(strict=True)
+    if base != Path(__file__).resolve().parents[3]:
+        raise SystemExit(2)
+    fixture = base / (prefix + uuid.uuid4().hex)
+    fixture.mkdir()
+    try:
+        yield fixture
+    finally:
+        if fixture.resolve(strict=True) != fixture or fixture.parent != base:
+            raise RuntimeError("unexpected fixture path")
+        shutil.rmtree(fixture)
+        report("fixture_removed=true")
+
+
 if __name__ == "__main__":
     if os.environ.get("AISC_TEST_OFFLINE_GUEST") != "b3-proxy-001" or not sys.flags.isolated:
         raise SystemExit(2)
-    with tempfile.TemporaryDirectory(prefix="t09-") as temp:
-        run(Path(temp))
+    with fixture_root("t09-") as root:
+        run(root)

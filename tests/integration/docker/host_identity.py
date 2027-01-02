@@ -3,10 +3,11 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_channel import fixture_root
 from aisc.adapters.docker_ import RealDockerExecutor
 from aisc.application.runtime import (
     HostRuntimeAuthority, remove_runtime, resolve_mount_docker_sock,
@@ -34,7 +35,7 @@ gateway = 'host.docker.internal'
 
 def business(conn):
     conn.sendall(b'test')
-    return conn.recv(4, socket.MSG_WAITALL) == b'pass'
+    return conn.makefile("rb").read(4) == b'pass'
 
 if mode == 'business':
     with socket.create_connection(('192.0.2.2', 8080), timeout=8) as conn:
@@ -42,7 +43,7 @@ if mode == 'business':
 elif mode == 'management':
     with socket.create_connection((gateway, port), timeout=3) as conn:
         conn.sendall(b'GET /version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
-        assert conn.recv(12, socket.MSG_WAITALL) == b'HTTP/1.1 401'
+        assert conn.makefile("rb").read(12) == b'HTTP/1.1 401'
 elif mode == 'anonymous':
     with socket.create_connection((gateway, port), timeout=2) as conn:
         try:
@@ -118,7 +119,7 @@ def run(root):
             input_text=json.dumps(grant) + "\n", timeout=30)
         if delivered.exit_code:
             logs = engine.run_captured(["logs", cid], timeout=5)
-            for stage in ("guard", "grant", "gateway", "core", "loopback"):
+            for stage in ("guard", "grant", "gateway", "core", "loopback", "resolver"):
                 if "AISC workspace forwarding blocked at " + stage in logs.stderr:
                     report("blocked=" + stage)
             return False
@@ -225,5 +226,5 @@ if __name__ == "__main__":
             or os.getenv("AISC_TEST_CHANNEL_DENIAL") != "1"
             or not sys.flags.isolated or not __debug__):
         raise SystemExit(2)
-    with tempfile.TemporaryDirectory(prefix="t11-") as temp:
-        run(Path(temp))
+    with fixture_root("t11-") as root:
+        run(root)
