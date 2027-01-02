@@ -266,3 +266,66 @@ def test_host_readback_does_not_trust_a_replaced_runtime(local):
     observation = runtime.inspect_runtime(RID_A, engine, registry)
     assert observation.stale and observation.state == "unknown"
     assert observation.network == "host_proxy"
+
+
+@pytest.mark.parametrize("scope", ["temporary", "project"])
+def test_host_pid1_supplies_the_entrypoint_paths_to_extension_commands(local, scope):
+    """The forwarding supervisor stays PID 1. Its child exports cannot reach it."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from aisc.application.extensions import _SCOPE_WRAPPER
+
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("scope wrapper requires Bash")
+    workspace, registry, engine = local
+    owner = runtime.HostRuntimeAuthority(
+        lambda identity: engine.authorized.append(identity) is None, lambda _: True,
+    )
+    current = runtime.start_runtime(
+        RID_A, str(workspace), "test:local", "host_proxy", scope, "workbench",
+        engine, registry, ready_timeout=0.5, mount_docker_sock=False, _host_authority=owner,
+    )
+    assert current.ready
+    argv = engine.create_args
+    env = [argv[i + 1] for i, arg in enumerate(argv) if arg == "-e"]
+    (workspace / "environ").write_bytes(b"".join(item.encode() + b"\0" for item in env))
+    read_paths = 'printf "%s\\n" "$CLAUDE_CONFIG_DIR" "$CC_SWITCH_CONFIG_DIR" "$CODEX_CONFIG_DIR" "$CODEX_HOME"'
+    wrapper = subprocess.run(
+        [bash, "-c", _SCOPE_WRAPPER, "aisc-scope", "environ", "--", "bash", "-c", read_paths],
+        cwd=workspace, capture_output=True, text=True, timeout=10,
+    )
+    assert wrapper.returncode == 0, wrapper.stderr
+
+    # Run only the entrypoint's path selection, with the project's bind mounts
+    # present. Do not initialize any container directories on the test host.
+    source = (Path(__file__).resolve().parents[1] / "container/entrypoint.sh").read_text("utf-8")
+    paths = source[source.index("TEMP_HOME="):].split("echo -e", 1)[0]
+    choose = source[source.index('if [ "$SCOPE" = "global" ]'):source.index('    mkdir -p "$CLAUDE_CONFIG_DIR"')]
+    project = source[source.index('    CLAUDE_CONFIG_DIR="$PROJECT_CLAUDE_DIR"'):].split('    echo ', 1)[0]
+    codex = next(line for line in source.splitlines() if line.startswith("export CODEX_HOME="))
+    script = f"set -eu\ngrep() {{ return 0; }}\nSCOPE={scope}\n{paths}\n{choose}\nelse\n{project}\nfi\n{codex}\n{read_paths}"
+    expected = subprocess.check_output([bash, "-c", script], text=True, timeout=10)
+    assert wrapper.stdout == expected
+    if scope == "project":
+        for path in expected.splitlines():
+            assert any(item.endswith(":" + path) for item in argv)
+
+
+@pytest.mark.parametrize("network", ["direct", "proxy"])
+def test_ordinary_container_keeps_entrypoint_scope_selection(local, network):
+    from unittest.mock import patch
+    from tests.test_runtime_lifecycle import RuntimeFakeExecutor
+
+    workspace, registry, _ = local
+    engine = RuntimeFakeExecutor()
+    with patch.object(engine, "run_captured", wraps=engine.run_captured) as run:
+        runtime.start_runtime(
+            RID_A, str(workspace), "test:local", network, "temporary", "workbench",
+            engine, registry, ready_timeout=0.5, mount_docker_sock=False,
+        )
+    argv, = [call.args[0] for call in run.call_args_list if call.args[0][0] == "run"]
+    assert "--entrypoint" not in argv
+    assert not any(arg.startswith(("CLAUDE_CONFIG_DIR=", "CC_SWITCH_CONFIG_DIR=",
+                                   "CODEX_CONFIG_DIR=", "CODEX_HOME=")) for arg in argv)

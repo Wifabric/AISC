@@ -1525,6 +1525,14 @@ def start_runtime(
                 argv.extend(toolchain_mount_argv(ws_state_dir))
                 toolchain_storage = "host_bind"
             if host:
+                # The forwarding supervisor stays PID 1. Existing scope wrappers
+                # read /proc/1/environ, so entrypoint.sh's child exports alone
+                # cannot supply these paths. Project mounts are created above.
+                home = "/tmp/aisc-home" if scope == "temporary" else "/root"
+                argv.extend(["-e", f"CLAUDE_CONFIG_DIR={home}/.claude",
+                             "-e", f"CC_SWITCH_CONFIG_DIR={home}/.cc-switch",
+                             "-e", f"CODEX_CONFIG_DIR={home}/.codex",
+                             "-e", f"CODEX_HOME={home}/.codex"])
                 # Old images must fail at exec, before their ordinary entrypoint.
                 # The forwarding core owns DNS inside this network namespace.
                 # No secondary resolver or Docker/host search suffix.
