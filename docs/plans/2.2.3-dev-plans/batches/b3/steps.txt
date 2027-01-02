@@ -1,2 +1,10 @@
 intake|docs/plans/2.2.3-dev-plans/batches/b3/INTAKE.md|b3 plan 07 08
 feature|docs/plans/2.2.3-dev-plans/batches/b3/INTAKE.md|07 离线核心、进程托管、仅 AISC 接入与生命周期恢复
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|07 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|07 D-209 沿用原方案纳入
+feature|docs/plans/2.2.3-dev-plans/batches/b3/INTAKE.md|08 本机工作区透明转发、认证与断线保护，含 D-207
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|08 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|08 D-209 沿用原方案纳入
+start-batch|docs/plans/2.2.3-dev-plans/DECISION.md|b3 plan 07 08
+decision|docs/plans/2.2.3-dev-plans/DECISION.md|matt
+to-spec|docs/plans/2.2.3-dev-plans/batches/b3/SPEC.md|07、08 草案，D-212 确认测试入口和分层
