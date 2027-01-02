@@ -1,6 +1,6 @@
 # Batch 2 复盘 · 2027-01-02
 
-**逐项裁定中。** 依据[用户的复盘指令](../../DECISION.md#batch-2-签收后执行记录)，在[合入与 CI 核验](merge.md)通过后执行 `/retro`。按 [D-206](../../DECISION.md#d-206--b2-r1-终端重连首屏回归纳入收尾整改) 先完成三项裁定，再统一实施。
+**三项均已裁定并写回。** 依据[用户的复盘指令](../../DECISION.md#batch-2-签收后执行记录)，在[合入与 CI 核验](merge.md)通过后执行 `/retro`。按 [D-206](../../DECISION.md#d-206--b2-r1-终端重连首屏回归纳入收尾整改) 执行唯一必修项 B2-R1。
 
 ## 范围与偏差
 
@@ -13,11 +13,11 @@
 
 ### B2-R1 · 让现有 Chromium 检查覆盖重连首屏
 
-**已选 A，本批必修，待统一实施。** U-115 重连后复用了旧视图的消费位置，新 PTY 第一段输出被跳过。修复前常规门禁通过，[T16 首测](evidence/T16/README.md)仍失败。修复 `6c11e5dc` 已在两平台复验。遗留风险是后续回归漏检。
+**已选 A，本批必修。** U-115 重连后复用了旧视图的消费位置，新 PTY 第一段输出被跳过。修复前常规门禁通过，[T16 首测](evidence/T16/README.md)仍失败。修复 `6c11e5dc` 已在两平台复验。遗留风险是后续回归漏检。
 
 [现有 CI](../../../../../.github/workflows/workbench-ci.yml#L117)调用 [test:protocol](../../../../../workbench/package.json#L13)，只包含生产协议与恢复用例。[快速复现](../../../../../workbench/src/features/terminal/__tests__/resumeView.mjs)独立存在。复盘在 `5dc77780` 的 workbench 目录执行 `node src/features/terminal/__tests__/resumeView.mjs`，退出 0，输出 `New PTY first output visible, split peer intact`。它使用模拟 IPC，不需 Docker 或真实凭据。
 
-由终端维护者将该用例接入现有命令，沿用 1,500 ms 和分屏断言。验收时核对修复前失败、修复后通过以及整条命令的退出状态。保留 T16 原生联验和 T07 发布前矩阵。三项裁定后回到实施、测试、评审和验收，另核对合入提交与 CI。
+由终端维护者将该用例接入现有命令，保留 1,500 ms 和分屏断言。修复前后对照、命令退出状态和评审见[整改证据](evidence/B2-R1/README.md)。保留 T16 原生联验和 T07 发布前矩阵。
 
 ### B2-R2 · 多工作区测试核实实际接收方
 
@@ -27,10 +27,10 @@
 
 ### B2-R3 · 分开记录历史失败和当前步骤
 
-**影响中，建议移交 version-cycle 迭代。** 原 `steps.txt` 将首测 FAIL 和复验 PASS 都列为有效步骤。复盘从 `e2eafc46` 取出旧文件，按 `check-batch.sh <记录> b2 plan` 复核仍停在 source-test。当前[步骤文件](steps.txt)保留首测原文为注释并链接原报告，校验按实际进度停在 retro。
+**已选 A，登记为 version-cycle 下一轮输入。** 原 `steps.txt` 将首测 FAIL 和复验 PASS 都列为有效步骤。复盘从 `e2eafc46` 取出旧文件，按 `check-batch.sh <记录> b2 plan` 复核仍停在 source-test。当前[步骤文件](steps.txt)保留首测原文为注释并链接原报告，校验按实际进度停在 retro。
 
-建议由 version-cycle 维护者给批次模板补一组失败后复验的例子和自动回归，分别验证首测失败阻断、复验通过后续行、缺失复盘仍阻断。保留原始报告和有效步骤的严格顺序。本仓已纠正索引，未修改技能或契约。
+按 [D-208](../../DECISION.md#d-208--b2-r3-步骤记录与复验移交)，下一轮由 version-cycle 维护者评估模板和自动回归，覆盖首测失败、复验通过、重复有效步骤和缺失复盘。独立迭代仓本地提交 `c089fee` 只追加 verification.md，检查 12 项通过。未修改技能、契约或部署。
 
 ## 裁定与写回
 
-[D-206](../../DECISION.md#d-206--b2-r1-终端重连首屏回归纳入收尾整改) 已确认 B2-R1，尚未实施或验收。B2-R2 已按 D-207 移交任务 08，B2-R3 待裁定。本批必修项通过复验并完成复盘写回前，不登记 `retro PASS`。
+三项裁定均已记录。B2-R2 已移交，B2-R3 已登记。B2-R1 已接入并完成开发侧复验，须另核验整改合入与合并后 CI。原 PR #175 只覆盖整改前的范围，结批以[有效步骤](steps.txt)为准。

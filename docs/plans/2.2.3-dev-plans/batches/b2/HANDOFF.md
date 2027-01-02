@@ -27,6 +27,8 @@
 
 ## 交叉核验
 
+[复盘整改 B2-R1](evidence/B2-R1/README.md) 单独交接。原 PR #175 合入后只补测试接线及相应记录，未调整产品行为。
+
 - [T03 与 T15 的 CI 复验](evidence/CI/README.md) · 10cbae04 的 [Linux 与 Chromium 首测失败](https://github.com/Wifabric/AISC/actions/runs/52294202699)。18c02cee 补齐 MCP 测试库，退场动画期间按标签身份选择目标，保留产品行为及原时限。[891f8398 复验](https://github.com/Wifabric/AISC/actions/runs/52297067426) 三项通过。
 - 共享协议继续使用 4。按 D-200 核验 providerIsolation、providerSwitch、conversationInput 和 conversationPaging，保留旧字段。T02 兼容 U-114 主题调用。T03 按 D-203 修正可证实归属的派生副本。
 - [双线审查](review.md) · [最终源码验证](source.md) · [Preview 计划](../../HANDTEST.md) · [延期清单](../../BLOCKED.md)。本批未操作验收虚拟机，未发布、打标签或构建安装包。

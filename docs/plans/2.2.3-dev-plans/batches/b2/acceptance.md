@@ -13,4 +13,4 @@
 
 [源码验证](source.md)和[双线复核](review.md)覆盖 U-115。完整安装版与主开发手测留到 [Preview](../../HANDTEST.md#batch-2-运行可靠性手测草案)，发布前仍需 T07 完整矩阵。Batch 1 的 D-189、U-112 保持延期。
 
-[PR #175 合入与 CI 证据](merge.md)已核验。D-205 是验收负责人的签收记录，合入另据 GitHub 和 Git 核实。仍待批次复盘裁定，未开批 Batch 3。
+[PR #175 合入与 CI 证据](merge.md)已核验。D-205 是验收负责人的签收记录，合入另据 GitHub 和 Git 核实。复盘已裁定，[B2-R1 增量验收](evidence/B2-R1/README.md)在开发侧通过，另行核验合入和 CI。Batch 3 尚未开批。
