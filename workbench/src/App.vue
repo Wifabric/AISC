@@ -16,9 +16,6 @@ import { listen } from "@tauri-apps/api/event";
 import {
   captureWindowGeometry,
   resolveLocale,
-  shutdownWorkbenchV2,
-  trayAvailable as trayAvailableIpc,
-  trayRemove,
 } from "./lib/ipc";
 import { applyLocale } from "./i18n";
 import { applyTheme, createSystemListener } from "./theme";
@@ -36,7 +33,8 @@ import MenuBar from "./components/MenuBar.vue";
 import { computeWindowTitle } from "./lib/title";
 import { useCcSwitchUiStore } from "./stores/ccSwitchUi";
 import { useRuntimeStore } from "./stores/runtime";
-import { useWorkspacesStore } from "./stores/workspaces";
+import { useWorkspacesStore, type ExitRequest } from "./stores/workspaces";
+import { useToastStore } from "./stores/toast";
 import { useSettingsStore } from "./stores/settings";
 import { useDoctorStore } from "./stores/doctor";
 import { useRuntimePolling } from "./composables/useRuntimePolling";
@@ -378,51 +376,6 @@ const bootParamsSettled = ref(true);
 const workspaceLayerVisible = computed(
   () => !booting.value && bootParamsSettled.value);
 
-// G-16 (Step 15): tray availability gate.
-const trayAvailable = ref(false);
-
-// Shared quit flow: window close confirm + hide + geometry flush + shutdown
-// coordinator (A-G16-3: the tray 退出 menu shares it).
-async function runExitFlow(): Promise<void> {
-  const allow = await store.confirmExit();
-  if (!allow) return;
-  const win = getCurrentWindow();
-  // W3 手测 r4#3: a spawned window closes ALONE. The process-global
-  // coordinator is FORBIDDEN here — run_shutdown hides the MAIN window and
-  // sweeps EVERY window's session registry (field evidence: closing one
-  // window closed both). Scoped teardown: this window's sessions, then
-  // stop→remove its runtimes (lease release rides remove), then destroy.
-  if (win.label !== "main") {
-    // 手测 r6: the JS-side win.hide() IPC NO-OPS while a close request is
-    // pending (G-07) — the window lingered visually through the whole
-    // teardown. Rust-side hide (direct win32) is the reliable instant one.
-    ws.hideWindowForExit();
-    void ws
-      .closeWindowScoped()
-      .catch(() => undefined)
-      .finally(() => {
-        void win.destroy().catch(() => undefined);
-      });
-    return;
-  }
-  void win.hide().catch(() => undefined);
-  void trayRemove().catch(() => undefined);
-  void captureWindowGeometry().catch(() => undefined);
-  // G-17: flush the debounced history save so a split/pane-close inside the
-  // 300ms window survives layout restore on the next launch (feedback 2026-08-10).
-  await store.flushSave();
-  // runtime-lifecycle-ux Stage 3 (02 §4): structured shutdown — sessions,
-  // then per-runtime stop→remove for every materialized workspace, then
-  // lease release, all inside the Rust coordinator.
-  void shutdownWorkbenchV2({
-    workspaces: store.shutdownTargets(),
-    reason: "window_close",
-  }).catch((e) => {
-    console.error("shutdown_workbench_v2 failed, destroying window:", e);
-    void win.destroy().catch(() => undefined);
-  });
-}
-
 /** W3 (ruling c): a window spawned with ?workspace= (POSIX ⇒ remote,
  * ?machine names the drive) boots STRAIGHT into its workspace — one
  * window, one workspace; the OS taskbar owns cross-workspace switching. */
@@ -474,21 +427,11 @@ onMounted(() => {
     const locale = await resolveLocale(settingsStore.doc?.ui.language ?? "auto");
     applyLocale(locale);
   })();
-  // G-16: query tray availability once (Rust setup already ran).
-  void trayAvailableIpc()
-    .then((ok: boolean) => (trayAvailable.value = ok))
-    .catch(() => undefined);
-  // Exit gate (03 §4.3): always prevent the default close; hide first, the
-  // Rust shutdown coordinator runs in the background and exits the process.
-  void getCurrentWindow().onCloseRequested(async (event) => {
-    event.preventDefault();
-    const behavior = settingsStore.doc?.window.close_behavior ?? "quit";
-    if (behavior === "minimize-to-tray" && trayAvailable.value) return;
-    await runExitFlow();
-  });
-  // G-16: tray 退出 uses the same confirm + shutdown (A-G16-3).
-  void listen("exit-requested", () => {
-    void runExitFlow();
+  // The Rust close handler owns tray fallback and targets exactly one window.
+  void getCurrentWindow().listen<{ reason: ExitRequest; allWindows: boolean }>("exit-requested", ({ payload }) => {
+    void ws.requestExit(payload.reason, payload.allWindows).catch(() => {
+      useToastStore().error(t("runtime.exitFailed"));
+    });
   });
   // PERF P8 (D-13): the one-time low-spec auto-enable notification — the
   // Rust setup thread emits after persisting performance.lowSpec=true.

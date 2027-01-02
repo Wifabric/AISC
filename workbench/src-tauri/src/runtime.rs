@@ -1337,15 +1337,15 @@ async fn aisc_data_call(
 /// CLI child's STDIN, never argv/logs/disk). 挂账①: the Rust reqwest
 /// downloader runs FIRST (the clash-verge stack passes airport TLS-fingerprint
 /// walls that kill the Python transport); persistence stays in the CLI via
-/// store-downloaded. On download failure we fall back to the CLI's own fetch
-/// so un-walled sources and error reporting are unchanged.
+/// store-downloaded. Only unmanaged requests can fall back to CLI fetch.
 #[tauri::command]
 pub async fn network_subscription_import(
     app: AppHandle,
     window: tauri::WebviewWindow,
     url: String,
 ) -> Result<Value, WorkbenchError> {
-    if let Ok(dl) = crate::subscription::download(&url).await {
+    let proxy = app.state::<crate::host_proxy::HostProxy>();
+    if let Some(dl) = crate::subscription::fetch(&proxy, Some(&url)).await? {
         return crate::subscription::store_downloaded(&app, &window, &url, dl).await;
     }
     let argv = network_subscription_argv("import", false);
@@ -1367,7 +1367,7 @@ pub async fn network_subscription_import_file(
 /// Re-fetch the stored subscription URL. 挂账①: same Rust-downloader-first
 /// flow as import — the stored URL is read from the data-root snapshot
 /// (never displayed; masked in every envelope) and downloaded with reqwest,
-/// falling back to the CLI's own fetch on download failure.
+/// falling back to the CLI's own fetch only when unmanaged.
 #[tauri::command]
 pub async fn network_subscription_refresh(app: tauri::AppHandle, window: tauri::WebviewWindow, ) -> Result<Value, WorkbenchError> {
     let stored_url = crate::session::config_dir(&app)
@@ -1379,10 +1379,10 @@ pub async fn network_subscription_refresh(app: tauri::AppHandle, window: tauri::
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())
         });
-    if let Some(url) = stored_url {
-        if let Ok(dl) = crate::subscription::download(&url).await {
-            return crate::subscription::store_downloaded(&app, &window, &url, dl).await;
-        }
+    let proxy = app.state::<crate::host_proxy::HostProxy>();
+    let download = crate::subscription::fetch(&proxy, stored_url.as_deref()).await?;
+    if let (Some(url), Some(dl)) = (stored_url, download) {
+        return crate::subscription::store_downloaded(&app, &window, &url, dl).await;
     }
     let argv = network_subscription_argv("refresh", false);
     aisc_data_call(&app, &window, argv, None, SUBSCRIPTION_TIMEOUT).await

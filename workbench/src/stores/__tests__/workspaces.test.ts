@@ -14,6 +14,8 @@ import type { HistoryPatch, Tab } from "../../types";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 
 const mockIpc = vi.hoisted(() => ({
+  captureWindowGeometry: vi.fn().mockResolvedValue(true),
+  shutdownWorkbenchV2: vi.fn().mockResolvedValue({}),
   logUiEvent: vi.fn().mockResolvedValue(undefined),
   closeSession: vi.fn().mockResolvedValue({ reason: "user_close", exitCode: null }),
   getProviderStatus: vi.fn().mockResolvedValue({}),
@@ -286,6 +288,30 @@ describe("merged history save (3c)", () => {
 });
 
 describe("aggregated exit gate (3c)", () => {
+  it("requires confirmation across windows even when the tray owner has no sessions", async () => {
+    const ws = useWorkspacesStore();
+    vi.mocked(confirmDialog).mockResolvedValueOnce(false);
+    await ws.requestExit("tray_exit", true);
+    expect(confirmDialog).toHaveBeenCalledOnce();
+    expect(mockIpc.shutdownWorkbenchV2).not.toHaveBeenCalled();
+  });
+
+  it("cancelling tray exit keeps the window and live sessions until confirmed", async () => {
+    const ws = useWorkspacesStore();
+    await launchWorkspace(ws, "C:/one");
+    ws.runtimes[0].tabs.value = [bareTab("live", true)];
+    vi.mocked(confirmDialog).mockResolvedValueOnce(false);
+    await ws.requestExit("tray_exit");
+    expect(mockIpc.shutdownWorkbenchV2).not.toHaveBeenCalled();
+    expect(mockIpc.closeSession).not.toHaveBeenCalled();
+    expect(ws.livePaneCount()).toBe(1);
+    await ws.requestExit("tray_exit");
+    expect(mockIpc.shutdownWorkbenchV2).toHaveBeenCalledWith({
+      reason: "tray_exit",
+      workspaces: [{ workspace: "C:/one", runtimeId: "rid-C:/one" }],
+    });
+  });
+
   it("counts live panes across ALL workspaces, not just the active one", async () => {
     const ws = useWorkspacesStore();
     await launchWorkspace(ws, "C:/a");

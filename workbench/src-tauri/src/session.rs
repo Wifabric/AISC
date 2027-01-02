@@ -992,6 +992,16 @@ async fn run_shutdown(
     window: tauri::WebviewWindow,
     request: Option<ShutdownRequest>,
 ) -> Result<ShutdownReport, WorkbenchError> {
+    // This command runs only after confirmation. Leave sessions and the tray
+    // available for a retry if restoring the application transport fails.
+    let proxy = app.state::<crate::host_proxy::HostProxy>().inner().clone();
+    let cleanup = tauri::async_runtime::spawn_blocking(move || proxy.shutdown()).await;
+    if let Err(reason) = cleanup.unwrap_or_else(|_| Err("宿主代理清理失败，请重试退出。".into())) {
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Err(WorkbenchError::usage(reason));
+    }
+    let _ = crate::tray::tray_remove(app.clone());
     let reg = registry(&app);
     reg.reject_new();
 
@@ -999,9 +1009,7 @@ async fn run_shutdown(
     // The webview's own hide() IPC does not take effect while a close request
     // is pending on this Tauri version - hiding here is a direct win32 call
     // that works regardless; the process exits at the end of this function.
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.hide();
-    }
+    let _ = window.hide();
 
     let ids: Vec<String> = {
         let g = reg.lock()?;
@@ -1109,8 +1117,8 @@ async fn run_shutdown(
         }
     }
 
-    // G-07 refinement (2026-08-09): the frontend hides the window before
-    // invoking this command, so the user sees an instant close while cleanup
+    // G-07 refinement (2026-08-09): hide the window before session cleanup
+    // so the user sees an instant close while cleanup
     // continues here. Once done, exit the process - nothing may linger
     // invisibly. Sessions that refused to die within the budgets are logged
     // and dropped; the runtime container keeps running either way (by design;

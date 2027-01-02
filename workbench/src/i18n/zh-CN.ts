@@ -993,6 +993,8 @@ export const zhCN = {
 
   // --- runtime store dialogs / errors (runtime.ts) ---
   "runtime.exitConfirm": "有 {count} 个活动会话，退出将结束它们，并删除各工作区的临时运行环境（工作区文件不受影响）。继续？",
+  "runtime.exitFailed": "退出清理未完成。请检查宿主代理状态并重试退出。",
+  "runtime.exitWindowsConfirm": "退出 Workbench 将关闭所有窗口、结束活动会话并清理临时运行环境。工作区文件不受影响。继续？",
   "runtime.stopWithSessions": "将结束 {count} 个活动会话，并删除此工作区的临时运行环境。继续？",
   "runtime.stopPlain": "将删除此工作区的临时运行环境（工作区文件不受影响）。继续？",
   "runtime.notStopped": "Runtime 仍处于 {state}（stop 后 inspect 确认失败）",

@@ -1,4 +1,4 @@
-//! Application-scoped supervisor. Only explicit disable restores the original transport.
+//! Application-scoped supervisor. Only explicit disable or exit restores the original transport.
 mod core;
 #[cfg(windows)]
 mod windows;
@@ -37,12 +37,20 @@ struct State {
 
 struct Outbound {
     http: SocketAddrV4,
+    #[cfg(test)]
+    direct_target: Option<SocketAddrV4>,
+}
+
+#[derive(Default)]
+struct Lifecycle {
+    config: Option<std::path::PathBuf>,
+    exiting: bool,
 }
 
 #[derive(Default)]
 struct Manager {
     // Lifecycle operations run on blocking workers. Readers never wait for startup.
-    lifecycle: Mutex<()>,
+    lifecycle: Mutex<Lifecycle>,
     state: Mutex<State>,
     outbound: Option<Outbound>,
     #[cfg(test)]
@@ -63,7 +71,11 @@ impl HostProxy {
     /// control address, executable or raw core configuration.
     pub(crate) fn new(selected_http: Option<SocketAddrV4>) -> Self {
         Self(Arc::new(Manager {
-            outbound: selected_http.map(|http| Outbound { http }),
+            outbound: selected_http.map(|http| Outbound {
+                http,
+                #[cfg(test)]
+                direct_target: None,
+            }),
             ..Default::default()
         }))
     }
@@ -76,6 +88,14 @@ impl HostProxy {
         proxy
     }
 
+    #[cfg(all(windows, test))]
+    pub(crate) fn with_direct_target(mut self, target: SocketAddrV4) -> Self {
+        assert!(target.ip().is_loopback() && target.port() != 0);
+        let outbound = Arc::get_mut(&mut self.0).unwrap().outbound.as_mut().unwrap();
+        outbound.direct_target = Some(target);
+        self
+    }
+
     fn launch(&self) -> Result<Core, String> {
         // A reviewed selection comes from B4. Never synthesize a fallback.
         let outbound = self.0.outbound.as_ref().ok_or("宿主代理缺少已确认的出站配置，受管请求已阻止。")?;
@@ -86,8 +106,29 @@ impl HostProxy {
         Core::launch(crate::host_proxy_resources::installed()?, outbound)
     }
 
+    /// Run before the first window can issue requests. A restored preference
+    /// attempts startup once, without rewriting the recovered document.
+    #[cfg(windows)]
+    pub(crate) fn startup(self, config: std::path::PathBuf, enabled: bool) -> Self {
+        {
+            let mut lifecycle = self.0.lifecycle.lock().unwrap();
+            lifecycle.config = Some(config);
+            if enabled {
+                self.start_locked(None);
+            }
+        }
+        self
+    }
+
     pub fn enable(&self) -> HostProxyStatus {
-        let _serial = self.0.lifecycle.lock().unwrap();
+        let lifecycle = self.0.lifecycle.lock().unwrap();
+        if lifecycle.exiting {
+            return self.status();
+        }
+        self.start_locked(lifecycle.config.as_deref())
+    }
+
+    fn start_locked(&self, save_to: Option<&std::path::Path>) -> HostProxyStatus {
         let status = self.status();
         if status.phase == HostProxyPhase::Ready { return status; }
         let old = {
@@ -98,7 +139,11 @@ impl HostProxy {
         if let Some(old) = old {
             if !old.stop() { return self.cleanup_failed(old); }
         }
-        let result = self.launch();
+        let result = if save_to.is_some_and(|dir| crate::settings::save_host_proxy_enabled(dir, true).is_err()) {
+            Err("宿主代理启用偏好保存失败，请检查设置文件并重试。".to_string())
+        } else {
+            self.launch()
+        };
         let mut state = self.0.state.lock().unwrap();
         match result {
             Ok(core) => {
@@ -123,9 +168,37 @@ impl HostProxy {
     }
 
     pub fn disable(&self) -> HostProxyStatus {
-        let _serial = self.0.lifecycle.lock().unwrap();
+        let lifecycle = self.0.lifecycle.lock().unwrap();
+        if lifecycle.exiting {
+            return self.status();
+        }
+        if lifecycle.config.as_deref().is_some_and(|dir| crate::settings::save_host_proxy_enabled(dir, false).is_err()) {
+            let mut state = self.0.state.lock().unwrap();
+            state.status.reason = Some("宿主代理关闭偏好保存失败，状态未变，请检查设置文件并重试。".into());
+            return state.status.clone();
+        }
+        self.stop_locked()
+    }
+
+    /// Confirmed process exit is terminal and never changes the restart choice.
+    pub(crate) fn shutdown(&self) -> Result<(), String> {
+        let mut lifecycle = self.0.lifecycle.lock().unwrap();
+        lifecycle.exiting = true;
+        let status = self.stop_locked();
+        if status.phase == HostProxyPhase::Disabled {
+            Ok(())
+        } else {
+            lifecycle.exiting = false;
+            Err(status.reason.unwrap_or_else(|| BLOCKED.into()))
+        }
+    }
+
+    fn stop_locked(&self) -> HostProxyStatus {
         let old = {
             let mut state = self.0.state.lock().unwrap();
+            if state.status.phase == HostProxyPhase::Disabled {
+                return state.status.clone();
+            }
             state.status.phase = HostProxyPhase::Stopping;
             state.core.take()
         };
@@ -155,7 +228,9 @@ impl HostProxy {
     pub fn outlet(&self) -> Result<Option<HostOutlet>, String> {
         let state = self.0.state.lock().unwrap();
         match state.status.phase {
-            HostProxyPhase::Disabled => Ok(None),
+            // The only application-level change is this binding. Detaching it
+            // also invalidates prior outlets before we wait for the owned child.
+            HostProxyPhase::Disabled | HostProxyPhase::Stopping => Ok(None),
             HostProxyPhase::Ready if state.core.as_ref().is_some_and(|c| c.running()) =>
                 Ok(Some(HostOutlet { owner: Arc::downgrade(&self.0), generation: state.status.generation })),
             _ => Err(state.status.reason.clone().unwrap_or_else(|| BLOCKED.into())),
@@ -185,6 +260,24 @@ impl HostOutlet {
 
     pub fn apply(&self, builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder, String> {
         Ok(builder.no_proxy().proxy(self.core()?.proxy()?).retry(reqwest::retry::never()))
+    }
+
+    /// Keep each hop on this generation. Subscription URLs and signed
+    /// download links must not be sent to a redirect target as a Referer.
+    pub(crate) fn apply_with_redirects(
+        &self,
+        builder: reqwest::ClientBuilder,
+        limit: usize,
+    ) -> Result<reqwest::ClientBuilder, String> {
+        let outlet = self.clone();
+        let policy = reqwest::redirect::Policy::custom(move |attempt| {
+            if outlet.check().is_err() {
+                attempt.error(BLOCKED)
+            } else {
+                reqwest::redirect::Policy::limited(limit).redirect(attempt)
+            }
+        });
+        Ok(self.apply(builder)?.referer(false).redirect(policy))
     }
 }
 
