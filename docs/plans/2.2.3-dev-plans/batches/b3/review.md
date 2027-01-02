@@ -37,3 +37,23 @@
 本线共 8 项。S1 存量恢复、S2 控制连续性、S5 下载覆盖及 S6 实际装配均为高风险。
 
 首审合计 Standards 8 项，最高风险为 H1。Spec 8 项，最高风险为 S1、S2、S5、S6。
+
+## 复核一 · 2a52a9dc
+
+整改代码 `7be6409b`、[验证方法](evidence/review/README.md) `2a52a9dc`。审查基点仍为 `e89ef061`，64 个提交、146 个文件、无未跟踪项。两人分别复核首审发现。保留以下复核原判。
+
+### Standards
+
+复核 FAIL，剩余 H2。H1 已补同容器重授权及可写层实测。H3 已按唯一后缀、别名寻找技能，拒绝歧义。H4 在 [T03](owners/wangyuncepu/tickets/T03.md)、[T04](owners/wangyuncepu/tickets/T04.md)、[T06](owners/wangyuncepu/tickets/T06.md)、[T07](owners/wangyuncepu/tickets/T07.md)、[T08](owners/wangyuncepu/tickets/T08.md) 分列替代边界。H5 的窄窗口长名称遮挡已复现并修正，真实 Edge 渲染和点击使用模拟 Tauri，原生窗口另验。J1 收敛核验与撤销，J2 保留两种系统表的不同语义，J3 保留已验证的测试入口。
+
+H2 部分修复。`session.rs:257–263,378,538,944–969` 可能用 Windows 规范化后的扩展路径覆盖原登记，`target.rs:95–103` 不消除前缀，`runtime.rs:1827–1833` 拒绝停止或移除。Linux 样式路径的双窗测试未覆盖此形态。
+
+### Spec
+
+复核 FAIL，剩余 S2、S3、S5、S6、S7。S1 项目目录复用、S4 跨窗口状态和 S8 只读重试已修复。未发现新增越界。
+
+- S2 的控制连通已有实收。首修的 `host_mcp.rs:60–63,382–385` 仍只有全局工作目录，`runtime.rs:1782–1786,1804–1815` 启动时可能覆盖其他工作区的目录，重启时还可能为空。认证 ping 不验证工具目录。
+- S3 的初次启动已显示不兼容。`private.rs:138` 续接环节仍丢失原因，`recovery.rs:232–241` 统一按身份失败上报。
+- S5 在 [U-120](../../DECISION.md#u-120--受管扩展范围) 待裁。S6、S7 的真实应用装配与桌面核验见 [U-121](../../DECISION.md#u-121--真实开发应用和桌面验证)。
+
+本轮 Standards 剩 1 项，最高风险为 H2。Spec 剩 5 项，高风险为 S2、S5、S6。
