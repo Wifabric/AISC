@@ -97,8 +97,26 @@ fn guest_scope() {
         runtime.block_on(run(temp.path(), &root, fault));
     });
     runtime.block_on(crate::serve::drain_pool());
-    temp.close().unwrap();
+    drop(runtime);
+    close_fixture(temp);
     result.unwrap();
+}
+
+// A .cmd launcher may exit just before its Python interpreter releases the
+// working directory. Retry only that empty directory, never its contents.
+fn close_fixture(temp: tempfile::TempDir) {
+    let path = temp.path().to_owned();
+    if temp.close().is_err() {
+        assert!(std::fs::read_dir(&path).unwrap().next().is_none());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while let Err(error) = std::fs::remove_dir(&path) {
+            assert!(error.raw_os_error() == Some(32) && Instant::now() < deadline,
+                    "fixture cleanup failed: {:?}", error.raw_os_error());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    assert!(!path.try_exists().unwrap());
+    eprintln!("fixture_removed=true");
 }
 
 // Close stdin even on panic. The guest owns the two independent fixtures and
@@ -221,4 +239,20 @@ async fn run(root: &Path, pack: &Path, fault: bool) {
     observer.verify("done", cid);
     assert!(observer.child.wait().unwrap().success());
     eprintln!("resident_same=true released=tcp+udp removed=true");
+}
+
+#[test]
+fn fixture_cleanup_waits_for_a_departing_child() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().to_owned();
+    let mut child = Command::new("python")
+        .args(["-I", "-B", "-c", "import time;print('ready',flush=True);time.sleep(.5)"])
+        .current_dir(&path).stdout(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "ready");
+    let removed = std::panic::catch_unwind(|| close_fixture(temp));
+    assert!(child.wait().unwrap().success());
+    removed.unwrap();
+    assert!(!path.try_exists().unwrap());
 }
