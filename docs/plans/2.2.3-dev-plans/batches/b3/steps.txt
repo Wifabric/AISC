@@ -1,0 +1,2 @@
+intake|docs/plans/2.2.3-dev-plans/batches/b3/INTAKE.md|b3 plan 07 08
+feature|docs/plans/2.2.3-dev-plans/batches/b3/INTAKE.md|07 离线核心、进程托管、仅 AISC 接入与生命周期恢复

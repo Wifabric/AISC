@@ -1073,3 +1073,9 @@ D-44 至 D-52 技术方案收束，以下为后续实施和验收要求。[原�
 主开发另行授权「A，允许新建整改 PR，CI 全绿且无阻断后合入 develop，再核验合并后 CI 并写回结批记录」。限 B2-R1 与复盘记录，未授权发布、打标签或启动 Batch 3。
 
 2027-01-02 · 执行结果见 [B2-R1 红绿对照](batches/b2/evidence/B2-R1/README.md)、[PR #193 合入及 CI 核验](batches/b2/merge.md#b2-r1-整改合入)与[复盘写回](batches/b2/retro.md)。按既有授权完成 Batch 2 结批，未启动 Batch 3，未进入 Preview。
+
+## Batch 3 宿主代理与通道
+
+### U-116 · Batch 3 开批指令与单项记录
+
+2027-01-02 · 主开发原话「Batch 3正式开批」。来源为 [b3 plan](batches/b3/INTAKE.md)，按 D-99 核对 07、08 两项新功能。收到指令时尚缺本批逐项澄清或明确豁免及纳入记录。首次运行 `check-batch.sh --ready` 在 07 返回 `STOP 需要 grill-with-docs，当前为 END`。D-192 仅适用于 b2。保留开批指令，按依赖次序核对本批范围。

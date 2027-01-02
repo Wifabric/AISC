@@ -1,13 +1,13 @@
 # Batch 3 宿主代理与通道 · 开批前清单
 
-2026-12-31 · b3 开批前准备（未开批） · 主开发 wangyuncepu · 依据 [D-99](../../DECISION.md#L1042)、[D-205](../../DECISION.md#d-205--batch-2-正式签收)、[README 第 3 批安排](../../README.md#L50)、[D-174](../../DECISION.md#L501)、[D-189 / U-112](../../DECISION.md#L619)、[D-190 分层先例](../../DECISION.md#L631)、[实施安排](../../README.md#实施安排)、[宿主代理技术裁定](../../DECISION.md#宿主代理技术裁定)与[技术方案](../../TECHNICAL.md#开题覆盖对账)。来源编号沿用开题快照与[开题纳入范围](../../INTAKE.md#纳入范围与验收)，未重新拉取外部反馈。
+2027-01-02 · b3 plan · 主开发 wangyuncepu · 依据 [D-99](../../DECISION.md#L1042)、[D-205](../../DECISION.md#d-205--batch-2-正式签收)、[README 第 3 批安排](../../README.md#L50)、[D-174](../../DECISION.md#L501)、[D-189 / U-112](../../DECISION.md#L619)、[D-190 分层先例](../../DECISION.md#L631)、[实施安排](../../README.md#实施安排)、[宿主代理技术裁定](../../DECISION.md#宿主代理技术裁定)与[技术方案](../../TECHNICAL.md#开题覆盖对账)。来源编号沿用开题快照与[开题纳入范围](../../INTAKE.md#纳入范围与验收)，未重新拉取外部反馈。
 
-- 当前状态为 Batch 2 已按 [D-205](../../DECISION.md#d-205--batch-2-正式签收) 签收。[PR #175 已合入 develop](../b2/merge.md)，合并后 CI 通过，[B2-R1 整改及复盘](../b2/retro.md)已完成，Batch 2 已结批。**Batch 3 仅开批准备、尚未开批**，未授权澄清豁免、SPEC 或工单确认、正式实施。
-- 事实基线：核对工作树为 `2.2.3-wangyuncepu-integration`（本地 HEAD `a1be4869`，本文件撰写时工作区另有并行文档更新未提交）。版本事实源 [Workbench](../../../../../workbench/src-tauri/tauri.conf.json) 仍为 `2.2.2`、CLI 为 `0.3.2`（目标 `2.2.3` / `0.4.0` / Serve Protocol 4，见[版本边界](../../README.md#版本边界)）。Batch 1 仍为 `incomplete`、未签收（D-189 / U-112）。完整安装版与主开发手测尚无 2.2.3 Preview 实测。
+- 当前状态为 Batch 2 已按 [D-205](../../DECISION.md#d-205--batch-2-正式签收) 签收。[PR #175 已合入 develop](../b2/merge.md)，合并后 CI 通过，[B2-R1 整改及复盘](../b2/retro.md)已完成，Batch 2 已结批。已收到 [Batch 3 开批指令](../../DECISION.md#u-116--batch-3-开批指令与单项记录)，正在按 07、08 顺序核对范围。
+- 2027-01-02 核对 `origin/develop` 为 `67e10168`（PR #193），`2.2.3-wangyuncepu-integration` 本地与远端均为 `1605848f`。两棵树仅有 9 份计划文件不同，源码一致。版本事实源 [Workbench](../../../../../workbench/src-tauri/tauri.conf.json) 仍为 `2.2.2`、CLI 为 `0.3.2`（目标 `2.2.3` / `0.4.0` / Serve Protocol 4，见[版本边界](../../README.md#版本边界)）。Batch 1 仍为 `incomplete`、未签收（D-189 / U-112）。完整安装版与主开发手测尚无 2.2.3 Preview 实测。
 
 ## 07 与 08 边界
 
-07 依赖 01 至 03；08 依赖 07。下表依据 [README 第 3 批](../../README.md#L50)与 D-53 至 D-62、D-71、D-76、D-77、D-79（[DECISION.md#L909](../../DECISION.md#L909)–[L918](../../DECISION.md#L918)、[L972](../../DECISION.md#L972)、[L984](../../DECISION.md#L984)），区分核心职责与跨批交叉面，尚非 SPEC。
+本批来源为 `b3 plan`。[U-06、U-07 与 #63](../../INTAKE.md#纳入范围与验收) 对应两项新功能。07 依赖 01 至 03 的实现，08 依赖 07。[D-207](../../DECISION.md#d-207--b2-r2-多工作区接收方核验) 归 08 的代理 P04。下表依据 [README 第 3 批](../../README.md#L50)与 D-53 至 D-62、D-71、D-76、D-77、D-79（[DECISION.md#L909](../../DECISION.md#L909)–[L918](../../DECISION.md#L918)、[L972](../../DECISION.md#L972)、[L984](../../DECISION.md#L984)），区分核心职责与跨批交叉面，尚非 SPEC。
 
 | 任务 | 范围内职责（07 / 08 边界） | 边界外或需主开发确认处 |
 |---|---|---|
@@ -105,6 +105,6 @@ Batch 1 的 T01–T12 代码已保留在集成分支（见 [b1 工单与依赖](
    - 07/08 是否需要新增 CLI 能力声明（如 `hostProxyForwarding`）？能力键名、值格式、CLI 子命令/字段与 Rust IPC 契约由主开发如何定名与冻结？哪些共享文件（`models.py`、`serve.rs`、运行时与网络模块、`container/Dockerfile`、`config/versions.env`、NSIS/bundle 清单）指定主实施者串行协调？
 6. **第六步：B1 延期边界与分支 / PR 前置关系**
    - 确认 U-112 延期项（含安装 P04–P09、U-107、P02 外部 SSH、U-110、U-111）是否继续不并入 B3；若 07/08 改动安装器、卸载清理或容器配置触发旧回归，缺陷修复与责任工单如何归属？
-   - PR #175 已合入 develop。B3 开工前核对最新基线、集成分支及 Batch 2 复盘写回，不沿用本清单起草时的旧提交。
+   - PR #175 与 #193 均已合入 develop，合并后 CI 与复盘已核对。实施前再核对分支起点。
 7. **第七步：本批收口与后续批次交接清单**
    - B3 结批时以代理 P01–P06 的哪些分层证据作为开发侧必齐项，哪些（如安装版 V07、代理 P15/P16、24 h 长稳、完整性能基准）显式移交 B4、B5 或 Preview？如何核对没有把 B1 安装 P07 或 U-112 延期项误标为随 B3 核销？
