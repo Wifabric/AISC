@@ -938,6 +938,7 @@ fn run_explicit_install(
     check_file: impl FnOnce(&str) -> Result<(), String>,
     explorer_select: impl FnOnce(&str) -> Result<(), String>,
     shell_open: impl FnOnce(&str) -> Result<(), String>,
+    proxy: &crate::host_proxy::HostProxy,
     exit: impl FnOnce(),
 ) -> Result<(), String> {
     if !windows {
@@ -946,6 +947,7 @@ fn run_explicit_install(
     check_file(setup_path)?;
     explorer_select(setup_path)?;
     shell_open(setup_path)?;
+    proxy.shutdown()?;
     exit();
     Ok(())
 }
@@ -1025,6 +1027,7 @@ fn explorer_select_parameters(setup: &std::ffi::OsStr) -> std::ffi::OsString {
 /// installer exactly like a double-click (no arguments), then exit.
 #[tauri::command]
 pub async fn app_install_update(app: AppHandle, setup_path: String) -> Result<(), WorkbenchError> {
+    use tauri::Manager;
     tauri::async_runtime::spawn_blocking(move || {
         run_explicit_install(
             cfg!(windows),
@@ -1061,6 +1064,7 @@ pub async fn app_install_update(app: AppHandle, setup_path: String) -> Result<()
                     Err("manual installation required".into())
                 }
             },
+            &app.state::<crate::host_proxy::HostProxy>(),
             || app.exit(0),
         )
         .map_err(update_error)
@@ -1251,6 +1255,50 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    #[ignore = "requires an approved offline AISC_TEST_HOST_BUNDLE"]
+    fn explicit_install_releases_restored_host_proxy_only_after_shell_accepts() {
+        use crate::host_proxy::{HostProxy, HostProxyPhase};
+        use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_addr().unwrap().port());
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("config")).unwrap();
+        let path = root.path().join("config/settings.json");
+        let recovered = r#"{"schema_version":1,"hostProxy":{"enabled":true,"globalTun":true}}"#;
+        std::fs::write(&path, recovered).unwrap();
+        let boot = || {
+            let bundle = std::env::var_os("AISC_TEST_HOST_BUNDLE").unwrap().into();
+            crate::recovery::startup(root.path(), Some(root.path())).unwrap()
+                .start_host_proxy(HostProxy::controlled(bundle, addr))
+        };
+        let proxy = boot();
+        assert_eq!(proxy.status().phase, HostProxyPhase::Ready);
+        let outlet = proxy.outlet().unwrap().unwrap();
+        let install = |accepted| run_explicit_install(
+            true, "fixture.exe", |_| Ok(()), |_| Ok(()),
+            |_| if accepted { Ok(()) } else { Err("cancelled".into()) },
+            &proxy,
+            || {
+                assert!(accepted);
+                assert!(proxy.outlet().unwrap().is_none());
+                assert!(outlet.check().is_err());
+            },
+        );
+        assert!(install(false).is_err());
+        outlet.check().unwrap();
+        install(true).unwrap();
+        proxy.shutdown().unwrap();
+        assert_eq!(proxy.enable().phase, HostProxyPhase::Disabled);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), recovered);
+        let next = boot();
+        assert_eq!(next.status().phase, HostProxyPhase::Ready);
+        assert_eq!(next.disable().phase, HostProxyPhase::Disabled);
+        next.shutdown().unwrap();
+        assert_eq!(boot().status().phase, HostProxyPhase::Disabled);
+    }
+
+    #[test]
     fn explicit_install_checks_file_then_launches_explorer_installer_and_exit() {
         let calls = std::cell::RefCell::new(Vec::new());
         let result = run_explicit_install(
@@ -1268,6 +1316,7 @@ mod tests {
                 calls.borrow_mut().push("installer");
                 Ok(())
             },
+            &crate::host_proxy::HostProxy::default(),
             || calls.borrow_mut().push("exit"),
         );
         assert!(result.is_ok());
@@ -1292,6 +1341,7 @@ mod tests {
                 calls.borrow_mut().push("installer");
                 Ok(())
             },
+            &crate::host_proxy::HostProxy::default(),
             || calls.borrow_mut().push("exit"),
         );
         assert_eq!(result.unwrap_err(), "missing");
@@ -1316,6 +1366,7 @@ mod tests {
                 calls.borrow_mut().push("installer");
                 Ok(())
             },
+            &crate::host_proxy::HostProxy::default(),
             || calls.borrow_mut().push("exit"),
         );
         assert_eq!(result.unwrap_err(), "explorer failed");
@@ -1340,6 +1391,7 @@ mod tests {
                 calls.borrow_mut().push("installer");
                 Err("shell execute failed (UAC cancelled)".to_string())
             },
+            &crate::host_proxy::HostProxy::default(),
             || calls.borrow_mut().push("exit"),
         );
         assert_eq!(result.unwrap_err(), "shell execute failed (UAC cancelled)");
@@ -1354,6 +1406,7 @@ mod tests {
             |_| panic!("must not check a file on unsupported platforms"),
             |_| panic!("must not launch Explorer"),
             |_| panic!("must not launch the installer"),
+            &crate::host_proxy::HostProxy::default(),
             || panic!("must not exit"),
         );
         assert!(result.unwrap_err().contains("manual"));

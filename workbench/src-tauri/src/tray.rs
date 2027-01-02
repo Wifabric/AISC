@@ -7,13 +7,15 @@
 //! runtime falls back to quit-only (A-G16-4) - the last window is never hidden
 //! without a tray to restore it from.
 
+mod close;
+use close::{window_close, CloseAction};
 use std::sync::Mutex;
 
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem},
     tray::{TrayIcon, TrayIconBuilder},
-    AppHandle, Emitter, Manager,
+    AppHandle, Emitter, EventTarget, Manager,
 };
 
 use crate::session::config_dir;
@@ -35,6 +37,20 @@ fn close_behavior(app: &AppHandle) -> String {
     Settings::load(&config_dir(app).unwrap_or_default())
         .map(|s| s.document().window.close_behavior.clone())
         .unwrap_or_else(|_| "quit".into())
+}
+
+fn tray_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    app.get_webview_window("main")
+        .or_else(|| app.webview_windows().into_values().min_by_key(|w| w.label().to_owned()))
+}
+
+fn request_exit(app: &AppHandle, label: &str, reason: &str) {
+    let all_windows = reason != "scoped_close" && app.webview_windows().len() > 1;
+    let _ = app.emit_to(
+        EventTarget::window(label),
+        "exit-requested",
+        serde_json::json!({ "reason": reason, "allWindows": all_windows }),
+    );
 }
 
 /// Create the tray with 显示/退出 menu. On failure the caller logs and the app
@@ -64,7 +80,7 @@ pub fn build_tray(app: &AppHandle) -> Result<(), tauri::Error> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-show" => {
-                if let Some(win) = app.get_webview_window("main") {
+                if let Some(win) = tray_window(app) {
                     let _ = win.show();
                     let _ = win.set_focus();
                 }
@@ -72,7 +88,11 @@ pub fn build_tray(app: &AppHandle) -> Result<(), tauri::Error> {
             "tray-exit" => {
                 // Route through the frontend: it runs the SAME confirm gate as
                 // a window close (A-G16-3), then shutdown_workbench exits.
-                let _ = app.emit("exit-requested", ());
+                // A broadcast would also tear down secondary windows before
+                // the user has accepted the process-wide exit.
+                if let Some(win) = tray_window(app) {
+                    request_exit(app, win.label(), "tray_exit");
+                }
             }
             _ => {}
         })
@@ -92,20 +112,27 @@ pub fn effective_close_behavior(app: &AppHandle) -> &'static str {
     }
 }
 
-/// Rust-side close interception (03 §A-G16): both modes prevent the default
-/// close; tray mode additionally hides (the frontend skips its shutdown flow
-/// when it sees tray mode + tray available), quit mode lets the frontend run
-/// the confirm + shutdown coordinator.
+/// Decide once against live state. The WebView's cached close setting can
+/// lag a change made in a different window.
 pub fn on_window_close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) {
     api.prevent_close();
-    if window.label() != "main" {
-        return;
-    }
     let app = window.app_handle();
-    if effective_close_behavior(app) == "minimize-to-tray" {
-        let _ = window.hide();
-    }
-    // quit: nothing more here - the frontend confirms and calls shutdown.
+    let proxy = app.state::<crate::host_proxy::HostProxy>();
+    let action = window_close(
+        window.label(),
+        effective_close_behavior(app) == "minimize-to-tray",
+        app.webview_windows().len(),
+        !matches!(proxy.outlet(), Ok(None)),
+    );
+    let request = match action {
+        CloseAction::Hide => {
+            let _ = window.hide();
+            return;
+        }
+        CloseAction::CloseWindow => "scoped_close",
+        CloseAction::Exit => "window_close",
+    };
+    request_exit(app, window.label(), request);
 }
 
 #[tauri::command]
@@ -115,8 +142,8 @@ pub fn tray_available(app: AppHandle) -> bool {
 
 /// Hide the tray icon immediately (G-16, user feedback 2026-08-10). The window
 /// close already hides the window before `shutdown_workbench` finishes, but the
-/// tray icon lingered for the whole bounded cleanup (~12s). The frontend calls
-/// this right after the exit confirm passes, so the icon disappears instantly
+/// tray icon lingered for the whole bounded cleanup (~12s). The coordinator
+/// hides it once exit is confirmed and the proxy has shut down successfully,
 /// while session cleanup runs transparently in the background - same UX as the
 /// window close (A-G16-3 still holds: cancel keeps the tray + hidden window).
 /// Best-effort: no-op when no tray is live.

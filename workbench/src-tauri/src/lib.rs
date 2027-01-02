@@ -137,10 +137,13 @@ pub fn run(cli_arg: Option<String>) {
         return;
     }
 
+    let proxy = host_proxy::HostProxy::default();
+    #[cfg(windows)]
+    let proxy = recovery::ACTIVE.get().expect("initialized data root").start_host_proxy(proxy);
     let cli_arg_state = CliArg(std::sync::Arc::new(std::sync::Mutex::new(cli_arg)));
     tauri::Builder::default()
         .manage(WatcherState::default())
-        .manage(host_proxy::HostProxy::default())
+        .manage(proxy)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -317,10 +320,7 @@ pub fn run(cli_arg: Option<String>) {
             env_poll_engine,
         ])
         .on_window_event(|window, event| {
-            // G-16: intercept CloseRequested on the main window. Both behaviors
-            // prevent the default close (quit goes through the frontend confirm
-            // + shutdown coordinator; tray mode hides). Tray unavailable falls
-            // back to quit (A-G16-4).
+            // Decide scoped close, tray hide or confirmed exit once per window.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 tray::on_window_close_requested(window, &api);
             }
@@ -423,7 +423,14 @@ pub fn run(cli_arg: Option<String>) {
         .run(|_app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 use tauri::Manager;
-                _app.state::<host_proxy::HostProxy>().disable();
+                if let Err(reason) = _app.state::<host_proxy::HostProxy>().shutdown() {
+                    eprintln!("[shutdown] {reason}");
+                    #[cfg(windows)]
+                    rfd::MessageDialog::new()
+                        .set_title("AISC Workbench")
+                        .set_description(reason)
+                        .show();
+                }
                 // 2.1.11 r6: statics never Drop — without an explicit drain
                 // the pooled resident serve children (local `aisc serve`,
                 // especially) outlive the process as orphans.

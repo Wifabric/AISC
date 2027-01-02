@@ -991,6 +991,8 @@ export const enUS: Record<string, string> = {
 
   // --- runtime store dialogs / errors (runtime.ts) ---
   "runtime.exitConfirm": "{count} active sessions - exiting will end them and delete each workspace's temporary runtime (workspace files are unaffected). Continue?",
+  "runtime.exitFailed": "Cleanup is incomplete. Check the host proxy status and try exiting again.",
+  "runtime.exitWindowsConfirm": "Exiting Workbench closes every window, ends active sessions and cleans up temporary runtimes. Workspace files are unaffected. Continue?",
   "runtime.stopWithSessions": "This will end {count} active sessions and delete this workspace's temporary runtime. Continue?",
   "runtime.stopPlain": "This will delete this workspace's temporary runtime (workspace files are unaffected). Continue?",
   "runtime.notStopped": "Runtime is still {state} (post-stop inspect verification failed)",
