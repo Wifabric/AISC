@@ -45,6 +45,7 @@ impl Retry {
 pub(crate) trait RuntimeOwner: Send + Sync {
     fn renew(&self, id: &WorkspaceIdentity, outlet: &HostOutlet) -> Result<WorkspaceChannel, String>;
     fn workspace_name(&self, _id: &WorkspaceIdentity) -> Option<String> { None }
+    fn control(&self) -> Option<&super::private::ControlSlot> { None }
 }
 
 struct Association {
@@ -53,9 +54,76 @@ struct Association {
     channel: Option<WorkspaceChannel>,
     owner: Arc<dyn RuntimeOwner>,
     retry: Option<Retry>,
+    reopening: Option<uuid::Uuid>,
+}
+
+/// Only the proxy channel is replaced on a verified running-container reuse.
+/// Do not retain the owner across I/O: a concurrent stop must revoke control
+/// immediately, and a late result must never recreate a detached association.
+pub(super) struct Reopen<'a> {
+    proxy: &'a HostProxy,
+    reservation: uuid::Uuid,
+    pub(super) token: Option<String>,
+    pub(super) cause: &'static str,
+}
+
+impl Reopen<'_> {
+    pub(super) fn commit(self, channel: WorkspaceChannel, control: super::private::ControlUpdate,
+                         cancelled: impl FnOnce() -> bool) -> Result<(), String> {
+        let mut lifecycle = self.proxy.0.lifecycle.lock().unwrap();
+        let recovery = &mut lifecycle.recovery;
+        let entry = recovery.workspaces.iter_mut()
+            .find(|entry| entry.reopening == Some(self.reservation)).ok_or(BLOCKED)?;
+        let outlet = self.proxy.outlet()?.ok_or(BLOCKED)?;
+        if !channel.matches(&entry.id, &outlet) || channel.interruption(Instant::now()).is_some()
+            || cancelled() { return Err(BLOCKED.into()); }
+        entry.owner.control().ok_or(BLOCKED)?.commit(&entry.id, control).map_err(|_| BLOCKED)?;
+        entry.channel = Some(channel);
+        entry.retry = None;
+        entry.reopening = None;
+        recovery.publish(self.proxy);
+        Ok(())
+    }
+}
+
+impl Drop for Reopen<'_> {
+    fn drop(&mut self) {
+        let mut lifecycle = self.proxy.0.lifecycle.lock().unwrap();
+        let recovery = &mut lifecycle.recovery;
+        if let Some(entry) = recovery.workspaces.iter_mut()
+            .find(|entry| entry.reopening == Some(self.reservation)) {
+            entry.reopening = None;
+            entry.retry = Some(Retry::new(self.cause, Instant::now()));
+            recovery.publish(self.proxy);
+        }
+    }
 }
 
 impl HostProxy {
+    pub(super) fn begin_reopen(&self, id: &WorkspaceIdentity) -> Result<Option<Reopen<'_>>, String> {
+        let mut lifecycle = self.0.lifecycle.lock().unwrap();
+        if lifecycle.exiting || matches!(self.0.state.lock().unwrap().status.phase,
+            HostProxyPhase::Disabled | HostProxyPhase::Stopping) { return Err(BLOCKED.into()); }
+        let recovery = &mut lifecycle.recovery;
+        let Some(entry) = recovery.workspaces.iter_mut().find(|entry|
+            entry.id.runtime_id == id.runtime_id || entry.id.container_id == id.container_id
+        ) else { return Ok(None) };
+        if &entry.id != id || entry.reopening.is_some() { return Err(BLOCKED.into()); }
+        let token = entry.owner.control().ok_or(BLOCKED)?.token().map_err(|_| BLOCKED)?;
+        if let Some(channel) = entry.channel.take() {
+            if let Err(error) = channel.revoke(id) {
+                entry.retry = Some(Retry::new("authentication", Instant::now()));
+                recovery.publish(self);
+                return Err(error);
+            }
+        }
+        let reservation = uuid::Uuid::new_v4();
+        entry.reopening = Some(reservation);
+        entry.retry = None;
+        recovery.publish(self);
+        Ok(Some(Reopen { proxy: self, reservation, token, cause: "authentication" }))
+    }
+
     pub(crate) fn track_workspace(&self, id: WorkspaceIdentity, channel: WorkspaceChannel,
                                  owner: Arc<dyn RuntimeOwner>) -> Result<(), String> {
         let mut lifecycle = self.0.lifecycle.lock().unwrap();
@@ -83,6 +151,13 @@ impl HostProxy {
             recovery.watch(self);
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn control_token(&self, runtime: &str) -> Option<String> {
+        let lifecycle = self.0.lifecycle.lock().unwrap();
+        let entry = lifecycle.recovery.workspaces.iter().find(|entry| entry.id.runtime_id == runtime)?;
+        entry.owner.control()?.token().unwrap()
     }
 
     pub(crate) fn workspace_port(&self, runtime: &str, container: &str) -> Option<u16> {
@@ -146,7 +221,7 @@ impl Recovery {
             Some(name) => format!("{name} · {short}"),
             None => short,
         };
-        self.workspaces.push(Association { id, scope, channel, owner, retry: None });
+        self.workspaces.push(Association { id, scope, channel, owner, retry: None, reopening: None });
         self.refresh_revision();
         Ok(())
     }
@@ -187,7 +262,10 @@ impl Recovery {
         let core = state.core.clone();
         drop(state);
         if let Some(core) = core { core.stop(); }
-        for entry in &mut self.workspaces { entry.channel = None; }
+        for entry in &mut self.workspaces {
+            entry.channel = None;
+            entry.reopening = None;
+        }
         self.core = Some(Retry::new("core", now));
         self.publish(proxy);
     }
@@ -255,7 +333,7 @@ impl Recovery {
     fn restore_workspaces(&mut self, proxy: &HostProxy, attempt: usize) {
         for index in 0..self.workspaces.len() {
             let entry = &mut self.workspaces[index];
-            if entry.retry.is_none() && entry.channel.is_none() {
+            if entry.reopening.is_none() && entry.retry.is_none() && entry.channel.is_none() {
                 let mut retry = Retry::new("core", Instant::now());
                 retry.attempt = attempt;
                 entry.retry = Some(retry);
@@ -284,6 +362,7 @@ impl Recovery {
         for entry in &mut self.workspaces {
             entry.retry = None;
             entry.channel = None;
+            entry.reopening = None;
         }
         self.refresh_revision();
     }
