@@ -487,6 +487,8 @@ mod windows_tests {
 #[cfg(windows)]
 pub(crate) mod workspace;
 #[cfg(all(windows, test))]
+mod matrix;
+#[cfg(all(windows, test))]
 mod dual_stack;
 #[cfg(windows)]
 pub(crate) mod recovery;
