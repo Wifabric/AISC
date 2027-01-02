@@ -123,6 +123,43 @@ describe("ProxyNodes (b21 clash-verge panel)", () => {
     tab.unmount();
   });
 
+  it("refreshes another window's changes and shows an interrupted link independently of the core", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    setActivePinia(createPinia());
+    const runtime = useRuntimeStore();
+    runtime.workspace = "/ws";
+    runtime.runtimeId = "rid";
+    runtime.launch.network = "host_proxy";
+    runtime.runtimeSnapshot = {
+      runtime_id: "rid", state: "running", stale: false,
+      config: { workspace: "/ws", image: "test", network: "host_proxy", scope: "project" },
+      owner: "workbench", config_fingerprint: "fixture", registry_state: "registered",
+      container_name: "fixture", container_id: "cid", observed_at: "2026-12-01T00:00:00Z",
+    };
+    mockIpc.hostProxyStatus.mockResolvedValueOnce({ phase: "ready", version: "core-a" })
+      .mockResolvedValueOnce({ phase: "disabled" })
+      .mockResolvedValueOnce({ phase: "ready", version: "core-b" });
+    const tab = mount(ProxyNodes, { global: { plugins: [i18n] } });
+    try {
+      await flushPromises();
+      expect(tab.text()).toContain("core-a");
+      runtime.runtimeSnapshot!.stale = true;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(tab.text()).toContain(i18n.global.t("settings.proxy.disabled"));
+      expect(tab.text()).toContain(i18n.global.t("usage.nodes.linkInterrupted"));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(tab.text()).toContain("core-b");
+      expect(tab.text()).toContain(i18n.global.t("usage.nodes.linkInterrupted"));
+      runtime.runtimeSnapshot!.stale = false;
+      await flushPromises();
+      expect(tab.text()).not.toContain(i18n.global.t("usage.nodes.linkInterrupted"));
+      expect(mockIpc.proxyNodes).not.toHaveBeenCalled();
+    } finally {
+      tab.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("views the host without changing a direct workspace or accepting late host results", async () => {
     setActivePinia(createPinia());
     const runtime = useRuntimeStore();

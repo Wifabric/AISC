@@ -52,13 +52,21 @@ def serve_owner(source, sink, *, executor=None):
                 return _read(source) == {"type": kind, "id": rid}
 
             def authorize(identity):
-                send("authorize", identity=identity)
+                forwarder = "/usr/local/bin/aisc-workspace-forward"
+                support = engine.run_captured(
+                    ["exec", identity["container_id"], forwarder, "supports-control"], timeout=8)
+                control = "aisc.host-tools/v1" if (
+                    support.exit_code == 0 and support.stdout.strip() == "aisc.host-tools/v1"
+                ) else None
+                send("authorize", identity=identity, control=control)
                 grant = _read(source)
+                if ("host_tools" in grant and not control):
+                    return False
                 if (grant.get("runtime_id") != identity["runtime_id"]
                         or grant.get("workspace_key") != identity["workspace_key"]):
                     return False
                 result = engine.run_captured(
-                    ["exec", "-i", identity["container_id"], "/usr/local/bin/aisc-workspace-forward", "authorize"],
+                    ["exec", "-i", identity["container_id"], forwarder, "authorize"],
                     input_text=json.dumps(grant) + "\n", timeout=30,
                 )
                 return result.exit_code == 0
@@ -133,7 +141,8 @@ def _operation(op, args, owner, engine):
             or argv[1] not in {"preflight", "start", "restart", "stop", "remove"}):
         raise ValueError
     parsed = _build_parser().parse_args(argv)
-    if (getattr(parsed, "machine", None) or not parsed.workspace
+    if (getattr(parsed, "host_mcp_url", None) is not None
+            or getattr(parsed, "machine", None) or not parsed.workspace
             or not Path(parsed.workspace).is_absolute()
             or Path(parsed.workspace).anchor.startswith('\\\\')
             or not validate_uuid_v4(parsed.runtime_id)

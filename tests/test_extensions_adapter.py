@@ -1789,6 +1789,25 @@ class ManagedArchiveTests(TempEnv):
         self.assertEqual(items[0]["id"], "test/demo:good")
         self.assertIn("/skills/good/SKILL.md", items[0]["description_url"])
 
+    def test_managed_description_resolves_only_a_unique_nested_suffix_without_fetching(self):
+        import io
+        import zipfile
+
+        def describe(*paths):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as archive:
+                for path in paths:
+                    archive.writestr(f"demo-main/{path}/SKILL.md", "---\nname: my_skill\ndescription: Nested\n---")
+            return A.skill_describe("test/demo:my-skill", archives={"test/demo": data.getvalue()})
+
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("no direct access")):
+            for suffix in ("my_skill", "my-skill"):
+                items = describe(f"modules/with space/{suffix}", "other/not-my-skill")
+                self.assertEqual(items[0]["description"], "Nested")
+                self.assertTrue(items[0]["description_url"].endswith(f"/modules/with%20space/{suffix}/SKILL.md"))
+                with self.assertRaises(A.AdapterError):
+                    describe(f"modules/a/{suffix}", f"modules/b/{suffix}")
+
     def test_staged_market_search_uses_supplied_results_only(self):
         with mock.patch("urllib.request.urlopen", side_effect=AssertionError("no direct access")), \
              mock.patch.object(A.subprocess, "run", side_effect=AssertionError("no mirror process")):

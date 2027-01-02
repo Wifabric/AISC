@@ -20,6 +20,12 @@ fn refused() -> WorkbenchError {
     error
 }
 
+fn incompatible() -> WorkbenchError {
+    let mut error = refused();
+    error.message = super::workspace::LOOPBACK_INCOMPATIBLE.into();
+    error
+}
+
 #[derive(Clone)]
 pub(crate) struct ManagedCli {
     exe: PathBuf,
@@ -118,7 +124,7 @@ impl RuntimeOwner for LocalOwner {
             }}))?;
             let frame = pipe.read()?;
             if frame["type"] != "authorize" || identity(&frame, &self.path, None)? != *id { return Err(refused()); }
-            let channel = pipe.authorize(outlet, id)?;
+            let channel = pipe.authorize(outlet, id, &frame)?;
             let result = pipe.read()?;
             if result["type"] == "revoke" && identity(&result, &self.path, None)? == *id {
                 channel.revoke(id).map_err(|_| refused())?;
@@ -205,14 +211,39 @@ impl<'a> Pipe<'a> {
         }
     }
 
-    fn authorize(&mut self, outlet: &HostOutlet, id: &WorkspaceIdentity) -> Result<WorkspaceChannel> {
+    fn authorize(&mut self, outlet: &HostOutlet, id: &WorkspaceIdentity, frame: &Value) -> Result<WorkspaceChannel> {
         self.check()?;
+        // Only the Workbench-owned listener can supply the endpoint. Never
+        // forward a URL from argv, history, environment or the workspace.
+        let owner = outlet.owner.upgrade().ok_or_else(refused)?;
+        let tools = &owner.host_tools;
+        let control = if tools.whitelist().is_empty() {
+            None
+        } else {
+            if frame["control"] != "aisc.host-tools/v1" {
+                let mut error = WorkbenchError::capability_unsupported();
+                error.message = "当前 CLI 或容器不支持本机工具私有交付，请升级 CLI 并重建工作区镜像。".into();
+                return Err(error);
+            }
+            let port = tools.port().filter(|p| *p > 0).ok_or_else(refused)?;
+            Some(json!({"port": port, "token": tools.token()}))
+        };
         let channel = outlet.open_workspace(id.clone()).map_err(|_| refused())?;
         self.check()?;
         let input = self.input.as_mut().ok_or_else(refused)?;
-        let delivered = channel.activate(|grant| input.write_all(grant));
+        let delivered = channel.activate(|grant| {
+            if let Some(control) = control {
+                let mut payload: Value = serde_json::from_slice(grant)?;
+                payload["host_tools"] = control;
+                writeln!(input, "{payload}")
+            } else {
+                input.write_all(grant)
+            }
+        });
         self.check()?;
-        delivered.map_err(|_| refused())?;
+        delivered.map_err(|reason| {
+            if reason == super::workspace::LOOPBACK_INCOMPATIBLE { incompatible() } else { refused() }
+        })?;
         Ok(channel)
     }
 
@@ -231,7 +262,12 @@ impl<'a> Pipe<'a> {
             std::thread::sleep(Duration::from_millis(15));
         }
         // Never reflect a private child's text, even on a protocol error.
-        if !env.errors.is_empty() || env.meta.exit_code != 0 { return Err(refused()); }
+        if !env.errors.is_empty() || env.meta.exit_code != 0 {
+            if matches!(env.errors.as_slice(), [error] if error.code == "AISC_ERR_DOCKER_LOOPBACK") {
+                return Err(incompatible());
+            }
+            return Err(refused());
+        }
         Ok(env)
     }
 }
@@ -293,6 +329,24 @@ print(json.dumps(dict(type="result", id=bind["id"], ok=True, envelope=dict(meta=
     }
 
     #[test]
+    fn loopback_failure_exposes_only_the_fixed_compatibility_message() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("peer.py");
+        std::fs::write(&script, r#"import json,sys
+bind = json.loads(sys.stdin.readline())
+print(json.dumps(dict(bind, type="ready", capabilities={"hostProxyForwarding":"aisc.host-proxy-forwarding/v1"})), flush=True)
+sys.stdin.readline()
+meta = dict(protocol="aisc.cli/v1", command="runtime", run_id=bind["id"], exit_code=1)
+err = dict(code="AISC_ERR_DOCKER_LOOPBACK", message="private-marker")
+print(json.dumps(dict(type="result", id=bind["id"], ok=True, envelope=dict(meta=meta, errors=[err]))))
+"#).unwrap();
+        let cli = ManagedCli::test_peer(temp.path(), script);
+        let err = cli.discover(&HostProxy::default(), &CancellationToken::new()).unwrap_err();
+        assert!(err.message.contains("回环") && err.message.contains("不兼容"));
+        assert!(!err.message.contains("private-marker") && err.technical_detail.is_none());
+    }
+
+    #[test]
     fn cancelling_closes_private_input_and_reaps_child_after_cleanup() {
         let temp = tempfile::tempdir().unwrap();
         let script = temp.path().join("peer.py");
@@ -328,7 +382,13 @@ mod guest {
 
     #[test]
     #[ignore = "D-218/D-223 isolated offline guest only"]
-    fn guest_private() {
+    fn guest_private() { exercise(false); }
+
+    #[test]
+    #[ignore = "D-224 synthetic control service in offline guest only"]
+    fn guest_private_control() { exercise(true); }
+
+    fn exercise(control: bool) {
         assert_eq!(std::env::var("AISC_TEST_OFFLINE_GUEST").unwrap(), "b3-proxy-001");
         let root = PathBuf::from(std::env::var_os("AISC_TEST_ROOT").unwrap());
         let temp = tempfile::Builder::new().prefix("p14-").tempdir_in(root).unwrap();
@@ -343,23 +403,38 @@ mod guest {
         let udp = UdpSocket::bind(loopback(0)).unwrap();
         selected.set_nonblocking(true).unwrap();
         udp.set_nonblocking(true).unwrap();
+        let services = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         let boot = || {
             let bundle = std::env::var_os("AISC_TEST_HOST_BUNDLE").unwrap().into();
             let proxy = HostProxy::controlled_socks(bundle, loopback(selected.local_addr().unwrap().port()),
                                                      "192.0.2.53".parse().unwrap());
+            if control {
+                let state = proxy.host_tools();
+                state.set_whitelist(vec![crate::host_mcp::HostToolEntry {
+                    name: "synthetic".into(), program: "never-executed".into(), read_only_preset: None,
+                }]);
+                let listener = services.block_on(tokio::net::TcpListener::bind(loopback(0))).unwrap();
+                services.spawn(crate::host_mcp::serve_listener(state.clone(), listener, false));
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while state.port().is_none() {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
             crate::recovery::startup(&settings, Some(&settings)).unwrap_or_else(|err| panic!("startup error {:?}", err.kind())).start_host_proxy(proxy)
         };
         let first = boot();
         let cancel = CancellationToken::new();
-        let op = |proxy: &HostProxy, action: &str| {
-            let mut argv = vec!["runtime".to_string(), action.to_string(), "--runtime-id".into(), rid.clone(),
+        let request = |proxy: &HostProxy, action: &str, id: &str| {
+            let mut argv = vec!["runtime".to_string(), action.to_string(), "--runtime-id".into(), id.to_string(),
                                 "--workspace".into(), ws.display().to_string(), "--format".into(), "json".into()];
             if matches!(action, "preflight" | "start") {
                 argv.extend(["--network".into(), "host_proxy".into(), "--image".into(),
-                             std::env::var("AISC_TEST_IMAGE").unwrap(), "--scope".into(), "temporary".into()]);
+                             std::env::var("AISC_TEST_IMAGE").unwrap(), "--scope".into(), "project".into()]);
             }
             cli.runtime(proxy, &argv, Duration::from_secs(120), &cancel)
         };
+        let op = |proxy: &HostProxy, action: &str| request(proxy, action, &rid);
         assert!(op(&first, "preflight").is_err());
         assert_eq!(first.enable().phase, HostProxyPhase::Ready);
         let preflight = op(&first, "preflight").unwrap_or_else(|e| panic!("preflight {}", e.code)).data.unwrap();
@@ -369,6 +444,16 @@ mod guest {
         let started = op(&first, "start").unwrap_or_else(|e| panic!("start {}", e.code)).data.unwrap();
         assert!(started["ready"] == true && started["config"]["network"] == "host_proxy");
         let cid = started["container_id"].as_str().unwrap();
+        let probe = |proxy: &HostProxy, stage: &str| {
+            let mut check = cli.observer();
+            check.arg(stage).arg(&rid).arg(cid).arg(&ws);
+            if control {
+                check.env("AISC_TEST_CONTROL_PORT", proxy.host_tools().port().unwrap().to_string());
+                check.env("AISC_TEST_DENIED_PORT", selected.local_addr().unwrap().port().to_string());
+            }
+            assert!(check.status().unwrap().success(), "control or layer check failed at {stage}");
+            eprintln!("stage={stage} control={control} other_port_denied={control} writable_layer=true");
+        };
         let mut ports = Vec::new();
         let mut verify = |proxy: &HostProxy, marker: &[u8;4]| {
             let port = proxy.workspace_port(&rid, cid).unwrap();
@@ -384,17 +469,33 @@ mod guest {
             eprintln!("readback=true tcp_udp_dns_ipv6=1/1/1/1");
         };
         verify(&first, b"test");
+        probe(&first, "write");
         let impact = first.disable().impact.unwrap();
         assert_eq!(impact.workspaces.len(), 1);
         assert_eq!(first.disable_confirmed(Some(&impact.revision)).phase, HostProxyPhase::Disabled);
         assert!(first.workspace_port(&rid, cid).is_none());
+        probe(&first, "blocked");
         assert_eq!(first.enable().phase, HostProxyPhase::Ready);
         verify(&first, b"next");
         first.shutdown().unwrap();
         let second = boot();
         assert_eq!(second.status().phase, HostProxyPhase::Ready);
         cli.discover(&second, &cancel).unwrap();
+        let reopen = |action: &str| {
+            let fresh = uuid::Uuid::new_v4().to_string();
+            let report = request(&second, "preflight", &fresh).unwrap().data.unwrap();
+            assert!(report["matching_runtime_id"] == rid && report["recommended_action"] == action);
+        };
+        reopen("reuse");
+        assert!(op(&second, "start").unwrap().data.unwrap()["container_id"] == cid);
         verify(&second, b"boot");
+        probe(&second, "reopen");
+        assert_eq!(op(&second, "stop").unwrap().data.unwrap()["state"], "stopped");
+        assert!(second.workspace_port(&rid, cid).is_none());
+        reopen("restart");
+        assert!(op(&second, "restart").unwrap().data.unwrap()["container_id"] == cid);
+        verify(&second, b"same");
+        probe(&second, "restart");
         assert_eq!(op(&second,"stop").unwrap().data.unwrap()["state"], "stopped");
         assert!(second.status().impact.is_none());
         assert_eq!(op(&second,"remove").unwrap().data.unwrap()["state"], "not_found");
@@ -407,7 +508,7 @@ mod guest {
         assert_eq!(selected.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         assert_eq!(udp.recv_from(&mut [0;1024]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         temp.close().unwrap();
-        eprintln!("renewals=2 revoke=true released=tcp+udp extra=0 removed=true");
+        eprintln!("reopen=true same_id=true revoke=true released=tcp+udp extra=0 removed=true");
     }
 }
 
@@ -449,7 +550,7 @@ impl ManagedCli {
                 Some("authorize") if launching && pending.is_none() && !committed => {
                     let id = identity(&frame, &path, Some(runtime))?;
                     proxy.retire_workspace(&id).map_err(|_| refused())?;
-                    let channel = pipe.authorize(outlet.as_ref().ok_or_else(refused)?, &id)?;
+                    let channel = pipe.authorize(outlet.as_ref().ok_or_else(refused)?, &id, &frame)?;
                     pending = Some((id, channel));
                 }
                 Some("revoke") if action != "preflight" && !committed => {

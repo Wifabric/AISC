@@ -1035,11 +1035,11 @@ async function reopenOnboarding() {
               </button>
             </div>
             <p v-if="proxyImpactChanged" class="err-text" role="alert">{{ t("settings.proxy.impactChanged") }}</p>
-            <div v-if="hostProxy?.phase === 'disabled' && hostProxy.impact" role="status" class="note">
+            <div v-if="hostProxy?.phase === 'disabled' && hostProxy.impact" role="status" class="note proxy-scope">
               {{ t("settings.proxy.protected") }}
               <ul><li v-for="workspace in hostProxy.impact.workspaces" :key="workspace">{{ workspace }}</li></ul>
             </div>
-            <p v-for="item in hostProxy?.recovery" :key="item.scope" role="status">
+            <p v-for="item in hostProxy?.recovery" :key="item.scope" class="proxy-scope" role="status">
               {{ item.scope }} · {{ t(`settings.proxy.${item.cause}`) }} ·
               {{ t(item.exhausted ? "settings.proxy.exhausted" : "settings.proxy.reconnecting") }}
               {{ item.attempt }}/5
@@ -1166,6 +1166,7 @@ input:disabled, select:disabled { opacity: 0.5; }
 .effect { font-size: var(--font-xs); color: var(--text-muted); white-space: nowrap; }
 .help { font-size: var(--font-xs); color: var(--text-faint); width: 100%; }
 .err-text { font-size: var(--font-xs); color: var(--error); width: 100%; }
+.proxy-scope { overflow-wrap: anywhere; }
 .note { font-size: var(--font-xs); color: var(--text-faint); margin-top: 8px; }
 .disk-row .label { color: var(--text-2); }
 /* F2: host-tools whitelist rows */

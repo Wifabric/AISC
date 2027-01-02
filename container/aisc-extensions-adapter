@@ -1863,6 +1863,18 @@ def _skill_detail_item(spec: str, directory: str, text: str, url: str, *, root=F
              'description_status': 'available' if description else 'empty'}]
 
 
+def _unique_skill_manifest(paths, directory: str) -> str:
+    candidates = list(paths)
+    for normalize in (str, _skill_name_key):
+        suffix = "/" + normalize(directory) + "/SKILL.md"
+        matches = [path for path in candidates if ("/" + normalize(path)).endswith(suffix)]
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            break
+    raise AdapterError(ERR_NOT_FOUND, 'No unique matching skill path; open the source repository')
+
+
 def skill_describe(spec: str, *, archives: dict[str, bytes] | None = None) -> list[dict[str, Any]]:
     repo, separator, directory = spec.partition(":")
     if (not separator or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
@@ -1875,11 +1887,18 @@ def skill_describe(spec: str, *, archives: dict[str, bytes] | None = None) -> li
         with tempfile.TemporaryDirectory(prefix="aisc-skill-description-") as temporary:
             clone = Path(temporary) / "repo"
             _extract_workbench_archive(archives.get(repo.casefold(), b""), clone)
-            for path in paths:
+            def archive_paths():
+                yield from paths
+                yield _unique_skill_manifest(
+                    (p.relative_to(clone).as_posix() for p in clone.rglob("SKILL.md")
+                     if p.is_file() and p.name == "SKILL.md"), directory,
+                )
+
+            for path in archive_paths():
                 manifest = clone / path
                 if not manifest.is_file() or manifest.stat().st_size > 65536:
                     continue
-                url = f"https://github.com/{repo}/blob/HEAD/{path}"
+                url = f"https://github.com/{repo}/blob/HEAD/{urllib.parse.quote(path, safe='/')}"
                 result = _skill_detail_item(spec, directory, manifest.read_text(encoding="utf-8-sig"),
                                             url, root=path == 'SKILL.md')
                 if result is not None:
@@ -1895,15 +1914,10 @@ def skill_describe(spec: str, *, archives: dict[str, bytes] | None = None) -> li
             pass
     try:
         tree = _skill_tree(repo)
-        matches = [entry for entry in tree['paths'] if isinstance(entry, dict) and isinstance(entry.get('path'), str)
-                   and (entry['path'] == directory+'/SKILL.md' or entry['path'].endswith('/'+directory+'/SKILL.md'))]
-        if not matches:
-            alias = _skill_name_key(directory)+'/SKILL.md'
-            matches = [entry for entry in tree['paths'] if isinstance(entry, dict) and isinstance(entry.get('path'), str)
-                       and (_skill_name_key(entry['path']) == alias or _skill_name_key(entry['path']).endswith('/'+alias))]
-        if len(matches) != 1:
-            raise AdapterError(ERR_NOT_FOUND, 'No unique matching skill path; open the source repository')
-        entry = matches[0]
+        entries = [entry for entry in tree['paths']
+                   if isinstance(entry, dict) and isinstance(entry.get('path'), str)]
+        path = _unique_skill_manifest((item["path"] for item in entries), directory)
+        entry = next(item for item in entries if item["path"] == path)
         if (not re.fullmatch('[0-9a-f]{40}', str(entry.get('sha', '')))
                 or any(part in ('', '.', '..') for part in entry['path'].split('/'))
                 or not isinstance(entry.get('size'), int) or entry['size'] > 65536):

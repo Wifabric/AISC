@@ -145,6 +145,7 @@ pub fn run(cli_arg: Option<String>) {
     let cli_arg_state = CliArg(std::sync::Arc::new(std::sync::Mutex::new(cli_arg)));
     tauri::Builder::default()
         .manage(WatcherState::default())
+        .manage(proxy.host_tools())
         .manage(proxy)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -152,14 +153,13 @@ pub fn run(cli_arg: Option<String>) {
         .plugin(tauri_plugin_notification::init())
         .manage(cli_arg_state)
         .manage(SessionRegistry::default())
+        .manage(session::WindowRuntimes::default())
         .manage(target::WindowTargets::default())
         .manage(target::WorkspaceTargets::default())
         .manage(StartOps::default())
         .manage(BuildOps::default())
         .manage(OpMutexes::default())
         .manage(LeaseSupervisor::default())
-        // F2 (D-10): host-tools MCP — the backend's first local listener.
-        .manage(std::sync::Arc::new(host_mcp::HostMcpState::new()))
         .manage(target::ActiveTarget::default())
         .manage(tunnel::TunnelRegistry::default())
         .invoke_handler(tauri::generate_handler![
@@ -348,23 +348,6 @@ pub fn run(cli_arg: Option<String>) {
                 std::thread::spawn(move || update::cleanup_completed_updates(&cleanup_app));
             }
 
-            // D-223. Re-discover only verified local associations. Discovery
-            // never requests a grant while the preference is disabled.
-            #[cfg(windows)]
-            {
-                use tauri::Manager;
-                let handle = app.handle().clone();
-                let proxy = app.state::<host_proxy::HostProxy>().inner().clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Ok(exe) = session::resolve_cli(&handle).await {
-                        let cli = host_proxy::private::ManagedCli::new(exe);
-                        let _ = tauri::async_runtime::spawn_blocking(move || {
-                            cli.discover(&proxy, &tokio_util::sync::CancellationToken::new())
-                        }).await;
-                    }
-                });
-            }
-
             // G-10: restore window geometry on startup (before the window
             // is shown, so the user sees the saved position immediately).
             let app_handle = app.handle().clone();
@@ -389,6 +372,23 @@ pub fn run(cli_arg: Option<String>) {
                 }
                 tauri::async_runtime::spawn(host_mcp::serve(state));
             }
+            // D-223. Re-discover only verified local associations. Discovery
+            // never requests a grant while the preference is disabled.
+            #[cfg(windows)]
+            {
+                use tauri::Manager;
+                let handle = app.handle().clone();
+                let proxy = app.state::<host_proxy::HostProxy>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(exe) = session::resolve_cli(&handle).await {
+                        let cli = host_proxy::private::ManagedCli::new(exe);
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            cli.discover(&proxy, &tokio_util::sync::CancellationToken::new())
+                        }).await;
+                    }
+                });
+            }
+
             // PERF P8 (D-13): low-spec auto-enable — off the hot path; the
             // one-time `just_enabled` drives a frontend toast.
             {

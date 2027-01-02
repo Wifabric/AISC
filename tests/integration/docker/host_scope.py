@@ -181,7 +181,7 @@ def prepare_adapter(cid):
     from host_matrix import docker, report
 
     dest = "/usr/local/bin/aisc-extensions-adapter"
-    expected = "76fdb4034ad20531dcc69dc16253dcdb566bb8cbf821e51327224209bd17aa7b"
+    expected = "361a1546d9f91dfda0e5cc6d86e6dd6c639372e8aa1b386650b208a5cb40b4f3"
     old = "270ed38026273f91a584c182f22985269672061622d70034d10993d14a34542a"
     current = docker("exec", cid, "sha256sum", dest).split()[0]
     if current != expected:

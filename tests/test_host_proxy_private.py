@@ -67,6 +67,45 @@ def operation(bind, workspace, action):
     return {"id": bind["id"], "op": "cli", "args": {"argv": argv}}
 
 
+def test_private_launch_rejects_endpoint_in_argv(owner_workspace):
+    from aisc.cli.commands.workspace_owner import serve_owner
+
+    engine = HostEngine()
+    bind = opening()
+    request = operation(bind, owner_workspace, "start")
+    request["args"]["argv"].extend(["--host-mcp-url", "http://untrusted.invalid:1234/mcp?token=marker"])
+    out = io.BytesIO()
+    assert serve_owner(io.BytesIO(lines(bind, request)), out, executor=engine) != 0
+    assert not hasattr(engine, "create_args") and b"marker" not in out.getvalue()
+
+
+def test_forwarder_limits_control_to_a_validated_local_tcp_port():
+    from unittest.mock import patch
+    import runpy
+
+    forwarder = runpy.run_path(str(Path(__file__).resolve().parents[1] / "container/aisc-workspace-forward"))
+    token = "a" * 32
+    valid = {"port": 50927, "token": token}
+    host = "192.0.2.42"
+    both = f"2001:db8::1 host.docker.internal\n{host} host.docker.internal"
+    assert forwarder["docker_gateway"](both) == host
+    for invalid in ("::1 host.docker.internal", both + "\n192.0.2.43 host.docker.internal"):
+        with pytest.raises(ValueError):
+            forwarder["docker_gateway"](invalid)
+    with patch("subprocess.run") as run:
+        for invalid in (dict(valid, address="untrusted.invalid"), dict(valid, port=True),
+                        dict(valid, port=0), dict(valid, port=65536), dict(valid, token=token + "&other")):
+            with pytest.raises(ValueError):
+                forwarder["host_control"](host, invalid)
+        run.assert_not_called()
+        assert forwarder["host_control"](host, valid) == f"http://{host}:50927/mcp?token={token}"
+        assert len(run.call_args_list) == 2
+        assert run.call_args.args[0][3:] == [
+            "-A", "AISC_CONTROL", "-d", host, "-p", "tcp", "--dport", "50927", "-j", "ACCEPT"]
+        assert forwarder["host_control"](host, None) is None
+        assert run.call_args.args[0][3:] == ["-F", "AISC_CONTROL"]
+
+
 def test_eof_during_grant_rolls_back_and_keeps_command_stdin_empty(owner_workspace):
     from aisc.cli.commands.workspace_owner import serve_owner
 
@@ -108,6 +147,37 @@ def test_cancel_after_private_delivery_still_removes_uncommitted_container(owner
     assert engine.authorized == [grant] and b"synthetic" not in output.getvalue()
     assert engine.removed and not engine.containers
     assert code or b'"exit_code": 0' not in output.getvalue()
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_private_control_requires_forwarder_support_and_stays_on_stdin(owner_workspace, supported):
+    from aisc.application.runtime import workspace_key_for
+    from aisc.cli.commands.workspace_owner import serve_owner
+    from aisc.domain.models import ProcessResult
+
+    token = "a" * 32
+    class Peer(HostEngine):
+        def run_captured(self, argv, **kwargs):
+            assert token not in " ".join(argv)
+            if argv[-1] == "supports-control":
+                return ProcessResult(stdout="aisc.host-tools/v1" if supported else "", exit_code=0)
+            if argv[:2] == ["exec", "-i"]:
+                self.authorized = [json.loads(kwargs["input_text"])]
+                return ProcessResult(exit_code=0)
+            return super().run_captured(argv, **kwargs)
+
+    engine = Peer()
+    engine.authorized = []
+    bind = opening()
+    request = operation(bind, owner_workspace, "start")
+    grant = dict(runtime_id=RID_A, workspace_key=workspace_key_for(str(owner_workspace)), key="synthetic",
+                 host_tools={"port": 50123, "token": token})
+    out = io.BytesIO()
+    serve_owner(io.BytesIO(lines(bind, request, grant, dict(type="commit", id=bind["id"]))), out, executor=engine)
+    auth = json.loads(out.getvalue().splitlines()[1])
+    assert (auth.get("control") == "aisc.host-tools/v1") == supported
+    assert engine.authorized == ([grant] if supported else [])
+    assert token.encode() not in out.getvalue()
 
 
 def test_discovery_and_renewal_are_bound_to_exact_local_container(owner_workspace):

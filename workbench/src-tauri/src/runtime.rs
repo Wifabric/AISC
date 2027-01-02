@@ -1749,7 +1749,8 @@ pub async fn start_runtime(
     // a remote container), so injecting it there is unreachable noise; the
     // remote container runs without host MCP, same as whitelist-off. A
     // remote host-tools story is the F2 host_exec backlog item.
-    if !matches!(target, crate::cli::CliTarget::Remote(_)) {
+    // D-224: host forwarding carries control access only in its private grant.
+    if !managed && !matches!(target, crate::cli::CliTarget::Remote(_)) {
         if let Some(state) = app.try_state::<std::sync::Arc<crate::host_mcp::HostMcpState>>() {
             if let Some(port) = state.port() {
                 if !state.whitelist().is_empty() {
@@ -1784,8 +1785,12 @@ pub async fn start_runtime(
         state.set_workspace(Some(std::path::PathBuf::from(&workspace)));
     }
     let data = env.data.unwrap_or(Value::Null);
-    serde_json::from_value::<RuntimeStartResult>(data)
-        .map_err(|e| WorkbenchError::cli_protocol().with_detail(format!("runtime start parse: {e}")))
+    let started = serde_json::from_value::<RuntimeStartResult>(data)
+        .map_err(|e| WorkbenchError::cli_protocol().with_detail(format!("runtime start parse: {e}")))?;
+    if started.ready && started.runtime_id == start_key && started.state == "running" {
+        app.state::<crate::session::WindowRuntimes>().record(window.label(), &target, &workspace, &start_key);
+    }
+    Ok(started)
 }
 
 #[tauri::command]
@@ -1803,23 +1808,48 @@ pub async fn runtime_restart(
     workspace: String,
 ) -> Result<RuntimeSnapshot, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
+    let snap = lifecycle_on_target(&app, &target, &runtime_id, &workspace, Lifecycle::Restart).await?;
+    if snap.state == "running" && !snap.stale {
+        app.state::<crate::session::WindowRuntimes>().record(window.label(), &target, &workspace, &runtime_id);
+    }
+    Ok(snap)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Lifecycle { Restart, Stop, Remove(bool) }
+
+pub(crate) async fn lifecycle_on_target(
+    app: &AppHandle, target: &crate::cli::CliTarget, rid: &str, workspace: &str, action: Lifecycle,
+) -> Result<RuntimeSnapshot, WorkbenchError> {
     let proxy = app.state::<crate::host_proxy::HostProxy>();
-    let _op_guard = acquire_op_lock(app.state::<OpMutexes>().inner(), &runtime_id).await;
-    // Restart accepts no network flag. Inspect the same bound target first,
-    // including when an old peer would otherwise accept a bare restart.
-    let current = inspect_on_target(&target, &runtime_id, &workspace).await?;
-    if current.runtime_id != runtime_id || current.stale {
-        return Err(WorkbenchError::cli_protocol().with_detail("restart snapshot stale or mismatched"));
+    let _op_guard = acquire_op_lock(app.state::<OpMutexes>().inner(), rid).await;
+    let current = inspect_on_target(target, rid, workspace).await?;
+    let absent = current.state == "not_found" && current.registry_state == "not_found";
+    if current.runtime_id != rid || current.stale || (!absent && (
+        current.owner != "workbench" || current.registry_state != "registered"
+        || crate::target::workspace_target_key(&current.config.workspace)
+            != crate::target::workspace_target_key(workspace)
+    )) {
+        return Err(WorkbenchError::cli_protocol());
     }
-    check_workspace_network(proxy.inner(), &target, &current.config.network, true).await?;
-    let argv = runtime_restart_argv(&runtime_id, &workspace);
-    let env = run_workspace_operation(proxy.inner(), &target, current.config.network == "host_proxy", argv, RESTART_TIMEOUT, CancellationToken::new()).await?;
-    if let Some(e) = envelope_error(&env) {
-        return Err(e);
+    let (argv, timeout) = match action {
+        Lifecycle::Restart => {
+            check_workspace_network(proxy.inner(), target, &current.config.network, true).await?;
+            (runtime_restart_argv(rid, workspace), RESTART_TIMEOUT)
+        }
+        Lifecycle::Stop => (runtime_stop_argv(rid, workspace), STOP_TIMEOUT),
+        Lifecycle::Remove(force) => (runtime_remove_argv(rid, workspace, force), REMOVE_TIMEOUT),
+    };
+    let env = run_workspace_operation(proxy.inner(), target, current.config.network == "host_proxy",
+                                      argv, timeout, CancellationToken::new()).await?;
+    if let Some(e) = envelope_error(&env) { return Err(e); }
+    let snapshot = serde_json::from_value::<RuntimeSnapshot>(env.data.unwrap_or(Value::Null))
+        .map_err(|_| WorkbenchError::cli_protocol())?;
+    if snapshot.runtime_id != rid { return Err(WorkbenchError::cli_protocol()); }
+    if matches!(action, Lifecycle::Remove(_)) && snapshot.state == "not_found" {
+        app.state::<crate::session::WindowRuntimes>().removed(target, rid);
     }
-    let data = env.data.unwrap_or(Value::Null);
-    serde_json::from_value::<RuntimeSnapshot>(data)
-        .map_err(|e| WorkbenchError::cli_protocol().with_detail(format!("restart parse: {e}")))
+    Ok(snapshot)
 }
 
 /// Best-effort lease release after a successful runtime stop (T2 rework).
@@ -1848,17 +1878,7 @@ pub async fn stop_runtime(
     workspace: String,
 ) -> Result<RuntimeSnapshot, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
-    let proxy = app.state::<crate::host_proxy::HostProxy>();
-    let _op_guard = acquire_op_lock(app.state::<OpMutexes>().inner(), &runtime_id).await;
-    let current = inspect_on_target(&target, &runtime_id, &workspace).await?;
-    if current.runtime_id != runtime_id || current.stale {
-        return Err(WorkbenchError::cli_protocol());
-    }
-    let argv = runtime_stop_argv(&runtime_id, &workspace);
-    let env = run_workspace_operation(proxy.inner(), &target, current.config.network == "host_proxy", argv, STOP_TIMEOUT, CancellationToken::new()).await?;
-    if let Some(e) = envelope_error(&env) {
-        return Err(e);
-    }
+    let snap = lifecycle_on_target(&app, &target, &runtime_id, &workspace, Lifecycle::Stop).await?;
     // T2 rework: the container is stopped; best-effort release the workspace
     // lease now instead of waiting for the 45s TTL. A release failure never
     // blocks the stop result.
@@ -1868,9 +1888,7 @@ pub async fn stop_runtime(
         crate::lease::lease_release(app2, window2, ws).await
     })
     .await;
-    let data = env.data.unwrap_or(Value::Null);
-    serde_json::from_value::<RuntimeSnapshot>(data)
-        .map_err(|e| WorkbenchError::cli_protocol().with_detail(format!("stop parse: {e}")))
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -1901,20 +1919,7 @@ pub async fn remove_runtime(
     force: bool,
 ) -> Result<RuntimeSnapshot, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
-    let proxy = app.state::<crate::host_proxy::HostProxy>();
-    let _op_guard = acquire_op_lock(app.state::<OpMutexes>().inner(), &runtime_id).await;
-    let current = inspect_on_target(&target, &runtime_id, &workspace).await?;
-    if current.runtime_id != runtime_id || current.stale {
-        return Err(WorkbenchError::cli_protocol());
-    }
-    let argv = runtime_remove_argv(&runtime_id, &workspace, force);
-    let env = run_workspace_operation(proxy.inner(), &target, current.config.network == "host_proxy", argv, REMOVE_TIMEOUT, CancellationToken::new()).await?;
-    if let Some(e) = envelope_error(&env) {
-        return Err(e);
-    }
-    let data = env.data.unwrap_or(Value::Null);
-    serde_json::from_value::<RuntimeSnapshot>(data)
-        .map_err(|e| WorkbenchError::cli_protocol().with_detail(format!("remove parse: {e}")))
+    lifecycle_on_target(&app, &target, &runtime_id, &workspace, Lifecycle::Remove(force)).await
 }
 
 /// One-shot workspace reconcile (runtime-lifecycle-ux Stage 2 IPC).

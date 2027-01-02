@@ -125,12 +125,20 @@ pub async fn serve(state: std::sync::Arc<HostMcpState>) {
             return;
         }
     };
+    serve_listener(state, listener, true).await;
+}
+
+pub(crate) async fn serve_listener(
+    state: std::sync::Arc<HostMcpState>, listener: TcpListener, log: bool,
+) {
     let port = listener.local_addr().map(|a| a.port()).ok();
     if let Some(p) = port {
         *state.port.lock().unwrap_or_else(|p| p.into_inner()) = Some(p);
     }
-    logging::append_event("info", "host_mcp", "listening", None,
-                          json!({ "port": port, "tools": state.whitelist().len() }));
+    if log {
+        logging::append_event("info", "host_mcp", "listening", None,
+                              json!({ "port": port, "tools": state.whitelist().len() }));
+    }
     loop {
         tokio::select! {
             _ = state.cancel.cancelled() => break,

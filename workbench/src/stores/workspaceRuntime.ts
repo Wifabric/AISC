@@ -606,9 +606,9 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     scheduleSave(); // record workspace selection (path/last_used/last_agent)
     // runtime-lifecycle-ux Stage 3 (01 §1.1, 02 §3/§5): reconcile FIRST —
     // stale Workbench runtimes auto-recycle; the conflict page stops being
-    // the normal launch path. Every launch uses a FRESH runtime id (history
-    // runtime refs never drive reuse; the old listRuntimes discovery would
-    // re-couple us to the recycled container).
+    // the normal launch path. Propose a fresh ID. Only the private host
+    // preflight may identify an existing, independently verified project.
+    // Reuse and restart below consume its matching_runtime_id, never history.
     runtimeId.value = uuid();
     preflight.value = null;
     reconcile.value = null;

@@ -939,6 +939,7 @@ export const enUS: Record<string, string> = {
   "settings.about.install": "Exit and update",
   "settings.about.installConfirm": "File Explorer will select the downloaded installer and its installation window will open. Workbench exits only after both launch successfully. Finish unsaved work first. Uninstall the current version first, then run the installer again. Continue?",
   "settings.about.proxyCheck": "Check offline host proxy files",
+  "usage.nodes.linkInterrupted": "Workspace connection interrupted or unverified. External requests are blocked.",
   "settings.proxy.name": "Host proxy (AISC only)",
   "settings.proxy.retry": "Retry now",
   "settings.proxy.core": "Core disconnected",

@@ -202,7 +202,7 @@ def run(root):
         assert not resolve_mount_docker_sock(stopped.workspace)
         fresh = restart_runtime(rid, engine, registry, _host_authority=authority, _network=mode)
         assert fresh.state == "running" and fresh.network == mode
-        assert fresh.container_id != owned[rid]
+        assert (fresh.container_id == owned[rid]) == (mode == stopped.network)
         owned[rid] = fresh.container_id
         audit(fresh.container_id)
 

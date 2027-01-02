@@ -876,6 +876,24 @@ async fn history_read(
     unreachable!()
 }
 
+/// Replaying a lost reply is safe only for known local reads. Two status
+/// requests carry their selectors over stdin. Never retry a managed transfer
+/// or an unrecognized payload even when the verb looks like a read.
+fn retry_extension_read(argv: &[String], input: Option<&str>) -> bool {
+    let [_, op, ..] = argv else { return false };
+    if argv.iter().any(|a| a.split('=').next() == Some("--managed-download")) {
+        return false;
+    }
+    match (op.as_str(), input) {
+        ("list" | "module-status" | "skill-repos-list" | "plugin-market-list" | "github-auth-status", None) => true,
+        ("github-auth-status", Some(body)) => body.trim() == "{}",
+        ("module-status", Some(body)) => serde_json::from_str::<serde_json::Value>(body).is_ok_and(|request| {
+            request.as_object().is_some_and(|object| object.len() == 1 && request["module_id"].is_string())
+        }),
+        _ => false,
+    }
+}
+
 /// Unified `cli` op dispatch over the pooled serve transport (2.1.11 r6):
 /// Remote rides ssh exactly as before; LOCAL now rides a pooled resident
 /// `serve --stdio` instead of a per-op process spawn. Same request shape,
@@ -928,7 +946,8 @@ pub async fn cli_op_target(
             // evict, re-spawn, retry once.
             pool.0.lock().await.remove(&key);
             // A lost reply can follow a completed mutation. Never replay protected actions.
-            if matches!(argv, [cmd, ..] if matches!(cmd.as_str(), "cc-switch" | "network" | "provider" | "extensions"))
+            if matches!(argv, [cmd, ..] if matches!(cmd.as_str(), "cc-switch" | "network" | "provider")
+                    || (cmd == "extensions" && !retry_extension_read(argv, args["stdin"].as_str())))
                 || matches!(argv, [cmd, op, ..] if cmd == "runtime" && matches!(op.as_str(), "start" | "restart" | "stop" | "remove" | "reconcile"))
             {
                 return Err(e);
@@ -1435,6 +1454,42 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let _ = cancel;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn extension_transport_retries_reads_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("peer.cmd");
+        let counter = dir.path().join("attempts");
+        std::fs::write(&exe, r#"@python -I -B "%~dp0peer.py""#).unwrap();
+        std::fs::write(dir.path().join("peer.py"), r#"import pathlib, json, sys
+print(json.dumps(dict(type="ready", serve_protocol=4, cli_version="test")), flush=True)
+request = json.loads(sys.stdin.readline())
+with pathlib.Path(__file__).with_name("attempts").open("a") as f:
+    f.write(request["args"]["argv"][1]+"\n")
+"#).unwrap();
+        let target = CliTarget::Local(exe);
+        let status = Some(r#"{"module_id":"example"}"#);
+        for (op, managed, input, attempts) in [
+            ("list", false, None, 2), ("module-status", false, status, 2),
+            ("skill-repos-list", false, None, 2), ("plugin-market-list", false, None, 2),
+            ("github-auth-status", false, Some("{}"), 2),
+            ("github-auth-save", false, Some("{}"), 1),
+            ("github-auth-status", false, Some(r#"{"unknown":"value"}"#), 1),
+            ("skill-search", false, None, 1), ("toggle", false, None, 1),
+            ("module-plan", false, status, 1), ("module-step", false, status, 1),
+            ("module-status", true, status, 1), ("list", true, None, 1),
+            ("mcp-search", true, None, 1), ("future", false, None, 1),
+        ] {
+            std::fs::write(&counter, "").unwrap();
+            let mut argv = vec!["extensions".into(), op.into()];
+            if managed { argv.push("--managed-download".into()); }
+            let err = cli_op_target(&target, &argv, input.map(str::to_string), Duration::from_secs(5),
+                                    &CancellationToken::new(), "trial").await;
+            assert!(err.is_err());
+            assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), attempts, "{op}");
+        }
     }
 
     #[tokio::test]

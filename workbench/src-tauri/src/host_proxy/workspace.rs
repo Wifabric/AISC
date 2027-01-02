@@ -9,6 +9,7 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(super) const LOOPBACK_INCOMPATIBLE: &str = "Docker 无法通过回环地址完成工作区通道认证，当前环境不兼容。";
 const CHANNEL: &str = "本机工作区通道不可用，已阻止外网访问。";
 
 #[derive(serde::Deserialize, Clone, PartialEq, Eq)]
@@ -205,7 +206,7 @@ impl WorkspaceChannel {
                 return socket.write_all(b"OK").map_err(|_| CHANNEL.into());
             }
         }
-        Err("Docker 无法通过回环地址完成工作区通道认证，当前环境不兼容。".into())
+        Err(LOOPBACK_INCOMPATIBLE.into())
     }
 
     pub(super) fn matches(&self, id: &WorkspaceIdentity, outlet: &HostOutlet) -> bool {

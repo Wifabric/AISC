@@ -161,21 +161,39 @@ const current = computed(() => {
     && snap.runtime_id === runtime.runtimeId && snap.config?.workspace === runtime.workspace
     && snap.config.network === runtime.launch.network ? snap : null;
 });
-const viewingHost = computed(() => view.value === "host" || current.value?.config.network === "host_proxy");
+// A stale channel is still associated with this workspace. It grants no
+// container controls, and core readiness does not establish channel health.
+const associated = computed(() => {
+  const snap = runtime.runtimeSnapshot;
+  return runtime.launch.network === "host_proxy" && snap?.config?.network === "host_proxy"
+    && snap.runtime_id === runtime.runtimeId && snap.config.workspace === runtime.workspace;
+});
+const viewingHost = computed(() => view.value === "host" || associated.value);
 const proxyTarget = computed(() => {
   const snap = current.value;
   if (viewingHost.value || snap?.config.network !== "proxy") return null;
   return JSON.stringify([runtime.workspace, snap.runtime_id, snap.container_id]);
 });
-watch([viewingHost, () => runtime.workspace, () => runtime.runtimeId], async ([host], _, onCleanup) => {
+watch([viewingHost, () => runtime.workspace, () => runtime.runtimeId], ([host], _, onCleanup) => {
   hostStatus.value = null;
   if (!host) return;
   let valid = true;
-  onCleanup(() => { valid = false; });
-  try {
-    const result = await usage.hostProxyStatus();
-    if (valid) hostStatus.value = result;
-  } catch { /* Unknown until the next successful observation. */ }
+  let pending = false;
+  async function refresh() {
+    if (pending) return;
+    pending = true;
+    try {
+      const result = await usage.hostProxyStatus();
+      if (valid) hostStatus.value = result;
+    } catch {
+      if (valid) hostStatus.value = null;
+    } finally {
+      pending = false;
+    }
+  }
+  void refresh();
+  const timer = window.setInterval(refresh, 3000);
+  onCleanup(() => { valid = false; window.clearInterval(timer); });
 }, { immediate: true, flush: "sync" });
 
 let disposed = false;
@@ -320,6 +338,9 @@ async function setSystemProxy(enabled: boolean): Promise<void> {
   <p v-if="viewingHost" role="status">
     {{ t("settings.proxy.name") }} · {{ t(`settings.proxy.${hostStatus?.phase ?? "unknown"}`) }}
     {{ hostStatus?.phase === "ready" ? hostStatus.version : "" }}
+    <span v-if="associated && (!current || hostStatus?.phase === 'disabled')" class="workspace-outage">
+      {{ t("usage.nodes.linkInterrupted") }}
+    </span>
   </p>
   <p v-else-if="current?.config.network === 'direct'" class="dim">{{ t("onboarding.net.direct") }}</p>
   <section v-else-if="proxyTarget" class="proxy-nodes">
@@ -423,6 +444,7 @@ async function setSystemProxy(enabled: boolean): Promise<void> {
 
 <style scoped>
 .proxy-nodes { display: grid; gap: 12px; min-width: 0; }
+.workspace-outage { display: block; }
 .proxy-view, .nodes-head { display: flex; align-items: center; gap: 12px; }
 .nodes-head h3 { margin: 0; }
 .proxy-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; }

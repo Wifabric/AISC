@@ -939,6 +939,7 @@ export const zhCN = {
   "settings.about.install": "退出更新",
   "settings.about.installConfirm": "将在资源管理器中选中已下载的安装包，并打开正常安装窗口；两者均启动成功后退出 Workbench。请先保存工作。请先卸载现有版本，再重新运行安装包。继续？",
   "settings.about.proxyCheck": "检查宿主代理离线资源",
+  "usage.nodes.linkInterrupted": "工作区通道中断或未确认，外部请求已阻止。",
   "settings.proxy.name": "宿主代理（仅 AISC）",
   "settings.proxy.retry": "手动重试",
   "settings.proxy.core": "核心中断",

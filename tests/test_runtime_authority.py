@@ -67,7 +67,7 @@ def test_ready_timeout_revokes_before_discarding_uncommitted_runtime(local):
     assert revoked == engine.authorized and revoked and not engine.containers
 
 
-def test_stop_rebuild_switch_revokes_old_container_and_keeps_socket_disabled(local, monkeypatch):
+def test_stop_resume_switch_revokes_old_container_and_keeps_socket_disabled(local, monkeypatch):
     workspace, registry, engine = local
     monkeypatch.setenv("XDG_CONFIG_HOME", str(workspace.parent / "cfg"))
     monkeypatch.setenv("APPDATA", str(workspace.parent / "cfg"))
@@ -91,8 +91,11 @@ def test_stop_rebuild_switch_revokes_old_container_and_keeps_socket_disabled(loc
     first = start(local, owner)
     runtime.stop_runtime(RID_A, engine, registry, _host_authority=owner)
     assert not live
-    second = runtime.restart_runtime(RID_A, engine, registry, _host_authority=owner)
-    assert second.state == "running" and first.container_id != second.container_id
+    engine.containers[first.container_name]["layer"] = "marker"
+    second = runtime.restart_runtime(RID_A, engine, registry, _host_authority=owner,
+                                     on_rebuild=lambda: pytest.fail("unexpected rebuild"))
+    assert engine.containers[first.container_name]["layer"] == "marker"
+    assert second.state == "running" and first.container_id == second.container_id
     assert live[0]["container_id"] == second.container_id
     runtime.stop_runtime(RID_A, engine, registry, _host_authority=owner)
     switched = runtime.restart_runtime(RID_A, engine, registry, _host_authority=owner, _network="direct")
@@ -196,6 +199,30 @@ def test_managed_preflight_checks_local_support_without_granting(local, short_da
     assert not engine.authorized and not engine.containers
 
 
+def test_fresh_launcher_discovers_only_verified_local_host_project(local, short_data_root):
+    from aisc.cli.commands import runtime as cli
+    from uuid import uuid4
+
+    workspace, _, engine = local
+    owner = runtime.HostRuntimeAuthority(
+        lambda identity: engine.authorized.append(identity) is None, lambda _: True,
+    )
+    args = dict(workspace=str(workspace), executor=engine, _host_authority=owner)
+    launch = dict(**args, network="host_proxy", image="test:local", scope="project")
+    result = cli.cmd_runtime_start(runtime_id=RID_A, **launch)
+    proposed = str(uuid4())
+    report = cli.cmd_runtime_preflight(runtime_id=proposed, **launch)
+    assert report["spec"]["runtime_id"] == proposed
+    assert report["recommended_action"] == "reuse" and report["matching_runtime_id"] == RID_A
+    cli.cmd_runtime_stop(runtime_id=RID_A, **args)
+    report = cli.cmd_runtime_preflight(runtime_id=proposed, **launch)
+    assert report["recommended_action"] == "restart" and report["matching_runtime_id"] == RID_A
+    engine.containers[result["container_name"]]["owner"] = "other"
+    report = cli.cmd_runtime_preflight(runtime_id=proposed, **launch)
+    assert report["recommended_action"] == "resolve_conflict" and not report["matching_runtime_id"]
+    assert len(engine.authorized) == 1 and not engine.removed
+
+
 def test_managed_commands_roundtrip_only_the_selected_runtime(local, short_data_root):
     from aisc.cli.commands import runtime as cli
 
@@ -223,7 +250,7 @@ def test_managed_commands_roundtrip_only_the_selected_runtime(local, short_data_
         cli.cmd_runtime_restart(**args)
     fresh = cli.cmd_runtime_restart(**managed)
     assert fresh["state"] == "running" and fresh["config"]["network"] == "host_proxy"
-    assert fresh["container_id"] != result["container_id"]
+    assert fresh["container_id"] == result["container_id"]
     assert cli.cmd_runtime_remove(**managed, force=True)["state"] == "not_found"
     assert revoked[-1] == engine.authorized[1] and not engine.containers
 
@@ -241,6 +268,25 @@ def test_host_reuse_revalidates_same_container_before_reporting_ready(local):
     with pytest.raises(runtime.CliError):
         start(local, denied)
     assert not engine.removed
+
+
+def test_stopped_start_reuses_verified_container_and_cancellation_stops_it(local):
+    _, registry, engine = local
+    revoked = []
+    owner = runtime.HostRuntimeAuthority(
+        lambda identity: engine.authorized.append(identity) is None,
+        lambda identity: revoked.append(identity) is None,
+    )
+    first = start(local, owner)
+    runtime.stop_runtime(RID_A, engine, registry, _host_authority=owner)
+    cancelled = runtime.HostRuntimeAuthority(owner.authorize, owner.revoke, lambda: False)
+    with pytest.raises(runtime.CliError):
+        start(local, cancelled)
+    assert len(engine.authorized) == 2 and revoked[-1] == engine.authorized[-1]
+    assert engine.containers[first.container_name]["state"] == "stopped"
+    again = start(local, owner)
+    assert again.ready and again.reused and again.container_id == first.container_id
+    assert len(engine.authorized) == 3 and not engine.removed
 
 
 def test_reconcile_does_not_recycle_an_associated_host_without_revocation(local, short_data_root):

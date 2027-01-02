@@ -534,6 +534,9 @@ pub async fn open_session(
         return Err(session_failed("session closed while opening"));
     }
 
+    // Reused runtimes may never call start on this launch.
+    app.state::<WindowRuntimes>().record(window.label(), &target, &ws, &runtime_id);
+
     // Bridge mpsc -> Tauri Channel (frontend receives Output/Exit events).
     tokio::spawn(async move {
         let mut rx = event_rx;
@@ -923,6 +926,52 @@ pub struct ShutdownTarget {
     pub retention: String,
 }
 
+/// Pin the actual transport, not a window's mutable selector or a workspace
+/// path shared by two machines. No WebView has to respond while hidden.
+#[derive(Default)]
+pub(crate) struct WindowRuntimes(Mutex<Vec<(String, crate::cli::CliTarget, ShutdownTarget)>>);
+
+fn same_machine(a: &crate::cli::CliTarget, b: &crate::cli::CliTarget) -> bool {
+    use crate::cli::CliTarget;
+    match (a, b) {
+        (CliTarget::Local(_), CliTarget::Local(_)) => true,
+        (CliTarget::Remote(a), CliTarget::Remote(b)) => a.host == b.host && a.port == b.port,
+        _ => false,
+    }
+}
+
+impl WindowRuntimes {
+    pub(crate) fn record(&self, window: &str, cli: &crate::cli::CliTarget, workspace: &str, rid: &str) {
+        let mut entries = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        entries.retain(|(label, peer, t)| label != window || !same_machine(peer, cli) || t.runtime_id != rid);
+        entries.push((window.into(), cli.clone(), ShutdownTarget {
+            workspace: workspace.into(), runtime_id: rid.into(), retention: default_retention(),
+        }));
+    }
+
+    pub(crate) fn removed(&self, cli: &crate::cli::CliTarget, rid: &str) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+            .retain(|(_, peer, t)| !same_machine(peer, cli) || t.runtime_id != rid);
+    }
+
+    fn confirmed_exit(&self, window: &str, request: &ShutdownRequest) -> Vec<(crate::cli::CliTarget, ShutdownTarget)> {
+        let entries = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut result: Vec<(crate::cli::CliTarget, ShutdownTarget)> = Vec::new();
+        for (label, cli, target) in entries.iter() {
+            let explicit = request.workspaces.iter().find(|t| label == window
+                && t.runtime_id == target.runtime_id && crate::target::workspace_target_key(&t.workspace)
+                    == crate::target::workspace_target_key(&target.workspace));
+            if let Some((_, prior)) = result.iter_mut().find(|(peer, t)|
+                same_machine(cli, peer) && t.runtime_id == target.runtime_id) {
+                if let Some(t) = explicit { prior.retention = t.retention.clone(); }
+            } else {
+                result.push((cli.clone(), explicit.unwrap_or(target).clone()));
+            }
+        }
+        result
+    }
+}
+
 fn default_retention() -> String {
     "remove_on_close".to_string()
 }
@@ -1152,14 +1201,14 @@ async fn runtime_cleanup_phase(
     request: &ShutdownRequest,
 ) -> Vec<RuntimeCleanup> {
     let mut handles = Vec::new();
-    for target in &request.workspaces {
+    let owned = app.state::<WindowRuntimes>();
+    let targets = owned.confirmed_exit(window.label(), request);
+    for (cli, target) in targets {
         let app = app.clone();
-        let window = window.clone();
-        let target = target.clone();
         handles.push(tokio::spawn(async move {
             match tokio::time::timeout(
                 RUNTIME_CLEANUP_TIMEOUT,
-                cleanup_one_runtime(&app, window.clone(), &target),
+                cleanup_one_runtime(&app, &cli, &target),
             )
             .await
             {
@@ -1185,10 +1234,10 @@ async fn runtime_cleanup_phase(
 
 async fn cleanup_one_runtime(
     app: &AppHandle,
-    window: tauri::WebviewWindow,
+    cli: &crate::cli::CliTarget,
     target: &ShutdownTarget,
 ) -> RuntimeCleanup {
-    use crate::runtime::{remove_runtime, stop_runtime};
+    use crate::runtime::{lifecycle_on_target, Lifecycle};
 
     if target.retention == "keep_running" {
         return RuntimeCleanup {
@@ -1202,11 +1251,8 @@ async fn cleanup_one_runtime(
 
     // Stop (idempotent; a not_found runtime surfaces as an error whose code
     // we keep for classification).
-    let stop = stop_runtime(
-        app.clone(),
-        window.clone(),
-        target.runtime_id.clone(),
-        target.workspace.clone(),
+    let stop = lifecycle_on_target(
+        app, cli, &target.runtime_id, &target.workspace, Lifecycle::Stop,
     )
     .await;
     if target.retention == "keep_stopped" {
@@ -1228,12 +1274,8 @@ async fn cleanup_one_runtime(
         };
     }
 
-    let remove = remove_runtime(
-        app.clone(),
-        window,
-        target.runtime_id.clone(),
-        target.workspace.clone(),
-        true, // stopped above (or already gone) — force covers a racing start
+    let remove = lifecycle_on_target(
+        app, cli, &target.runtime_id, &target.workspace, Lifecycle::Remove(true),
     )
     .await;
     match remove {
@@ -1578,6 +1620,34 @@ mod tests {
     }
 
     // --- runtime-lifecycle-ux Stage 2: structured shutdown (02 §4) ---------
+
+    #[test]
+    fn confirmed_exit_collects_other_windows_once_per_machine_and_runtime() {
+        use crate::cli::{CliTarget, SshTarget};
+        let local = CliTarget::Local("test.exe".into());
+        let remote = CliTarget::Remote(SshTarget {
+            host: "synthetic".into(), port: None, key_path: None, extra_args: vec![],
+        });
+        let owned = WindowRuntimes::default();
+        owned.record("main", &local, "/work", "one");
+        owned.record("second", &remote, "/work", "one");
+        owned.record("third", &local, "/work", "one");
+        owned.record("second", &remote, "/other", "two");
+        let request = ShutdownRequest {
+            reason: "tray_exit".into(),
+            workspaces: vec![ShutdownTarget {
+                workspace: "/work".into(), runtime_id: "one".into(), retention: "keep_stopped".into(),
+            }],
+        };
+        let targets = owned.confirmed_exit("main", &request);
+        assert_eq!(targets.len(), 3);
+        assert!(targets.iter().any(|(cli, t)| cli == &local && t.retention == "keep_stopped"));
+        assert_eq!(targets.iter().filter(|(cli, t)| cli == &remote && t.retention == "remove_on_close").count(), 2);
+        owned.removed(&remote, "one");
+        let targets = owned.confirmed_exit("main", &request);
+        assert_eq!(targets.len(), 2);
+        assert!(targets.iter().any(|(cli, t)| cli == &remote && t.runtime_id == "two"));
+    }
 
     #[test]
     fn shutdown_request_decodes_camel_case_and_defaults_retention() {

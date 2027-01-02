@@ -65,6 +65,7 @@ struct Manager {
     lifecycle: Mutex<Lifecycle>,
     state: Mutex<State>,
     outbound: Option<Outbound>,
+    host_tools: Arc<crate::host_mcp::HostMcpState>,
     #[cfg(test)]
     bundle: Option<std::path::PathBuf>,
 }
@@ -79,6 +80,10 @@ impl Default for HostProxy {
 }
 
 impl HostProxy {
+    pub(crate) fn host_tools(&self) -> Arc<crate::host_mcp::HostMcpState> {
+        self.0.host_tools.clone()
+    }
+
     /// Trusted application assembly only. The UI never supplies a server,
     /// control address, executable or raw core configuration.
     pub(crate) fn new(selected_http: Option<SocketAddrV4>) -> Self {

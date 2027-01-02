@@ -1118,6 +1118,8 @@ class HostEngine(RuntimeFakeExecutor):
             cid = ("b" * 64 if self._next == 1 else f"{self._next:064x}")
             self.containers[container_name_for(RID_A)]["container_id"] = cid
             return ProcessResult(stdout=cid, stderr="", exit_code=0)
+        if argv[0] == "exec" and argv[-1] == "supports-control":
+            return ProcessResult(stdout="aisc.host-tools/v1", exit_code=0)
         if argv[0] == "exec":
             assert self.authorized
             argv = ["exec", self._name(argv[1]), *argv[2:]]
