@@ -288,6 +288,7 @@ class CliOpSubprocessTests(unittest.TestCase):
         self.assertEqual(data["capabilities"]["providerSwitch"], "aisc.provider-switch/v1")
         self.assertEqual(data["capabilities"]["providerIsolation"], "aisc.provider-isolation/v1")
         self.assertEqual(data["capabilities"]["providerConfig"], "aisc.provider-config/v1")
+        self.assertNotIn("hostProxyForwarding", banner["capabilities"])  # D-213, until T14
         self.assertEqual(data["capabilities"]["networkConfig"], "aisc.network-config/v1")
         self.assertEqual(data["capabilities"]["sessionResume"], "aisc.session-resume/v1")
         self.assertEqual(data["capabilities"]["workspaceMachine"], "aisc.workspace-machine/v1")

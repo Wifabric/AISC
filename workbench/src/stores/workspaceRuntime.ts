@@ -591,11 +591,12 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
   /** Rebuild refresh is read-only: do not reconcile/recycle any container. */
   async function refreshImagePreflight() {
     const currentWorkspace = workspace.value.trim();
-    const currentImage = launch.value.image;
+    const { image: currentImage, network, scope } = launch.value;
     if (!currentWorkspace) return;
     const report = await ipc.runtimePreflight(currentWorkspace, runtimeId.value,
-      currentImage, launch.value.network, launch.value.scope);
-    if (workspace.value.trim() === currentWorkspace && launch.value.image === currentImage) {
+      currentImage, network, scope);
+    if (workspace.value.trim() === currentWorkspace && launch.value.image === currentImage
+      && launch.value.network === network && launch.value.scope === scope) {
       preflight.value = report;
     }
   }
@@ -609,9 +610,13 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     // runtime refs never drive reuse; the old listRuntimes discovery would
     // re-couple us to the recycled container).
     runtimeId.value = uuid();
+    preflight.value = null;
     reconcile.value = null;
     status.value = "preflight";
     error.value = null;
+    // Reconcile may delete a previous runtime. Until a private grant can
+    // be validated, a host selection is a read-only preflight only.
+    if (launch.value.network === "host_proxy") return runPreflightChecks();
     try {
       const payload = await ipc.runtimeReconcile(workspace.value.trim());
       reconcile.value = payload;
@@ -660,14 +665,20 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
       // gate surfaces the real problem (the reconcile CLI shares it).
       reconcile.value = null;
     }
+    return runPreflightChecks();
+  }
+
+  async function runPreflightChecks() {
+    const id = runtimeId.value;
     try {
       const report = await ipc.runtimePreflight(
         workspace.value.trim(),
-        runtimeId.value,
+        id,
         launch.value.image,
         launch.value.network,
         launch.value.scope
       );
+      if (id !== runtimeId.value) return;
       preflight.value = report;
       // Route to conflict resolution only when the runtime_conflict check
       // itself failed. `recommended_action=resolve_conflict` is returned for
@@ -697,7 +708,14 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
         }
       }
     } catch (e) {
-      status.value = "error";
+      if (id !== runtimeId.value) return;
+      if (launch.value.network === "host_proxy") {
+        preflight.value = null;
+        showAdvanced.value = true;
+        status.value = "summary";
+      } else {
+        status.value = "error";
+      }
       error.value = e as WorkbenchError;
     }
   }
@@ -1858,6 +1876,9 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
     if (workspace.value.trim() !== ws || runtimeId.value !== rid) {
       throw new Error(i18n.global.t("history.viewer.workspaceChanged"));
     }
+    if (launch.value.network === "host_proxy" && before.config?.network !== "host_proxy") {
+      throw new Error(i18n.global.t("summary.network.unverified"));
+    }
     if (before.socket_rebuild_required) {
       useToastStore().push(i18n.global.t("runtime.socketRebuild"), { durationMs: 8000 });
     }
@@ -2367,15 +2388,22 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
   async function ensureRuntime(): Promise<boolean> {
     const report = preflight.value;
     if (!report) return false;
-    if (report.recommended_action === "start") {
+    const host = launch.value.network === "host_proxy";
+    const hostReuse = host && report.recommended_action === "reuse" && report.matching_runtime_id;
+    if (report.recommended_action === "start" || hostReuse) {
+      if (hostReuse) runtimeId.value = hostReuse;
       status.value = "starting";
-      await ipc.startRuntime(
+      const started = await ipc.startRuntime(
         workspace.value.trim(),
         runtimeId.value,
         launch.value.image,
         launch.value.network,
         launch.value.scope
       );
+      if (host && (!started?.ready || started.state !== "running"
+        || started.runtime_id !== runtimeId.value || started.config?.network !== "host_proxy")) {
+        throw new Error(i18n.global.t("summary.network.unverified"));
+      }
       runtimeState.value = "running";
       // Generation boundary: supersede any in-flight poll observations.
       lastAppliedSeq.value = ++requestSeq.value;
@@ -2394,6 +2422,10 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
       status.value = "starting";
       const seq = ++requestSeq.value;
       const snap = await restartWithNotice(workspace.value.trim(), runtimeId.value);
+      if (host && (snap.runtime_id !== runtimeId.value || snap.state !== "running"
+        || snap.config.network !== "host_proxy")) {
+        throw new Error(i18n.global.t("summary.network.unverified"));
+      }
       applyRuntimeSnapshot(snap, seq);
     } else {
       return false; // resolve_conflict - Start disabled, defensive
@@ -2482,6 +2514,12 @@ export function createWorkspaceRuntime(deps: WorkspaceRuntimeDeps) {
    * shortcut, and the store action now all consume THIS computed. */
   const startEnabled = computed(() => {
     if (!preflight.value) return false;
+    const selected = launch.value.network;
+    const observed = (preflight.value.spec as { network?: string } | null)?.network;
+    if (observed && observed !== selected) return false;
+    const network = preflight.value.checks.find((c) => c.id === "network");
+    if (network?.status === "fail") return false;
+    if (selected === "host_proxy" && (observed !== selected || network?.status !== "pass")) return false;
     const action = preflight.value.recommended_action ?? "start";
     if (!["start", "reuse", "restart"].includes(action)) return false;
     const imageFail = preflight.value.checks.find((c) => c.id === "image");

@@ -13,6 +13,7 @@ import { useI18n } from "vue-i18n";
 import { useOnboardingStore } from "../../stores/onboarding";
 import { useEnvironmentStore } from "../../stores/environment";
 import { useRuntimeStore } from "../../stores/runtime";
+import { useSettingsStore } from "../../stores/settings";
 import { useNetworkStore } from "../../stores/network";
 import { useUsageStore } from "../../stores/usage";
 import SubscriptionForm from "../usage/SubscriptionForm.vue";
@@ -22,6 +23,9 @@ const onboarding = useOnboardingStore();
 const environment = useEnvironmentStore();
 const runtime = useRuntimeStore();
 const network = useNetworkStore();
+const settings = useSettingsStore();
+const remote = computed(() => settings.target?.kind === "remote");
+const unavailable = computed(() => remote.value && network.choice === "host_proxy");
 
 onMounted(() => {
   if (!onboarding.loaded) void onboarding.load();
@@ -252,17 +256,11 @@ async function probeNetwork() {
   await network.probe();
 }
 
-/** Save the confirmed choice to the runtime launch config (container-TUN maps
- *  to the existing `network: "proxy"` setting; host-proxy keeps "direct" and
- *  only affects how the agent reaches the host proxy — no TUN). */
 async function confirmNetwork() {
   network.confirm();
-  // The runtime's launch.network is "direct" | "proxy"; container-TUN = proxy.
-  if (network.choice === "container_tun") {
-    runtime.launch.network = "proxy";
-  } else {
-    runtime.launch.network = "direct";
-  }
+  runtime.launch.network = network.choice === "container_tun" ? "proxy"
+    : network.choice === "host_proxy" ? "host_proxy" : "direct";
+  runtime.preflight = null;
   await continueFromNetwork();
 }
 
@@ -478,6 +476,7 @@ async function finish() {
         <button
           class="ob-btn ui-button"
           :class="{ active: network.choice === 'host_proxy' }"
+          :disabled="remote"
           @click="pickNetwork('host_proxy')"
         >{{ t("onboarding.net.hostProxy") }}</button>
         <button
@@ -487,6 +486,7 @@ async function finish() {
         >{{ t("onboarding.net.containerTun") }}</button>
       </div>
 
+      <p v-if="remote" class="ob-note">{{ t("summary.network.localOnly") }}</p>
       <p class="ob-note">{{ t("onboarding.net.impact") }}</p>
       <p v-if="network.error" class="ob-error" role="alert">{{ network.error }}</p>
 
@@ -501,15 +501,19 @@ async function finish() {
       </div>
 
       <div class="ob-actions">
-        <button class="ob-btn ui-button quiet" :disabled="network.probing" @click="probeNetwork">
-          {{ network.probing ? t("onboarding.net.probing") : t("onboarding.net.probe") }}
+        <button class="ob-btn ui-button quiet" :disabled="network.probing || unavailable" @click="probeNetwork">
+          {{ network.probing ? t("onboarding.net.probing") :
+            network.choice === 'host_proxy' ? t("onboarding.net.hostCheck") : t("onboarding.net.probe") }}
         </button>
         <span v-if="network.probeResult" class="ob-probe" :data-result="network.probeResult">
-          {{ network.probeResult === "ok" ? t("onboarding.net.probeOk") : t("onboarding.net.probeFail") }}
+          <template v-if="network.choice === 'host_proxy'">
+            {{ network.probeResult === "ok" ? t("onboarding.net.hostReady") : t("onboarding.net.hostNotReady") }}
+          </template>
+          <template v-else>{{ network.probeResult === "ok" ? t("onboarding.net.probeOk") : t("onboarding.net.probeFail") }}</template>
         </span>
         <button
           class="ob-btn ui-button primary"
-          :disabled="network.choice === 'direct' ? false : !network.confirmed"
+          :disabled="unavailable || (network.choice !== 'direct' && !network.confirmed)"
           @click="confirmNetwork"
         >{{ t("onboarding.continue") }}</button>
         <button class="ob-btn ui-button quiet" @click="network.revoke(); continueFromNetwork()">
@@ -519,7 +523,7 @@ async function finish() {
 
       <!-- Explicit confirm before applying a non-direct choice -->
       <button
-        v-if="network.choice !== 'direct' && !network.confirmed"
+        v-if="!unavailable && network.choice !== 'direct' && !network.confirmed"
         class="ob-btn ui-button primary confirm"
         @click="network.confirm()"
       >{{ t("onboarding.net.confirm") }}</button>
@@ -528,7 +532,7 @@ async function finish() {
     <!-- Runtime (5f, A-ONB06) -->
     <template v-else-if="step === 'runtime'">
       <p class="ob-subtitle">{{ t("onboarding.runtime.title") }}</p>
-      <p v-if="runtime.error" class="ob-error" role="alert">{{ runtime.error }}</p>
+      <p v-if="runtime.error" class="ob-error" role="alert">{{ runtime.error.message }}</p>
 
       <template v-if="runtime.preflight">
         <p class="ob-step" role="status">
@@ -547,7 +551,7 @@ async function finish() {
       <div class="ob-actions">
         <button
           class="ob-btn ui-button primary"
-          :disabled="runtime.status === 'preflight' || runtime.status === 'starting' || runtime.preflight?.recommended_action === 'resolve_conflict'"
+          :disabled="runtime.status === 'preflight' || runtime.status === 'starting' || !runtime.startEnabled"
           @click="continueFromRuntime"
         >{{ t("onboarding.continue") }}</button>
         <button class="ob-btn ui-button quiet" @click="runtime.runPreflight()">{{ t("onboarding.runtime.retry") }}</button>

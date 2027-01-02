@@ -47,7 +47,7 @@ def cmd_runtime_preflight(
         runtime_id: UUID v4 provided by Workbench
         workspace: Workspace path (defaults to cwd)
         image: Docker image name
-        network: Network mode (direct/proxy)
+        network: Network mode (direct/proxy/host_proxy)
         scope: Scope mode (project/temporary)
         owner: Owner identifier
         format: Output format (text/json)

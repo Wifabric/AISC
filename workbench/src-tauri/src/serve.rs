@@ -57,6 +57,7 @@ impl Default for ReadyBanner {
 const SWITCH: (&str, &str) = ("providerSwitch", "aisc.provider-switch/v1");
 const ISOLATION: (&str, &str) = ("providerIsolation", "aisc.provider-isolation/v1");
 const PROVIDER: (&str, &str) = ("providerConfig", "aisc.provider-config/v1");
+const HOST_PROXY: (&str, &str) = ("hostProxyForwarding", "aisc.host-proxy-forwarding/v1");
 const NETWORK: (&str, &str) = ("networkConfig", "aisc.network-config/v1");
 const SESSION: (&str, &str) = ("session", crate::cli::EXPECTED_SESSION);
 const RESUME: (&str, &str) = ("sessionResume", "aisc.session-resume/v1");
@@ -93,6 +94,12 @@ impl ReadyBanner {
             let word = |i: usize| argv.get(i).and_then(|v| v.as_str()).unwrap_or("");
             let flag = |key: &str| argv.iter().filter_map(|v| v.as_str())
                 .any(|v| v.split('=').next() == Some(key));
+            if matches!((word(0), word(1)), ("runtime", "preflight" | "start" | "restart"))
+                && argv.iter().enumerate().any(|(i, _)| word(i) == "--network=host_proxy"
+                    || (word(i) == "--network" && word(i + 1) == "host_proxy"))
+            {
+                require(HOST_PROXY);
+            }
             if flag("--machine") {
                 require(MACHINE);
             }
@@ -1059,6 +1066,31 @@ mod tests {
         let resume = serde_json::json!({"agent":"claude","resume_conversation_id":"id"});
         let e = remote.check_operation("session.open", &resume).unwrap_err();
         assert!(e.message.contains("sessionResume") && e.message.contains("providerConfig"));
+    }
+
+    #[test]
+    fn host_proxy_requires_exact_capability_for_each_operation_and_peer() {
+        let mut peer: ReadyBanner = serde_json::from_value(json!({
+            "serve_protocol":4, "cli_version":"99",
+            "capabilities":{"networkConfig":NETWORK.1, "providerIsolation":ISOLATION.1}
+        })).unwrap();
+        for action in ["preflight", "start"] {
+            for request in [
+                json!({"argv":["runtime",action,"--network=host_proxy"]}),
+                json!({"argv":["runtime",action,"--network","host_proxy"]}),
+            ] {
+                peer.capabilities["hostProxyForwarding"] = json!("aisc.host-proxy-forwarding/v1");
+                peer.check_operation("cli", &request).unwrap();
+                for unsupported in [json!(null), json!(true), json!("aisc.host-proxy-forwarding/v2")] {
+                    peer.capabilities["hostProxyForwarding"] = unsupported;
+                    let err = peer.check_operation("cli", &request).unwrap_err();
+                    assert!(err.message.contains("hostProxyForwarding"));
+                }
+            }
+            for network in ["direct", "proxy"] {
+                peer.check_operation("cli", &json!({"argv":["runtime",action,"--network",network]})).unwrap();
+            }
+        }
     }
 
     #[test]

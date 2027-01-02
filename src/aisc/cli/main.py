@@ -983,7 +983,7 @@ def _build_parser() -> _AiscArgumentParser:
                       help="Workspace path (default: current directory)")
     rtpf.add_argument("--image", type=str, default="super-claude:latest",
                       help="Docker image (default: super-claude:latest)")
-    rtpf.add_argument("--network", type=str, choices=["direct", "proxy"],
+    rtpf.add_argument("--network", type=str, choices=["direct", "proxy", "host_proxy"],
                       default="direct",
                       help="Network mode (default: direct)")
     rtpf.add_argument("--scope", type=str, choices=["project", "temporary"],
@@ -1003,7 +1003,7 @@ def _build_parser() -> _AiscArgumentParser:
                      help="Machine profile identity (remoteMachines name/host); omit for local")
     rts.add_argument("--image", type=str, default="super-claude:latest",
                      help="Docker image (default: super-claude:latest)")
-    rts.add_argument("--network", type=str, choices=["direct", "proxy"],
+    rts.add_argument("--network", type=str, choices=["direct", "proxy", "host_proxy"],
                      default="direct", help="Network mode (default: direct)")
     rts.add_argument("--scope", type=str, choices=["project", "temporary"],
                      default="project", help="Runtime scope (default: project)")

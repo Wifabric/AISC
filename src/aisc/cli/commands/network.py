@@ -21,8 +21,9 @@ def cmd_proxy_nodes(args: Any) -> Dict[str, Any]:
     from aisc.application.runtime import resolve_running_container
 
     executor = RealDockerExecutor()
-    registry = workspace_state_dir(Path(args.workspace).resolve())
-    container = resolve_running_container(args.runtime_id, executor, registry)
+    workspace = Path(args.workspace).resolve()
+    registry = workspace_state_dir(workspace)
+    container = resolve_running_container(args.runtime_id, executor, registry, proxy_workspace=workspace)
     result = executor.run_captured(["exec", container, "aisc-proxy-nodes", args.action, args.group, args.node,
                                     args.value], timeout=20)
     if result.exit_code:

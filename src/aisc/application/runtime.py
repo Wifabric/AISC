@@ -134,6 +134,18 @@ class PreflightResult:
     observed_at: str
 
 
+def _network_error(network: str, machine: Optional[str] = None) -> Optional[str]:
+    # D-213: no public CLI flag, owner label or generic network capability
+    # can authorize a host channel. The private grant is not available yet.
+    if network == "host_proxy":
+        if machine:
+            return "host_proxy requires a local workspace"
+        return "host_proxy requires active Workbench authorization"
+    if network not in ("direct", "proxy"):
+        return f"Invalid network mode: {network}"
+    return None
+
+
 def preflight_runtime(
     runtime_id: str,
     workspace: str,
@@ -153,7 +165,7 @@ def preflight_runtime(
         runtime_id: UUID v4 provided by Workbench
         workspace: Target workspace path
         image: Docker image name
-        network: Network mode (direct|proxy)
+        network: Network mode (direct|proxy|host_proxy)
         scope: Runtime scope (project|temporary)
         owner: Owner identifier (workbench)
         executor: Docker executor for checks
@@ -224,13 +236,12 @@ def preflight_runtime(
         checks.append(PreflightCheck(id="image", status="pass"))
 
     # Check 4: network
-    network_valid = network in ("direct", "proxy")
-    if not network_valid:
+    if network_error := _network_error(network):
         checks.append(PreflightCheck(
             id="network",
             status="fail",
             error_code=RuntimeErrorCode.NETWORK_INVALID,
-            detail=f"Invalid network mode: {network}"
+            detail=network_error
         ))
     else:
         checks.append(PreflightCheck(id="network", status="pass"))
@@ -723,8 +734,10 @@ def resolve_running_container(
     runtime_id: str,
     executor: Any,
     registry_root: Any,
+    *,
+    proxy_workspace: Optional[Path] = None,
 ) -> str:
-    """Resolve *runtime_id* to a running container's name.
+    """Resolve to a running container name, or its verified ID for node control.
 
     Used by data-plane commands (session, provider) that need to ``docker exec``
     into the runtime. Raises ``CliError`` with a stable code if Docker is
@@ -741,6 +754,20 @@ def resolve_running_container(
 
     container_name = ""
     found = find_by_runtime_id(registry_root, runtime_id)
+    if proxy_workspace is not None:
+        # Never probe a proxy based on Docker label discovery alone. Use the
+        # verified ID for exec so a replacement cannot inherit a late action.
+        if (not found or found[1].get("network") != "proxy"
+                or not found[1].get("workspace")
+                or Path(found[1]["workspace"]) != proxy_workspace):
+            raise CliError(message="Container proxy unavailable for this workspace",
+                           exit_code=1, error_code=RuntimeErrorCode.NETWORK_INVALID)
+        name, meta = found
+        info, _ = inspect_socket_mount(executor, name, runtime_id, meta.get("container_id", ""))
+        if info["Id"] != meta["container_id"] or not info.get("State", {}).get("Running"):
+            raise CliError(message="Container proxy runtime changed or stopped",
+                           exit_code=1, error_code=RuntimeErrorCode.RUNTIME_NOT_RUNNING)
+        return info["Id"]
     if found is not None:
         container_name = found[0]
     else:
@@ -1025,9 +1052,9 @@ def start_runtime(
             exit_code=RuntimeExitCode.USAGE_ERROR,
             error_code=RuntimeErrorCode.SCOPE_INVALID,
         )
-    if network not in ("direct", "proxy"):
+    if network_error := _network_error(network, machine):
         raise CliError(
-            message=f"Invalid network (must be direct|proxy): {network}",
+            message=network_error,
             exit_code=RuntimeExitCode.USAGE_ERROR,
             error_code=RuntimeErrorCode.NETWORK_INVALID,
         )
@@ -1887,6 +1914,9 @@ def restart_runtime(
     ws = workspace or meta.get("workspace")
     if workspace and meta.get("workspace") and Path(workspace) != Path(meta["workspace"]):
         raise _restart_error("Runtime registry workspace mismatch")
+    if meta.get("network") == "host_proxy":
+        if reason := _network_error(meta["network"], meta.get("machine")):
+            raise _restart_error(reason)
     enabled = resolve_mount_docker_sock(ws)
     info, mounted = inspect_socket_mount(executor, name, runtime_id, container_id)
     cid = info["Id"]

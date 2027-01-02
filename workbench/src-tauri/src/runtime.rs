@@ -231,6 +231,8 @@ async fn acquire_op_lock(
 /// `ready`/`reused` (§5.2).
 #[derive(Debug, Deserialize, Serialize)]
 pub struct RuntimeStartResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<RuntimeConfig>,
     pub runtime_id: String,
     pub container_name: String,
     pub state: String,
@@ -1438,6 +1440,35 @@ pub async fn usage_overview(
     aisc_data_call(&app, &window, argv, None, USAGE_OVERVIEW_TIMEOUT).await
 }
 
+// D-213. The effective workspace binding wins over the window's selector.
+// Never use a healthy core as a substitute for a per-runtime channel grant.
+async fn check_workspace_network(
+    proxy: &crate::host_proxy::HostProxy,
+    target: &crate::cli::CliTarget,
+    network: &str,
+    launch: bool,
+) -> Result<(), WorkbenchError> {
+    if network != "host_proxy" {
+        return Ok(());
+    }
+    let mut err = WorkbenchError::map_aisc("AISC_ERR_NETWORK_INVALID");
+    if matches!(target, crate::cli::CliTarget::Remote(_)) {
+        err.message = "宿主代理仅限本机工作区。".into();
+        return Err(err);
+    }
+    let proxy = proxy.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || proxy.status()).await;
+    if !status.is_ok_and(|s| s.phase == crate::host_proxy::HostProxyPhase::Ready) {
+        err.message = "宿主代理未就绪。请在 Workbench 中检查代理状态。".into();
+        return Err(err);
+    }
+    if launch {
+        err.message = "工作区尚未取得宿主代理通道授权，已阻止启动。".into();
+        return Err(err);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn runtime_preflight(
     app: AppHandle,
@@ -1449,6 +1480,7 @@ pub async fn runtime_preflight(
     scope: Option<String>,
 ) -> Result<PreflightReport, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
+    check_workspace_network(app.state::<crate::host_proxy::HostProxy>().inner(), &target, network.as_deref().unwrap_or("direct"), false).await?;
     let mut argv = vec![
         "runtime".into(),
         "preflight".into(),
@@ -1488,8 +1520,16 @@ pub async fn runtime_inspect(
     workspace: String,
 ) -> Result<RuntimeSnapshot, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
-    let argv = runtime_inspect_argv(&runtime_id, &workspace);
-    let env = run_control_target(&target, argv, STOP_TIMEOUT, CancellationToken::new()).await?;
+    inspect_on_target(&target, &runtime_id, &workspace).await
+}
+
+async fn inspect_on_target(
+    target: &crate::cli::CliTarget,
+    runtime_id: &str,
+    workspace: &str,
+) -> Result<RuntimeSnapshot, WorkbenchError> {
+    let argv = runtime_inspect_argv(runtime_id, workspace);
+    let env = run_control_target(target, argv, STOP_TIMEOUT, CancellationToken::new()).await?;
     if let Some(e) = envelope_error(&env) {
         return Err(e);
     }
@@ -1578,6 +1618,7 @@ pub async fn start_runtime(
     scope: Option<String>,
 ) -> Result<RuntimeStartResult, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
+    check_workspace_network(app.state::<crate::host_proxy::HostProxy>().inner(), &target, network.as_deref().unwrap_or("direct"), true).await?;
     crate::target::bind_workspace_target(&app, &workspace, &target)?;
     crate::logging::append_event(
         "info", "app", "target_route", None, serde_json::json!({
@@ -1680,6 +1721,13 @@ pub async fn runtime_restart(
 ) -> Result<RuntimeSnapshot, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
     let _op_guard = acquire_op_lock(app.state::<OpMutexes>().inner(), &runtime_id).await;
+    // Restart accepts no network flag. Inspect the same bound target first,
+    // including when an old peer would otherwise accept a bare restart.
+    let current = inspect_on_target(&target, &runtime_id, &workspace).await?;
+    if current.runtime_id != runtime_id {
+        return Err(WorkbenchError::cli_protocol().with_detail("restart runtime mismatch"));
+    }
+    check_workspace_network(app.state::<crate::host_proxy::HostProxy>().inner(), &target, &current.config.network, true).await?;
     let argv = runtime_restart_argv(&runtime_id, &workspace);
     let env = run_control_target(&target, argv, RESTART_TIMEOUT, CancellationToken::new()).await?;
     if let Some(e) = envelope_error(&env) {
@@ -2435,6 +2483,45 @@ async fn install_docker_desktop_bundled(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn host_proxy_rejects_remote_and_unready_without_disturbing_existing_modes() {
+        use crate::cli::{CliTarget, SshTarget};
+        let proxy = crate::host_proxy::HostProxy::default();
+        let local = CliTarget::Local("unused".into());
+        let remote = CliTarget::Remote(SshTarget {
+            host: "test.invalid".into(), port: None, key_path: None, extra_args: vec![],
+        });
+        for launch in [false, true] {
+            for mode in ["direct", "proxy"] {
+                check_workspace_network(&proxy, &remote, mode, launch).await.unwrap();
+                check_workspace_network(&proxy, &local, mode, launch).await.unwrap();
+            }
+            let err = check_workspace_network(&proxy, &remote, "host_proxy", launch).await.unwrap_err();
+            assert!(err.message.contains("本机工作区"));
+            let err = check_workspace_network(&proxy, &local, "host_proxy", launch).await.unwrap_err();
+            assert!(err.message.contains("未就绪"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires the approved T01 offline core"]
+    async fn host_proxy_ready_allows_preflight_but_cannot_grant_a_channel() {
+        use crate::host_proxy::{HostProxy, HostProxyPhase};
+        use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+        let bundle = std::env::var_os("AISC_TEST_HOST_BUNDLE").unwrap().into();
+        let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, upstream.local_addr().unwrap().port());
+        let proxy = HostProxy::controlled(bundle, addr);
+        let target = crate::cli::CliTarget::Local("unused".into());
+        assert_eq!(proxy.enable().phase, HostProxyPhase::Ready);
+        check_workspace_network(&proxy, &target, "host_proxy", false).await.unwrap();
+        let err = check_workspace_network(&proxy, &target, "host_proxy", true).await.unwrap_err();
+        assert!(err.message.contains("授权"));
+        assert_eq!(proxy.disable().phase, HostProxyPhase::Disabled);
+        assert!(check_workspace_network(&proxy, &target, "host_proxy", false).await.is_err());
+    }
 
     #[test]
     fn extensions_ops_include_updates_check() {

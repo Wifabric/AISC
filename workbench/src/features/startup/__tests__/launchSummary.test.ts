@@ -16,12 +16,15 @@ import { useUsageStore } from "../../../stores/usage";
 import * as ipc from "../../../lib/ipc";
 import { i18n } from "../../../i18n";
 import { useRuntimeStore } from "../../../stores/runtime";
+import { useSettingsStore } from "../../../stores/settings";
 import LaunchSummary from "../LaunchSummary.vue";
 import type { PreflightReport, RecommendedAction } from "../../../types";
 
 vi.mock("../../../lib/ipc", () => ({
+  targetSet: vi.fn().mockResolvedValue({ kind: "remote", machine: { name: "test" } }),
   logUiEvent: vi.fn().mockResolvedValue(undefined),
   buildImage: vi.fn(),
+  runtimePreflight: vi.fn(),
   negotiateCapabilities: vi.fn(),
   networkSubscriptionShow: vi.fn(),
   networkSubscriptionImportFile: vi.fn(),
@@ -81,6 +84,30 @@ function buildBtn(wrapper: ReturnType<typeof mount>): boolean {
 beforeEach(() => {
   setActivePinia(createPinia());
   i18n.global.locale.value = "zh-CN";
+});
+
+it("offers host_proxy locally and keeps the selection editable after an unsupported preflight", async () => {
+  const s = setup("start", null);
+  s.workspace = "/ws";
+  s.showAdvanced = true;
+  vi.mocked(ipc.runtimePreflight).mockRejectedValueOnce({
+    code: "WB_ERR_CAPABILITY_UNSUPPORTED", message: "缺少 hostProxyForwarding",
+  });
+  const wrapper = mount(LaunchSummary, { global: { plugins: [i18n] } });
+  expect(wrapper.get('option[value="host_proxy"]').attributes("disabled")).toBeUndefined();
+  await wrapper.get("select").setValue("host_proxy");
+  await flushPromises();
+  expect(ipc.runtimePreflight).toHaveBeenCalledWith("/ws", expect.any(String),
+    s.launch.image, "host_proxy", "project");
+  expect(s.status).toBe("summary");
+  expect(s.startEnabled).toBe(false);
+  expect(wrapper.text()).toContain("hostProxyForwarding");
+  await useSettingsStore().switchTarget("test");
+  await nextTick();
+  expect(wrapper.get('option[value="host_proxy"]').attributes("disabled")).toBeDefined();
+  expect(wrapper.text()).toContain("仅限本机工作区");
+  expect(s.launch.network).toBe("host_proxy");
+  wrapper.unmount();
 });
 
 describe("build button visibility (G-14 bugfix)", () => {

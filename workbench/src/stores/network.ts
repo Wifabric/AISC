@@ -10,7 +10,6 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import * as ipc from "../lib/ipc";
-import type { EnvReadiness } from "../types";
 
 /** User-facing network modes the wizard offers. */
 export type NetworkChoice = "direct" | "host_proxy" | "container_tun" | "skipped";
@@ -31,26 +30,31 @@ export const useNetworkStore = defineStore("network", () => {
 
   const selected = computed(() => NETWORK_LABEL[choice.value]);
 
+  let epoch = 0;
   async function probe(): Promise<void> {
+    const current = ++epoch;
     probing.value = true;
     probeResult.value = null;
     error.value = null;
     try {
-      // Best-effort connectivity probe via the environment readiness engine
-      // state (daemon reachable). A proxy/TUN-specific reachability probe would
-      // need a target host; the contract keeps the probe non-destructive and
-      // the user can skip if it cannot be verified.
-      const r: EnvReadiness = await ipc.envReadiness();
-      probeResult.value = r.engine === "ready" ? "ok" : "failed";
+      // Core readiness alone does not authorize a workspace channel.
+      const ready = choice.value === "host_proxy"
+        ? (await ipc.hostProxyStatus()).phase === "ready"
+        : (await ipc.envReadiness()).engine === "ready";
+      if (current === epoch) probeResult.value = ready ? "ok" : "failed";
     } catch (e) {
+      if (current !== epoch) return;
       error.value = (e as { message?: string })?.message ?? String(e);
       probeResult.value = "failed";
     } finally {
-      probing.value = false;
+      if (current === epoch) probing.value = false;
     }
   }
 
   function setChoice(c: NetworkChoice) {
+    epoch++;
+    error.value = null;
+    probing.value = false;
     choice.value = c;
     confirmed.value = false; // changing choice requires a fresh confirm
     probeResult.value = null;
@@ -63,9 +67,7 @@ export const useNetworkStore = defineStore("network", () => {
 
   /** Revoke/rollback: reset to direct, un-confirm. Never touches host proxy. */
   function revoke() {
-    choice.value = "direct";
-    confirmed.value = false;
-    probeResult.value = null;
+    setChoice("direct");
   }
 
   return {
