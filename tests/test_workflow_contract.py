@@ -5,6 +5,7 @@ changes. Parse the workflow YAML and assert the required path filters, so a
 missing `paths` entry fails the test instead of silently skipping CI.
 """
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -193,3 +194,11 @@ def test_real_terminal_checks_are_wired():
         assert "run test:protocol" in text
         assert "node --test scripts/acceptance/desktop/screen.test.mjs" in text
         assert text.index("run build") < text.index("run test:protocol")
+
+    package = json.loads((root / "workbench/package.json").read_text(encoding="utf8"))
+    protocol = package["scripts"]["test:protocol"]
+    assert [step.strip() for step in protocol.split("&&")] == [
+        "node src/features/terminal/__tests__/productionProtocol.mjs",
+        "node src/features/terminal/__tests__/recovery.mjs",
+        "node src/features/terminal/__tests__/resumeView.mjs",
+    ]
