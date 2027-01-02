@@ -81,7 +81,11 @@ impl ReadyBanner {
         if snapshot["runtime_id"] != runtime || snapshot["stale"] == true {
             return Err(invalid());
         }
-        if snapshot["state"] == "not_found" && matches!(action, "remove" | "stop") {
+        // A missing Docker container may still have a registered host grant.
+        // Only an absent runtime on both sides is an idempotent no-op.
+        if snapshot["state"] == "not_found" && snapshot["registry_state"] == "not_found"
+            && snapshot["config"]["network"] != "host_proxy" && matches!(action, "remove" | "stop")
+        {
             return Ok(());
         }
         let config = &snapshot["config"];
@@ -1144,6 +1148,14 @@ mod tests {
                 }
                 assert!(check(&capable, true, &other).is_err());
             }
+        }
+        for action in ["stop", "remove"] {
+            let mut gone = current.clone();
+            gone["state"] = json!("not_found");
+            gone["registry_state"] = json!("registered");
+            assert!(legacy.check_runtime_target(action, true, "rid", "C:/WS", &gone).is_err());
+            let removed = json!({"runtime_id":"rid", "state":"not_found", "registry_state":"not_found"});
+            legacy.check_runtime_target(action, true, "rid", "C:/WS", &removed).unwrap();
         }
         for mode in ["direct", "proxy"] {
             current["config"]["network"] = json!(mode);
