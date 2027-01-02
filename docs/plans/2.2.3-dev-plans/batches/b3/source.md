@@ -81,3 +81,11 @@ T02 首包复验发现监听端口可达时仍可能返回 502。改用与业务
 ### T16 仅 AISC 同场验证
 
 [T16 #210](evidence/T16/README.md) 测试 `5d4d4871`、宿主转发作用域修复 `67b5c99a`、空目录清理回归 `c4b09904`、证据 `2d5d31fb`。范围门禁 `be4843f97cac`、`7b3d2d9ff019`、`e25ec75c933c` 通过。[离线实测](guest.md) 保留三次扩展处理失败和两次清理失败，修正后正常、核心异常停止均通过。旧宿主转发开发容器需重建。受控测试覆盖生产请求路径，未配置用户上游时仍阻止启用。默认接入、安装版可见界面及独立远程未签收。
+
+### 首轮整批源码验证
+
+审查快照 `f468860f`，相对 `e89ef061` 共 60 个提交、142 个变更文件，无未跟踪或未提交改动。Windows 原生集成工作树 `E:\projects\projects\AISC`，加载 `. ./scripts/agent-env.ps1` 后，`python -c "import aisc; print(aisc.__file__)"` 指向该工作树的 `src/aisc/__init__.py`。执行 `python -m aisc runtime start --help`，退出 0，列出 direct、proxy、host_proxy，实际送达另见[离线联验](guest.md)。
+
+以 `VITEST_MAX_WORKERS=4` 运行 `pwsh -NoProfile -File scripts/agent-gates.ps1`。全量门禁 `adfe2a0beef4` 用时 551.64 秒，退出 0。Python 2826 项和 310 个子测试通过、76 跳过、2 预期失败。Rust 473 通过、26 忽略。Vitest 1177 通过、4 跳过。类型、618 项资源、计划及 PR 远端 Workbench CI、Documentation 通过。保留已有 i18n 孤立键提示。全部 16 个工单工作树已归档退役。[双线首审](review.md) 未通过，未签收，整改后须重新验证。
+
+首审记录的文档增量门禁 `bec145275813` 首次因三处相对链接层级不足失败，补正路径后单独复验。
