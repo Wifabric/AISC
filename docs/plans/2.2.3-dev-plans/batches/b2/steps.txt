@@ -46,4 +46,5 @@ source-test|docs/plans/2.2.3-dev-plans/batches/b2/source.md|PASS 6c11e5dc Linux 
 code-review|docs/plans/2.2.3-dev-plans/batches/b2/review.md|PASS U-115 R6 与 S01 双线复核通过，历史 FAIL 保留，B2-R1 双线复核通过
 HANDOFF|docs/plans/2.2.3-dev-plans/batches/b2/HANDOFF.md|PASS D-205 用户／验收负责人正式签收 Batch 2（非 wangyuncepu 本人签字或 GitHub 审批），签收时暂缓合并，B3 仅准备未开批
 acceptance|docs/plans/2.2.3-dev-plans/batches/b2/acceptance.md|PASS D-205 开发侧 T01 至 T16 已签收，完整安装版与主开发手测留 Preview，B2-R1 开发侧复验通过
-merge|docs/plans/2.2.3-dev-plans/batches/b2/merge.md|PASS PR #175 合入 develop 8ee13135，文件树与 d23bbd00 相同，合并后 CI 4 条工作流共 9 个作业全部成功
+merge|docs/plans/2.2.3-dev-plans/batches/b2/merge.md|PASS PR #175 合入 develop 8ee13135，文件树与 d23bbd00 相同，合并后 CI 4 条工作流共 9 个作业全部成功；整改 PR #193 合入 67e10168，合并后 CI 3 条工作流共 6 个作业全部成功
+retro|docs/plans/2.2.3-dev-plans/batches/b2/retro.md|/retro PASS D-206 重连首屏回归已合入并核验，D-207 已移交任务 08，D-208 已登记下一轮输入

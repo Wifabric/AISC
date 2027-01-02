@@ -151,23 +151,24 @@ RUN set -eu; \
 
 # ==========================================
 # 1b/1c. Mihomo + geodata —— 容器内建 TUN 透明代理核心
-#   优先用构建上下文 downloads/ 里预放的本地文件（离线/网络差时，由 stage-mihomo.sh 下载）；
-#   否则多镜像轮询下载（ghfast.top 实测稳）+ 强制 --http1.1（绕开 curl/GitHub CDN 的 HTTP/2 流异常）
+#   由 tools/stage-mihomo.sh 预置核心和 Geo。仅旧版 v1.19.33 保留原有缺件下载兼容路径。
+#   旧版多镜像轮询下载（ghfast.top 实测稳）+ 强制 --http1.1（绕开 curl/GitHub CDN 的 HTTP/2 流异常）
 #   + 短 connect-timeout 快失败；代理模式下只走上表探活的镜像，断代理即失败（D-26）。
 #   mihomo → /usr/local/bin/mihomo（root:root 755），geodata → /opt/aisc/mihomo。
 #   注意：mihomo 是 ELF 二进制，绝不能 sed 处理（同 claude-real 教训）。
 # ==========================================
 COPY container/downloads/ /tmp/dl/
+COPY container/mihomo-linux.sha256 /tmp/mihomo-linux.sha256
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in amd64) mih_arch=amd64;; arm64|aarch64) mih_arch=arm64;; *) echo "unsupported arch $arch for mihomo"; exit 1;; esac; \
-    # 1) 优先本地预置
-    if [ -f "/tmp/dl/mihomo-linux-${mih_arch}-${MIHOMO_VERSION}.gz" ]; then \
-        echo "📦 使用本地预置 mihomo: mihomo-linux-${mih_arch}-${MIHOMO_VERSION}.gz"; \
-        cp "/tmp/dl/mihomo-linux-${mih_arch}-${MIHOMO_VERSION}.gz" /tmp/mihomo.gz; \
-        rm -f "/tmp/dl/mihomo-linux-${mih_arch}-${MIHOMO_VERSION}.gz"; \
+    asset="mihomo-linux-${mih_arch}-${MIHOMO_VERSION}.gz"; \
+    if [ -f "/tmp/dl/$asset" ]; then \
+        mv "/tmp/dl/$asset" /tmp/mihomo.gz; \
+    elif [ "$MIHOMO_VERSION" != "v1.19.33" ]; then \
+        echo "Missing $asset. Restore offline resources and rebuild." >&2; exit 1; \
     else \
-        base="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-${mih_arch}-${MIHOMO_VERSION}.gz"; \
+        base="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/${asset}"; \
         if [ -f /opt/aisc/gh-mirrors.proxy ] && [ "$(cat /opt/aisc/gh-mirrors.proxy)" = "1" ]; then mirrors="$(tr '\n' ' ' < /opt/aisc/gh-mirrors.healthy 2>/dev/null || true)"; allow_direct=0; \
         elif [ -n "${GH_PROXY:-}" ]; then mirrors="${GH_PROXY}"; allow_direct=0; \
         elif [ "$USE_CN_MIRROR" = "1" ]; then mirrors="${GH_MIRRORS}"; allow_direct=0; \
@@ -181,10 +182,18 @@ RUN set -eux; \
         done; \
         [ "$ok" = "1" ] || { echo "❌ mihomo 下载失败（可运行 bash stage-mihomo.sh 预下载到 downloads/ 后重建，或 --build-arg GH_PROXY=<镜像前缀>）"; exit 1; }; \
     fi; \
+    expected="$(awk -v file="$asset" '$2 == file { n++; digest=$1 } END { if (n == 1 && length(digest) == 64) print digest }' /tmp/mihomo-linux.sha256)"; \
+    if [ "$(sha256sum /tmp/mihomo.gz | cut -d ' ' -f 1)" != "$expected" ]; then \
+        echo "SHA256 mismatch: $asset. Restore offline resources and rebuild." >&2; exit 1; \
+    fi; \
     gunzip -f /tmp/mihomo.gz; \
     mv /tmp/mihomo /usr/local/bin/mihomo; \
     chmod +x /usr/local/bin/mihomo; \
-    /usr/local/bin/mihomo -v
+    actual="$(/usr/local/bin/mihomo -v)"; \
+    case "$actual" in \
+        "Mihomo Meta $MIHOMO_VERSION linux $mih_arch "*) echo "$actual" ;; \
+        *) echo "Version or architecture mismatch: $asset. Restore offline resources and rebuild." >&2; exit 1 ;; \
+    esac
 
 RUN set -eux; \
     mkdir -p /opt/aisc/mihomo; \
@@ -201,6 +210,8 @@ RUN set -eux; \
         case "$expected" in *[!0-9a-fA-F]*) echo "invalid geodata checksum"; exit 1;; esac; \
         if [ -f "/tmp/dl/$f" ]; then \
             echo "📦 使用本地预置 geodata: $f"; cp "/tmp/dl/$f" "/opt/aisc/mihomo/$f"; \
+        elif [ "$MIHOMO_VERSION" != "v1.19.33" ]; then \
+            echo "Missing $f. Restore offline Geo resources and rebuild." >&2; exit 1; \
         else \
             url="https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/${GEODATA_COMMIT}/$f"; \
             if [ "$allow_direct" = "1" ]; then set -- ""; else set -- $mirrors; fi; \
@@ -401,7 +412,8 @@ RUN chmod +x /usr/local/bin/lib/*.sh
 
 # 拷贝并赋予 entrypoint 脚本执行权限
 COPY container/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+COPY container/aisc-workspace-forward /usr/local/bin/aisc-workspace-forward
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/aisc-workspace-forward
 
 # Mihomo 配置构建器：原始订阅 → mihomo 配置（格式自动转换 yaml/base64订阅/URI直链/JSON
 #   + 强制注入 TUN/DNS）。entrypoint 调用，Node 运行，无外部依赖。
@@ -464,6 +476,7 @@ RUN chmod +x /usr/local/bin/aisc-web-gateway /usr/local/bin/aisc-web-expose \
 # sed -i 会破坏其结构导致运行时 segfault。
 RUN sed -i 's/\r$//' \
         /usr/local/bin/entrypoint.sh \
+        /usr/local/bin/aisc-workspace-forward \
         /usr/local/bin/claude \
         /usr/local/bin/codex \
         /usr/local/bin/aisc-session-wrapper \

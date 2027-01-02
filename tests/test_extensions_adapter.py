@@ -1746,3 +1746,108 @@ class ContainerProxyEnvTests(unittest.TestCase):
              mock.patch("urllib.request.urlopen", return_value=FakeResp()):
             self.assertEqual(A._http_json(["https://example.test/x"]), {"ok": True})
         build.assert_not_called()
+
+class ManagedArchiveTests(TempEnv):
+    def archive(self, filename="demo-main/skills/good/SKILL.md"):
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr(filename, "---\nname: good\n---\nSynthetic")
+        return buf.getvalue()
+
+    def test_group_uses_supplied_archive_without_git_and_preserves_missing_sibling(self):
+        calls = []
+        def local_program(argv, **kwargs):
+            calls.append(argv)
+            self.assertEqual(argv[0], "cc-switch")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        with mock.patch.object(A.subprocess, "run", local_program), \
+             mock.patch.object(A, "_is_bundled_office_hours", return_value=False), \
+             mock.patch.object(A, "_group_control_dir", return_value=self.root / "ops"):
+            result = A.skill_install_group(["test/demo:good", "test/demo:missing"],
+                                           archives={"test/demo": self.archive()})
+        self.assertEqual(result["completed"], 1)
+        self.assertEqual([row["status"] for row in result["items"]], ["installed", "missing"])
+        self.assertIn(["cc-switch", "skills", "install", "test/demo:good"], calls)
+        self.assertTrue((self.root / "skills" / "good" / "SKILL.md").read_text().endswith("Synthetic"))
+
+    def test_missing_corrupt_and_traversal_archives_stop_before_installer(self):
+        with mock.patch.object(A.subprocess, "run") as launch, \
+             mock.patch.object(A, "_is_bundled_office_hours", return_value=False), \
+             mock.patch.object(A, "_group_control_dir", return_value=self.root / "ops"):
+            for archives in ({}, {"test/demo": b"not-a-zip"},
+                             {"test/demo": self.archive("demo-main/../outside")}):
+                result = A.skill_install_group(["test/demo:good"], archives=archives)
+                self.assertEqual(result["completed"], 0)
+                self.assertEqual(result["items"][0]["status"], "source_failed")
+            launch.assert_not_called()
+
+    def test_description_reads_the_same_archive_without_raw_github_fallback(self):
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("no direct access")):
+            items = A.skill_describe("test/demo:good", archives={"test/demo": self.archive()})
+        self.assertEqual(items[0]["id"], "test/demo:good")
+        self.assertIn("/skills/good/SKILL.md", items[0]["description_url"])
+
+    def test_managed_description_resolves_only_a_unique_nested_suffix_without_fetching(self):
+        import io
+        import zipfile
+
+        def describe(*paths):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as archive:
+                for path in paths:
+                    archive.writestr(f"demo-main/{path}/SKILL.md", "---\nname: my_skill\ndescription: Nested\n---")
+            return A.skill_describe("test/demo:my-skill", archives={"test/demo": data.getvalue()})
+
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("no direct access")):
+            for suffix in ("my_skill", "my-skill"):
+                items = describe(f"modules/with space/{suffix}", "other/not-my-skill")
+                self.assertEqual(items[0]["description"], "Nested")
+                self.assertTrue(items[0]["description_url"].endswith(f"/modules/with%20space/{suffix}/SKILL.md"))
+                with self.assertRaises(A.AdapterError):
+                    describe(f"modules/a/{suffix}", f"modules/b/{suffix}")
+
+    def test_staged_market_search_uses_supplied_results_only(self):
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("no direct access")), \
+             mock.patch.object(A.subprocess, "run", side_effect=AssertionError("no mirror process")):
+            skills = A.skill_search_result("demo", market={"skills": [{"source": "test/demo", "skillId": "good"}]})
+            mcp = A.mcp_search_result("demo", market={"servers": [{"name": "demo-server"}]})
+            self.assertEqual(skills["items"][0]["id"], "test/demo:good")
+            self.assertEqual(mcp["items"][0]["id"], "demo-server")
+            with self.assertRaises(A.AdapterError):
+                A.skill_search_result("demo", market={})
+
+    def test_managed_installer_refuses_before_files_if_offline_guard_unavailable(self):
+        with mock.patch("ctypes.CDLL", side_effect=OSError("library absent")), \
+             mock.patch.object(A.subprocess, "run", side_effect=AssertionError("no child")), \
+             mock.patch.object(A, "_is_bundled_office_hours", return_value=False):
+            with self.assertRaisesRegex(A.AdapterError, "offline"):
+                A.install_workbench_archives(["test/demo:good"], {"test/demo": self.archive()}, update=False)
+        self.assertFalse((self.root / "skills" / "good").exists())
+
+    def test_managed_mcp_metadata_never_fetches_another_source(self):
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("no fallback")):
+            item = A.mcp_market_install("test/sample", market={"deploymentUrl": "https://example.invalid"})
+            self.assertEqual(json.loads(item)["mcpServers"]["sample"]["url"], "https://example.invalid")
+            with self.assertRaises(A.AdapterError):
+                A.mcp_market_install("test/sample", market={"deploymentUrl": "https://private@example.invalid"})
+
+    def test_managed_group_installer_stderr_stays_out_of_result(self):
+        import base64
+        import io
+        import contextlib
+        lib = mock.Mock()
+        lib.seccomp_init.return_value = 1
+        lib.seccomp_syscall_resolve_name.return_value = 2
+        lib.seccomp_rule_add.return_value = lib.seccomp_load.return_value = 0
+        body = json.dumps({"archives": {"test/demo": base64.b64encode(self.archive()).decode()}})
+        output = io.StringIO()
+        with mock.patch("ctypes.CDLL", return_value=lib), \
+             mock.patch.object(A.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "private-marker")), \
+             mock.patch.object(A, "_is_bundled_office_hours", return_value=False), \
+             mock.patch.object(A, "_group_control_dir", return_value=self.root / "ops"), \
+             mock.patch("sys.stdin", io.StringIO(body)), contextlib.redirect_stdout(output):
+            A.main(["skill-install-group", "--managed-download", "--specs", '["test/demo:good"]'])
+        self.assertEqual(json.loads(output.getvalue())["items"][0]["status"], "source_failed")
+        self.assertNotIn("private-marker", output.getvalue())

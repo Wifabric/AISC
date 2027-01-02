@@ -57,6 +57,7 @@ impl Default for ReadyBanner {
 const SWITCH: (&str, &str) = ("providerSwitch", "aisc.provider-switch/v1");
 const ISOLATION: (&str, &str) = ("providerIsolation", "aisc.provider-isolation/v1");
 const PROVIDER: (&str, &str) = ("providerConfig", "aisc.provider-config/v1");
+const HOST_PROXY: (&str, &str) = ("hostProxyForwarding", "aisc.host-proxy-forwarding/v1");
 const NETWORK: (&str, &str) = ("networkConfig", "aisc.network-config/v1");
 const SESSION: (&str, &str) = ("session", crate::cli::EXPECTED_SESSION);
 const RESUME: (&str, &str) = ("sessionResume", "aisc.session-resume/v1");
@@ -67,6 +68,45 @@ impl ReadyBanner {
         [PROVIDER, ISOLATION, SWITCH, NETWORK, RESUME, MACHINE, SESSION].into_iter()
             .filter_map(|(key, value)| (self.capabilities[key] != value).then_some(key))
             .collect()
+    }
+
+    /// Bare lifecycle operations carry no network flag. The snapshot must
+    /// come from the very connection that will receive the operation.
+    pub(crate) fn check_runtime_target(
+        &self, action: &str, local: bool, runtime: &str, workspace: &str,
+        snapshot: &serde_json::Value,
+    ) -> Result<(), WorkbenchError> {
+        use crate::target::workspace_target_key;
+        let invalid = || WorkbenchError::map_aisc("AISC_ERR_NETWORK_INVALID");
+        if snapshot["runtime_id"] != runtime || snapshot["stale"] == true {
+            return Err(invalid());
+        }
+        // A missing Docker container may still have a registered host grant.
+        // Only an absent runtime on both sides is an idempotent no-op.
+        if snapshot["state"] == "not_found" && snapshot["registry_state"] == "not_found"
+            && snapshot["config"]["network"] != "host_proxy" && matches!(action, "remove" | "stop")
+        {
+            return Ok(());
+        }
+        let config = &snapshot["config"];
+        let observed = config["workspace"].as_str().ok_or_else(invalid)?;
+        if observed.is_empty() || workspace_target_key(observed) != workspace_target_key(workspace) {
+            return Err(invalid());
+        }
+        match config["network"].as_str() {
+            Some("proxy") if action == "nodes" && snapshot["state"] == "running" => Ok(()),
+            _ if action == "nodes" => Err(invalid()),
+            Some("direct" | "proxy") => Ok(()),
+            Some("host_proxy") if local => {
+                if self.capabilities[HOST_PROXY.0] != HOST_PROXY.1 {
+                    let mut err = WorkbenchError::capability_unsupported();
+                    err.message = "当前 CLI 连接缺少 hostProxyForwarding。".into();
+                    return Err(err);
+                }
+                Ok(())
+            }
+            _ => Err(invalid()),
+        }
     }
 
     /// Check the actual peer for every request, including dedicated PTY
@@ -93,6 +133,12 @@ impl ReadyBanner {
             let word = |i: usize| argv.get(i).and_then(|v| v.as_str()).unwrap_or("");
             let flag = |key: &str| argv.iter().filter_map(|v| v.as_str())
                 .any(|v| v.split('=').next() == Some(key));
+            if matches!((word(0), word(1)), ("runtime", "preflight" | "start" | "restart"))
+                && argv.iter().enumerate().any(|(i, _)| word(i) == "--network=host_proxy"
+                    || (word(i) == "--network" && word(i + 1) == "host_proxy"))
+            {
+                require(HOST_PROXY);
+            }
             if flag("--machine") {
                 require(MACHINE);
             }
@@ -830,6 +876,24 @@ async fn history_read(
     unreachable!()
 }
 
+/// Replaying a lost reply is safe only for known local reads. Two status
+/// requests carry their selectors over stdin. Never retry a managed transfer
+/// or an unrecognized payload even when the verb looks like a read.
+fn retry_extension_read(argv: &[String], input: Option<&str>) -> bool {
+    let [_, op, ..] = argv else { return false };
+    if argv.iter().any(|a| a.split('=').next() == Some("--managed-download")) {
+        return false;
+    }
+    match (op.as_str(), input) {
+        ("list" | "module-status" | "skill-repos-list" | "plugin-market-list" | "github-auth-status", None) => true,
+        ("github-auth-status", Some(body)) => body.trim() == "{}",
+        ("module-status", Some(body)) => serde_json::from_str::<serde_json::Value>(body).is_ok_and(|request| {
+            request.as_object().is_some_and(|object| object.len() == 1 && request["module_id"].is_string())
+        }),
+        _ => false,
+    }
+}
+
 /// Unified `cli` op dispatch over the pooled serve transport (2.1.11 r6):
 /// Remote rides ssh exactly as before; LOCAL now rides a pooled resident
 /// `serve --stdio` instead of a per-op process spawn. Same request shape,
@@ -860,7 +924,21 @@ pub async fn cli_op_target(
             (local_target_key(p), s)
         }
     };
-    let first = first?.request("cli", &args, timeout, cancel).await;
+    let first = first?;
+    if matches!(argv, [cmd, op, ..] if (cmd == "runtime" && matches!(op.as_str(), "restart" | "stop" | "remove"))
+            || (cmd == "network" && op == "nodes")) {
+        let value = |key: &str| argv.windows(2).find(|pair| pair[0] == key)
+            .map(|pair| pair[1].as_str()).ok_or_else(WorkbenchError::cli_protocol);
+        let (rid, ws) = (value("--runtime-id")?, value("--workspace")?);
+        let query = serde_json::json!({
+            "argv": crate::runtime::runtime_inspect_argv(rid, ws), "run_id": run_id,
+        });
+        let observed = first.request("cli", &query, timeout, cancel).await?;
+        if let Some(error) = crate::runtime::envelope_error(&observed) { return Err(error); }
+        let snapshot = observed.data.as_ref().ok_or_else(WorkbenchError::cli_protocol)?;
+        first.banner().check_runtime_target(&argv[1], matches!(target, CliTarget::Local(_)), rid, ws, snapshot)?;
+    }
+    let first = first.request("cli", &args, timeout, cancel).await;
     match first {
         Ok(env) => Ok(env),
         Err(e) if !matches!(e.code.as_str(), "WB_ERR_CLI_TIMEOUT" | "WB_ERR_CLI_CANCELLED" | "WB_ERR_CAPABILITY_UNSUPPORTED") => {
@@ -868,8 +946,9 @@ pub async fn cli_op_target(
             // evict, re-spawn, retry once.
             pool.0.lock().await.remove(&key);
             // A lost reply can follow a completed mutation. Never replay protected actions.
-            if matches!(argv, [cmd, ..] if matches!(cmd.as_str(), "cc-switch" | "network" | "provider"))
-                || matches!(argv, [cmd, op, ..] if cmd == "runtime" && matches!(op.as_str(), "start" | "restart"))
+            if matches!(argv, [cmd, ..] if matches!(cmd.as_str(), "cc-switch" | "network" | "provider")
+                    || (cmd == "extensions" && !retry_extension_read(argv, args["stdin"].as_str())))
+                || matches!(argv, [cmd, op, ..] if cmd == "runtime" && matches!(op.as_str(), "start" | "restart" | "stop" | "remove" | "reconcile"))
             {
                 return Err(e);
             }
@@ -1059,6 +1138,74 @@ mod tests {
         let resume = serde_json::json!({"agent":"claude","resume_conversation_id":"id"});
         let e = remote.check_operation("session.open", &resume).unwrap_err();
         assert!(e.message.contains("sessionResume") && e.message.contains("providerConfig"));
+    }
+
+    #[test]
+    fn host_proxy_lifecycle_checks_the_inspected_target_on_this_connection() {
+        let legacy: ReadyBanner = serde_json::from_value(json!({
+            "serve_protocol":4, "capabilities":{"networkConfig":NETWORK.1, "providerIsolation":ISOLATION.1}
+        })).unwrap();
+        let mut capable = legacy.clone();
+        capable.capabilities["hostProxyForwarding"] = json!(HOST_PROXY.1);
+        let mut current = json!({
+            "runtime_id":"rid", "state":"running", "stale":false,
+            "config":{"workspace":"C:/WS","network":"host_proxy"}
+        });
+        for action in ["stop", "remove", "restart"] {
+            let check = |banner: &ReadyBanner, local, snapshot: &serde_json::Value| {
+                banner.check_runtime_target(action, local, "rid", "C:/WS", snapshot)
+            };
+            assert!(check(&legacy, true, &current).unwrap_err().message.contains("hostProxyForwarding"));
+            assert!(check(&capable, false, &current).is_err());
+            check(&capable, true, &current).unwrap();
+            for field in ["runtime_id", "workspace", "stale"] {
+                let mut other = current.clone();
+                match field {
+                    "runtime_id" => other[field] = json!("different"),
+                    "workspace" => other["config"][field] = json!("C:/other"),
+                    _ => other[field] = json!(true),
+                }
+                assert!(check(&capable, true, &other).is_err());
+            }
+        }
+        for action in ["stop", "remove"] {
+            let mut gone = current.clone();
+            gone["state"] = json!("not_found");
+            gone["registry_state"] = json!("registered");
+            assert!(legacy.check_runtime_target(action, true, "rid", "C:/WS", &gone).is_err());
+            let removed = json!({"runtime_id":"rid", "state":"not_found", "registry_state":"not_found"});
+            legacy.check_runtime_target(action, true, "rid", "C:/WS", &removed).unwrap();
+        }
+        for mode in ["direct", "proxy"] {
+            current["config"]["network"] = json!(mode);
+            legacy.check_runtime_target("stop", true, "rid", "C:/WS", &current).unwrap();
+            assert_eq!(legacy.check_runtime_target("nodes", true, "rid", "C:/WS", &current).is_ok(), mode == "proxy");
+        }
+    }
+
+    #[test]
+    fn host_proxy_requires_exact_capability_for_each_operation_and_peer() {
+        let mut peer: ReadyBanner = serde_json::from_value(json!({
+            "serve_protocol":4, "cli_version":"99",
+            "capabilities":{"networkConfig":NETWORK.1, "providerIsolation":ISOLATION.1}
+        })).unwrap();
+        for action in ["preflight", "start"] {
+            for request in [
+                json!({"argv":["runtime",action,"--network=host_proxy"]}),
+                json!({"argv":["runtime",action,"--network","host_proxy"]}),
+            ] {
+                peer.capabilities["hostProxyForwarding"] = json!("aisc.host-proxy-forwarding/v1");
+                peer.check_operation("cli", &request).unwrap();
+                for unsupported in [json!(null), json!(true), json!("aisc.host-proxy-forwarding/v2")] {
+                    peer.capabilities["hostProxyForwarding"] = unsupported;
+                    let err = peer.check_operation("cli", &request).unwrap_err();
+                    assert!(err.message.contains("hostProxyForwarding"));
+                }
+            }
+            for network in ["direct", "proxy"] {
+                peer.check_operation("cli", &json!({"argv":["runtime",action,"--network",network]})).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -1307,6 +1454,42 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let _ = cancel;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn extension_transport_retries_reads_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("peer.cmd");
+        let counter = dir.path().join("attempts");
+        std::fs::write(&exe, r#"@python -I -B "%~dp0peer.py""#).unwrap();
+        std::fs::write(dir.path().join("peer.py"), r#"import pathlib, json, sys
+print(json.dumps(dict(type="ready", serve_protocol=4, cli_version="test")), flush=True)
+request = json.loads(sys.stdin.readline())
+with pathlib.Path(__file__).with_name("attempts").open("a") as f:
+    f.write(request["args"]["argv"][1]+"\n")
+"#).unwrap();
+        let target = CliTarget::Local(exe);
+        let status = Some(r#"{"module_id":"example"}"#);
+        for (op, managed, input, attempts) in [
+            ("list", false, None, 2), ("module-status", false, status, 2),
+            ("skill-repos-list", false, None, 2), ("plugin-market-list", false, None, 2),
+            ("github-auth-status", false, Some("{}"), 2),
+            ("github-auth-save", false, Some("{}"), 1),
+            ("github-auth-status", false, Some(r#"{"unknown":"value"}"#), 1),
+            ("skill-search", false, None, 1), ("toggle", false, None, 1),
+            ("module-plan", false, status, 1), ("module-step", false, status, 1),
+            ("module-status", true, status, 1), ("list", true, None, 1),
+            ("mcp-search", true, None, 1), ("future", false, None, 1),
+        ] {
+            std::fs::write(&counter, "").unwrap();
+            let mut argv = vec!["extensions".into(), op.into()];
+            if managed { argv.push("--managed-download".into()); }
+            let err = cli_op_target(&target, &argv, input.map(str::to_string), Duration::from_secs(5),
+                                    &CancellationToken::new(), "trial").await;
+            assert!(err.is_err());
+            assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), attempts, "{op}");
+        }
     }
 
     #[tokio::test]

@@ -20,6 +20,9 @@ pub mod env;
 pub mod error;
 pub mod history;
 pub mod host_mcp;
+pub mod host_proxy_resources;
+pub mod host_proxy;
+mod record_image;
 pub mod identity;
 pub mod installer;
 pub mod lease;
@@ -33,6 +36,7 @@ pub mod serve;
 pub mod session;
 pub mod settings;
 pub mod extension_modules;
+mod extension_downloads;
 pub mod storage;
 pub mod subscription;
 pub mod target;
@@ -135,26 +139,34 @@ pub fn run(cli_arg: Option<String>) {
         return;
     }
 
+    let proxy = host_proxy::HostProxy::default();
+    #[cfg(windows)]
+    let proxy = recovery::ACTIVE.get().expect("initialized data root").start_host_proxy(proxy);
     let cli_arg_state = CliArg(std::sync::Arc::new(std::sync::Mutex::new(cli_arg)));
     tauri::Builder::default()
         .manage(WatcherState::default())
+        .manage(proxy.host_tools())
+        .manage(proxy)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
         .manage(cli_arg_state)
         .manage(SessionRegistry::default())
+        .manage(session::WindowRuntimes::default())
         .manage(target::WindowTargets::default())
         .manage(target::WorkspaceTargets::default())
         .manage(StartOps::default())
         .manage(BuildOps::default())
         .manage(OpMutexes::default())
         .manage(LeaseSupervisor::default())
-        // F2 (D-10): host-tools MCP — the backend's first local listener.
-        .manage(std::sync::Arc::new(host_mcp::HostMcpState::new()))
         .manage(target::ActiveTarget::default())
         .manage(tunnel::TunnelRegistry::default())
         .invoke_handler(tauri::generate_handler![
+            host_proxy_resources::check_host_proxy_resources,
+            host_proxy::host_proxy_status,
+            host_proxy::enable_host_proxy,
+            host_proxy::disable_host_proxy,
             cli_discover,
             cli_pin,
             cli_clear_pin,
@@ -275,6 +287,7 @@ pub fn run(cli_arg: Option<String>) {
             workspace_list,
             workspace_open,
             workspace_read_image,
+            record_image::record_web_image,
             workspace_reveal,
             workspace_forget_preview,
             workspace_forget,
@@ -310,10 +323,7 @@ pub fn run(cli_arg: Option<String>) {
             env_poll_engine,
         ])
         .on_window_event(|window, event| {
-            // G-16: intercept CloseRequested on the main window. Both behaviors
-            // prevent the default close (quit goes through the frontend confirm
-            // + shutdown coordinator; tray mode hides). Tray unavailable falls
-            // back to quit (A-G16-4).
+            // Decide scoped close, tray hide or confirmed exit once per window.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 tray::on_window_close_requested(window, &api);
             }
@@ -362,6 +372,23 @@ pub fn run(cli_arg: Option<String>) {
                 }
                 tauri::async_runtime::spawn(host_mcp::serve(state));
             }
+            // D-223. Re-discover only verified local associations. Discovery
+            // never requests a grant while the preference is disabled.
+            #[cfg(windows)]
+            {
+                use tauri::Manager;
+                let handle = app.handle().clone();
+                let proxy = app.state::<host_proxy::HostProxy>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(exe) = session::resolve_cli(&handle).await {
+                        let cli = host_proxy::private::ManagedCli::new(exe);
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            cli.discover(&proxy, &tokio_util::sync::CancellationToken::new())
+                        }).await;
+                    }
+                });
+            }
+
             // PERF P8 (D-13): low-spec auto-enable — off the hot path; the
             // one-time `just_enabled` drives a frontend toast.
             {
@@ -415,6 +442,15 @@ pub fn run(cli_arg: Option<String>) {
         .expect("error while building tauri application")
         .run(|_app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                use tauri::Manager;
+                if let Err(reason) = _app.state::<host_proxy::HostProxy>().shutdown() {
+                    eprintln!("[shutdown] {reason}");
+                    #[cfg(windows)]
+                    rfd::MessageDialog::new()
+                        .set_title("AISC Workbench")
+                        .set_description(reason)
+                        .show();
+                }
                 // 2.1.11 r6: statics never Drop — without an explicit drain
                 // the pooled resident serve children (local `aisc serve`,
                 // especially) outlive the process as orphans.

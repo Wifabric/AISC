@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import time
 from contextlib import ExitStack, contextmanager
@@ -134,6 +135,21 @@ class PreflightResult:
     observed_at: str
 
 
+_HOST_ENTRY = "/usr/local/bin/aisc-workspace-forward"
+
+
+def _network_error(network: str, machine: Optional[str] = None, *, managed=False) -> Optional[str]:
+    # D-213: no public CLI flag, owner label or generic network capability
+    # can authorize a host channel. Only trusted Workbench composition may bind it.
+    if network == "host_proxy":
+        if machine:
+            return "host_proxy requires a local workspace"
+        return None if managed else "host_proxy requires active Workbench authorization"
+    if network not in ("direct", "proxy"):
+        return f"Invalid network mode: {network}"
+    return None
+
+
 def preflight_runtime(
     runtime_id: str,
     workspace: str,
@@ -144,6 +160,7 @@ def preflight_runtime(
     executor: Any,
     registry_root: Optional[Path] = None,
     mount_docker_sock: bool = True,
+    *, _host_authority: Optional["HostRuntimeAuthority"] = None,
 ) -> PreflightResult:
     """Execute preflight checks for runtime start.
 
@@ -153,7 +170,7 @@ def preflight_runtime(
         runtime_id: UUID v4 provided by Workbench
         workspace: Target workspace path
         image: Docker image name
-        network: Network mode (direct|proxy)
+        network: Network mode (direct|proxy|host_proxy)
         scope: Runtime scope (project|temporary)
         owner: Owner identifier (workbench)
         executor: Docker executor for checks
@@ -224,13 +241,14 @@ def preflight_runtime(
         checks.append(PreflightCheck(id="image", status="pass"))
 
     # Check 4: network
-    network_valid = network in ("direct", "proxy")
-    if not network_valid:
+    managed = (network == "host_proxy" and owner == "workbench"
+               and _has_host_authority(_host_authority) and _local_docker(executor))
+    if network_error := _network_error(network, managed=managed):
         checks.append(PreflightCheck(
             id="network",
             status="fail",
             error_code=RuntimeErrorCode.NETWORK_INVALID,
-            detail=f"Invalid network mode: {network}"
+            detail=network_error
         ))
     else:
         checks.append(PreflightCheck(id="network", status="pass"))
@@ -252,6 +270,7 @@ def preflight_runtime(
         executor=executor,
         mount_docker_sock=mount_docker_sock,
         allow_socket_restart=True,
+        discover_host_project=managed and scope == "project",
     )
 
     # 容器随镜像同步更新 (KI-4): a conflict caused ONLY by a rebuilt
@@ -412,6 +431,7 @@ def _check_runtime_conflict(
     proxy_config: Optional[str] = None,
     mount_docker_sock: bool = True,
     allow_socket_restart: bool = False,
+    discover_host_project: bool = False,
 ) -> tuple[PreflightCheck, Optional[str], List[Dict[str, Any]], Optional[str]]:
     """Check for runtime conflicts.
 
@@ -453,6 +473,24 @@ def _check_runtime_conflict(
             [],
             None
         )
+
+    # The launcher proposes a fresh ID on every visit. History is not proof
+    # of ownership. Only an unambiguous, local, verified project can supply
+    # the matching ID, and only for an owner's read-only host preflight.
+    if discover_host_project:
+        projects = [(name, meta) for name, meta in registry_containers.items()
+                    if meta.get("scope") == "project" and meta.get("workspace") == workspace]
+        if len(projects) == 1:
+            name, meta = projects[0]
+            candidate = meta.get("runtime_id", "")
+            key = workspace_key_for(workspace)
+            if (meta.get("network") == "host_proxy" and meta.get("owner") == "workbench"
+                    and not meta.get("machine") and meta.get("workspace_key") == key
+                    and validate_uuid_v4(candidate) and name == container_name_for(candidate)
+                    and _host_runtime_matches(executor, meta.get("container_id", ""), key,
+                                              candidate, mount_docker_sock,
+                                              include_stopped=True, name=name)):
+                runtime_id = candidate
 
     proxy_hash = _proxy_config_sha256(network, proxy_config)
     fingerprint = compute_config_fingerprint(
@@ -723,8 +761,10 @@ def resolve_running_container(
     runtime_id: str,
     executor: Any,
     registry_root: Any,
+    *,
+    proxy_workspace: Optional[Path] = None,
 ) -> str:
-    """Resolve *runtime_id* to a running container's name.
+    """Resolve to a running container name, or its verified ID for node control.
 
     Used by data-plane commands (session, provider) that need to ``docker exec``
     into the runtime. Raises ``CliError`` with a stable code if Docker is
@@ -741,6 +781,25 @@ def resolve_running_container(
 
     container_name = ""
     found = find_by_runtime_id(registry_root, runtime_id)
+    if proxy_workspace is not None:
+        # Never probe a proxy based on Docker label discovery alone. Use the
+        # verified ID for exec so a replacement cannot inherit a late action.
+        if (not found or found[1].get("network") != "proxy"
+                or not found[1].get("workspace")
+                or Path(found[1]["workspace"]) != proxy_workspace):
+            raise CliError(message="Container proxy unavailable for this workspace",
+                           exit_code=1, error_code=RuntimeErrorCode.NETWORK_INVALID)
+        name, meta = found
+        info, _ = inspect_socket_mount(executor, name, runtime_id, meta.get("container_id", ""))
+        from aisc.domain.docker_ownership import LABEL_OWNER, LABEL_WORKSPACE_KEY
+
+        labels = info["Config"]["Labels"]
+        if (info["Id"] != meta["container_id"] or not info.get("State", {}).get("Running")
+                or (meta.get("workspace_key") and labels.get(LABEL_WORKSPACE_KEY) != meta["workspace_key"])
+                or (meta.get("owner") and labels.get(LABEL_OWNER) != meta["owner"])):
+            raise CliError(message="Container proxy runtime changed or stopped",
+                           exit_code=1, error_code=RuntimeErrorCode.RUNTIME_NOT_RUNNING)
+        return info["Id"]
     if found is not None:
         container_name = found[0]
     else:
@@ -980,6 +1039,180 @@ def _build_start_payload(
     )
 
 
+@dataclass(frozen=True, repr=False)
+class HostRuntimeAuthority:
+    """Private owner callbacks. Neither callbacks nor grants enter Serve or the registry."""
+
+    authorize: Callable[[Dict[str, str]], bool]
+    revoke: Callable[[Dict[str, str]], bool]
+    before_commit: Optional[Callable[[], bool]] = None
+
+
+def _has_host_authority(authority) -> bool:
+    return (isinstance(authority, HostRuntimeAuthority)
+            and callable(authority.authorize) and callable(authority.revoke))
+
+
+def _revoke_host(meta, authority):
+    cid = meta.get("container_id")
+    key = meta.get("workspace_key")
+    identity = dict(workspace_key=key, runtime_id=meta["runtime_id"], container_id=cid)
+    if (isinstance(authority, HostRuntimeAuthority)
+            and re.fullmatch(r"[0-9a-f]{64}", cid or "")
+            and re.fullmatch(r"[0-9a-f]{64}", key or "")):
+        try:
+            if authority.revoke(identity) is True:
+                return
+        except Exception:
+            pass
+    raise _restart_error("Cannot confirm host_proxy authorization revocation")
+
+
+def _host_runtime_matches(executor, cid: str, workspace_key: str, runtime_id: str,
+                          mount_docker_sock: Optional[bool], *, include_stopped: bool = False,
+                          name: Optional[str] = None) -> bool:
+    from aisc.domain.docker_ownership import runtime_labels
+
+    if not isinstance(cid, str) or not re.fullmatch(r"[0-9a-f]{64}", cid):
+        return False
+    result = executor.inspect_container(name or cid)
+    if result.exit_code != 0:
+        return False
+    try:
+        item, = json.loads(result.stdout)
+        config = item["Config"]
+        expected = runtime_labels(runtime_id, "workbench", workspace_key)
+        return (
+            item["Id"] == cid
+            and (item["State"]["Running"] is True or (include_stopped and item["State"]["Running"] is False))
+            and config["Entrypoint"] == [_HOST_ENTRY]
+            and (mount_docker_sock is None or (include_stopped and item["State"]["Running"] is False) or any(
+                m["Destination"] == "/var/run/docker.sock" for m in item["Mounts"]
+            ) == mount_docker_sock)
+            and all(config["Labels"].get(k) == v for k, v in expected.items())
+        )
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def _local_docker(executor) -> bool:
+    # Require a Windows local named pipe. A machine-less workspace can
+    # still point at a remote daemon through a Docker context or override.
+    if os.environ.get("DOCKER_HOST"):
+        return False
+    result = executor.run_captured(
+        ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], timeout=8.0
+    )
+    return result.exit_code == 0 and result.stdout.strip() in {
+        "npipe:////./pipe/dockerDesktopLinuxEngine", "npipe:////./pipe/docker_engine",
+    }
+
+
+def discover_host_runtimes(executor: Any, *, mount_docker_sock: Optional[bool],
+                           include_workspace: bool = False) -> List[Dict[str, str]]:
+    """Collect current local candidates only. Each grant still requires reauthorization."""
+    from aisc.adapters.container_registry import list_containers_readonly
+    from aisc.application.data_root import local_runtime_registries
+    from aisc.domain.data_root import workspace_dir_name, workspace_hash_v1
+
+    candidates = []
+    for root in local_runtime_registries():
+        try:
+            entries = list_containers_readonly(root)
+        except (ValueError, OSError):
+            continue
+        for name, meta in entries.items():
+            if (not isinstance(meta, dict) or meta.get("network") != "host_proxy"
+                    or meta.get("owner") != "workbench" or meta.get("machine")):
+                continue
+            try:
+                rid, key, cid = meta["runtime_id"], meta["workspace_key"], meta["container_id"]
+                workspace = Path(meta["workspace"])
+                if (not all(isinstance(v, str) for v in (rid, key, cid))
+                        or not validate_uuid_v4(rid) or name != container_name_for(rid)
+                        or not workspace.is_absolute() or workspace.anchor.startswith("\\\\")
+                        or root.parent.name != workspace_dir_name(workspace_hash_v1(workspace))
+                        or key != workspace_key_for(str(workspace)) or not _local_docker(executor)
+                        or not _host_runtime_matches(
+                            executor, cid, key, rid,
+                            resolve_mount_docker_sock(workspace) if mount_docker_sock is None else mount_docker_sock,
+                        )):
+                    continue
+            except (KeyError, TypeError, ValueError, OSError, CliError):
+                continue
+            candidate = dict(runtime_id=rid, workspace_key=key, container_id=cid)
+            if include_workspace:
+                candidate["workspace"] = str(workspace)
+            candidates.append(candidate)
+    return candidates
+
+
+def reauthorize_host_runtime(identity: Dict[str, str], executor: Any, registry_root: Path,
+                             authority: HostRuntimeAuthority, *, mount_docker_sock: bool) -> bool:
+    """Renew only the exact running instance. Never stop, recreate or reattach it."""
+    from aisc.adapters.container_registry import find_by_runtime_id
+
+    def current():
+        rid = identity["runtime_id"]
+        if not validate_uuid_v4(rid) or not _local_docker(executor):
+            return False
+        found = find_by_runtime_id(registry_root, rid)
+        if not found:
+            return False
+        _, meta = found
+        key = identity["workspace_key"]
+        return (meta.get("network") == "host_proxy" and meta.get("owner") == "workbench"
+                and not meta.get("machine") and re.fullmatch(r"[0-9a-f]{64}", key)
+                and key == workspace_key_for(str(Path(meta["workspace"]).resolve()))
+                and identity == {k: meta[k] for k in ("runtime_id", "workspace_key", "container_id")}
+                and _host_runtime_matches(executor, identity["container_id"], key, rid,
+                                          mount_docker_sock))
+
+    if not isinstance(authority, HostRuntimeAuthority) or not current():
+        return False
+    try:
+        if authority.authorize(identity.copy()) is True and current():
+            return True
+    except Exception:
+        pass
+    _revoke_host(identity, authority)
+    return False
+
+
+def _resume_stopped_host(executor, registry, meta, mounted, timeout, authority):
+    """Called with the workspace lock held. Keep the writable layer on every outcome."""
+    from aisc.adapters.container_registry import find_by_runtime_id
+    from aisc.domain.docker_ownership import runtime_labels
+
+    rid, key, cid = (meta[k] for k in ("runtime_id", "workspace_key", "container_id"))
+    name = container_name_for(rid)
+    info, actual = inspect_socket_mount(executor, name, rid, cid)
+    if (find_by_runtime_id(registry, rid) != (name, meta)
+            or meta.get("network") != "host_proxy" or meta.get("owner") != "workbench"
+            or meta.get("machine") or not _local_docker(executor)
+            or not re.fullmatch(r"[0-9a-f]{64}", cid) or info["Id"] != cid
+            or key != workspace_key_for(str(Path(meta["workspace"]).resolve()))
+            or info["State"]["Running"] is not False or actual != mounted
+            or info["Config"].get("Entrypoint") != [_HOST_ENTRY]
+            or not runtime_labels(rid, "workbench", key).items() <= info["Config"]["Labels"].items()):
+        raise _restart_error("Cannot verify stopped host_proxy runtime")
+    _revoke_host(meta, authority)
+    if executor.run_captured(["start", cid], timeout=30).exit_code:
+        raise _restart_error("Cannot start stopped host_proxy runtime")
+    with ExitStack() as rollback:
+        rollback.callback(executor.stop_container, cid)
+        identity = dict(runtime_id=rid, workspace_key=key, container_id=cid)
+        if not reauthorize_host_runtime(identity, executor, registry, authority, mount_docker_sock=mounted):
+            raise _restart_error("host_proxy requires fresh workspace authorization")
+        rollback.callback(_revoke_host, identity, authority)
+        if (_wait_ready(executor, cid, rid, timeout) is None
+                or not _host_runtime_matches(executor, cid, key, rid, mounted)
+                or find_by_runtime_id(registry, rid) != (name, meta)
+                or (authority.before_commit and not authority.before_commit())):
+            raise _restart_error("Cannot confirm host_proxy restart")
+        rollback.pop_all()
+
+
 def start_runtime(
     runtime_id: str,
     workspace: str,
@@ -997,6 +1230,7 @@ def start_runtime(
     machine: Optional[str] = None,
     mount_docker_sock: bool = True,
     _replacement: Optional[Dict[str, Any]] = None,
+    _host_authority: Optional[HostRuntimeAuthority] = None,
 ) -> RuntimeStartResult:
     """Start a Workbench runtime per contract §5.2.
 
@@ -1025,12 +1259,19 @@ def start_runtime(
             exit_code=RuntimeExitCode.USAGE_ERROR,
             error_code=RuntimeErrorCode.SCOPE_INVALID,
         )
-    if network not in ("direct", "proxy"):
+    host = network == "host_proxy"
+    managed = (host and owner == "workbench" and not machine
+               and _has_host_authority(_host_authority))
+    if network_error := _network_error(network, machine, managed=managed):
         raise CliError(
-            message=f"Invalid network (must be direct|proxy): {network}",
+            message=network_error,
             exit_code=RuntimeExitCode.USAGE_ERROR,
             error_code=RuntimeErrorCode.NETWORK_INVALID,
         )
+    if host and host_mcp_url is not None:
+        raise _restart_error("Host controls require private handoff")
+    if host and not _local_docker(executor):
+        raise _restart_error("host_proxy requires a new local Docker workspace")
     if max_memory is not None and not _MEMORY_LIMIT_RE.fullmatch(max_memory):
         raise CliError(
             message=(
@@ -1146,6 +1387,20 @@ def start_runtime(
                         reuse_name = nm
                         reuse_meta = meta
                         break
+                if host:
+                    cid = reuse_meta.get("container_id", "")
+                    identity = dict(workspace_key=ws_key, runtime_id=runtime_id, container_id=cid)
+                    if matching_state == "stopped" and reuse_name == container_name:
+                        _resume_stopped_host(executor, reg_root, reuse_meta, mount_docker_sock,
+                                             ready_timeout, _host_authority)
+                    elif (matching_state != "running" or reuse_name != container_name
+                            or not reauthorize_host_runtime(identity, executor, reg_root,
+                                                            _host_authority, mount_docker_sock=mount_docker_sock)):
+                        raise _restart_error("host_proxy requires fresh workspace authorization")
+                    return _build_start_payload(
+                        runtime_id, canonical_workspace, image, network, scope, reuse_name,
+                        cid, "running", True, reused=True, fingerprint=fingerprint,
+                    )
                 # 挂账 heal: legacy records carry no image_id — record the
                 # current image's ID in place so future rebuilds under the same
                 # tag are detected. svc-2 adds the same in-place heal for the
@@ -1210,7 +1465,13 @@ def start_runtime(
                 for stale in conflicts:
                     stale_name = stale.get("container_name", "")
                     if stale_name:
-                        _safe_remove(executor, stale_name)
+                        previous = list_containers_readonly(reg_root).get(stale_name, {})
+                        if previous.get("network") == "host_proxy":
+                            _revoke_host(previous, _host_authority)
+                            if not _safe_remove(executor, previous["container_id"]):
+                                raise _restart_error("Could not remove obsolete host_proxy runtime")
+                        else:
+                            _safe_remove(executor, stale_name)
                         unregister(reg_root, stale_name)
                 conflicts = []
             # Any conflict blocks creation.
@@ -1322,6 +1583,23 @@ def start_runtime(
                 prepare_toolchain(ws_state_dir, image_id=image_id_at_start)
                 argv.extend(toolchain_mount_argv(ws_state_dir))
                 toolchain_storage = "host_bind"
+            if host:
+                # The forwarding supervisor stays PID 1. Existing scope wrappers
+                # read /proc/1/environ, so entrypoint.sh's child exports alone
+                # cannot supply these paths. Project mounts are created above.
+                home = "/tmp/aisc-home" if scope == "temporary" else "/root"
+                argv.extend(["-e", f"CLAUDE_CONFIG_DIR={home}/.claude",
+                             "-e", f"CC_SWITCH_CONFIG_DIR={home}/.cc-switch",
+                             "-e", f"CODEX_CONFIG_DIR={home}/.codex",
+                             "-e", f"CODEX_HOME={home}/.codex"])
+                # Old images must fail at exec, before their ordinary entrypoint.
+                # The forwarding core owns DNS inside this network namespace.
+                # No secondary resolver or Docker/host search suffix.
+                argv.extend(["--entrypoint", _HOST_ENTRY, "--pull=never",
+                             "--cap-add=NET_ADMIN", "--device", "/dev/net/tun",
+                             "--dns", "127.0.0.1", "--dns-search", ".",
+                             "--sysctl", "net.ipv6.conf.all.disable_ipv6=0",
+                             "--tmpfs", "/run/aisc-forward:mode=0700"])
             if network == "proxy":
                 argv.extend(["--cap-add=NET_ADMIN", "--device", "/dev/net/tun"])
                 if resolved_proxy:
@@ -1329,6 +1607,8 @@ def start_runtime(
             argv.append(image)
 
             if _replacement:
+                if _replacement.get("network") == "host_proxy":
+                    _revoke_host(_replacement, _host_authority)
                 stack.enter_context(_stage_replacement(
                     executor, container_name, _replacement["container_id"]
                 ))
@@ -1377,11 +1657,40 @@ def start_runtime(
                          container_port=45871, host_port=gw_host_port,
                          protocol="http")
 
-            # --- ready check ---
-            ctx = _wait_ready(executor, container_name, runtime_id, ready_timeout)
+            # No business startup until the owned core has confirmed a
+            # challenge via this container. Never trust a generic ready file.
+            target = container_id if host else container_name
+            rollback = stack.enter_context(ExitStack())
+            cleanup_ok = False
+
+            def discard():
+                nonlocal cleanup_ok
+                cleanup_ok = _safe_remove(executor, target)
+
+            if not host or re.fullmatch(r"[0-9a-f]{64}", container_id):
+                rollback.callback(discard)
+            if host:
+                identity = dict(workspace_key=ws_key, runtime_id=runtime_id,
+                                container_id=container_id)
+                approved = False
+                try:
+                    if (_host_authority is not None
+                            and _host_runtime_matches(executor, container_id, ws_key,
+                                                      runtime_id, mount_docker_sock)):
+                        # Even a failed handoff may already have opened a listener.
+                        rollback.callback(_revoke_host, identity, _host_authority)
+                        approved = _host_authority.authorize(identity.copy()) is True
+                except Exception:
+                    approved = False
+                if not approved:
+                    raise _restart_error(
+                        "host_proxy authorization failed or Docker loopback is incompatible. "
+                        "External traffic remains blocked."
+                    )
+            ctx = _wait_ready(executor, target, runtime_id, ready_timeout)
             if ctx is None:
                 # Best-effort cleanup; report partial identity.
-                _safe_remove(executor, container_name)
+                rollback.close()
                 append_event("container_ready_timeout", level="error", source="cli",
                              container=container_name, runtime_id=runtime_id)
                 raise CliError(
@@ -1394,6 +1703,9 @@ def start_runtime(
                         "config_fingerprint": fingerprint,
                     },
                 )
+            if host and not _host_runtime_matches(executor, container_id, ws_key, runtime_id,
+                                                  mount_docker_sock):
+                raise _restart_error("host_proxy runtime changed during authorization")
             append_event("container_ready", source="cli",
                          container=container_name, runtime_id=runtime_id)
             append_event("web_gateway_ready", source="cli",
@@ -1401,6 +1713,10 @@ def start_runtime(
                          container_port=45871, host_port=gw_host_port,
                          protocol="http")
 
+            # A cancelled owner closes its private input. Keep rollback armed
+            # through the last acknowledgment before persisting the runtime.
+            if host and _host_authority.before_commit and not _host_authority.before_commit():
+                raise _restart_error("No confirmation for host_proxy registration")
             # --- commit registry entry (registry lock acquired inside register) ---
             try:
                 register(reg_root, container_name, {
@@ -1428,15 +1744,9 @@ def start_runtime(
                         "label", "lifecycle", "retention", "workbench_instance_id",
                     ) if _replacement and k in _replacement},
                 }, set_default=_replacement is None)
-            except CliError:
-                # register raises CliError(STATE_LOCK_TIMEOUT) if the registry lock
-                # times out. Cleanup the just-created container but preserve the
-                # original error code (do not remap to RUNTIME_OPERATION_FAILED).
-                _safe_remove(executor, container_name)
-                raise
             except (ValueError, OSError) as exc:
-                # Registry commit failed: remove the new container, report partial.
-                cleanup_ok = _safe_remove(executor, container_name)
+                # Any other error unwinds the same stack, preserving its code.
+                rollback.close()
                 raise CliError(
                     message=(
                         f"Failed to commit registry: {exc}. "
@@ -1452,6 +1762,7 @@ def start_runtime(
                     },
                 ) from exc
 
+            rollback.pop_all()
             return _build_start_payload(
                 runtime_id, canonical_workspace, image, network, scope,
                 container_name, container_id,
@@ -1646,6 +1957,19 @@ def inspect_runtime(
     if reg_name is not None and reg_meta is not None:
         docker_state = dc["state"] if dc else "not_found"
         snapshot = _snapshot_from_registry(reg_name, reg_meta, docker_state, observed_at)
+        if snapshot.network == "host_proxy" and docker_state == "running":
+            # A label lookup alone may describe a replacement. Never return
+            # the registry's old container ID as a fresh, running observation.
+            key = reg_meta.get("workspace_key")
+            if (not dc or dc["container_name"] != reg_name or not dc["container_id"]
+                    or not snapshot.container_id.startswith(dc["container_id"])
+                    or not snapshot.workspace or snapshot.owner != "workbench" or reg_meta.get("machine")
+                    or key != workspace_key_for(str(Path(snapshot.workspace).resolve()))
+                    or not _local_docker(executor)
+                    or not _host_runtime_matches(executor, snapshot.container_id, key, runtime_id, None)):
+                snapshot.state = "unknown"
+                snapshot.stale = True
+                return snapshot
         snapshot.web_access = _web_access_for(executor, reg_name, docker_state, reg_meta)
         return snapshot
 
@@ -1781,11 +2105,19 @@ def _resolve_container_for_lifecycle(
     )
 
 
+def _lifecycle_target(name, meta, authority):
+    if meta.get("network") != "host_proxy":
+        return name
+    _revoke_host(meta, authority)
+    return meta["container_id"]
+
+
 def stop_runtime(
     runtime_id: str,
     executor: Any,
     registry_root: Path,
     grace_seconds: int = 10,
+    *, _host_authority: Optional[HostRuntimeAuthority] = None,
 ) -> RuntimeSnapshot:
     """Stop a runtime but keep container + registry metadata per §5.5.
 
@@ -1797,7 +2129,8 @@ def stop_runtime(
     name, container_id, meta, registry_state = _resolve_container_for_lifecycle(
         runtime_id, executor, registry_root
     )
-    result = executor.stop_container(name, timeout=grace_seconds)
+    target = _lifecycle_target(name, meta, _host_authority)
+    result = executor.stop_container(target, timeout=grace_seconds)
     if result.exit_code != 0:
         stderr = (result.stderr or "").lower()
         if any(kw in stderr for kw in ("no such", "not found")):
@@ -1877,6 +2210,8 @@ def restart_runtime(
     ready_timeout: float = _READY_DEFAULT_TIMEOUT,
     workspace: Optional[str] = None,
     on_rebuild: Optional[Callable[[], None]] = None,
+    *, _host_authority: Optional[HostRuntimeAuthority] = None,
+    _network: Optional[str] = None,
 ) -> RuntimeSnapshot:
     """Reuse unchanged mounts; immutable Docker binds require replacement on drift."""
     from aisc.domain.docker_ownership import runtime_labels
@@ -1887,12 +2222,23 @@ def restart_runtime(
     ws = workspace or meta.get("workspace")
     if workspace and meta.get("workspace") and Path(workspace) != Path(meta["workspace"]):
         raise _restart_error("Runtime registry workspace mismatch")
+    network = meta.get("network") if _network is None else _network
+    managed = "host_proxy" in (meta.get("network"), network)
+    if _network is not None and not managed:
+        raise _restart_error("Expected a host_proxy network transition")
+    if managed:
+        if reason := _network_error("host_proxy", meta.get("machine"),
+                                    managed=isinstance(_host_authority, HostRuntimeAuthority)):
+            raise _restart_error(reason)
+        if not _local_docker(executor) or meta.get("owner") != "workbench":
+            raise _restart_error("Expected a local Workbench runtime")
     enabled = resolve_mount_docker_sock(ws)
     info, mounted = inspect_socket_mount(executor, name, runtime_id, container_id)
     cid = info["Id"]
     labels = info["Config"]["Labels"]
 
-    if mounted != enabled:
+    # Reverify the stopped instance before deciding whether immutable settings changed.
+    if mounted != enabled or managed:
         key = meta.get("workspace_key")
         owner = meta.get("owner")
         if (not re.fullmatch(r"[0-9a-f]{64}", key or "") or not owner or not ws
@@ -1900,6 +2246,19 @@ def restart_runtime(
                 or name != container_name_for(runtime_id)
                 or not runtime_labels(runtime_id, owner, key).items() <= labels.items()):
             raise _restart_error("Cannot safely replace an unverified runtime")
+        if managed and (info["State"]["Running"] is not False
+                        or workspace_key_for(str(Path(ws).resolve())) != key):
+            raise _restart_error("Expected a stopped runtime in the same local workspace")
+        if mounted == enabled and network == meta.get("network"):
+            from aisc.adapters.container_registry import workspace_lock
+            from aisc.adapters.maintenance_lock import docker_maintenance_lock_at_root
+            from aisc.application.data_root import shared_root
+
+            with docker_maintenance_lock_at_root(shared_root()), workspace_lock(
+                registry_root, key, timeout=ready_timeout + 30.0
+            ):
+                _resume_stopped_host(executor, registry_root, meta, enabled, ready_timeout, _host_authority)
+                return inspect_runtime(runtime_id, executor, registry_root)
         if on_rebuild:
             on_rebuild()
         # Recover creation-only options in memory. Never persist the MCP token.
@@ -1910,11 +2269,12 @@ def restart_runtime(
         proxy = next((b.removesuffix(suffix) for b in host.get("Binds") or []
                       if b.endswith(suffix)), None)
         start_runtime(
-            runtime_id, ws, meta["image"], meta["network"], meta["scope"], owner,
-            executor, registry_root, ready_timeout, proxy_config=proxy, host_mcp_url=mcp,
+            runtime_id, ws, meta["image"], network, meta["scope"], owner,
+            executor, registry_root, ready_timeout, proxy_config=proxy,
+            host_mcp_url=None if network == "host_proxy" else mcp,
             max_memory=str(host["Memory"]) if host["Memory"] else None,
             max_cpus=host["NanoCpus"] / 1e9 if host["NanoCpus"] else None,
-            mount_docker_sock=enabled, _replacement=meta,
+            mount_docker_sock=enabled, _replacement=meta, _host_authority=_host_authority,
         )
         return inspect_runtime(runtime_id, executor, registry_root)
 
@@ -1942,6 +2302,7 @@ def remove_runtime(
     executor: Any,
     registry_root: Path,
     force: bool = False,
+    *, _host_authority: Optional[HostRuntimeAuthority] = None,
 ) -> RuntimeSnapshot:
     """Delete the container and unregister the runtime per §5.5.
 
@@ -1986,7 +2347,8 @@ def remove_runtime(
             data={"runtime_id": runtime_id, "state": "running"},
         )
 
-    result = executor.remove_container(name, force=force)
+    target = _lifecycle_target(name, meta, _host_authority)
+    result = executor.remove_container(target, force=force)
     if result.exit_code != 0:
         stderr = (result.stderr or "").lower()
         if not any(kw in stderr for kw in ("no such", "not found")):

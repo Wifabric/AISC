@@ -37,6 +37,9 @@ const mockIpc = vi.hoisted(() => ({
   listRuntimes: vi.fn().mockResolvedValue({ runtimes: [] }),
   runtimeReconcile: vi.fn(),
   runtimePreflight: vi.fn(),
+  runtimeInspect: vi.fn(),
+  runtimePollLight: vi.fn(),
+  runtimeStatus: vi.fn(),
   startRuntime: vi.fn().mockResolvedValue({}),
   leaseClaim: vi.fn().mockResolvedValue({ outcome: "claimed", lease_id: "l", workspace_key: "k" }),
   openSession: vi.fn().mockResolvedValue({ session_id: "s-1" }),
@@ -145,6 +148,19 @@ describe("no layout restore (O9 r2, D-11)", () => {
 
 
 describe("b35 (D-25) proxy connectivity probe after container start", () => {
+  it("discards late probe errors after the runtime changes", async () => {
+    let finish!: (result: unknown) => void;
+    mockIpc.proxyNodes.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const ws = useWorkspacesStore();
+    ws.launcher.launch.value.network = "proxy";
+    await launch();
+    expect(mockIpc.proxyNodes).toHaveBeenCalledTimes(1);
+    useRuntimeStore().runtimeId = "other";
+    finish({ connected: false });
+    await flushPromises();
+    expect(useToastStore().toasts).toHaveLength(0);
+  });
+
   it("probes the mixed-port after a proxy-mode launch and toasts when unreachable", async () => {
     mockIpc.proxyNodes.mockResolvedValue({ connected: false, target: "mixed-port" });
     const ws = useWorkspacesStore();
@@ -159,5 +175,37 @@ describe("b35 (D-25) proxy connectivity probe after container start", () => {
     expect(mockIpc.proxyNodes).toHaveBeenCalledWith("/ws", expect.any(String), "probe");
     const toast = useToastStore();
     expect(toast.toasts.some((t) => t.message.includes("代理已启动"))).toBe(true);
+  });
+});
+
+describe("D-213 host launch", () => {
+  it.each(["matched", "other", "stale"])("opens sessions only after a verified readback (%s)", async result => {
+    const launcher = useWorkspacesStore().launcher;
+    launcher.launch.value.network = "host_proxy";
+    launcher.workspace.value = "/ws";
+    const config = { workspace: "/ws", network: "host_proxy" };
+    mockIpc.runtimePreflight.mockResolvedValueOnce({
+      ...PASSING_PREFLIGHT, spec: config, checks: [{ id: "network", status: "pass" }],
+    });
+    await launcher.runPreflight();
+    const runtime_id = launcher.runtimeId.value;
+    const started = { config, runtime_id, state: "running", ready: true, container_id: "a".repeat(64) };
+    mockIpc.startRuntime.mockResolvedValueOnce(started);
+    mockIpc.runtimeInspect.mockResolvedValueOnce({
+      ...started, stale: result === "stale",
+      container_id: result === "other" ? "b".repeat(64) : started.container_id,
+    });
+    await launcher.startFromSummary();
+    expect(mockIpc.runtimeInspect).toHaveBeenCalledWith("/ws", runtime_id);
+    expect(mockIpc.openSession).toHaveBeenCalledTimes(result === "matched" ? 1 : 0);
+    expect(mockIpc.proxyNodes).not.toHaveBeenCalled();
+    if (result !== "matched") {
+      expect(launcher.runtimeReady.value).toBe(false);
+    } else {
+      mockIpc.runtimeStatus.mockResolvedValueOnce({ snapshot: { ...started, stale: false } });
+      await launcher.refreshRuntimeLight();
+      expect(mockIpc.runtimePollLight).not.toHaveBeenCalled();
+      expect(mockIpc.runtimeStatus).toHaveBeenCalledWith("/ws", runtime_id);
+    }
   });
 });

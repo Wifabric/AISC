@@ -18,15 +18,10 @@ const html = computed(() => renderRecordMarkdown(props.text));
 let generation = 0;
 onBeforeUnmount(() => { generation++; });
 
-function directImage(url: string): string | null {
-  if (/^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(url) && url.length <= 12_000_000) return url;
-  return recordLink(url, props.workspace)?.kind === "web" ? url : null;
-}
-
 async function imageUrl(url: string, workspace: string): Promise<string> {
-  const direct = directImage(url);
-  if (direct) return direct;
+  if (/^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(url) && url.length <= 12_000_000) return url;
   const link = recordLink(url, workspace);
+  if (link?.kind === "web") return explorer.readRecordWebImage(link.url);
   if (link?.kind !== "file") throw new Error("unavailable image");
   return explorer.readRecordImage(link.path, workspace);
 }
@@ -80,6 +75,10 @@ watch(() => [props.text, props.attachments, props.workspace], async () => {
   const inline = [...(root?.querySelectorAll<HTMLImageElement>("img[data-record-image]") ?? [])];
   await Promise.allSettled([
     ...inline.map(async img => {
+      // Vue can reuse the same v-html tree across workspaces with identical text.
+      img.removeAttribute("src");
+      img.dataset.originalAlt ??= img.alt;
+      img.alt = img.dataset.originalAlt;
       try {
         const src = await imageUrl(img.dataset.recordImage ?? "", workspace);
         if (current === generation && img.isConnected) img.src = src;

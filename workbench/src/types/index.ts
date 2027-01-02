@@ -6,7 +6,7 @@ export type Agent = "claude" | "codex" | "bash" | "cc-switch";
 export interface RuntimeConfig {
   workspace: string;
   image: string;
-  network: "direct" | "proxy";
+  network: "direct" | "proxy" | "host_proxy";
   scope: "project" | "temporary";
 }
 
@@ -281,6 +281,8 @@ export interface SpoolPage {
 // --- S1.4: runtime control ---
 
 export interface RuntimeStartResult {
+  container_id?: string;
+  config?: RuntimeConfig;
   runtime_id: string;
   container_name: string;
   state: string;
@@ -952,7 +954,7 @@ export type LaunchAgent = "claude" | "codex" | "bash" | "cc-switch";
 
 export interface LaunchConfig {
   image: string;
-  network: "direct" | "proxy";
+  network: RuntimeConfig["network"];
   scope: "project" | "temporary";
 }
 

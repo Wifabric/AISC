@@ -18,6 +18,7 @@ import {
   conversationRead,
   conversationExportMarkdown,
   conversationRename,
+  recordWebImage,
   workspaceCopyEntriesToSystemClipboard,
   workspaceCopyPath,
   workspaceDeleteEntry,
@@ -994,6 +995,10 @@ export const useWorkspaceExplorerStore = defineStore("workspaceExplorer", {
       const root = workspace ?? this.workspace;
       if (!root) throw new Error("no workspace");
       return workspaceReadImage(root, relativePath);
+    },
+
+    async readRecordWebImage(url: string): Promise<string> {
+      return recordWebImage(url);
     },
 
     async openRecordLink(url: string, workspace: string): Promise<void> {

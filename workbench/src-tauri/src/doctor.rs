@@ -142,6 +142,7 @@ pub struct DiagnosticBundle {
     pub recent_operations: Vec<crate::trace::OpTrace>,
     /// lifecycle-logging (P3): the recent tail of the shared JSONL
     /// timeline — secret-free by construction (P1's allowlisted schema).
+    #[serde(serialize_with = "export_log_lines")]
     pub recent_log_lines: Vec<serde_json::Value>,
     /// lifecycle-logging (P4): `docker logs --tail 50` per managed
     /// container — entrypoint/mihomo errors live here. Empty when docker
@@ -153,6 +154,28 @@ pub struct DiagnosticBundle {
     /// Set when the bundle was written to disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+}
+
+// Historical logs can predate today's event schema. Rebuild channel
+// events from public state at the export boundary, including IPC exports.
+fn export_log_lines<S: serde::Serializer>(lines: &[Value], serializer: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    let mut out = serializer.serialize_seq(Some(lines.len()))?;
+    for line in lines {
+        if line["event"].as_str().is_some_and(|event| event.starts_with("host_proxy")) {
+            let phase = match line["phase"].as_str() {
+                Some(p @ ("starting" | "ready" | "blocked" | "stopping" | "disabled")) => p,
+                _ => "unknown",
+            };
+            out.serialize_element(&serde_json::json!({
+                "event": "host_proxy_lifecycle", "phase": phase,
+                "generation": line["generation"].as_u64(),
+            }))?;
+        } else {
+            out.serialize_element(line)?;
+        }
+    }
+    out.end()
 }
 
 /// Redacted data-root section for the diagnostic bundle (path + origin +
@@ -239,6 +262,13 @@ async fn run_docker(args: &[&str]) -> Option<std::process::Output> {
     Some(out)
 }
 
+fn forwarding_stages(raw: &str) -> String {
+    ["guard", "grant", "gateway", "core", "loopback", "resolver"].iter()
+        .map(|stage| format!("AISC workspace forwarding blocked at {stage}"))
+        .filter(|message| raw.lines().any(|line| line.ends_with(message.as_str())))
+        .collect::<Vec<_>>().join("\n")
+}
+
 /// lifecycle-logging (P4): `docker logs --tail 50` for every managed
 /// container (cap 5). Docker unavailable → empty vec.
 async fn collect_container_logs() -> Vec<ContainerLogTail> {
@@ -256,9 +286,14 @@ async fn collect_container_logs() -> Vec<ContainerLogTail> {
         .into_iter()
         .take(CONTAINER_LOG_MAX_CONTAINERS)
     {
+        // Identify both current and pre-upgrade forwarding containers.
+        // Never attach another container's tail after a rename or rebuild.
+        let Some(entry) = run_docker(&["inspect", "--format", "{{.Path}}", &id]).await else {
+            continue;
+        };
         let Some(out) = run_docker(&[
             "logs", "--timestamps", "--tail",
-            &CONTAINER_LOG_TAIL_LINES.to_string(), &name,
+            &CONTAINER_LOG_TAIL_LINES.to_string(), &id,
         ])
         .await
         else {
@@ -271,6 +306,10 @@ async fn collect_container_logs() -> Vec<ContainerLogTail> {
                 tail.push('\n');
             }
             tail.push_str(&stderr);
+        }
+        if String::from_utf8_lossy(&entry.stdout).trim() == "/usr/local/bin/aisc-workspace-forward" {
+            // No container-provided text crosses this boundary.
+            tail = forwarding_stages(&tail);
         }
         tails.push(ContainerLogTail { name, id, status, tail });
     }
@@ -359,12 +398,16 @@ mod tests {
                 action: None,
                 detail: None,
             }],
-            recent_log_lines: vec![serde_json::json!({"event": "app_start"})],
+            recent_log_lines: vec![json!({"event": "app_start"}), json!({
+                "event": "host_proxy_lifecycle", "generation": 7, "phase": "ready",
+                "key": "synthetic-grant", "detail": "https://synthetic-subscription.invalid",
+                "payload": {"args": "synthetic-terminal"}
+            })],
             container_logs: vec![ContainerLogTail {
                 name: "c".into(),
                 id: "i".into(),
                 status: "Up".into(),
-                tail: "line".into(),
+                tail: forwarding_stages("synthetic-traffic\nAISC workspace forwarding blocked at guard\nsynthetic-key"),
             }],
             data_root: serde_json::Value::Null,
             path: None,
@@ -376,6 +419,9 @@ mod tests {
             assert!(v.get(key).is_some(), "missing bundle key: {key}");
         }
         assert_eq!(v["recentOperations"][0]["operationId"], "op-1");
+        assert_eq!(v["containerLogs"][0]["tail"], "AISC workspace forwarding blocked at guard");
+        assert_eq!(v["recentLogLines"][1]["generation"], 7);
+        assert!(!v.to_string().contains("synthetic-"));
     }
 
     #[test]

@@ -26,6 +26,7 @@ import type {
   RuntimeListResult,
   RuntimeServicesResult,
   RuntimeSnapshot,
+  RuntimeConfig,
   RuntimeStartResult,
   LeaseClaimResult,
   ReconcilePayload,
@@ -335,7 +336,7 @@ export const startRuntime = (
   workspace: string,
   runtimeId: string,
   image: string | null = null,
-  network: string | null = null,
+  network: RuntimeConfig["network"] | null = null,
   scope: string | null = null
 ) => invoke<RuntimeStartResult>("start_runtime", { workspace, runtimeId, image, network, scope });
 
@@ -348,7 +349,7 @@ export const runtimePreflight = (
   workspace: string,
   runtimeId: string,
   image: string | null = null,
-  network: string | null = null,
+  network: RuntimeConfig["network"] | null = null,
   scope: string | null = null
 ) =>
   invoke<PreflightReport>("runtime_preflight", {
@@ -1034,6 +1035,7 @@ export const workspaceOpen = (workspace: string, relativePath: string) =>
 export const workspaceReadImage = (workspace: string, relativePath: string) =>
   invoke<string>("workspace_read_image", { workspace, relativePath });
 
+export const recordWebImage = (url: string) => invoke<string>("record_web_image", { url });
 
 export const workspaceReveal = (workspace: string, relativePath: string) =>
   invoke<void>("workspace_reveal", { workspace, relativePath });
@@ -1189,6 +1191,23 @@ export interface UpdateDownloadResult {
   size: number;
 }
 
+export const checkHostProxyResources = () => invoke<string>("check_host_proxy_resources");
+export interface HostProxyStatus {
+  impact?: { revision: string; workspaces: string[] } | null;
+  recovery?: Array<{
+    scope: string;
+    cause: "core" | "port" | "authentication" | "identity";
+    attempt: number;
+    exhausted: boolean;
+  }>;
+  phase: "disabled" | "starting" | "ready" | "blocked" | "stopping";
+  generation: number;
+  version: string | null;
+  reason: string | null;
+}
+export const hostProxyStatus = () => invoke<HostProxyStatus>("host_proxy_status");
+export const enableHostProxy = () => invoke<HostProxyStatus>("enable_host_proxy");
+export const disableHostProxy = (revision?: string) => invoke<HostProxyStatus>("disable_host_proxy", { revision });
 export const appCheckUpdate = () => invoke<UpdateInfo>("app_check_update");
 
 /** Progress events ride the `update://progress` Tauri event. */
@@ -1267,7 +1286,7 @@ export interface UpdateHealthObservation {
   scope: string;
   endpoint: string;
   route: "direct" | "mirror";
-  transport: "direct" | "system-proxy";
+  transport: "direct" | "system-proxy" | "host-proxy";
   status: string;
   latencyMs: number;
   errorCode: string | null;

@@ -5950,6 +5950,7 @@ dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",
  "fs4",
+ "getrandom 0.4.3",
  "libc",
  "notify",
  "portable-pty",

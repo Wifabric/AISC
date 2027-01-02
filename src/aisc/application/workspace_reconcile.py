@@ -255,6 +255,14 @@ def reconcile_workspace(
                     continue
                 if retention in RETENTION_KEEP:
                     continue
+                # Generic reconcile cannot revoke a private workspace grant.
+                # Preserve this runtime for explicit, authorized lifecycle actions.
+                if meta.get("network") == "host_proxy":
+                    return envelope(
+                        "unknown_owner", runtime_id=runtime_id, can_proceed=False,
+                        cleanup=cleanup, error_code=RuntimeErrorCode.NETWORK_INVALID,
+                        technical_detail="host_proxy requires authorized stop and removal",
+                    )
 
                 state = docker_state(name, executor, docker_by_name)
                 cleanup["attempted"] = True

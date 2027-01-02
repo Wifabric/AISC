@@ -1,0 +1,16 @@
+intake|docs/plans/2.2.3-dev-plans/batches/b3/INTAKE.md|b3 plan 07 08
+feature|docs/plans/2.2.3-dev-plans/batches/b3/INTAKE.md|07 离线核心、进程托管、仅 AISC 接入与生命周期恢复
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|07 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|07 D-209 沿用原方案纳入
+feature|docs/plans/2.2.3-dev-plans/batches/b3/INTAKE.md|08 本机工作区透明转发、认证与断线保护，含 D-207
+waiver|docs/plans/2.2.3-dev-plans/DECISION.md|08 主开发明确跳过本次 grill-with-docs
+approve|docs/plans/2.2.3-dev-plans/DECISION.md|08 D-209 沿用原方案纳入
+start-batch|docs/plans/2.2.3-dev-plans/DECISION.md|b3 plan 07 08
+decision|docs/plans/2.2.3-dev-plans/DECISION.md|matt
+to-spec|docs/plans/2.2.3-dev-plans/batches/b3/SPEC.md|07、08 草案，D-212 确认测试入口和分层
+confirm-spec|docs/plans/2.2.3-dev-plans/DECISION.md|D-213 确认 07、08 SPEC 和 U-117，授权发布父规格
+to-tickets|docs/plans/2.2.3-dev-plans/batches/b3/TICKETS.md|父规格 #194，wangyuncepu 切片 16 张工单草案和 20 条直接依赖
+confirm-tickets|docs/plans/2.2.3-dev-plans/DECISION.md|b3 D-214 确认 T01 至 T16、20 条直接依赖及验收安排
+implement-spec|docs/plans/2.2.3-dev-plans/batches/b3/HANDOFF.md|b3 D-215 路径 B，T01 至 T16 已集成，草稿 #211，审查整改中
+source-test|docs/plans/2.2.3-dev-plans/batches/b3/source.md|PASS 24f08bfc Windows 全量 9af2a23034b4 及远端两项 CI 通过，开发实测见 guest.md，S5 至 S7 待验
+code-review|docs/plans/2.2.3-dev-plans/batches/b3/review.md|FAIL Standards 复核通过，Spec 仍有 S5 至 S7，D-225 已定 U-120 九项范围，D-226 已定插件整改原则，待整改复验，U-121 待裁定

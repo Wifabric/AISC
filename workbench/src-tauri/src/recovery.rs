@@ -291,7 +291,13 @@ pub(crate) struct Recovery {
 }
 pub(crate) static ACTIVE: std::sync::OnceLock<Recovery> = std::sync::OnceLock::new();
 
-fn startup(default: &Path, explicit: Option<&Path>) -> io::Result<Recovery> {
+impl Recovery {
+    pub(crate) fn start_host_proxy(&self, proxy: crate::host_proxy::HostProxy) -> crate::host_proxy::HostProxy {
+        proxy.startup(self.root.join("config"), self.proxy_enabled)
+    }
+}
+
+pub(crate) fn startup(default: &Path, explicit: Option<&Path>) -> io::Result<Recovery> {
     let root = match explicit {
         Some(path) => path.to_owned(),
         None => discover(default)?,
@@ -308,8 +314,7 @@ fn startup(default: &Path, explicit: Option<&Path>) -> io::Result<Recovery> {
     } else if selected {
         return Err(invalid("Saved data directory is empty / 已保存目录为空"));
     }
-    // Host proxy startup belongs to the subsequent proxy ticket. Only this
-    // boolean crosses the recovery boundary; scope and TUN cannot be restored.
+    // Only this boolean crosses the recovery boundary. Never restore scope or TUN.
     let proxy_enabled = read(&root.join("config/settings.json"))?
         .is_some_and(|doc| doc["hostProxy"]["enabled"] == true);
     Ok(Recovery {
@@ -522,6 +527,39 @@ fn restore_history_never_replaces_newer_data_and_keeps_broken_file() {
         .starts_with("history-original-")
         && fs::read_to_string(e.path()).unwrap() == "broken"));
 }
+#[test]
+fn host_proxy_preference_survives_a_concurrent_settings_flush() {
+    use crate::{host_proxy::HostProxy, settings::Settings};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let config = root.join("config");
+    let proxy = startup(root, Some(root)).unwrap().start_host_proxy(HostProxy::default());
+    let pending_flush = Settings::load(&config).unwrap();
+    proxy.enable();
+    assert!(matches!(pending_flush.save(&config), Err(crate::settings::SettingsError::Conflict { .. })));
+    assert!(startup(root, Some(root)).unwrap().proxy_enabled);
+}
+
+#[test]
+fn host_proxy_preference_survives_exit_until_explicitly_disabled() {
+    use crate::host_proxy::{HostProxy, HostProxyPhase};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let boot = || startup(&root, Some(&root)).unwrap().start_host_proxy(HostProxy::default());
+    let first = boot();
+    assert!(first.outlet().unwrap().is_none());
+    // Without a reviewed outbound, even a restored request must stay blocked.
+    assert_eq!(first.enable().phase, HostProxyPhase::Blocked);
+    first.shutdown().unwrap();
+    let second = boot();
+    assert_eq!(second.status().phase, HostProxyPhase::Blocked);
+    assert!(second.outlet().is_err());
+    assert_eq!(second.disable().phase, HostProxyPhase::Disabled);
+    assert!(second.outlet().unwrap().is_none());
+    second.shutdown().unwrap();
+    assert_eq!(boot().status().phase, HostProxyPhase::Disabled);
+}
+
 #[test]
 fn startup_keeps_only_enable_preference_and_fresh_start_is_disjoint() {
     let tmp = tempfile::tempdir().unwrap();

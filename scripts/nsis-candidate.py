@@ -17,6 +17,13 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def reject_development_resources(resources):
+    # D-216 permits isolated checks only. Drop this gate only once redistribution is cleared.
+    if any(name.replace("\\", "/").casefold().startswith("aisc-bundle/host-proxy/")
+           for name in resources):
+        raise SystemExit("Windows host proxy resources are development-only")
+
+
 def snapshot(args, identity):
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if head != args.commit:
@@ -34,6 +41,7 @@ def snapshot(args, identity):
                     resources[(Path(target) / item.relative_to(path)).as_posix()] = sha256(item)
         else:
             resources[target] = sha256(path)
+    reject_development_resources(resources)
     return {
         **identity,
         **({"releases": json.loads(args.releases.read_bytes())} if args.releases else {}),
@@ -48,6 +56,7 @@ def validate(record):
         if not record.get(field):
             raise SystemExit(f"missing {field}")
     resources = record.get("resources", {})
+    reject_development_resources(resources)
     required = {"aisc.exe", "aisc-bundle/VERSION", "aisc-bundle/manifest.json", "wg-transcode.ps1"}
     if not required.issubset(resources) or not all(
         re.fullmatch("[a-f0-9]{64}", digest) for digest in resources.values()

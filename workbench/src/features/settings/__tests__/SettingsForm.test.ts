@@ -35,6 +35,10 @@ const mockIpc = vi.hoisted(() => ({
   imageTag: vi.fn(),
   targetSet: vi.fn(),
   appCheckUpdate: vi.fn(),
+  checkHostProxyResources: vi.fn(),
+  hostProxyStatus: vi.fn().mockResolvedValue({ phase: "disabled" }),
+  enableHostProxy: vi.fn(),
+  disableHostProxy: vi.fn(),
   appDownloadUpdate: vi.fn(),
   appInstallUpdate: vi.fn(),
   lowSpecStatus: vi.fn().mockResolvedValue({ totalRam: 16 * 1024 ** 3, lowSpec: false }),
@@ -73,6 +77,88 @@ beforeEach(() => {
   vi.mocked(confirm).mockReset().mockResolvedValue(true);
   mockIpc.loadSettings.mockResolvedValue(JSON.parse(JSON.stringify(doc)));
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+});
+
+it("shows repair guidance for missing host resources and lets users check again offline", async () => {
+  await useSettingsStore().load();
+  mockIpc.checkHostProxyResources.mockRejectedValueOnce("untrusted path")
+    .mockResolvedValueOnce("v1.19.36");
+  const wrapper = mount(SettingsForm, { global: { plugins: [i18n] } });
+  await wrapper.findAll(".nav-item")[6]!.trigger("click");
+  const check = wrapper.get('[data-testid="check-host-proxy"]');
+  await check.trigger("click");
+  await flushPromises();
+  expect(wrapper.get('[role="alert"]').text()).toContain(i18n.global.t("settings.about.proxyRepair"));
+  expect(wrapper.text()).not.toContain("untrusted path");
+  await check.trigger("click");
+  await flushPromises();
+  expect(wrapper.text()).toContain("v1.19.36");
+  expect(wrapper.text()).not.toContain(i18n.global.t("settings.about.proxyRepair"));
+  expect(mockIpc.appCheckUpdate).not.toHaveBeenCalled();
+  wrapper.unmount();
+});
+
+it("shows a blocked host proxy until the user explicitly disables it", async () => {
+  await useSettingsStore().load();
+  mockIpc.enableHostProxy.mockResolvedValueOnce({ phase: "blocked", reason: "未选择出站" });
+  mockIpc.disableHostProxy.mockResolvedValueOnce({ phase: "disabled" });
+  const wrapper = mount(SettingsForm, { global: { plugins: [i18n] } });
+  await wrapper.findAll(".nav-item")[6]!.trigger("click");
+  await flushPromises();
+  expect(mockIpc.enableHostProxy).not.toHaveBeenCalled();
+  await wrapper.get('[data-testid="enable-host-proxy"]').trigger("click");
+  await flushPromises();
+  expect(wrapper.text()).toContain("未选择出站");
+  await wrapper.get('[data-testid="disable-host-proxy"]').trigger("click");
+  await flushPromises();
+  expect(mockIpc.disableHostProxy).toHaveBeenCalledOnce();
+  expect(wrapper.text()).not.toContain("未选择出站");
+  wrapper.unmount();
+});
+
+it("previews the affected workspaces, allows cancellation and shows protection after confirmation", async () => {
+  await useSettingsStore().load();
+  const impact = { revision: "reviewed", workspaces: ["alpha · 12345678 / 88888888", "beta · 23456789 / 99999999"] };
+  mockIpc.hostProxyStatus.mockResolvedValueOnce({ phase: "ready", impact });
+  mockIpc.disableHostProxy.mockResolvedValueOnce({ phase: "disabled", impact });
+  vi.mocked(confirm).mockResolvedValueOnce(false);
+  const wrapper = mount(SettingsForm, { global: { plugins: [i18n] } });
+  await wrapper.findAll(".nav-item")[6]!.trigger("click");
+  await flushPromises();
+  const disable = wrapper.get('[data-testid="disable-host-proxy"]');
+  await disable.trigger("click");
+  await flushPromises();
+  for (const name of impact.workspaces) expect(vi.mocked(confirm).mock.calls[0]?.[0]).toContain(name);
+  expect(mockIpc.disableHostProxy).not.toHaveBeenCalled();
+  await disable.trigger("click");
+  await flushPromises();
+  expect(mockIpc.disableHostProxy).toHaveBeenCalledWith("reviewed");
+  expect(wrapper.text()).toContain(i18n.global.t("settings.proxy.protected"));
+  for (const name of impact.workspaces) expect(wrapper.text()).toContain(name);
+  expect(mockIpc.enableHostProxy).not.toHaveBeenCalled();
+  wrapper.unmount();
+});
+
+it("requires another confirmation when a workspace joined during reconnect", async () => {
+  await useSettingsStore().load();
+  const impact = { revision: "old", workspaces: ["alpha"] };
+  const changed = { revision: "new", workspaces: ["alpha", "beta"] };
+  mockIpc.hostProxyStatus.mockResolvedValueOnce({ phase: "blocked", impact });
+  mockIpc.disableHostProxy.mockResolvedValueOnce({ phase: "blocked", impact: changed })
+    .mockResolvedValueOnce({ phase: "disabled", impact: changed });
+  const wrapper = mount(SettingsForm, { global: { plugins: [i18n] } });
+  await wrapper.findAll(".nav-item")[6]!.trigger("click");
+  await flushPromises();
+  const disable = wrapper.get('[data-testid="disable-host-proxy"]');
+  await disable.trigger("click");
+  await flushPromises();
+  expect(mockIpc.disableHostProxy).toHaveBeenCalledOnce();
+  expect(wrapper.text()).toContain(i18n.global.t("settings.proxy.impactChanged"));
+  await disable.trigger("click");
+  await flushPromises();
+  expect(vi.mocked(confirm).mock.calls[1]?.[0]).toContain("beta");
+  expect(mockIpc.disableHostProxy).toHaveBeenLastCalledWith("new");
+  wrapper.unmount();
 });
 
 describe("Docker official reset handoff", () => {
@@ -587,4 +673,22 @@ describe("v2.1.16 preview b2 settings structure", () => {
     expect(settingsFormSource).not.toContain('"hostTools"');
     expect(settingsFormSource).not.toContain("group === 'hostTools'");
   });
+});
+
+it("shows affected workspaces and retries exhausted channels while the host stays ready", async () => {
+  await useSettingsStore().load();
+  mockIpc.hostProxyStatus.mockResolvedValueOnce({
+    phase: "ready", recovery: [{scope: "abcd1234", cause: "authentication", attempt: 5, exhausted: true}],
+  });
+  mockIpc.enableHostProxy.mockResolvedValueOnce({phase: "ready", recovery: []});
+  const wrapper = mount(SettingsForm, { global: { plugins: [i18n] } });
+  await wrapper.findAll(".nav-item")[6]!.trigger("click");
+  await flushPromises();
+  expect(wrapper.text()).toContain("abcd1234");
+  expect(wrapper.text()).toContain("5/5");
+  await wrapper.get('[data-testid="enable-host-proxy"]').trigger("click");
+  await flushPromises();
+  expect(mockIpc.enableHostProxy).toHaveBeenCalledOnce();
+  expect(wrapper.text()).not.toContain("abcd1234");
+  wrapper.unmount();
 });

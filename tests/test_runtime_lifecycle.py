@@ -25,6 +25,7 @@ from aisc.adapters.container_registry import (
     register,
 )
 from aisc.application.runtime import (
+    HostRuntimeAuthority,
     _READY_COLD_TIMEOUT,
     _READY_DEFAULT_TIMEOUT,
     _registry_has_history,
@@ -763,6 +764,22 @@ class TestStopRestartRemove(unittest.TestCase):
             cmd_runtime_restart(RID_A, ws, ex)
             self.assertEqual(check(), "reuse")
 
+    def test_host_proxy_restart_needs_new_authorization_for_both_socket_settings(self):
+        ws, ex = _make_workspace(), RuntimeFakeExecutor()
+        self._start(ws, ex)
+        reg = ws / ".aisc"
+        stop_runtime(RID_A, ex, reg)
+        name = container_name_for(RID_A)
+        meta = dict(list_containers_readonly(reg)[name], network="host_proxy")
+        register(reg, name, meta, set_default=False)
+        for enabled in (True, False):
+            with patch("aisc.application.config_service.effective_defaults",
+                       return_value={"mount_docker_sock": enabled}):
+                with self.assertRaises(CliError) as raised:
+                    restart_runtime(RID_A, ex, reg, ready_timeout=2.0)
+                self.assertIn("authorization", raised.exception.message)
+                self.assertEqual(inspect_runtime(RID_A, ex, reg).state, "stopped")
+
     def test_restart(self):
         ws = _make_workspace()
         ex = RuntimeFakeExecutor()
@@ -1089,6 +1106,106 @@ class TestMountDockerSockConfig(unittest.TestCase):
             self._write_user_config(xdg, {"mount_docker_sock": False})
             with patch.dict(_os.environ, {"XDG_CONFIG_HOME": xdg, "APPDATA": xdg}, clear=False):
                 self.assertIs(_resolve_mount_docker_sock(Path(ws)), False)
+
+
+class HostEngine(RuntimeFakeExecutor):
+    def run_captured(self, argv, *, timeout=None):
+        if argv[0] == "context":
+            return ProcessResult(stdout="npipe:////./pipe/dockerDesktopLinuxEngine", stderr="", exit_code=0)
+        if argv[0] == "run":
+            self.create_args = argv
+            super().run_captured(argv)
+            cid = ("b" * 64 if self._next == 1 else f"{self._next:064x}")
+            self.containers[container_name_for(RID_A)]["container_id"] = cid
+            return ProcessResult(stdout=cid, stderr="", exit_code=0)
+        if argv[0] == "exec" and argv[-1] == "supports-control":
+            return ProcessResult(stdout="aisc.host-tools/v1", exit_code=0)
+        if argv[0] == "exec":
+            assert self.authorized
+            argv = ["exec", self._name(argv[1]), *argv[2:]]
+        return super().run_captured(argv, timeout=timeout)
+
+    def stop_container(self, name, timeout=10):
+        return super().stop_container(self._name(name), timeout)
+
+    def inspect_container(self, name):
+        result = super().inspect_container(name)
+        data = json.loads(result.stdout)
+        data[0]["Config"]["Entrypoint"] = ["/usr/local/bin/aisc-workspace-forward"]
+        return ProcessResult(stdout=json.dumps(data), stderr="", exit_code=0)
+
+
+def test_new_local_workspace_waits_for_authenticated_channel_before_normal_ready(tmp_path, monkeypatch):
+    authorized = []
+    monkeypatch.setenv("AISC_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    engine = HostEngine()
+    engine.authorized = authorized
+
+    def approve(identity):
+        authorized.append(identity)
+        return True
+
+    result = start_runtime(
+        RID_A, str(ws), "test:local", "host_proxy", "temporary", "workbench", engine,
+        mount_docker_sock=False, _host_authority=HostRuntimeAuthority(approve, lambda _: True), ready_timeout=0.5,
+        registry_root=tmp_path / "registry",
+    )
+    assert result.ready and result.config["network"] == "host_proxy"
+    assert authorized == [dict(workspace_key=workspace_key_for(str(ws)),
+                               runtime_id=RID_A, container_id="b" * 64)]
+    args = engine.create_args
+    assert engine._arg_after(args, "--entrypoint") == "/usr/local/bin/aisc-workspace-forward"
+    assert "--cap-add=NET_ADMIN" in args and "/dev/net/tun" in args
+    assert engine._arg_after(args, "--dns") == "127.0.0.1"
+    assert args.count("--dns") == 1
+    assert engine._arg_after(args, "--sysctl") == "net.ipv6.conf.all.disable_ipv6=0"
+    assert not any("/var/run/docker.sock" in a or "/etc/mihomo" in a for a in args)
+
+
+def test_workbench_denial_never_returns_ordinary_ready_or_private_failure(tmp_path, monkeypatch):
+    import pytest
+    monkeypatch.setenv("AISC_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    engine = HostEngine()
+
+    def deny(identity):
+        raise RuntimeError("private-marker")
+
+    with pytest.raises(CliError) as exc:
+        start_runtime(RID_A, str(ws), "test:local", "host_proxy", "temporary", "workbench",
+                      engine, registry_root=tmp_path / "registry", mount_docker_sock=False,
+                      _host_authority=HostRuntimeAuthority(deny, lambda _: True), ready_timeout=0.1)
+    assert "private-marker" not in exc.value.message and "loopback" in exc.value.message
+    assert engine.removed == [container_name_for(RID_A)]
+    assert not list_containers_readonly(tmp_path / "registry")
+
+
+def test_workbench_never_delivers_to_a_changed_container(tmp_path, monkeypatch):
+    import pytest
+    monkeypatch.setenv("AISC_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+
+    class OtherContainer(HostEngine):
+        def inspect_container(self, name):
+            result = super().inspect_container(name)
+            data = json.loads(result.stdout)
+            data[0]["Id"] = "c" * 64
+            return ProcessResult(stdout=json.dumps(data), stderr="", exit_code=0)
+
+    deliveries = []
+    engine = OtherContainer()
+    with pytest.raises(CliError):
+        start_runtime(RID_A, str(ws), "test:local", "host_proxy", "temporary", "workbench",
+                      engine, registry_root=tmp_path / "registry", mount_docker_sock=False,
+                      _host_authority=HostRuntimeAuthority(deliveries.append, lambda _: True), ready_timeout=0.1)
+    assert not deliveries and not engine.containers
 
 
 if __name__ == "__main__":

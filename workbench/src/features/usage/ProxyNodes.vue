@@ -7,7 +7,7 @@
  * /proxies `now` semantics (GLOBAL.now), never the alphabetically-first GLOBAL.
  * All ipc still goes through the usage store (F-A01 layer contract).
  */
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { OutboundMode, ProxyAction, ProxyGroups, ProxyNodesResult } from "../../lib/ipc";
 import { useRuntimeStore } from "../../stores/runtime";
@@ -152,9 +152,56 @@ function toggleAllGroups(): void {
   expanded.value = allExpanded() ? new Set() : new Set(groupNames.value);
 }
 
+// Viewing the host never changes the launch configuration or the active runtime.
+const view = ref<"workspace" | "host">("workspace");
+const hostStatus = ref<Awaited<ReturnType<typeof usage.hostProxyStatus>> | null>(null);
+const current = computed(() => {
+  const snap = runtime.runtimeSnapshot;
+  return runtime.workspace && runtime.runtimeId && snap && runtime.freshness !== "stale" && !snap.stale && snap.state === "running"
+    && snap.runtime_id === runtime.runtimeId && snap.config?.workspace === runtime.workspace
+    && snap.config.network === runtime.launch.network ? snap : null;
+});
+// A stale channel is still associated with this workspace. It grants no
+// container controls, and core readiness does not establish channel health.
+const associated = computed(() => {
+  const snap = runtime.runtimeSnapshot;
+  return runtime.launch.network === "host_proxy" && snap?.config?.network === "host_proxy"
+    && snap.runtime_id === runtime.runtimeId && snap.config.workspace === runtime.workspace;
+});
+const viewingHost = computed(() => view.value === "host" || associated.value);
+const proxyTarget = computed(() => {
+  const snap = current.value;
+  if (viewingHost.value || snap?.config.network !== "proxy") return null;
+  return JSON.stringify([runtime.workspace, snap.runtime_id, snap.container_id]);
+});
+watch([viewingHost, () => runtime.workspace, () => runtime.runtimeId], ([host], _, onCleanup) => {
+  hostStatus.value = null;
+  if (!host) return;
+  let valid = true;
+  let pending = false;
+  async function refresh() {
+    if (pending) return;
+    pending = true;
+    try {
+      const result = await usage.hostProxyStatus();
+      if (valid) hostStatus.value = result;
+    } catch {
+      if (valid) hostStatus.value = null;
+    } finally {
+      pending = false;
+    }
+  }
+  void refresh();
+  const timer = window.setInterval(refresh, 3000);
+  onCleanup(() => { valid = false; window.clearInterval(timer); });
+}, { immediate: true, flush: "sync" });
+
+let disposed = false;
+onBeforeUnmount(() => { disposed = true; generation++; });
+
 watch(
-  () => [runtime.workspace, runtime.runtimeId],
-  () => {
+  proxyTarget,
+  (target) => {
     generation++;
     busy.value = false;
     loaded.value = false;
@@ -164,15 +211,16 @@ watch(
     pinned.value = new Set();
     mode.value = "rule";
     tun.value = false;
-    tunDefaultApplied = false;
+    tunDefaultApplied = generation > 1; // switching views must never change the exit
     systemProxy.value = false;
     error.value = "";
-    if (runtime.runtimeId && runtime.workspace) void load();
+    if (target) void load();
   },
+  { immediate: true, flush: "sync" },
 );
 
 async function run(action: ProxyAction, group = "", node = "", value = ""): Promise<ProxyNodesResult | undefined> {
-  if (!runtime.workspace || !runtime.runtimeId || busy.value) return undefined;
+  if (disposed || !proxyTarget.value || busy.value) return undefined;
   const epoch = generation;
   busy.value = true;
   error.value = "";
@@ -222,14 +270,17 @@ async function run(action: ProxyAction, group = "", node = "", value = ""): Prom
  *  is applied only once per panel lifetime: a later refresh must not override
  *  the user's explicit TUN-off choice. A failed read is left alone. */
 async function load(): Promise<void> {
-  if (!(await run("list"))) return;
+  const epoch = generation;
+  if (!(await run("list")) || epoch !== generation) return;
   await run("mode");
+  if (epoch !== generation) return;
   const tunState = await run("tun");
+  if (epoch !== generation) return;
   if (!tunDefaultApplied && tunState) {
     tunDefaultApplied = true;
     if (tunState.tun === false) await run("tun", "", "", "true");
   }
-  await run("system-proxy");
+  if (epoch === generation) await run("system-proxy");
 }
 
 function setMode(next: OutboundMode): void {
@@ -245,8 +296,9 @@ async function autoSelectLowest(): Promise<void> {
   if (!group || pinned.value.has(group)) return;
   const data = groups.value[group];
   if (!data || data.selectable === false) return;
+  const epoch = generation;
   const result = await run("delay-all", group);
-  if (!result?.delays) return;
+  if (epoch !== generation || !result?.delays) return;
   let best: string | null = null;
   let bestMs = Infinity;
   for (const [node, ms] of Object.entries(result.delays)) {
@@ -262,25 +314,36 @@ async function setTun(enabled: boolean): Promise<void> {
   if (enabled === tun.value) return;
   // An explicit user choice retires the default-on rule for this panel.
   tunDefaultApplied = true;
-  await run("tun", "", "", enabled ? "true" : "false");
-  if (enabled) await autoSelectLowest();
+  const epoch = generation;
+  const result = await run("tun", "", "", enabled ? "true" : "false");
+  if (epoch === generation && enabled && result) await autoSelectLowest();
 }
 
 /** b22b: toggles container http_proxy for NEW sessions (running ones keep their env). */
 async function setSystemProxy(enabled: boolean): Promise<void> {
   if (enabled === systemProxy.value) return;
-  await run("system-proxy", "", "", enabled ? "true" : "false");
-  if (enabled) await autoSelectLowest();
+  const epoch = generation;
+  const result = await run("system-proxy", "", "", enabled ? "true" : "false");
+  if (epoch === generation && enabled && result) await autoSelectLowest();
 }
 
-/** b27 (D-16): load the panel on open so the current group/selected node is
- *  visible without a manual refresh. */
-onMounted(() => {
-  if (runtime.runtimeId && runtime.workspace) void load();
-});
 </script>
 <template>
-  <section v-if="runtime.runtimeId && runtime.workspace" class="proxy-nodes">
+  <div role="group" class="proxy-view" :aria-label="t('usage.nodes.view')">
+    <button type="button" class="ui-button view-workspace" :aria-pressed="view === 'workspace'"
+      @click="view = 'workspace'">{{ t("usage.nodes.follow") }}</button>
+    <button type="button" class="ui-button view-host" :aria-pressed="view === 'host'"
+      @click="view = 'host'">{{ t("settings.proxy.name") }}</button>
+  </div>
+  <p v-if="viewingHost" role="status">
+    {{ t("settings.proxy.name") }} · {{ t(`settings.proxy.${hostStatus?.phase ?? "unknown"}`) }}
+    {{ hostStatus?.phase === "ready" ? hostStatus.version : "" }}
+    <span v-if="associated && (!current || hostStatus?.phase === 'disabled')" class="workspace-outage">
+      {{ t("usage.nodes.linkInterrupted") }}
+    </span>
+  </p>
+  <p v-else-if="current?.config.network === 'direct'" class="dim">{{ t("onboarding.net.direct") }}</p>
+  <section v-else-if="proxyTarget" class="proxy-nodes">
     <div class="nodes-head">
       <h3>{{ t("usage.nodes.title") }}</h3>
       <button class="ui-button" :disabled="busy" @click="load">{{ t(busy ? "usage.nodes.loading" : "usage.nodes.list") }}</button>
@@ -381,7 +444,8 @@ onMounted(() => {
 
 <style scoped>
 .proxy-nodes { display: grid; gap: 12px; min-width: 0; }
-.nodes-head { display: flex; align-items: center; gap: 12px; }
+.workspace-outage { display: block; }
+.proxy-view, .nodes-head { display: flex; align-items: center; gap: 12px; }
 .nodes-head h3 { margin: 0; }
 .proxy-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
 .control { display: flex; align-items: center; gap: 8px; }

@@ -231,6 +231,10 @@ async fn acquire_op_lock(
 /// `ready`/`reused` (§5.2).
 #[derive(Debug, Deserialize, Serialize)]
 pub struct RuntimeStartResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<RuntimeConfig>,
     pub runtime_id: String,
     pub container_name: String,
     pub state: String,
@@ -377,7 +381,7 @@ pub(crate) fn envelope_error(env: &crate::cli::Envelope) -> Option<WorkbenchErro
 
 // --- argv builders (pure, unit-testable; cf. session.rs) ---
 
-fn runtime_inspect_argv(runtime_id: &str, workspace: &str) -> Vec<String> {
+pub(crate) fn runtime_inspect_argv(runtime_id: &str, workspace: &str) -> Vec<String> {
     vec![
         "runtime".into(),
         "inspect".into(),
@@ -883,7 +887,21 @@ async fn cc_switch_call_value_with_timeout(
     input: Option<String>,
     timeout: Duration,
 ) -> Result<Value, WorkbenchError> {
-    let target = crate::target::resolve_target_for(app, &window).await?;
+    let target = if matches!(argv.first(), Some(cmd) if cmd == "extensions") {
+        let workspace = argv.windows(2).find(|pair|pair[0] == "--workspace")
+            .ok_or_else(|| WorkbenchError::usage("扩展操作缺少工作区。"))?;
+        let target = crate::target::resolve_target_for_workspace(app, window, &workspace[1]).await?;
+        if matches!(target, crate::cli::CliTarget::Local(_)) {
+            let proxy = app.state::<crate::host_proxy::HostProxy>();
+            if let Some(data) = crate::extension_downloads::Sources::default()
+                .dispatch(&proxy, &target, &argv, timeout).await? {
+                return Ok(data);
+            }
+        }
+        target
+    } else {
+        crate::target::resolve_target_for(app, &window).await?
+    };
     // b13: provider/cc-switch state is workspace-runtime data. Make its drive
     // target explicit in diagnostics instead of leaving users to infer it.
     crate::logging::append_event(
@@ -1335,15 +1353,15 @@ async fn aisc_data_call(
 /// CLI child's STDIN, never argv/logs/disk). 挂账①: the Rust reqwest
 /// downloader runs FIRST (the clash-verge stack passes airport TLS-fingerprint
 /// walls that kill the Python transport); persistence stays in the CLI via
-/// store-downloaded. On download failure we fall back to the CLI's own fetch
-/// so un-walled sources and error reporting are unchanged.
+/// store-downloaded. Only unmanaged requests can fall back to CLI fetch.
 #[tauri::command]
 pub async fn network_subscription_import(
     app: AppHandle,
     window: tauri::WebviewWindow,
     url: String,
 ) -> Result<Value, WorkbenchError> {
-    if let Ok(dl) = crate::subscription::download(&url).await {
+    let proxy = app.state::<crate::host_proxy::HostProxy>();
+    if let Some(dl) = crate::subscription::fetch(&proxy, Some(&url)).await? {
         return crate::subscription::store_downloaded(&app, &window, &url, dl).await;
     }
     let argv = network_subscription_argv("import", false);
@@ -1365,7 +1383,7 @@ pub async fn network_subscription_import_file(
 /// Re-fetch the stored subscription URL. 挂账①: same Rust-downloader-first
 /// flow as import — the stored URL is read from the data-root snapshot
 /// (never displayed; masked in every envelope) and downloaded with reqwest,
-/// falling back to the CLI's own fetch on download failure.
+/// falling back to the CLI's own fetch only when unmanaged.
 #[tauri::command]
 pub async fn network_subscription_refresh(app: tauri::AppHandle, window: tauri::WebviewWindow, ) -> Result<Value, WorkbenchError> {
     let stored_url = crate::session::config_dir(&app)
@@ -1377,10 +1395,10 @@ pub async fn network_subscription_refresh(app: tauri::AppHandle, window: tauri::
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())
         });
-    if let Some(url) = stored_url {
-        if let Ok(dl) = crate::subscription::download(&url).await {
-            return crate::subscription::store_downloaded(&app, &window, &url, dl).await;
-        }
+    let proxy = app.state::<crate::host_proxy::HostProxy>();
+    let download = crate::subscription::fetch(&proxy, stored_url.as_deref()).await?;
+    if let (Some(url), Some(dl)) = (stored_url, download) {
+        return crate::subscription::store_downloaded(&app, &window, &url, dl).await;
     }
     let argv = network_subscription_argv("refresh", false);
     aisc_data_call(&app, &window, argv, None, SUBSCRIPTION_TIMEOUT).await
@@ -1418,10 +1436,13 @@ pub async fn proxy_nodes(app: AppHandle, window: tauri::WebviewWindow, workspace
     if !matches!(action.as_str(), "list" | "select" | "delay" | "delay-all" | "mode" | "tun" | "system-proxy" | "probe") {
         return Err(WorkbenchError::map_aisc("AISC_ERR_USAGE"));
     }
+    let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
     let argv = vec!["network".into(), "nodes".into(), action, "--workspace".into(), workspace,
                     "--runtime-id".into(), runtime_id, format!("--group={group}"), format!("--node={node}"),
                     format!("--value={value}"), "--format".into(), "json".into()];
-    aisc_data_call(&app, &window, argv, None, PROVIDER_TIMEOUT).await
+    let env = run_control_target(&target, argv, PROVIDER_TIMEOUT, CancellationToken::new()).await?;
+    if let Some(error) = envelope_error(&env) { return Err(error); }
+    Ok(env.data.unwrap_or(Value::Null))
 }
 
 #[tauri::command]
@@ -1438,6 +1459,70 @@ pub async fn usage_overview(
     aisc_data_call(&app, &window, argv, None, USAGE_OVERVIEW_TIMEOUT).await
 }
 
+// The dedicated owner is never pooled. It validates its own ready frame
+// before receiving the operation and accepts no interactive input.
+async fn run_workspace_operation(
+    proxy: &crate::host_proxy::HostProxy,
+    target: &crate::cli::CliTarget,
+    managed: bool,
+    argv: Vec<String>,
+    timeout: Duration,
+    cancel: CancellationToken,
+) -> Result<crate::cli::Envelope, WorkbenchError> {
+    if !managed {
+        return run_control_target(target, argv, timeout, cancel).await;
+    }
+    let crate::cli::CliTarget::Local(exe) = target else {
+        let mut err = WorkbenchError::map_aisc("AISC_ERR_NETWORK_INVALID");
+        err.message = "宿主代理仅限本机工作区。".into();
+        return Err(err);
+    };
+    #[cfg(windows)]
+    {
+        let cli = crate::host_proxy::private::ManagedCli::new(exe.clone());
+        let proxy = proxy.clone();
+        let _cancel_on_drop = cancel.clone().drop_guard();
+        tauri::async_runtime::spawn_blocking(move || cli.runtime(&proxy, &argv, timeout, &cancel))
+            .await.map_err(|_| WorkbenchError::cli_protocol())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (proxy, exe);
+        Err(WorkbenchError::capability_unsupported())
+    }
+}
+
+// D-213. The effective workspace binding wins over the window's selector.
+// Never use a healthy core as a substitute for a per-runtime channel grant.
+async fn check_workspace_network(
+    proxy: &crate::host_proxy::HostProxy,
+    target: &crate::cli::CliTarget,
+    network: &str,
+    launch: bool,
+) -> Result<(), WorkbenchError> {
+    if network != "host_proxy" {
+        return Ok(());
+    }
+    let mut err = WorkbenchError::map_aisc("AISC_ERR_NETWORK_INVALID");
+    if matches!(target, crate::cli::CliTarget::Remote(_)) {
+        err.message = "宿主代理仅限本机工作区。".into();
+        return Err(err);
+    }
+    let proxy = proxy.clone();
+    let check = proxy.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || check.status()).await;
+    if !status.is_ok_and(|s| s.phase == crate::host_proxy::HostProxyPhase::Ready) {
+        err.message = "宿主代理未就绪。请在 Workbench 中检查代理状态。".into();
+        return Err(err);
+    }
+    #[cfg(windows)]
+    if launch && !proxy.forwarding_ready() {
+        err.message = "工作区尚未取得宿主代理通道授权，已阻止启动。".into();
+        return Err(err);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn runtime_preflight(
     app: AppHandle,
@@ -1449,6 +1534,9 @@ pub async fn runtime_preflight(
     scope: Option<String>,
 ) -> Result<PreflightReport, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
+    let proxy = app.state::<crate::host_proxy::HostProxy>();
+    let managed = network.as_deref() == Some("host_proxy");
+    check_workspace_network(proxy.inner(), &target, network.as_deref().unwrap_or("direct"), false).await?;
     let mut argv = vec![
         "runtime".into(),
         "preflight".into(),
@@ -1471,7 +1559,7 @@ pub async fn runtime_preflight(
         argv.push("--scope".into());
         argv.push(v);
     }
-    let env = run_control_target(&target, argv, PREFLIGHT_TIMEOUT, CancellationToken::new()).await?;
+    let env = run_workspace_operation(proxy.inner(), &target, managed, argv, PREFLIGHT_TIMEOUT, CancellationToken::new()).await?;
     if let Some(e) = envelope_error(&env) {
         return Err(e);
     }
@@ -1488,8 +1576,32 @@ pub async fn runtime_inspect(
     workspace: String,
 ) -> Result<RuntimeSnapshot, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
-    let argv = runtime_inspect_argv(&runtime_id, &workspace);
-    let env = run_control_target(&target, argv, STOP_TIMEOUT, CancellationToken::new()).await?;
+    let mut snapshot = inspect_on_target(&target, &runtime_id, &workspace).await?;
+    if snapshot.config.network == "host_proxy" && snapshot.state == "running"
+        && !channel_ready(&app, &target, &runtime_id, &snapshot.container_id).await {
+        snapshot.stale = true;
+    }
+    Ok(snapshot)
+}
+
+async fn channel_ready(app: &AppHandle, target: &crate::cli::CliTarget, rid: &str, cid: &str) -> bool {
+    #[cfg(windows)]
+    if matches!(target, crate::cli::CliTarget::Local(_)) {
+        let proxy = app.state::<crate::host_proxy::HostProxy>().inner().clone();
+        let (rid, cid) = (rid.to_owned(), cid.to_owned());
+        return tauri::async_runtime::spawn_blocking(move || proxy.workspace_port(&rid, &cid).is_some())
+            .await.unwrap_or(false);
+    }
+    false
+}
+
+async fn inspect_on_target(
+    target: &crate::cli::CliTarget,
+    runtime_id: &str,
+    workspace: &str,
+) -> Result<RuntimeSnapshot, WorkbenchError> {
+    let argv = runtime_inspect_argv(runtime_id, workspace);
+    let env = run_control_target(target, argv, STOP_TIMEOUT, CancellationToken::new()).await?;
     if let Some(e) = envelope_error(&env) {
         return Err(e);
     }
@@ -1514,7 +1626,11 @@ pub async fn runtime_status(
     if let Some(e) = envelope_error(&env) {
         return Err(e);
     }
-    let data = env.data.unwrap_or(Value::Null);
+    let mut data = env.data.unwrap_or(Value::Null);
+    if data["snapshot"]["config"]["network"] == "host_proxy" && data["snapshot"]["state"] == "running"
+        && !channel_ready(&app, &target, &runtime_id, data["snapshot"]["container_id"].as_str().unwrap_or("")).await {
+        data["snapshot"]["stale"] = Value::Bool(true);
+    }
     if data.get("snapshot").is_some() {
         Ok(data)
     } else {
@@ -1578,6 +1694,14 @@ pub async fn start_runtime(
     scope: Option<String>,
 ) -> Result<RuntimeStartResult, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
+    let proxy = app.state::<crate::host_proxy::HostProxy>();
+    let managed = network.as_deref() == Some("host_proxy");
+    let _op_guard = if managed {
+        Some(acquire_op_lock(app.state::<OpMutexes>().inner(), &runtime_id).await)
+    } else {
+        None
+    };
+    check_workspace_network(proxy.inner(), &target, network.as_deref().unwrap_or("direct"), true).await?;
     crate::target::bind_workspace_target(&app, &workspace, &target)?;
     crate::logging::append_event(
         "info", "app", "target_route", None, serde_json::json!({
@@ -1625,7 +1749,8 @@ pub async fn start_runtime(
     // a remote container), so injecting it there is unreachable noise; the
     // remote container runs without host MCP, same as whitelist-off. A
     // remote host-tools story is the F2 host_exec backlog item.
-    if !matches!(target, crate::cli::CliTarget::Remote(_)) {
+    // D-224: host forwarding carries control access only in its private grant.
+    if !managed && !matches!(target, crate::cli::CliTarget::Remote(_)) {
         if let Some(state) = app.try_state::<std::sync::Arc<crate::host_mcp::HostMcpState>>() {
             if let Some(port) = state.port() {
                 if !state.whitelist().is_empty() {
@@ -1647,7 +1772,7 @@ pub async fn start_runtime(
         argv.push("--max-cpus".into());
         argv.push(format!("{}", perf.container_cpus));
     }
-    let env = run_control_target(&target, argv, START_TIMEOUT, cancel).await;
+    let env = run_workspace_operation(proxy.inner(), &target, managed, argv, START_TIMEOUT, cancel).await;
     // Clear the in-flight token regardless of outcome.
     remove_op(&start_ops.0, &start_key);
     let env = env?;
@@ -1656,12 +1781,18 @@ pub async fn start_runtime(
     }
     // F2 (D-10): pin the host-exec cwd base to the workspace that just
     // started (host_mcp refuses exec while no workspace is active).
-    if let Some(state) = app.try_state::<std::sync::Arc<crate::host_mcp::HostMcpState>>() {
-        state.set_workspace(Some(std::path::PathBuf::from(&workspace)));
+    if !managed {
+        if let Some(state) = app.try_state::<std::sync::Arc<crate::host_mcp::HostMcpState>>() {
+            state.set_workspace(Some(std::path::PathBuf::from(&workspace)));
+        }
     }
     let data = env.data.unwrap_or(Value::Null);
-    serde_json::from_value::<RuntimeStartResult>(data)
-        .map_err(|e| WorkbenchError::cli_protocol().with_detail(format!("runtime start parse: {e}")))
+    let started = serde_json::from_value::<RuntimeStartResult>(data)
+        .map_err(|e| WorkbenchError::cli_protocol().with_detail(format!("runtime start parse: {e}")))?;
+    if started.ready && started.runtime_id == start_key && started.state == "running" {
+        app.state::<crate::session::WindowRuntimes>().record(window.label(), &target, &workspace, &start_key);
+    }
+    Ok(started)
 }
 
 #[tauri::command]
@@ -1679,15 +1810,48 @@ pub async fn runtime_restart(
     workspace: String,
 ) -> Result<RuntimeSnapshot, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
-    let _op_guard = acquire_op_lock(app.state::<OpMutexes>().inner(), &runtime_id).await;
-    let argv = runtime_restart_argv(&runtime_id, &workspace);
-    let env = run_control_target(&target, argv, RESTART_TIMEOUT, CancellationToken::new()).await?;
-    if let Some(e) = envelope_error(&env) {
-        return Err(e);
+    let snap = lifecycle_on_target(&app, &target, &runtime_id, &workspace, Lifecycle::Restart).await?;
+    if snap.state == "running" && !snap.stale {
+        app.state::<crate::session::WindowRuntimes>().record(window.label(), &target, &workspace, &runtime_id);
     }
-    let data = env.data.unwrap_or(Value::Null);
-    serde_json::from_value::<RuntimeSnapshot>(data)
-        .map_err(|e| WorkbenchError::cli_protocol().with_detail(format!("restart parse: {e}")))
+    Ok(snap)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Lifecycle { Restart, Stop, Remove(bool) }
+
+pub(crate) async fn lifecycle_on_target(
+    app: &AppHandle, target: &crate::cli::CliTarget, rid: &str, workspace: &str, action: Lifecycle,
+) -> Result<RuntimeSnapshot, WorkbenchError> {
+    let proxy = app.state::<crate::host_proxy::HostProxy>();
+    let _op_guard = acquire_op_lock(app.state::<OpMutexes>().inner(), rid).await;
+    let current = inspect_on_target(target, rid, workspace).await?;
+    let absent = current.state == "not_found" && current.registry_state == "not_found";
+    if current.runtime_id != rid || current.stale || (!absent && (
+        current.owner != "workbench" || current.registry_state != "registered"
+        || crate::target::workspace_target_key(&current.config.workspace)
+            != crate::target::workspace_target_key(workspace)
+    )) {
+        return Err(WorkbenchError::cli_protocol());
+    }
+    let (argv, timeout) = match action {
+        Lifecycle::Restart => {
+            check_workspace_network(proxy.inner(), target, &current.config.network, true).await?;
+            (runtime_restart_argv(rid, workspace), RESTART_TIMEOUT)
+        }
+        Lifecycle::Stop => (runtime_stop_argv(rid, workspace), STOP_TIMEOUT),
+        Lifecycle::Remove(force) => (runtime_remove_argv(rid, workspace, force), REMOVE_TIMEOUT),
+    };
+    let env = run_workspace_operation(proxy.inner(), target, current.config.network == "host_proxy",
+                                      argv, timeout, CancellationToken::new()).await?;
+    if let Some(e) = envelope_error(&env) { return Err(e); }
+    let snapshot = serde_json::from_value::<RuntimeSnapshot>(env.data.unwrap_or(Value::Null))
+        .map_err(|_| WorkbenchError::cli_protocol())?;
+    if snapshot.runtime_id != rid { return Err(WorkbenchError::cli_protocol()); }
+    if matches!(action, Lifecycle::Remove(_)) && snapshot.state == "not_found" {
+        app.state::<crate::session::WindowRuntimes>().removed(target, rid);
+    }
+    Ok(snapshot)
 }
 
 /// Best-effort lease release after a successful runtime stop (T2 rework).
@@ -1716,12 +1880,7 @@ pub async fn stop_runtime(
     workspace: String,
 ) -> Result<RuntimeSnapshot, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
-    let _op_guard = acquire_op_lock(app.state::<OpMutexes>().inner(), &runtime_id).await;
-    let argv = runtime_stop_argv(&runtime_id, &workspace);
-    let env = run_control_target(&target, argv, STOP_TIMEOUT, CancellationToken::new()).await?;
-    if let Some(e) = envelope_error(&env) {
-        return Err(e);
-    }
+    let snap = lifecycle_on_target(&app, &target, &runtime_id, &workspace, Lifecycle::Stop).await?;
     // T2 rework: the container is stopped; best-effort release the workspace
     // lease now instead of waiting for the 45s TTL. A release failure never
     // blocks the stop result.
@@ -1731,9 +1890,7 @@ pub async fn stop_runtime(
         crate::lease::lease_release(app2, window2, ws).await
     })
     .await;
-    let data = env.data.unwrap_or(Value::Null);
-    serde_json::from_value::<RuntimeSnapshot>(data)
-        .map_err(|e| WorkbenchError::cli_protocol().with_detail(format!("stop parse: {e}")))
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -1764,15 +1921,7 @@ pub async fn remove_runtime(
     force: bool,
 ) -> Result<RuntimeSnapshot, WorkbenchError> {
     let target = crate::target::resolve_target_for_workspace(&app, &window, &workspace).await?;
-    let _op_guard = acquire_op_lock(app.state::<OpMutexes>().inner(), &runtime_id).await;
-    let argv = runtime_remove_argv(&runtime_id, &workspace, force);
-    let env = run_control_target(&target, argv, REMOVE_TIMEOUT, CancellationToken::new()).await?;
-    if let Some(e) = envelope_error(&env) {
-        return Err(e);
-    }
-    let data = env.data.unwrap_or(Value::Null);
-    serde_json::from_value::<RuntimeSnapshot>(data)
-        .map_err(|e| WorkbenchError::cli_protocol().with_detail(format!("remove parse: {e}")))
+    lifecycle_on_target(&app, &target, &runtime_id, &workspace, Lifecycle::Remove(force)).await
 }
 
 /// One-shot workspace reconcile (runtime-lifecycle-ux Stage 2 IPC).
@@ -2435,6 +2584,56 @@ async fn install_docker_desktop_bundled(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn managed_dispatch_rejects_remote_even_when_a_bare_operation_has_no_network_flag() {
+        let remote = crate::cli::CliTarget::Remote(crate::cli::SshTarget {
+            host: "test.invalid".into(), port: None, key_path: None, extra_args: vec![],
+        });
+        let proxy = crate::host_proxy::HostProxy::default();
+        let error = run_workspace_operation(&proxy, &remote, true, runtime_stop_argv("rid", "/w"),
+                                            STOP_TIMEOUT, CancellationToken::new()).await.unwrap_err();
+        assert!(error.message.contains("本机工作区"));
+    }
+
+    #[tokio::test]
+    async fn host_proxy_rejects_remote_and_unready_without_disturbing_existing_modes() {
+        use crate::cli::{CliTarget, SshTarget};
+        let proxy = crate::host_proxy::HostProxy::default();
+        let local = CliTarget::Local("unused".into());
+        let remote = CliTarget::Remote(SshTarget {
+            host: "test.invalid".into(), port: None, key_path: None, extra_args: vec![],
+        });
+        for launch in [false, true] {
+            for mode in ["direct", "proxy"] {
+                check_workspace_network(&proxy, &remote, mode, launch).await.unwrap();
+                check_workspace_network(&proxy, &local, mode, launch).await.unwrap();
+            }
+            let err = check_workspace_network(&proxy, &remote, "host_proxy", launch).await.unwrap_err();
+            assert!(err.message.contains("本机工作区"));
+            let err = check_workspace_network(&proxy, &local, "host_proxy", launch).await.unwrap_err();
+            assert!(err.message.contains("未就绪"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires the approved T01 offline core"]
+    async fn host_proxy_ready_allows_preflight_but_cannot_grant_a_channel() {
+        use crate::host_proxy::{HostProxy, HostProxyPhase};
+        use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+        let bundle = std::env::var_os("AISC_TEST_HOST_BUNDLE").unwrap().into();
+        let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, upstream.local_addr().unwrap().port());
+        let proxy = HostProxy::controlled(bundle, addr);
+        let target = crate::cli::CliTarget::Local("unused".into());
+        assert_eq!(proxy.enable().phase, HostProxyPhase::Ready);
+        check_workspace_network(&proxy, &target, "host_proxy", false).await.unwrap();
+        let err = check_workspace_network(&proxy, &target, "host_proxy", true).await.unwrap_err();
+        assert!(err.message.contains("授权"));
+        assert_eq!(proxy.disable().phase, HostProxyPhase::Disabled);
+        assert!(check_workspace_network(&proxy, &target, "host_proxy", false).await.is_err());
+    }
 
     #[test]
     fn extensions_ops_include_updates_check() {

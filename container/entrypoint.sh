@@ -601,7 +601,7 @@ fi
 #      （容器需 --cap-add=NET_ADMIN --device /dev/net/tun）
 #    - 启动后再 exec claude：TUN 已接管容器全部出站，API 请求经代理
 # ==========================================
-if [ -f /etc/mihomo/config.yaml ]; then
+if [ "${AISC_WORKSPACE_FORWARD:-}" != 1 ] && [ -f /etc/mihomo/config.yaml ]; then
     echo "🚀 正在内建 TUN 透明代理网络..."
     MIHOMO_DATA_DIR="/tmp/aisc-mihomo"
     MIHOMO_CFG="$MIHOMO_DATA_DIR/config.yaml"

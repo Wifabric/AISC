@@ -27,6 +27,7 @@ const GROUPS: ProxyGroups = {
 const mockIpc = vi.hoisted(() => ({
   logUiEvent: vi.fn().mockResolvedValue(undefined),
   proxyNodes: vi.fn(),
+  hostProxyStatus: vi.fn(),
   networkSubscriptionShow: vi.fn(),
   networkSubscriptionImport: vi.fn(),
   networkSubscriptionImportFile: vi.fn(),
@@ -54,6 +55,11 @@ async function mountLoaded() {
   const runtime = useRuntimeStore();
   runtime.workspace = "/ws";
   runtime.runtimeId = "rid";
+  runtime.launch.network = "proxy";
+  runtime.runtimeSnapshot = {
+    runtime_id: "rid", state: "running", stale: false,
+    config: { workspace: "/ws", network: "proxy" },
+  } as never;
   const tab = mount(ProxyNodes, { global: { plugins: [i18n] } });
   // b27 (D-16): the panel auto-loads on mount; flush so the groups populate.
   await flushPromises();
@@ -98,6 +104,108 @@ describe("ProxyNodes (b21 clash-verge panel)", () => {
       if (action === "tun") return { tun: value ? value === "true" : true };
       return { delay: 123 };
     });
+  });
+
+  it("does not query container nodes for a direct, host or unverified workspace", async () => {
+    setActivePinia(createPinia());
+    const runtime = useRuntimeStore();
+    runtime.workspace = "/ws";
+    runtime.runtimeId = "rid";
+    const tab = mount(ProxyNodes, { global: { plugins: [i18n] } });
+    await flushPromises();
+    runtime.launch.network = "host_proxy";
+    runtime.runtimeId = "host";
+    await flushPromises();
+    runtime.launch.network = "proxy";
+    runtime.runtimeId = "unverified";
+    await flushPromises();
+    expect(mockIpc.proxyNodes).not.toHaveBeenCalled();
+    tab.unmount();
+  });
+
+  it("refreshes another window's changes and shows an interrupted link independently of the core", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    setActivePinia(createPinia());
+    const runtime = useRuntimeStore();
+    runtime.workspace = "/ws";
+    runtime.runtimeId = "rid";
+    runtime.launch.network = "host_proxy";
+    runtime.runtimeSnapshot = {
+      runtime_id: "rid", state: "running", stale: false,
+      config: { workspace: "/ws", image: "test", network: "host_proxy", scope: "project" },
+      owner: "workbench", config_fingerprint: "fixture", registry_state: "registered",
+      container_name: "fixture", container_id: "cid", observed_at: "2026-12-01T00:00:00Z",
+    };
+    mockIpc.hostProxyStatus.mockResolvedValueOnce({ phase: "ready", version: "core-a" })
+      .mockResolvedValueOnce({ phase: "disabled" })
+      .mockResolvedValueOnce({ phase: "ready", version: "core-b" });
+    const tab = mount(ProxyNodes, { global: { plugins: [i18n] } });
+    try {
+      await flushPromises();
+      expect(tab.text()).toContain("core-a");
+      runtime.runtimeSnapshot!.stale = true;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(tab.text()).toContain(i18n.global.t("settings.proxy.disabled"));
+      expect(tab.text()).toContain(i18n.global.t("usage.nodes.linkInterrupted"));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(tab.text()).toContain("core-b");
+      expect(tab.text()).toContain(i18n.global.t("usage.nodes.linkInterrupted"));
+      runtime.runtimeSnapshot!.stale = false;
+      await flushPromises();
+      expect(tab.text()).not.toContain(i18n.global.t("usage.nodes.linkInterrupted"));
+      expect(mockIpc.proxyNodes).not.toHaveBeenCalled();
+    } finally {
+      tab.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("views the host without changing a direct workspace or accepting late host results", async () => {
+    setActivePinia(createPinia());
+    const runtime = useRuntimeStore();
+    runtime.workspace = "/ws";
+    runtime.runtimeId = "rid";
+    runtime.launch.network = "direct";
+    let finish!: (result: unknown) => void;
+    mockIpc.hostProxyStatus.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const tab = mount(ProxyNodes, { global: { plugins: [i18n] } });
+    await tab.get(".view-host").trigger("click");
+    expect(mockIpc.hostProxyStatus).toHaveBeenCalledTimes(1);
+    await tab.get(".view-workspace").trigger("click");
+    finish({ phase: "ready", version: "old-core" });
+    await flushPromises();
+    expect(tab.text()).not.toContain("old-core");
+    mockIpc.hostProxyStatus.mockResolvedValueOnce({ phase: "ready", version: "new-core" });
+    await tab.get(".view-host").trigger("click");
+    await flushPromises();
+    expect(tab.text()).toContain("new-core");
+    expect(runtime.launch.network).toBe("direct");
+    expect(mockIpc.proxyNodes).not.toHaveBeenCalled();
+    tab.unmount();
+  });
+
+  it("drops a delayed node list and never controls the old runtime after switching", async () => {
+    let finish!: (result: unknown) => void;
+    mockIpc.proxyNodes.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const tab = await mountLoaded();
+    const runtime = useRuntimeStore();
+    runtime.workspace = "/other";
+    runtime.runtimeId = "other";
+    runtime.launch.network = "direct";
+    finish({ groups: structuredClone(GROUPS) });
+    await flushPromises();
+    expect(tab.find(".group-card").exists()).toBe(false);
+    expect(mockIpc.proxyNodes).toHaveBeenCalledTimes(1);
+    tab.unmount();
+  });
+
+  it("does not keep controls active after an unverified poll", async () => {
+    const tab = await mountLoaded();
+    const runtime = useRuntimeStore();
+    runtime.freshness = "stale";
+    await flushPromises();
+    expect(tab.find(".group-card").exists()).toBe(false);
+    tab.unmount();
   });
 
   it("keeps the first list error visible and lets the user retry", async () => {

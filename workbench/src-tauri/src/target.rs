@@ -93,11 +93,11 @@ pub struct TargetInfo {
 }
 
 pub(crate) fn workspace_target_key(workspace: &str) -> String {
-    let normalized = workspace.replace('\\', "/");
-    let trimmed = normalized.trim_matches('/');
-    if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' {
-        let drive = trimmed[..1].to_ascii_lowercase();
-        format!("{drive}:{}", &trimmed[1..])
+    let normalized = crate::data_root::strip_verbatim(workspace).replace('\\', "/");
+    // Keep the leading UNC separator distinct from absolute POSIX paths.
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.as_bytes().get(1) == Some(&b':') && trimmed.as_bytes()[0].is_ascii_alphabetic() {
+        format!("{}{}", trimmed[..1].to_ascii_lowercase(), &trimmed[1..])
     } else {
         trimmed.to_string()
     }

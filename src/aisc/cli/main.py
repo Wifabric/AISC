@@ -498,6 +498,11 @@ def _build_parser() -> _AiscArgumentParser:
     _extensions_common(extmr)
     extmr.add_argument("--id", required=True)
 
+    # D-220. Old CLIs reject the unknown flag before dispatch. Do not
+    # advertise it as a user option or infer it from the presence of stdin.
+    for download in (extsi, extsig, extsu, extsug, extss, extsd, extms, extmi):
+        download.add_argument("--managed-download", action="store_true", help=argparse.SUPPRESS)
+
     # --- cc-switch (Stage 8d: provider data plane, aisc.cc-switch-provider/v1) ---
     csp = sub.add_parser(
         "cc-switch", help="Manage cc-switch providers (list/add/edit/delete)",
@@ -983,7 +988,7 @@ def _build_parser() -> _AiscArgumentParser:
                       help="Workspace path (default: current directory)")
     rtpf.add_argument("--image", type=str, default="super-claude:latest",
                       help="Docker image (default: super-claude:latest)")
-    rtpf.add_argument("--network", type=str, choices=["direct", "proxy"],
+    rtpf.add_argument("--network", type=str, choices=["direct", "proxy", "host_proxy"],
                       default="direct",
                       help="Network mode (default: direct)")
     rtpf.add_argument("--scope", type=str, choices=["project", "temporary"],
@@ -1003,7 +1008,7 @@ def _build_parser() -> _AiscArgumentParser:
                      help="Machine profile identity (remoteMachines name/host); omit for local")
     rts.add_argument("--image", type=str, default="super-claude:latest",
                      help="Docker image (default: super-claude:latest)")
-    rts.add_argument("--network", type=str, choices=["direct", "proxy"],
+    rts.add_argument("--network", type=str, choices=["direct", "proxy", "host_proxy"],
                      default="direct", help="Network mode (default: direct)")
     rts.add_argument("--scope", type=str, choices=["project", "temporary"],
                      default="project", help="Runtime scope (default: project)")
@@ -2156,6 +2161,27 @@ def _cmd_extensions(
     effective_format: str,
 ) -> Tuple[Dict[str, Any], int, List[Dict[str, Any]]]:
     """Execute ``aisc extensions`` subcommands (b5 data plane)."""
+    if getattr(args, "managed_download", False):
+        from aisc.application.extension_operation_scope import managed_download
+        try:
+            stream = getattr(sys.stdin, "buffer", sys.stdin)
+            body = stream.read(48 * 1024 * 1024 + 1)
+            if isinstance(body, bytes):
+                body = body.decode("utf-8")
+            if not body or len(body) > 48 * 1024 * 1024 or not isinstance(json.loads(body), dict):
+                raise ValueError()
+        except (ValueError, OSError, RecursionError):
+            raise CliError(message="Invalid managed extension download", exit_code=2,
+                           error_code="AISC_ERR_USAGE") from None
+        token = managed_download.set((args.extensions_command, body))
+        try:
+            return _dispatch_extensions(args, effective_format)
+        finally:
+            managed_download.reset(token)
+    return _dispatch_extensions(args, effective_format)
+
+
+def _dispatch_extensions(args: argparse.Namespace, effective_format: str):
     from aisc.cli.commands import extensions as ext_cmd
 
     sub = getattr(args, "extensions_command", None)
@@ -2749,6 +2775,7 @@ def _cmd_update(
 def _cmd_runtime(
     args: argparse.Namespace,
     effective_format: str,
+    *, _owner=None, _executor=None,
 ) -> Tuple[Any, int, List[Dict[str, Any]]]:
     """Execute ``aisc runtime`` subcommands.  Supports --format json."""
     from aisc.cli.commands.runtime import (
@@ -2768,9 +2795,11 @@ def _cmd_runtime(
     )
 
     sub = args.runtime_command
+    private = {"_host_authority": _owner, "executor": _executor} if _owner is not None else {}
 
     if sub == "preflight":
         result = cmd_runtime_preflight(
+            **private,
             runtime_id=args.runtime_id,
             workspace=args.workspace,
             image=args.image,
@@ -2784,6 +2813,7 @@ def _cmd_runtime(
         return result, 0, []
     elif sub == "start":
         data = cmd_runtime_start(
+            **private,
             runtime_id=args.runtime_id,
             workspace=args.workspace,
             image=args.image,
@@ -2818,6 +2848,7 @@ def _cmd_runtime(
         return data, 0, []
     elif sub == "stop":
         data = cmd_runtime_stop(
+            **private,
             runtime_id=args.runtime_id,
             workspace=args.workspace,
             grace_seconds=args.grace,
@@ -2825,12 +2856,14 @@ def _cmd_runtime(
         return data, 0, []
     elif sub == "restart":
         data = cmd_runtime_restart(
+            **private,
             runtime_id=args.runtime_id,
             workspace=args.workspace,
         )
         return data, 0, []
     elif sub == "remove":
         data = cmd_runtime_remove(
+            **private,
             runtime_id=args.runtime_id,
             workspace=args.workspace,
             force=args.force,
@@ -3185,6 +3218,13 @@ def _log_cli_exit(
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
     """Main CLI entry point."""
+    # Private one-operation child. No route through the public parser, Serve
+    # dispatcher, or terminal/interactive input.
+    if argv is None and sys.argv[1:] == ["serve", "--stdio", "--workspace-owner"]:
+        from aisc.cli.commands.workspace_owner import serve_owner
+
+        raise SystemExit(serve_owner(sys.stdin.buffer, sys.stdout.buffer))
+
     import time as _time
 
     started = _time.monotonic()

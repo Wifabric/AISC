@@ -1,0 +1,281 @@
+#!/usr/bin/python3 -I
+"""Workbench-only entrypoint. No workspace code runs before the channel works."""
+import base64
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+ROOT = Path("/run/aisc-forward")
+CONTROL = str(ROOT / "startup.sock")
+DEVICE = "aisc0"
+
+
+def firewall():
+    # Persist independently of the forwarding process. Keep local services
+    # and replies to the published gateway, never a second general egress.
+    families = [("/usr/sbin/iptables", "127.0.0.1")]
+    if Path("/proc/net/if_inet6").exists():
+        families.append(("/usr/sbin/ip6tables", "::1"))
+    for binary, local in families:
+        def rule(*args):
+            subprocess.run([binary, "-w", "3", *args], check=True, timeout=5,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        rule("-P", "OUTPUT", "DROP")
+        rule("-A", "OUTPUT", "-o", "lo", "-d", local, "-j", "ACCEPT")
+        rule("-A", "OUTPUT", "-o", DEVICE, "-j", "ACCEPT")
+        rule("-A", "OUTPUT", "-p", "tcp", "--sport", "45871", "-m", "conntrack",
+             "--ctstate", "ESTABLISHED", "--ctdir", "REPLY", "-j", "ACCEPT")
+
+
+    for chain in ("AISC_FORWARD", "AISC_CONTROL"):
+        channel_rule("-N", chain)
+        channel_rule("-A", "OUTPUT", "-j", chain)
+
+
+def channel_rule(*args):
+    subprocess.run(["/usr/sbin/iptables", "-w", "3", *args], check=True,
+                   timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def docker_gateway(hosts):
+    # Docker Desktop also advertises IPv6. Do not let a client prefer a
+    # different address and send the control token through the workspace TUN.
+    addresses = {str(ipaddress.IPv4Address(cols[0])) for line in hosts.splitlines()
+                 if "host.docker.internal" in (cols := line.partition("#")[0].split())[1:] and ":" not in cols[0]}
+    host, = addresses
+    return host
+
+
+def host_control(host, tools):
+    # Separate from AISC_FORWARD: loss of the encrypted channel must not
+    # interrupt local host-tools. This exception never accepts a caller URL.
+    if tools is not None:
+        if (not isinstance(tools, dict) or set(tools) != {"port", "token"}
+                or type(tools["port"]) is not int or not 1024 <= tools["port"] <= 65535
+                or not isinstance(tools["token"], str)
+                or not re.fullmatch(r"[0-9a-f]{32}", tools["token"])):
+            raise ValueError()
+    channel_rule("-F", "AISC_CONTROL")
+    if tools is None:
+        return None
+    channel_rule("-A", "AISC_CONTROL", "-d", host, "-p", "tcp",
+                 "--dport", str(tools["port"]), "-j", "ACCEPT")
+    return f'http://{host}:{tools["port"]}/mcp?token={tools["token"]}'
+
+
+def control_environment(url):
+    env = dict(os.environ)
+    env.pop("AISC_HOST_MCP_URL", None)
+    if url:
+        env["AISC_HOST_MCP_URL"] = url
+    return env
+
+
+def allow_channel(host, port):
+    for proto in ("tcp", "udp"):
+        channel_rule("-A", "AISC_FORWARD", "-d", host, "-p", proto,
+                     "--dport", str(port), "-j", "ACCEPT")
+
+
+def configuration(host, grant, dns_port=53):
+    config = {
+        "mode": "rule", "allow-lan": False, "log-level": "silent",
+        "geo-auto-update": False, "find-process-mode": "off",
+        "ipv6": True, "dns": {"enable": False},
+        "tun": {"enable": True, "device": DEVICE, "stack": "gvisor",
+                "inet6-address": ["fdfe:dcba:9876::1/126"], "dns-hijack": [],
+                "auto-route": True, "auto-detect-interface": True,
+                "route-exclude-address": [host + "/32"]},
+        "proxies": [{"type": "ss", "name": "workbench", "server": host,
+                     "port": grant["port"], "cipher": "2022-blake3-aes-128-gcm",
+                     "password": grant["key"], "udp": True}],
+        "rules": ["MATCH,workbench", "MATCH,REJECT"],
+    }
+    # Forward raw A/AAAA queries, including TCP retries, to the resolver
+    # chosen by the host. No local resolution, fake-IP mapping or fallback.
+    if grant.get("resolver") is not None:
+        resolver = ipaddress.IPv4Address(grant["resolver"])
+        config["tunnels"] = [{"network": ["tcp", "udp"], "address": f"127.0.0.1:{dns_port}",
+                              "target": f"{resolver}:53", "proxy": "workbench"}]
+    return config
+
+
+def launch(host, grant):
+    config = configuration(host, grant)
+    environment = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
+    # On an IPv4-only Docker bridge, mihomo sees no global IPv6 address
+    # until it creates our TUN. Only the encrypted IPv4 channel needs a
+    # route on that bridge. The IPv6 firewall was installed before launch.
+    if (Path("/proc/net/if_inet6").exists() and
+            Path("/proc/sys/net/ipv6/conf/all/disable_ipv6").read_text().strip() == "0"):
+        environment["SKIP_SYSTEM_IPV6_CHECK"] = "true"
+    child = subprocess.Popen(
+        ["/usr/local/bin/mihomo", "-d", str(ROOT), "-f", "-"],
+        cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, env=environment,
+    )
+    try:
+        with child.stdin as pipe:
+            pipe.write(json.dumps(config).encode("ascii"))
+        return child
+    except Exception:
+        stop(child)
+        raise
+
+
+def stop(child):
+    if child is None or child.poll() is not None:
+        return
+    child.terminate()
+    try:
+        child.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait(timeout=3)
+
+
+def heartbeat(grant, target=None):
+    with socket.create_connection(target or ("192.0.2.1", grant["health"]), timeout=1) as conn:
+        conn.sendall(grant["nonce"].encode("ascii"))
+        return conn.makefile("rb").read(2) == b"OK"
+
+
+def probe(child, grant, target=None):
+    # The host's exact TEST-NET target is routed to the reserved verifier.
+    # Never use an external URL, proxy environment or real business request.
+    deadline = time.monotonic() + 12
+    while child.poll() is None and time.monotonic() < deadline:
+        try:
+            if heartbeat(grant, target) and child.poll() is None:
+                return
+        except OSError:
+            pass
+        time.sleep(.1)
+    raise RuntimeError()
+
+
+def start():
+    if os.getpid() != 1 or os.getenv("AISC_RUNTIME_MODE") != "idle":
+        raise RuntimeError()
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    stage = "guard"
+    entry = child = grant = control = None
+    try:
+        firewall()
+        # A stopped container keeps its writable layer, including stale readiness.
+        Path("/run/aisc/runtime-context.json").unlink(missing_ok=True)
+        stage = "gateway"
+        # Docker supplies this mapping via --add-host. No bootstrap DNS.
+        host = docker_gateway(Path("/etc/hosts").read_text())
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(CONTROL)
+            listener.listen(1)
+            listener.settimeout(40)
+            while entry is None or entry.poll() is None:
+                try:
+                    conn, _ = listener.accept()
+                except socket.timeout:
+                    if entry is None:
+                        return 1
+                    if child is not None and child.poll() is None:
+                        try:
+                            heartbeat(grant)
+                        except OSError:
+                            pass  # Only the host schedules a new authorization.
+                    continue
+                with conn:
+                    stage = "grant"
+                    try:
+                        conn.settimeout(5)
+                        new = json.loads(conn.makefile("rb").readline(1024))
+                        if (new["runtime_id"] != os.environ["AISC_RUNTIME_ID"]
+                                or new["workspace_key"] != os.environ["AISC_WORKSPACE_HASH"]
+                                or len(base64.b64decode(new["key"], validate=True)) != 16
+                                or not 0 < new["port"] <= 65535
+                                or not 0 < new["health"] <= 65535
+                                or grant and new["key"] == grant["key"]):
+                            raise RuntimeError()
+                        # Never replace PID 1 or the workspace entrypoint. Retire
+                        # the old exception before enabling a new forwarding core.
+                        stage = "guard"
+                        channel_rule("-F", "AISC_FORWARD")
+                        stop(child)
+                        child = grant = None
+                        allow_channel(host, new["port"])
+                        stage = "core"
+                        child = launch(host, new)
+                        stage = "loopback"
+                        probe(child, new)
+                        stage = "resolver"
+                        resolvers = [line.split()[1] for line in Path("/etc/resolv.conf").read_text().splitlines()
+                                     if line.split()[:1] == ["nameserver"]]
+                        if resolvers != ["127.0.0.1"]:
+                            raise RuntimeError()
+                        stage = "control"
+                        url = host_control(host, new.get("host_tools"))
+                        if entry is not None and url != control:
+                            # A new Workbench process owns a different port and
+                            # token. Refresh the two existing registrations.
+                            subprocess.run(["/usr/bin/python3", "-I", "/usr/local/bin/lib/register_host_mcp.py"],
+                                           env=control_environment(url), check=True, timeout=5,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        control = url
+                        grant = new
+                        conn.sendall(b"OK")
+                    except Exception:
+                        if entry is None:
+                            raise
+                        if stage != "grant":
+                            stop(child)
+                            child = grant = None
+                            channel_rule("-F", "AISC_FORWARD")
+                        print("AISC workspace forwarding blocked at " + stage, file=sys.stderr)
+                        continue
+                if entry is None:
+                    entry = subprocess.Popen(["/usr/local/bin/entrypoint.sh"], umask=0o022,
+                                             env={**control_environment(control), "AISC_WORKSPACE_FORWARD": "1"})
+                    listener.settimeout(2)
+            return entry.returncode
+    except Exception:
+        print("AISC workspace forwarding blocked at " + stage, file=sys.stderr)
+        return 1
+    finally:
+        stop(child)
+        stop(entry)
+
+
+def deliver():
+    raw = sys.stdin.buffer.readline(1024)
+    if not raw or not raw.endswith(b"\n"):
+        return 1
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(25)
+        for _ in range(50):
+            try:
+                conn.connect(CONTROL)
+                break
+            except FileNotFoundError:
+                time.sleep(.1)
+        else:
+            return 1
+        conn.sendall(raw)
+        return 0 if conn.makefile("rb").read(2) == b"OK" else 1
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["supports-control"]:
+            print("aisc.host-tools/v1")
+            sys.exit(0)
+        sys.exit(deliver() if sys.argv[1:] == ["authorize"] else start())
+    except Exception:
+        sys.exit(1)

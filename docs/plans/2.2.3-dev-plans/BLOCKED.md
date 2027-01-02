@@ -1,12 +1,18 @@
-# b2 · 已签收，待复盘整改合入 · B3 仅准备未开批
+# b3 · 子工单发布与实施前检查完成
+
+2027-01-02 · [U-116](DECISION.md#u-116--batch-3-开批指令与单项记录) 记录主开发开批指令。按 [07、08 清单](batches/b3/INTAKE.md)和[独立步骤](batches/b3/steps.txt)核对逐项答复。首次检查停在 07。D-209 两项豁免及纳入已逐条核对，U-116 解决。D-210 的 `b3 plan 07 08` 裁定校验通过，D-211 已选 Matt。尚未授权实施。
+
+[D-212](DECISION.md#d-212--batch-3-测试入口和验收分层) 确认两组测试入口。[D-213](DECISION.md#d-213--batch-3-规格和宿主转发共享契约) 已确认 [SPEC](batches/b3/SPEC.md) 和 U-117。已发布并回读[父规格 #194](https://github.com/Wifabric/AISC/issues/194)。[D-214](DECISION.md#d-214--batch-3-工单及实施前检查) 确认的[16 张子工单](batches/b3/TICKETS.md)及 20 条直接依赖已发布并回读。[实施前检查](batches/b3/PRECHECK.md)完成，D-215 已授权路径 B 正式实施，首批为 T01、T02。开发侧代理 P01–P06 与 Preview V07 均未执行。
+
+## b2 · 已结批
 
 [D-191](DECISION.md#L637) 八项范围已确认。[D-192](DECISION.md#L658) 已逐项核对主开发原话，U-113 已解决。[D-193](DECISION.md#L680) 已按[开批清单](batches/b2/INTAKE.md#开批清单)正式开批。[D-194](DECISION.md#L688) 选择 Matt 标准流程，[D-195](DECISION.md#L694) 已确认三组测试入口和验收分层。[D-196](DECISION.md#L700) 已确认 [SPEC](batches/b2/SPEC.md)，发布至 [GitHub #176](https://github.com/Wifabric/AISC/issues/176)。[16 张工单与 15 条依赖](batches/b2/TICKETS.md)及验收安排已按 [D-197](DECISION.md#L706) 确认，#177–#192 已发布并回读。D-199 实施前检查通过，按依赖顺序实施。
 
-## b2 · 原合入已核验，复盘必修项待合入核验
+## b2 · 两次合入与复盘已核验
 
-2027-01-02 · [逐项验收](batches/b2/acceptance.md)与[合入证据](batches/b2/merge.md)已核对。合并后 CI 通过，[步骤记录](batches/b2/steps.txt)推进至 merge。[复盘建议](batches/b2/retro.md)中 [B2-R1 已裁定](DECISION.md#d-206--b2-r1-终端重连首屏回归纳入收尾整改)为本批必修，[开发侧验证](batches/b2/evidence/B2-R1/README.md)通过，待整改合入与 CI。[B2-R2](DECISION.md#d-207--b2-r2-多工作区接收方核验) 已移交 Batch 3 任务 08，尚未实施。[B2-R3](DECISION.md#d-208--b2-r3-步骤记录与复验移交) 仅登记迭代输入。尚未结批。
+2027-01-02 · [逐项验收](batches/b2/acceptance.md)与[合入证据](batches/b2/merge.md)已核对。合并后 CI 通过，[步骤记录](batches/b2/steps.txt)已核对至 retro。[复盘建议](batches/b2/retro.md)中 [B2-R1 已裁定](DECISION.md#d-206--b2-r1-终端重连首屏回归纳入收尾整改)为本批必修，[开发侧验证](batches/b2/evidence/B2-R1/README.md)通过，已随 PR #193 合入，合并后 CI 通过。[B2-R2](DECISION.md#d-207--b2-r2-多工作区接收方核验) 已移交 Batch 3 任务 08，尚未实施。[B2-R3](DECISION.md#d-208--b2-r3-步骤记录与复验移交) 仅登记迭代输入。已结批。
 
-[U-115](DECISION.md#d-204--u-115-修复裁定与-linux-复验) 原导致 T16 联验失败与 [T07 专项](batches/b2/evidence/T07/README.md) continuity-timeout FAIL，历史 FAIL 和诊断对照全部保留。按 D-204 修复后，2026-12-31 本地已快进 6c11e5dc：Linux 全量门禁 PASS，T16 两原入口集成复验 PASS（18+4），U-115 本地技术阻断解除，见 [source.md](batches/b2/source.md) 与 [T16 README](batches/b2/evidence/T16/README.md)；远端 a1be4869 的 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/52930195870) 与 [Documentation](https://github.com/Wifabric/AISC/actions/runs/52930195855) 经 gh 核对 4 jobs 全部 success。用户／验收负责人已按 [D-205](DECISION.md#d-205--batch-2-正式签收) 正式签收 Batch 2（非 wangyuncepu 本人签字或 GitHub 审批），签收时暂缓合并，后续合入另见上文。T07 完整矩阵未跑，Preview 与发布前矩阵边界不变；B1 延期（D-189、U-112）不变。其余[双线审查发现](batches/b2/review.md)已完成三轮修正复核。Batch 3 仅开批准备、未开批，见[开批准备清单](batches/b3/INTAKE.md)。见[实施交接](batches/b2/HANDOFF.md)。
+[U-115](DECISION.md#d-204--u-115-修复裁定与-linux-复验) 原导致 T16 联验失败与 [T07 专项](batches/b2/evidence/T07/README.md) continuity-timeout FAIL，历史 FAIL 和诊断对照全部保留。按 D-204 修复后，2026-12-31 本地已快进 6c11e5dc：Linux 全量门禁 PASS，T16 两原入口集成复验 PASS（18+4），U-115 本地技术阻断解除，见 [source.md](batches/b2/source.md) 与 [T16 README](batches/b2/evidence/T16/README.md)；远端 a1be4869 的 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/52930195870) 与 [Documentation](https://github.com/Wifabric/AISC/actions/runs/52930195855) 经 gh 核对 4 jobs 全部 success。用户／验收负责人已按 [D-205](DECISION.md#d-205--batch-2-正式签收) 正式签收 Batch 2（非 wangyuncepu 本人签字或 GitHub 审批），签收时暂缓合并，后续合入另见上文。T07 完整矩阵未跑，Preview 与发布前矩阵边界不变；B1 延期（D-189、U-112）不变。其余[双线审查发现](batches/b2/review.md)已完成三轮修正复核。Batch 2 结批时仅移交 Batch 3 的[开批准备清单](batches/b3/INTAKE.md)。见[实施交接](batches/b2/HANDOFF.md)。
 
 ## b1 · incomplete · 已跳过剩余验收
 

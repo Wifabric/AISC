@@ -4,11 +4,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { useNetworkStore } from "../network";
-import { envReadiness } from "../../lib/ipc";
+import { envReadiness, hostProxyStatus } from "../../lib/ipc";
 
 vi.mock("../../lib/ipc", () => ({
   logUiEvent: vi.fn().mockResolvedValue(undefined),
   envReadiness: vi.fn(),
+  hostProxyStatus: vi.fn(),
 }));
 
 beforeEach(() => {
@@ -60,6 +61,25 @@ describe("network store (A-ONB05)", () => {
     const s = useNetworkStore();
     await s.probe();
     expect(s.probeResult).toBe("failed");
+  });
+
+  it("checks the host core independently and ignores a stale probe on selection change", async () => {
+    const s = useNetworkStore();
+    s.setChoice("host_proxy");
+    vi.mocked(hostProxyStatus).mockResolvedValue({
+      phase: "ready", generation: 1, version: "v1.19.36", reason: null,
+    });
+    await s.probe();
+    expect(s.probeResult).toBe("ok");
+    vi.mocked(hostProxyStatus).mockResolvedValue({
+      phase: "disabled", generation: 1, version: null, reason: null,
+    });
+    await s.probe();
+    expect(s.probeResult).toBe("failed");
+    const pending = s.probe();
+    s.setChoice("direct");
+    await pending;
+    expect(s.probeResult).toBeNull();
   });
 
   it("revoke resets to direct and un-confirms", () => {

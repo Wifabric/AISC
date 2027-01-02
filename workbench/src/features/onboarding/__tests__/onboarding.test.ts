@@ -3,7 +3,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { i18n } from "../../../i18n";
 import {
   envPollEngine,
@@ -13,9 +13,11 @@ import {
   startDocker,
 } from "../../../lib/ipc";
 import { useRuntimeStore } from "../../../stores/runtime";
+import { useSettingsStore } from "../../../stores/settings";
 import OnboardingWizard from "../OnboardingWizard.vue";
 
 vi.mock("../../../lib/ipc", () => ({
+  targetSet: vi.fn().mockResolvedValue({ kind: "remote", machine: { name: "test" } }),
   logUiEvent: vi.fn().mockResolvedValue(undefined),
   onboardingLoad: vi.fn(),
   onboardingUpdate: vi.fn(),
@@ -242,6 +244,46 @@ describe("OnboardingWizard (ONB-01/07)", () => {
     // finish() also calls startFromSummary() (best-effort runtime start);
     // preflight may be unset in this unit context, so we only assert the
     // completion checkpoint that drives the App.vue gate.
+    wrapper.unmount();
+  });
+
+  it("disables host_proxy and explains the local restriction on a remote target", async () => {
+    vi.mocked(onboardingLoad).mockResolvedValue(
+      baseState({ status: "in_progress", current_step: "network" }) as never,
+    );
+    await useSettingsStore().switchTarget("test");
+    const wrapper = mount(OnboardingWizard, { global: { plugins: [i18n] } });
+    await flushPromises();
+    expect(wrapper.findAll(".ob-net-options button")[1].attributes("disabled")).toBeDefined();
+    expect(wrapper.text()).toContain("仅限本机工作区");
+    wrapper.unmount();
+  });
+
+  it("forwards confirmed host_proxy to fresh preflight even after a direct report", async () => {
+    const { runtimePreflight } = await import("../../../lib/ipc");
+    vi.mocked(runtimePreflight).mockClear().mockResolvedValue({
+      spec: { network: "host_proxy" }, checks: [{ id: "network", status: "fail" }],
+      recommended_action: "start",
+    } as never);
+    vi.mocked(onboardingLoad).mockResolvedValue(
+      baseState({ status: "in_progress", current_step: "network" }) as never,
+    );
+    vi.mocked(onboardingUpdate).mockResolvedValue(
+      baseState({ status: "in_progress", current_step: "runtime" }) as never,
+    );
+    const runtime = useRuntimeStore();
+    runtime.workspace = "/ws/local";
+    runtime.preflight = { spec: { network: "direct" }, checks: [] } as never;
+    const wrapper = mount(OnboardingWizard, { global: { plugins: [i18n] } });
+    await flushPromises();
+    await wrapper.findAll(".ob-net-options button")[1].trigger("click");
+    await wrapper.get(".confirm").trigger("click");
+    await wrapper.get(".ob-actions .primary").trigger("click");
+    await flushPromises();
+    expect(runtime.launch.network).toBe("host_proxy");
+    expect(runtimePreflight).toHaveBeenCalledWith("/ws/local", expect.any(String),
+      runtime.launch.image, "host_proxy", "project");
+    expect(wrapper.get(".ob-actions .primary").attributes("disabled")).toBeDefined();
     wrapper.unmount();
   });
 

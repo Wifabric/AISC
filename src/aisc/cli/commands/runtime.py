@@ -14,6 +14,7 @@ from aisc.adapters.docker_ import DockerExecutor
 from aisc.adapters.docker_sdk_backed import default_executor
 from aisc.domain.models import CliError, RuntimeErrorCode, RuntimeSnapshot, RuntimeExitCode
 from aisc.application.runtime import (
+    HostRuntimeAuthority,
     iso_now,
     compute_config_fingerprint,
     validate_uuid_v4,
@@ -38,6 +39,7 @@ def cmd_runtime_preflight(
     owner: str = "workbench",
     format: str = "text",
     executor: Optional[DockerExecutor] = None,
+    *, _host_authority: Optional[HostRuntimeAuthority] = None,
 ) -> Dict[str, Any]:
     """Perform read-only preflight checks for runtime startup.
 
@@ -47,7 +49,7 @@ def cmd_runtime_preflight(
         runtime_id: UUID v4 provided by Workbench
         workspace: Workspace path (defaults to cwd)
         image: Docker image name
-        network: Network mode (direct/proxy)
+        network: Network mode (direct/proxy/host_proxy)
         scope: Scope mode (project/temporary)
         owner: Owner identifier
         format: Output format (text/json)
@@ -100,6 +102,7 @@ def cmd_runtime_preflight(
         executor=exec_,
         registry_root=registry_root,
         mount_docker_sock=mount_docker_sock,
+        _host_authority=_host_authority,
     )
 
     # Convert to dict for JSON output
@@ -151,6 +154,7 @@ def cmd_runtime_start(
     max_cpus: Optional[float] = None,
     machine: Optional[str] = None,
     executor: Optional[DockerExecutor] = None,
+    *, _host_authority: Optional[HostRuntimeAuthority] = None,
 ) -> Dict[str, Any]:
     """Execute ``aisc runtime start`` per contract §5.2."""
     exec_ = executor or default_executor()
@@ -164,6 +168,7 @@ def cmd_runtime_start(
         owner=owner,
         executor=exec_,
         registry_root=reg_root,
+        _host_authority=_host_authority,
         proxy_config=proxy_config,
         host_mcp_url=host_mcp_url,
         max_memory=max_memory,
@@ -229,6 +234,7 @@ def cmd_runtime_stop(
     workspace: Optional[str] = None,
     executor: Optional[DockerExecutor] = None,
     grace_seconds: int = 10,
+    *, _host_authority: Optional[HostRuntimeAuthority] = None,
 ) -> Dict[str, Any]:
     """Execute ``aisc runtime stop`` per contract §5.5.
 
@@ -243,7 +249,7 @@ def cmd_runtime_stop(
     exec_ = executor or default_executor()
     _ws, reg_root = _resolve_workspace_and_registry(workspace)
     snapshot = stop_runtime(
-        runtime_id=runtime_id, executor=exec_, registry_root=reg_root,
+        runtime_id=runtime_id, executor=exec_, registry_root=reg_root, _host_authority=_host_authority,
         grace_seconds=grace_seconds,
     )
     return snapshot.to_dict()
@@ -253,6 +259,7 @@ def cmd_runtime_restart(
     runtime_id: str,
     workspace: Optional[str] = None,
     executor: Optional[DockerExecutor] = None,
+    *, _host_authority: Optional[HostRuntimeAuthority] = None,
 ) -> Dict[str, Any]:
     """Execute ``aisc runtime restart`` per contract §5.5."""
     exec_ = executor or default_executor()
@@ -262,8 +269,10 @@ def cmd_runtime_restart(
         print("Warning: Docker socket mount changed. Rebuilding the container may lose "
               "data in its writable layer.", file=sys.stderr, flush=True)
 
-    snapshot = restart_runtime(runtime_id=runtime_id, executor=exec_, registry_root=reg_root,
-                               workspace=_ws, on_rebuild=warn_rebuild)
+    snapshot = restart_runtime(
+        runtime_id=runtime_id, executor=exec_, registry_root=reg_root,
+        _host_authority=_host_authority, workspace=_ws, on_rebuild=warn_rebuild,
+    )
     return snapshot.to_dict()
 
 
@@ -272,12 +281,13 @@ def cmd_runtime_remove(
     workspace: Optional[str] = None,
     force: bool = False,
     executor: Optional[DockerExecutor] = None,
+    *, _host_authority: Optional[HostRuntimeAuthority] = None,
 ) -> Dict[str, Any]:
     """Execute ``aisc runtime remove`` per contract §5.5."""
     exec_ = executor or default_executor()
     _ws, reg_root = _resolve_workspace_and_registry(workspace)
     snapshot = remove_runtime(
-        runtime_id=runtime_id, executor=exec_, registry_root=reg_root, force=force
+        runtime_id=runtime_id, executor=exec_, registry_root=reg_root, _host_authority=_host_authority, force=force
     )
     return snapshot.to_dict()
 

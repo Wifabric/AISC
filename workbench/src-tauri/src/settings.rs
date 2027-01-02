@@ -13,8 +13,8 @@
 //! - Invalid fields fall back to their default per-field and are reported as
 //!   validation issues; other valid fields are kept.
 //! - GUI saves run under the cross-process lock with expected-revision
-//!   conflict replay (max 3). Pin writes reuse the same locked save without a
-//!   revision check (single-window startup contention, low risk).
+//!   conflict replay (max 3). Pin writes and shutdown flushes reject stale
+//!   snapshots so they cannot undo a concurrent proxy preference change.
 //! - Unsupported schema_version: load errors, file untouched, saves refused
 //!   (read-only). Corrupt JSON is isolated to `settings.json.corrupt`; the
 //!   app runs on defaults and writes only after an explicit reset.
@@ -681,10 +681,13 @@ impl Settings {
 
     /// Atomically write to `dir/settings.json` (temp + fsync + replace) under
     /// the cross-process lock, bumping `revision` so GUI saves can detect
-    /// concurrent writers. Does not check `expected_revision` (pin writes are
-    /// single-window startup operations; GUI saves use `save_patch`).
+    /// concurrent writers. A snapshot must never overwrite a newer preference.
     pub fn save(&self, dir: &Path) -> Result<(), SettingsError> {
         let lock_file = acquire_lock(dir)?;
+        let current = read_raw_locked(dir)?;
+        if current.revision != self.revision || current.raw.get("hostProxy") != self.raw.get("hostProxy") {
+            return Err(SettingsError::Conflict { current_revision: current.revision });
+        }
         let mut s = self.clone();
         s.revision += 1;
         let result = s.save_locked(dir);
@@ -806,6 +809,40 @@ fn merge_section(old: Option<&Value>, typed: &impl Serialize) -> Value {
         }
     }
     out
+}
+
+/// Inspect the latest revision without normalizing unrelated fields or
+/// isolating a corrupt file. Caller holds the cross-process writer lock.
+fn read_raw_locked(dir: &Path) -> Result<Settings, SettingsError> {
+    let mut settings = Settings::default();
+    match fs::read(dir.join(SETTINGS_FILE)) {
+        Ok(bytes) => {
+            settings.raw = serde_json::from_slice(&bytes)
+                .map_err(|e| SettingsError::Corrupt(e.to_string()))?;
+            let found = settings.raw["schema_version"].as_u64();
+            if found != Some(SCHEMA_VERSION) {
+                return Err(SettingsError::UnsupportedSchema { found });
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(SettingsError::Io(e.to_string())),
+    }
+    settings.revision = settings.raw["revision"].as_u64().unwrap_or(0);
+    Ok(settings)
+}
+
+/// Only the lifecycle owner can change the restart preference.
+pub(crate) fn save_host_proxy_enabled(dir: &Path, enabled: bool) -> Result<(), SettingsError> {
+    let _lock = acquire_lock(dir)?;
+    let mut settings = read_raw_locked(dir)?;
+    let section = &mut settings.raw["hostProxy"];
+    if !section.is_null() && !section.is_object() {
+        return Err(SettingsError::Corrupt("hostProxy".into()));
+    }
+    section["enabled"] = Value::Bool(enabled);
+    settings.revision = settings.revision.checked_add(1)
+        .ok_or_else(|| SettingsError::Corrupt("revision".into()))?;
+    settings.save_locked(dir)
 }
 
 /// Save a GUI patch under the cross-process lock: reload on-disk, verify

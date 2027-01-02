@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, markRaw, ref, shallowRef } from "vue";
 import { confirm, open, save } from "@tauri-apps/plugin-dialog";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   ForgetResult,
   ForgetPreview,
@@ -23,6 +24,7 @@ import {
  * workspaces (each = one live container + its terminals). A constant for v1;
  * a settings field is an explicit non-goal of this iteration. */
 export const MAX_WORKSPACES = 3;
+export type ExitRequest = "scoped_close" | "window_close" | "tray_exit";
 
 /**
  * IDEA-3 (3c): the workspace LAYER above the session tab bar.
@@ -357,6 +359,35 @@ export const useWorkspacesStore = defineStore("workspaces", () => {
     return true;
   }
 
+  // Rust targets one window. Never hide the tray or touch the shared proxy
+  // until its existing terminal confirmation has succeeded.
+  let exitPending = false;
+  async function requestExit(reason: ExitRequest, allWindows = false): Promise<void> {
+    if (exitPending) return;
+    exitPending = true;
+    try {
+      // Another WebView's panes are not part of this store's live count.
+      const accepted = allWindows
+        ? await confirm(i18n.global.t("runtime.exitWindowsConfirm"))
+        : await confirmExit();
+      if (!accepted) return;
+      if (reason === "scoped_close") {
+        hideWindowForExit();
+        try {
+          await closeWindowScoped();
+        } finally {
+          await getCurrentWindow().destroy();
+        }
+        return;
+      }
+      void ipc.captureWindowGeometry().catch(() => undefined);
+      await flushSave();
+      await ipc.shutdownWorkbenchV2({ workspaces: shutdownTargets(), reason });
+    } finally {
+      exitPending = false;
+    }
+  }
+
   /** runtime-lifecycle-ux Stage 3 (02 §4): the structured shutdown request's
    * runtime targets — every materialized workspace with a live runtime id.
    * Retention is the registry default (remove_on_close); the backend maps
@@ -668,6 +699,7 @@ export const useWorkspacesStore = defineStore("workspaces", () => {
     closeWorkspace,
     livePaneCount,
     confirmExit,
+    requestExit,
     shutdownTargets,
     flushSave,
     loadHistory,

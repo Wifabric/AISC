@@ -4,7 +4,7 @@
 
 集成分支 2.2.3-wangyuncepu-integration。开发基点和双线审查起点均为 d9baf1ce。16 张工单集成到 336f9f96，修复前 Windows 验证提交 7c99d587，Windows 全量门禁 771f1c8b52fe。完整安装版及主开发手测按 D-190 归 Preview。**Batch 2 已按 [D-205](../../DECISION.md#d-205--batch-2-正式签收) 由用户／验收负责人正式签收（非 wangyuncepu 本人签字或 GitHub 审批），[PR #175 已合入 develop](merge.md)。** U-115 按 [D-204](../../DECISION.md#d-204--u-115-修复裁定与-linux-复验) 局部修复后，2026-12-31 本地已快进 6c11e5dc，Linux 全量门禁 PASS，T16 两原入口集成复验 PASS（18+4），U-115 本地技术阻断解除，见 [source.md](source.md) 与 [T16 README](evidence/T16/README.md)；远端 a1be4869 的 [Workbench CI](https://github.com/Wifabric/AISC/actions/runs/52930195870) 与 [Documentation](https://github.com/Wifabric/AISC/actions/runs/52930195855) 经 gh 核对 4 jobs 全部 success。T07 完整矩阵未跑，Preview 与发布前矩阵边界不变。历史 T16 与 T07 continuity-timeout FAIL 保留，Batch 1 延期未签收不变。Batch 3 仅开批准备、未开批。
 
-2027-01-02 · [逐项验收](acceptance.md)。修复提交 `6c11e5dc`，Windows 验证提交 `e2eafc46`，全量门禁 `835f65bfb42e` 通过。两个 T16 原入口、身份交换和暂停隔离对照均通过。随后合入 8ee13135，合并后 9 个作业全部通过。
+2027-01-02 · [逐项验收](acceptance.md)。修复提交 `6c11e5dc`，Windows 验证提交 `e2eafc46`，全量门禁 `835f65bfb42e` 通过。两个 T16 原入口、身份交换和暂停隔离对照均通过。随后合入 8ee13135，合并后 9 个作业全部通过。 复盘后 [B2-R1 整改](merge.md#b2-r1-整改合入)单独合入 67e10168，合并后 6 个作业全部通过。
 
 | 工单及证据 | 主实现 | 范围门禁 | 开发侧实测和边界 |
 |---|---|---|---|
